@@ -1,11 +1,10 @@
 use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::Arc};
 
 use moli_layout::{
-    DocumentLayoutServices, InlineSvgInput, LayoutImageResource, LayoutQuad, LayoutSize,
-    ReplacedMetrics, ResolvedLayoutStyle,
+    DocumentLayoutServices, InlineSvgInput, LayoutImageContent, LayoutImageResource, LayoutQuad,
+    LayoutSize, ReplacedMetrics, ResolvedLayoutStyle,
     svg::{SvgSceneNode, SvgViewport},
 };
-use moli_svg::SvgLengthUnit;
 use moli_svg_layout::{SvgLayoutSource, collect_svg_input};
 use style::{
     properties::{ComputedValues, LonghandId},
@@ -18,9 +17,34 @@ use crate::{
     native_bridge::{PageScriptHost, element::StyleObservation},
 };
 
-struct PageSvgLayoutSource<'a, 'host> {
+pub(crate) struct PageSvgLayoutSource<'a, 'host> {
     runtime: &'host PageScriptHost,
     reads: &'a RefCell<StyleObservation<'host>>,
+}
+
+impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
+    pub(crate) fn new(
+        runtime: &'host PageScriptHost,
+        reads: &'a RefCell<StyleObservation<'host>>,
+    ) -> Self {
+        Self { runtime, reads }
+    }
+
+    pub(crate) fn text_geometry(
+        &self,
+        handle: DomHandle,
+        viewport: SvgViewport,
+    ) -> Option<moli_svg_layout::SvgTextGeometry> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        self.runtime
+            .with_inline_svg_text_services(document, |services| {
+                moli_svg_layout::prepare_svg_text_geometry(self, handle, viewport, services?)
+            })
+    }
+
+    pub(crate) fn image_intrinsic_size(&self, handle: DomHandle) -> Option<(f32, f32)> {
+        self.runtime.image_resource_intrinsic_size(handle)
+    }
 }
 
 impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
@@ -35,19 +59,6 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
     fn css_viewport(&self) -> (Option<f64>, Option<f64>) {
         let viewport = self.runtime.style_viewport();
         (viewport.width, viewport.height)
-    }
-
-    fn length_context(
-        &self,
-        element: DomHandle,
-        unit: SvgLengthUnit,
-    ) -> moli_css_parse::CssNumericContext {
-        crate::context_bootstrap::svg_runtime::svg_length_numeric_context(
-            self.runtime,
-            element,
-            unit,
-            self.dom_host().is_connected(element),
-        )
     }
 
     fn computed_style_overrides_presentation_attribute(
@@ -88,16 +99,7 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
     }
 
     fn image(&self, element: DomHandle) -> Option<LayoutImageResource> {
-        let image = self.runtime.ready_image_for_layout(element)?;
-        Some(LayoutImageResource {
-            intrinsic_width: image.intrinsic_width,
-            intrinsic_height: image.intrinsic_height,
-            pixels: image.pixels,
-            svg: image
-                .svg
-                .map(|svg| -> Arc<dyn moli_layout::svg::SvgImageSource> { svg }),
-            svg_scene: None,
-        })
+        self.runtime.ready_image_for_layout(element)
     }
 
     fn foreign_object(
@@ -232,32 +234,12 @@ pub(super) fn collect_input<'host>(
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<InlineSvgInput<DomHandle>> {
     collect_svg_input(
-        &PageSvgLayoutSource { runtime, reads },
+        &PageSvgLayoutSource::new(runtime, reads),
         root,
         root_style.stylo_computed_values()?,
         viewport,
         text_services,
     )
-}
-
-pub(crate) fn prepare_svg_text_geometry(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    viewport: SvgViewport,
-) -> Option<moli_svg_layout::SvgTextGeometry> {
-    let document = runtime.dom_host().owner_document_handle(handle)?;
-    runtime.with_inline_svg_text_services(document, |services| {
-        let reads = RefCell::new(StyleObservation::new(runtime));
-        moli_svg_layout::prepare_svg_text_geometry(
-            &PageSvgLayoutSource {
-                runtime,
-                reads: &reads,
-            },
-            handle,
-            viewport,
-            services?,
-        )
-    })
 }
 
 pub(crate) fn project_geometry(input: &InlineSvgInput<DomHandle>) -> Vec<(DomHandle, LayoutQuad)> {
@@ -293,9 +275,7 @@ pub(super) fn project_paint(
         LayoutImageResource {
             intrinsic_width: viewport.width,
             intrinsic_height: viewport.height,
-            pixels: None,
-            svg: None,
-            svg_scene: Some(Arc::new(paint?)),
+            content: LayoutImageContent::SvgScene(Arc::new(paint?)),
         },
         object_quads(input, objects),
     ))

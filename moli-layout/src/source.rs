@@ -555,9 +555,14 @@ pub struct ReplacedMetrics {
 pub struct LayoutImageResource {
     pub intrinsic_width: f32,
     pub intrinsic_height: f32,
-    pub pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub svg: Option<Arc<dyn crate::svg::SvgImageSource>>,
-    pub svg_scene: Option<Arc<crate::svg::SvgPaintScene>>,
+    pub content: LayoutImageContent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayoutImageContent {
+    Raster(Arc<moli_image::RgbaImage>),
+    SvgSource(Arc<dyn crate::svg::SvgImageSource>),
+    SvgScene(Arc<crate::svg::SvgPaintScene>),
 }
 
 /// The state of a CSS image sampled for one paint projection.

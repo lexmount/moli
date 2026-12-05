@@ -1,29 +1,32 @@
+use std::cell::RefCell;
+
 use moli_layout::{
     LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutTransform2D,
-    svg::{SvgViewport, resolve_svg_transform},
+    svg::SvgViewport,
 };
 use moli_svg::{SvgAttributeState, SvgElementKind, SvgPropertyId, SvgValue};
+use moli_svg_layout::{SvgLayoutSource, svg_viewport_mapping};
 
 use crate::{
     document_runtime::DomHandle,
     dom::native::SvgElementRef,
-    native_bridge::{PageScriptHost, element::ComputedStyleRead},
+    layout_renderer::PageSvgLayoutSource,
+    native_bridge::{PageScriptHost, element::StyleObservation},
 };
 
-use moli_svg_layout::svg_viewport_mapping;
-
-pub(crate) fn svg_nested_viewport(
-    runtime: &PageScriptHost,
+fn svg_nested_viewport(
+    reads: &PageSvgLayoutSource<'_, '_>,
     element: SvgElementRef<'_>,
     parent: SvgViewport,
 ) -> Option<(SvgViewport, LayoutTransform2D, LayoutRect)> {
     moli_svg_layout::svg_nested_viewport(element, parent, |unit| {
-        super::builders::svg_length_numeric_context(runtime, element.handle(), unit, true)
+        reads.length_context(element.handle(), unit)
     })
 }
 
 pub(super) fn used_svg_viewport(
     runtime: &PageScriptHost,
+    reads: &PageSvgLayoutSource<'_, '_>,
     handle: DomHandle,
 ) -> Option<SvgViewport> {
     let dom = runtime.dom_host();
@@ -56,7 +59,7 @@ pub(super) fn used_svg_viewport(
     };
     for node in ancestors.into_iter().rev() {
         let element = dom.svg_element(node)?;
-        viewport = svg_nested_viewport(runtime, element, viewport)?.0;
+        viewport = svg_nested_viewport(reads, element, viewport)?.0;
     }
     Some(viewport)
 }
@@ -78,18 +81,22 @@ pub(super) fn graphics_transform(
     } else {
         SvgTransformSpace::NearestViewport
     };
-    graphics_transform_in_space(runtime, handle, space)
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    graphics_transform_in_space(runtime, &source, handle, space)
 }
 
 pub(super) fn graphics_transform_to_root_viewport(
     runtime: &PageScriptHost,
+    source: &PageSvgLayoutSource<'_, '_>,
     handle: DomHandle,
 ) -> Option<LayoutTransform2D> {
-    graphics_transform_in_space(runtime, handle, SvgTransformSpace::RootViewport)
+    graphics_transform_in_space(runtime, source, handle, SvgTransformSpace::RootViewport)
 }
 
 fn graphics_transform_in_space(
     runtime: &PageScriptHost,
+    source: &PageSvgLayoutSource<'_, '_>,
     handle: DomHandle,
     space: SvgTransformSpace,
 ) -> Option<LayoutTransform2D> {
@@ -121,46 +128,23 @@ fn graphics_transform_in_space(
     };
     for node in ancestors.into_iter().rev() {
         let element = dom.svg_element(node)?;
-        let style = ComputedStyleRead::new(runtime, node).computed_values()?;
+        let style = source.svg_computed_values(node)?;
         if style.clone_display().is_none() {
             return None;
         }
-        let local = resolve_svg_transform(&style, viewport, || {
-            if matches!(
-                element.descriptor().kind,
-                SvgElementKind::Image | SvgElementKind::ForeignObject
-            ) {
-                let rect = if element.descriptor().kind == SvgElementKind::Image {
-                    let (width, height) = runtime
-                        .image_resource_intrinsic_size(node)
-                        .unwrap_or_default();
-                    crate::layout_renderer::svg_image_positioning_rect(
-                        &style, viewport, width, height,
-                    )?
-                } else {
-                    moli_layout::svg::svg_positioning_rect(&style, viewport)?
-                };
-                return Some(moli_svg::SvgGeometryBox {
-                    x: f64::from(rect.x),
-                    y: f64::from(rect.y),
-                    width: f64::from(rect.width),
-                    height: f64::from(rect.height),
-                });
-            }
-            let geometry =
-                super::builders::svg_geometry_for_viewport(runtime, node, Some(&style), viewport)?;
-            moli_svg::bounding_box_for_element(&geometry)
-        })?;
-        if element.descriptor().kind == SvgElementKind::Svg {
-            let (child_viewport, mapping, _) = svg_nested_viewport(runtime, element, viewport)?;
+        let (child_viewport, mapping) = if element.descriptor().kind == SvgElementKind::Svg {
+            let (child_viewport, mapping, _) = svg_nested_viewport(source, element, viewport)?;
             if space == SvgTransformSpace::NearestViewport && node != handle {
                 transform = LayoutTransform2D::IDENTITY;
             }
-            transform = transform.concatenate(local).concatenate(mapping);
-            viewport = child_viewport;
+            (child_viewport, mapping)
         } else {
-            transform = transform.concatenate(local);
-        }
+            (viewport, LayoutTransform2D::IDENTITY)
+        };
+        let local =
+            super::geometry::local_transform(source, node, &style, viewport, child_viewport)?;
+        transform = transform.concatenate(local).concatenate(mapping);
+        viewport = child_viewport;
     }
     transform.is_finite().then_some(transform)
 }

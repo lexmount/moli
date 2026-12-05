@@ -5,9 +5,8 @@ use std::ops::Range;
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use moli_layout::{
-    LayoutSize, LayoutTransform2D, PaintColor, PaintFragment, PaintImageSampling, PaintPixelGrid,
-    PaintSnapshot, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles, PaintViewport,
-    svg::SvgPaintScene,
+    LayoutSize, LayoutTransform2D, PaintColor, PaintImageSampling, PaintPixelGrid, PaintSnapshot,
+    PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles, PaintViewport, svg::SvgPaintScene,
 };
 use peniko::kurbo::{Affine, Point, Rect, Shape};
 use peniko::{
@@ -97,25 +96,14 @@ pub(super) fn paint_tiles(
             let Some(resource) = snapshot.svg_image(id) else {
                 return;
             };
-            let image = svg_scene_snapshot(snapshot, &resource.image, LayoutTransform2D::IDENTITY);
-            let filtered = !image.svg_images.is_empty()
-                || image.fragments.iter().any(|fragment| {
-                    matches!(
-                        fragment,
-                        PaintFragment::PushLayer {
-                            filter: Some(_),
-                            ..
-                        }
-                    )
-                });
-            Some((&*resource.image, viewport, filtered))
+            Some((&*resource.image, viewport))
         }
         _ => None,
     };
     // Sample one bounded SVG tile for filters and dense grids. The one-shot
     // raster path runs software effects and samples cropped border slices too.
-    if let Some((svg, viewport, filtered)) = svg
-        && (densely_repeated || filtered)
+    if let Some((svg, viewport)) = svg
+        && (densely_repeated || svg.requires_raster_tiles())
     {
         let [a, b, c, d, _, _] = transform.as_coeffs();
         let width = (grid.x.axis.size * a.hypot(b)).ceil().clamp(1.0, 1024.0) as u32;

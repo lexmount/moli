@@ -1,7 +1,10 @@
+use std::cell::RefCell;
+
 use super::builders::*;
 use super::*;
 use crate::util::serialize_v8_array;
 use crate::web_api_interfaces;
+use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
@@ -3740,7 +3743,14 @@ pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
         rv.set_uint32(0);
         return;
     };
-    rv.set_uint32(text::number_of_characters(unsafe { &*runtime }, handle));
+    let runtime = unsafe { &*runtime };
+    if !runtime.dom_host().is_connected(handle) {
+        rv.set_uint32(0);
+        return;
+    }
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    rv.set_uint32(moli_svg_layout::svg_text_character_count(&source, handle).unwrap_or(0));
 }
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
@@ -3753,8 +3763,11 @@ pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
             .ok()
             .and_then(|(runtime, handle)| {
                 let runtime = unsafe { &*runtime };
-                let viewport = svg_geometry_viewport(runtime, handle);
-                crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)
+                let reads = RefCell::new(StyleObservation::new(runtime));
+                let source = PageSvgLayoutSource::new(runtime, &reads);
+                let viewport = svg_geometry_viewport(runtime, &source, handle);
+                source
+                    .text_geometry(handle, viewport)
                     .map(|text| f64::from(text.advance))
             })
             .unwrap_or(0.0);

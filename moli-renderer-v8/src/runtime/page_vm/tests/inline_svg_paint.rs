@@ -798,6 +798,55 @@ async fn inline_svg_text_resolves_position_lists_per_character() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_dom_geometry_uses_instances_and_shaped_text() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-queries.html")?,
+        );
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 170, inner_height: 130, device_pixel_ratio: 1.0, ..Default::default()
+        }))?;
+        let vm = page_vm.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        let host = vm.context_host_weak_for_test().upgrade().expect("page owns font services");
+        host.borrow().register_layout_test_font("Ahem", include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf",
+        )).to_vec());
+        assert_eq!(vm.eval(r##"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<svg width="160" height="120" font-family="Ahem" font-size="10">
+                <defs><rect id="scaled" width="12" height="8" transform="translate(30 20) scale(2)"/></defs>
+                <use id="instance" x="10" y="10" href="#scaled"/>
+                <use id="fill-instance" x="30" y="12" href="#scaled"
+                    style="transform-box:fill-box;transform-origin:center;transform:scale(2)"/>
+                <g id="cycle"><rect width="20" height="8"/><use id="invalid" href="#cycle"/></g>
+                <g style="transform-box:fill-box;transform-origin:center;transform:scale(2)">
+                    <rect id="shape" x="40" y="60" width="10" height="10"/>
+                </g>
+                <text x="5" y="90"><a><tspan id="linked">XX</tspan></a></text>
+                <text x="5" y="110"><textPath id="missing" href="#absent">XX</textPath></text>
+            </svg>`;
+            const byId = id => document.getElementById(id);
+            const rect = r => [r.x, r.y, r.width, r.height];
+            const instance = byId('instance');
+            const m = byId('shape').getCTM();
+            const fillInstance = byId('fill-instance');
+            const useMatrix = fillInstance.getCTM();
+            const text = id => {
+                const node = byId(id);
+                return [node.getBBox().width, node.getComputedTextLength(), node.getNumberOfChars()];
+            };
+            JSON.stringify([rect(instance.getBBox()), rect(instance.getBoundingClientRect()),
+                rect(fillInstance.getBoundingClientRect()), [useMatrix.a,useMatrix.e,useMatrix.f],
+                byId('invalid').getBBox().width,
+                [m.a, m.e, m.f], text('linked'), text('missing')]);
+        "##)?, "[[40,30,24,16],[40,30,24,16],[78,36,48,32],[2,-42,-28],0,[2,-45,-65],[20,20,2],[20,20,2]]");
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG geometry should use the current instance and text layout");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_text_length_rotation_and_stroke_share_shaped_glyphs() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

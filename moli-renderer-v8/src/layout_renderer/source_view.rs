@@ -1,13 +1,12 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    sync::Arc,
 };
 
 use moli_layout::{
     LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
-    LayoutImageResource, LayoutNamespace, LayoutReplacedKind, LayoutSource, LayoutSourceKind,
-    LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
+    LayoutImageContent, LayoutImageResource, LayoutNamespace, LayoutReplacedKind, LayoutSource,
+    LayoutSourceKind, LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
 };
 
 use crate::{
@@ -86,26 +85,13 @@ pub(crate) fn native_replaced_image(
     kind: LayoutReplacedKind,
 ) -> Option<LayoutImageResource> {
     match kind {
-        LayoutReplacedKind::Image => {
-            let ready = runtime.ready_image_for_layout(node)?;
-            Some(LayoutImageResource {
-                intrinsic_width: ready.intrinsic_width,
-                intrinsic_height: ready.intrinsic_height,
-                pixels: ready.pixels,
-                svg: ready
-                    .svg
-                    .map(|svg| -> Arc<dyn moli_layout::svg::SvgImageSource> { svg }),
-                svg_scene: None,
-            })
-        }
+        LayoutReplacedKind::Image => runtime.ready_image_for_layout(node),
         LayoutReplacedKind::Canvas => {
             let pixels = runtime.canvas_pixels_for_layout(node)?;
             Some(LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                pixels: Some(pixels),
-                svg: None,
-                svg_scene: None,
+                content: LayoutImageContent::Raster(pixels),
             })
         }
         #[cfg(all(
@@ -118,9 +104,7 @@ pub(crate) fn native_replaced_image(
             Some(LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                pixels: Some(pixels),
-                svg: None,
-                svg_scene: None,
+                content: LayoutImageContent::Raster(pixels),
             })
         }
         _ => None,

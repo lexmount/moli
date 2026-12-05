@@ -16,6 +16,8 @@ use super::{
     source_view::NativeLayoutSourceView, style_resolver::with_layout_style_observation,
 };
 
+const MAX_FOREIGN_OBJECT_GEOMETRY_BYTES: usize = 16 * 1024 * 1024;
+
 pub(super) fn layout_svg_foreign_object(
     reads: &RefCell<StyleObservation<'_>>,
     root: DomHandle,
@@ -98,7 +100,7 @@ pub(super) fn layout_svg_foreign_object(
         if dom.element(node).is_some() {
             descendants.push(node);
             if descendants.len()
-                > moli_image::MAX_ENCODED_SVG_BYTES / size_of::<(DomHandle, LayoutQuad)>()
+                > MAX_FOREIGN_OBJECT_GEOMETRY_BYTES / size_of::<(DomHandle, LayoutQuad)>()
             {
                 return None;
             }

@@ -14,15 +14,17 @@ use style::{
 
 use crate::{
     SvgLayoutSource, svg_geometry_for_viewport, svg_use_instance_for_native_layout,
-    svg_use_viewport,
+    svg_use_placement,
 };
 use moli_dom::native::NativeNodeId;
 use style::{properties::ComputedValues, values::computed::basic_shape::ClipPath};
 
 use super::{
     gradient::{computed_svg_url_target, svg_href_target},
-    text::{SvgTextPaintIntent, shape_inline_svg_text},
+    text::{SvgTextIntent, shape_inline_svg_text},
 };
+
+const MAX_CLIP_GEOMETRY_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) fn svg_clip(
     reads: &dyn SvgLayoutSource<'_>,
@@ -34,8 +36,7 @@ pub(super) fn svg_clip(
 ) -> Option<SvgClip> {
     let mut budget = ClipBudget {
         ancestors: Vec::new(),
-        remaining_elements: moli_image::MAX_ENCODED_SVG_BYTES
-            / size_of::<moli_layout::PaintPathElement>(),
+        remaining_elements: MAX_CLIP_GEOMETRY_BYTES / size_of::<moli_layout::PaintPathElement>(),
     };
     resolve_clip(
         reads,
@@ -133,12 +134,13 @@ fn clip_contents(
             let Some(referenced) = referenced.and_then(|target| dom.svg_element(target)) else {
                 continue;
             };
-            let (viewport, translation, _) = svg_use_viewport(&style, referenced, space)?;
+            let placement = svg_use_placement(&style, referenced, space)?;
             target = referenced.handle();
             transform = transform
                 .concatenate(resolve_svg_transform(&style, space, || None)?)
-                .concatenate(translation);
-            clip_geometry_space = viewport;
+                .concatenate(placement.translation)
+                .concatenate(placement.view_box);
+            clip_geometry_space = placement.viewport;
             style = reads.svg_computed_values(target)?;
             if style.clone_display().is_none() || style.clone_visibility() != visibility::T::Visible
             {
@@ -157,7 +159,7 @@ fn clip_contents(
                 &style,
                 clip_geometry_space,
                 &mut services?.borrow_mut(),
-                SvgTextPaintIntent::Clip,
+                SvgTextIntent::Clip,
             )?;
             let bounds = text.layout.bounds();
             let local = resolve_svg_transform(&style, clip_geometry_space, || {

@@ -47,12 +47,6 @@ impl SvgImageMetadata {
             rounded_dimension(self.concrete_height)?,
         ))
     }
-
-    /// Conservative retained-memory charge used before parsing the tree.
-    pub fn retained_byte_estimate(self, encoded_len: usize) -> Option<usize> {
-        let _ = self;
-        encoded_len.checked_mul(8)
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
