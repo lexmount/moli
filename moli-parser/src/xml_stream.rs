@@ -38,6 +38,8 @@ use crate::{
     xml_tree_viewer::transform_parser_target_to_xml_tree_view,
 };
 
+const XML_PARSER_ERROR_NAMESPACE: &str = "http://www.mozilla.org/newlayout/xml/parsererror.xml";
+
 /// Incremental XML backend for an executable Document.
 ///
 /// Unlike xml5ever's high-level `XmlParser` driver, this owner surfaces
@@ -90,6 +92,29 @@ enum RawXmlParserStep {
 }
 
 impl XmlStreamDocumentSink {
+    fn append_diagnostic_if_root_missing(&self) {
+        if !self.fatal_error.get() {
+            return;
+        }
+        let mut target = self.target.borrow_mut();
+        let target = &mut target.common;
+        if target.read_document_element_handle().is_some() {
+            return;
+        }
+        let document = target.parser_owner_document_node_id();
+        let error = target.create_element_without_attributes(
+            "parsererror".to_owned(),
+            XML_PARSER_ERROR_NAMESPACE.to_owned(),
+            None,
+        );
+        let detail = target.create_text_node_for_document(
+            document,
+            "This XML document could not be parsed.".to_owned(),
+        );
+        target.append_existing_node(error, detail);
+        target.append_existing_node(document, error);
+    }
+
     fn mutate_target(
         &self,
         mutation: impl FnOnce(&mut ParserStreamHtmlTreeSinkTarget) -> ParserMutationEffectDelivery,
@@ -480,7 +505,9 @@ impl XmlParserSession {
         } = self;
         debug_assert!(input_buffer.is_empty());
         tokenizer.end();
-        let mut target = tokenizer.sink.inner.sink.finish();
+        let sink = tokenizer.sink.inner.sink;
+        sink.append_diagnostic_if_root_missing();
+        let mut target = sink.finish();
         target.present_unstyled_top_level_document_if_needed();
         target.common
     }
@@ -492,7 +519,9 @@ impl XmlParserSession {
         } = self;
         debug_assert!(input_buffer.is_empty());
         tokenizer.end();
-        let mut target = tokenizer.sink.inner.sink.target.borrow_mut();
+        let sink = &tokenizer.sink.inner.sink;
+        sink.append_diagnostic_if_root_missing();
+        let mut target = sink.target.borrow_mut();
         target.common.finish_construction();
         target.present_unstyled_top_level_document_if_needed();
         ParserFinishDiscoverySignals {
@@ -855,6 +884,7 @@ mod tests {
     use moli_dom::native::{Node, NodeType};
     use url::Url;
 
+    use super::XML_PARSER_ERROR_NAMESPACE;
     use crate::{ParserPumpStep, ParserYield, XmlDocumentStream};
 
     fn test_url() -> Url {
@@ -933,6 +963,21 @@ mod tests {
         assert!(!document.parse_errors().is_empty());
         assert!(element_by_id(&document, "before").is_some());
         assert!(element_by_id(&document, "after").is_none());
+    }
+
+    #[test]
+    fn incremental_xml_adds_a_diagnostic_for_a_fatal_error_before_the_root() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        stream.append_to_end("\0\0\0<\0\0\0root/>".to_owned());
+
+        let document = stream.finish();
+        assert!(!document.parse_errors().is_empty());
+        let root = document
+            .document_element_handle()
+            .and_then(|handle| document.element(handle))
+            .expect("an XML parsing error should have a diagnostic root");
+        assert_eq!(root.local_name(), "parsererror");
+        assert_eq!(root.namespace(), XML_PARSER_ERROR_NAMESPACE);
     }
 
     #[test]
