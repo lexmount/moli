@@ -873,6 +873,7 @@ mod tests {
         waiting_for_renderer: Vec<crate::ProtocolSchedulerWork>,
         receiver: moli_core::RendererOutputTransportReceiver,
         scheduler_ready: std::sync::Arc<tokio::sync::Notify>,
+        waiting_for_renderer: Vec<crate::ProtocolSchedulerWork>,
         pending: futures_util::stream::FuturesUnordered<
             futures_util::future::LocalBoxFuture<
                 'static,
@@ -1089,6 +1090,7 @@ mod tests {
                     receiver: context.take_renderer_transport_for_owned_state_test(),
                     scheduler_ready: context.state.scheduler_events_ready(),
                     pending: Default::default(),
+                    waiting_for_renderer: Vec::new(),
                 };
                 let owner = context.state;
                 let handle = owner.handle();
