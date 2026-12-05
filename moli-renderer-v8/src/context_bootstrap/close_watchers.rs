@@ -168,18 +168,6 @@ fn context_is_fully_active(context: v8::Local<'_, v8::Context>) -> bool {
     }
 }
 
-fn receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::CloseWatcher::is_instance(scope, object) {
-        Some(object)
-    } else {
-        throw_type_error(scope, "Illegal invocation");
-        None
-    }
-}
-
 fn flag<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     watcher: v8::Local<'s, v8::Object>,
@@ -278,9 +266,7 @@ fn request_close_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(watcher) = receiver(scope, args.this()) else {
-        return;
-    };
+    let watcher = args.this();
     request_close(scope, watcher, false);
 }
 
@@ -359,9 +345,7 @@ fn close_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(watcher) = receiver(scope, args.this()) {
-        close(scope, watcher);
-    }
+    close(scope, args.this());
 }
 
 fn destroy_callback<'s>(
@@ -369,9 +353,7 @@ fn destroy_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(watcher) = receiver(scope, args.this()) {
-        destroy(scope, watcher);
-    }
+    destroy(scope, args.this());
 }
 
 fn abort_callback<'s>(
@@ -390,9 +372,7 @@ fn get_handler<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
     slot: &str,
 ) {
-    if let Some(watcher) = receiver(scope, args.this()) {
-        rv.set(get_private_value(scope, watcher, slot).unwrap_or_else(|| v8::null(scope).into()));
-    }
+    rv.set(get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::null(scope).into()));
 }
 
 fn set_handler<'s>(
@@ -401,9 +381,7 @@ fn set_handler<'s>(
     slot: &'static str,
     event_type: &str,
 ) {
-    let Some(watcher) = receiver(scope, args.this()) else {
-        return;
-    };
+    let watcher = args.this();
     simple_object_event_set_handler(scope, watcher, event_type, slot, args.get(0));
 }
 
