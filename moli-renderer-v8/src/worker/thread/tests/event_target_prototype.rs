@@ -66,6 +66,31 @@ async fn native_promise_rejection_events_finish_shared_dispatch_state() {
 }
 
 #[tokio::test]
+async fn worker_reports_remaining_promise_rejections_in_order() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const reported = [];
+        addEventListener('unhandledrejection', event => {
+            event.preventDefault();
+            reported.push(event.reason);
+            if (reported.length === 5) {
+                postMessage(reported);
+                close();
+            }
+        });
+        const promises = Array.from({length: 10}, (_, index) => Promise.reject(index));
+        for (let index = 0; index < promises.length; index += 2)
+            promises[index].catch(() => {});
+        "#
+        .into(),
+        "https://worker.test/rejection-order.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "[1,3,5,7,9]");
+}
+
+#[tokio::test]
 async fn service_worker_install_listeners_survive_worker_navigator_materialization() {
     ensure_v8();
     let mut handle = spawn_service_worker_for_test(
