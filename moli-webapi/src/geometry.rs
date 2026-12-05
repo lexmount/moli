@@ -997,9 +997,6 @@ fn dom_matrix_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     match attribute.kind {
         DomMatrixAttributeKind::Number(slot) => {
             let value = dom_matrix_slot(scope, args.this(), slot, attribute.default);
@@ -1030,9 +1027,6 @@ fn dom_matrix_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(value) = geometry_number_value(
         scope,
         args.get(0),
@@ -1341,28 +1335,6 @@ pub fn build_dom_point_clone_object<'s>(
     }
 }
 
-fn dom_matrix_require_readonly_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    if web_api_interfaces::DOMMatrixReadOnly::is_instance(scope, receiver) {
-        return true;
-    }
-    throw_type_error(scope, "Illegal invocation");
-    false
-}
-
-fn dom_matrix_require_mutable_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    if web_api_interfaces::DOMMatrix::is_instance(scope, receiver) {
-        return true;
-    }
-    throw_type_error(scope, "Illegal invocation");
-    false
-}
-
 pub fn dom_matrix_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -1470,9 +1442,6 @@ fn dom_matrix_to_json_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let this = args.this();
-    if !dom_matrix_require_readonly_receiver(scope, this) {
-        return;
-    }
     let declaration = DomMatrixJsonDeclaration {
         a: dom_matrix_json_number(scope, this, DOM_MATRIX_M11_SLOT, 1.0),
         b: dom_matrix_json_number(scope, this, DOM_MATRIX_M12_SLOT, 0.0),
@@ -1519,9 +1488,6 @@ fn dom_matrix_to_string_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let Some(text) = dom_matrix_css_text(scope, args.this()) else {
         return;
     };
@@ -1536,9 +1502,6 @@ fn dom_matrix_to_float32_array_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let components = dom_matrix_components(scope, args.this());
     let array = build_dom_matrix_float32_array(scope, components);
     rv.set(array);
@@ -1549,9 +1512,6 @@ fn dom_matrix_to_float64_array_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let components = dom_matrix_components(scope, args.this());
     let array = build_dom_matrix_float64_array(scope, components);
     rv.set(array);
@@ -1562,9 +1522,6 @@ fn dom_matrix_translate_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(translation) = dom_matrix_translate_args(scope, &args) else {
         return;
@@ -1578,9 +1535,6 @@ fn dom_matrix_translate_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(translation) = dom_matrix_translate_args(scope, &args) else {
         return;
     };
@@ -1593,9 +1547,6 @@ fn dom_matrix_scale_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(scale) = dom_matrix_scale_args(scope, &args) else {
         return;
@@ -1609,9 +1560,6 @@ fn dom_matrix_scale_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(scale) = dom_matrix_scale_args(scope, &args) else {
         return;
     };
@@ -1624,9 +1572,6 @@ fn dom_matrix_scale_non_uniform_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(scale_x) = geometry_number_arg(scope, &args, 0, 1.0, "DOMMatrix") else {
         return;
@@ -1643,9 +1588,6 @@ fn dom_matrix_scale_3d_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some((scale, origin_x, origin_y, origin_z)) = dom_matrix_scale_3d_args(scope, &args) else {
         return;
@@ -1663,9 +1605,6 @@ fn dom_matrix_scale_3d_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some((scale, origin_x, origin_y, origin_z)) = dom_matrix_scale_3d_args(scope, &args) else {
         return;
     };
@@ -1682,9 +1621,6 @@ fn dom_matrix_rotate_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(rotation) = dom_matrix_rotation_args(scope, &args) else {
         return;
@@ -1698,9 +1634,6 @@ fn dom_matrix_rotate_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(rotation) = dom_matrix_rotation_args(scope, &args) else {
         return;
     };
@@ -1713,9 +1646,6 @@ fn dom_matrix_rotate_from_vector_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let Some(x) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1737,9 +1667,6 @@ fn dom_matrix_rotate_from_vector_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(x) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1760,9 +1687,6 @@ fn dom_matrix_rotate_axis_angle_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(x) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
@@ -1785,9 +1709,6 @@ fn dom_matrix_rotate_axis_angle_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(x) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1809,9 +1730,6 @@ fn dom_matrix_skew_x_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(degrees) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
@@ -1825,9 +1743,6 @@ fn dom_matrix_skew_x_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(degrees) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1840,9 +1755,6 @@ fn dom_matrix_skew_y_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(degrees) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
@@ -1856,9 +1768,6 @@ fn dom_matrix_skew_y_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(degrees) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1871,9 +1780,6 @@ fn dom_matrix_multiply_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let Some(other) = dom_matrix_argument_value(scope, &args, 0) else {
         return;
@@ -1887,9 +1793,6 @@ fn dom_matrix_multiply_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(other) = dom_matrix_argument_value(scope, &args, 0) else {
         return;
     };
@@ -1902,9 +1805,6 @@ fn dom_matrix_pre_multiply_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(other) = dom_matrix_argument_value(scope, &args, 0) else {
         return;
     };
@@ -1925,9 +1825,6 @@ fn dom_matrix_flip_x_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     apply_dom_matrix_scale_2d(scope, matrix, -1.0, 1.0);
     rv.set(matrix.into());
@@ -1938,9 +1835,6 @@ fn dom_matrix_flip_y_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     apply_dom_matrix_scale_2d(scope, matrix, 1.0, -1.0);
     rv.set(matrix.into());
@@ -1951,9 +1845,6 @@ fn dom_matrix_inverse_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let matrix = copied_dom_matrix(scope, args.this());
     let inverted = dom_matrix_components(scope, matrix).inverse();
     set_dom_matrix_components(scope, matrix, inverted);
@@ -1965,9 +1856,6 @@ fn dom_matrix_invert_self_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let inverted = dom_matrix_components(scope, args.this()).inverse();
     set_dom_matrix_components(scope, args.this(), inverted);
     rv.set(args.this().into());
@@ -1978,9 +1866,6 @@ fn dom_matrix_set_matrix_value_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_mutable_receiver(scope, args.this()) {
-        return;
-    }
     let Some(text) = webidl::required_argument::<webidl::DomString>(
         scope,
         &args,
@@ -2002,9 +1887,6 @@ fn dom_matrix_transform_point_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !dom_matrix_require_readonly_receiver(scope, args.this()) {
-        return;
-    }
     let Some(init) = optional_dom_point_init_arg(scope, &args, 0, "DOMMatrix.transformPoint")
     else {
         return;
