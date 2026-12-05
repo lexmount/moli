@@ -104,7 +104,7 @@ impl FilterPlan {
             for &reference in node.operation.inputs() {
                 match reference {
                     SvgFilterInput::SourceGraphic | SvgFilterInput::SourceAlpha => {
-                        source = union(source, input);
+                        source = union(source, input.intersect(region));
                         source_alpha |= reference == SvgFilterInput::SourceAlpha;
                     }
                     SvgFilterInput::Result(index) => {
@@ -267,15 +267,23 @@ fn evaluate_node<'a>(
         SvgFilterOperation::Offset {
             input: source,
             offset,
-        } => render(output.layout, linear_rgb, |scene| {
-            draw_input(
-                scene,
-                output,
-                input(source),
-                linear_rgb,
-                device_offset(transform, offset),
-            );
-        }),
+        } => {
+            let source = input(source);
+            let offset = device_offset(transform, offset);
+            if offset.x.fract() == 0.0 && offset.y.fract() == 0.0 {
+                let area = FilterArea {
+                    bounds: output.bounds - offset,
+                    ..output
+                };
+                pixels(output.layout, |index| {
+                    source.map_or([0; 4], |source| source.pixel(area, index))
+                })
+            } else {
+                render(output.layout, false, |scene| {
+                    draw_input(scene, output, source, false, offset);
+                })
+            }
+        }
         SvgFilterOperation::DropShadow {
             input: source,
             offset,

@@ -59,23 +59,9 @@ pub(super) fn svg_filter<S: SvgLayoutSource>(
         bounds,
         region,
     )?;
-    let effect = match graph.nodes() {
-        [
-            SvgFilterNode {
-                operation:
-                    SvgFilterOperation::Blur {
-                        input: SvgFilterInput::SourceGraphic,
-                        sigma,
-                    },
-                region: subregion,
-                linear_rgb: false,
-            },
-        ] if *subregion == region => PaintFilter::Blur(*sigma),
-        _ => PaintFilter::SvgGraph(Arc::new(graph)),
-    };
     Some(SvgFilter {
         region,
-        effects: [effect].into(),
+        effects: [PaintFilter::SvgGraph(Arc::new(graph))].into(),
     })
 }
 
@@ -257,7 +243,10 @@ fn filter_graph<S: SvgLayoutSource>(
             position("width", 0, default.width, false)?.max(0.0),
             position("height", 1, default.height, false)?.max(0.0),
         );
-        let linear_rgb = computed.clone_color_interpolation_filters()
+        let linear_rgb = !matches!(
+            operation,
+            SvgFilterOperation::Offset { .. } | SvgFilterOperation::Flood(_)
+        ) && computed.clone_color_interpolation_filters()
             != style::computed_values::color_interpolation_filters::T::Srgb;
         if let Some(result) = primitive
             .attribute("result")

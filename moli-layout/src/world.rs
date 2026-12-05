@@ -631,6 +631,15 @@ pub(crate) struct InlineSvgLayout<N> {
     pub(crate) size: crate::LayoutSize,
     pub(crate) input: Option<Arc<crate::InlineSvgInput<N>>>,
     pub(crate) image: Option<Option<crate::LayoutImageResource>>,
+    pub(crate) invalidation: InlineSvgInvalidation<N>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) enum InlineSvgInvalidation<N> {
+    #[default]
+    Clean,
+    Rebuild,
+    ChangedLeaves(Arc<[N]>),
 }
 
 #[derive(Debug)]
@@ -648,7 +657,7 @@ where
         source: &impl crate::LayoutSource<NodeId = N>,
         changes: Option<&[crate::LayoutSourceChange<N>]>,
     ) {
-        use crate::{LayoutReplacedKind, LayoutSourceChange};
+        use crate::LayoutSourceChange;
 
         if self.inline_svg_layouts.get_mut().is_empty() {
             return;
@@ -657,38 +666,58 @@ where
             self.inline_svg_layouts.get_mut().clear();
             return;
         };
-        let mut affected = HashSet::new();
-        for &change in changes {
-            let changed = match change {
+        let changed: HashSet<_> = changes
+            .iter()
+            .map(|change| match *change {
                 LayoutSourceChange::Node(node)
                 | LayoutSourceChange::ElementStyle(node)
                 | LayoutSourceChange::Subtree(node)
                 | LayoutSourceChange::Scroll(node) => node,
-            };
-            let owner = std::iter::successors(Some(changed), |&node| source.flat_parent(node))
+            })
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let ancestors = |node| {
+            std::iter::successors(Some(node), |&node| source.flat_parent(node))
                 .enumerate()
                 .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
-                .find_map(|(_, node)| {
-                    let id = self.source_box(node)?;
-                    (self.boxes[id]
-                        .element_semantics()
-                        .and_then(|element| element.replaced)
-                        == Some(LayoutReplacedKind::Svg))
-                    .then_some(id)
-                });
-            let Some(owner) = owner else {
-                self.inline_svg_layouts.get_mut().clear();
-                return;
+                .map(|(_, node)| node)
+        };
+        let changed_branches: HashSet<_> = changed.iter().copied().flat_map(ancestors).collect();
+        let contains_change = |node| changed_branches.contains(&node);
+        let changed_above = |node| ancestors(node).any(|ancestor| changed.contains(&ancestor));
+        let mut shared_changes = None;
+        self.inline_svg_layouts.get_mut().retain(|&id, layout| {
+            let Some(root) = self
+                .boxes
+                .get(id)
+                .and_then(|layout_box| layout_box.source())
+            else {
+                return false;
             };
-            affected.insert(owner);
-        }
-        self.inline_svg_layouts.get_mut().retain(|id, layout| {
-            !affected.contains(id)
-                && (changes.is_empty()
-                    || layout
-                        .input
-                        .as_ref()
-                        .is_some_and(|input| !input.depends_on_document))
+            let Some(input) = &layout.input else {
+                return false;
+            };
+            if changed_above(root)
+                || input.has_unresolved_reference
+                || input
+                    .reference_targets
+                    .iter()
+                    .copied()
+                    .any(|target| contains_change(target) || changed_above(target))
+            {
+                layout.invalidation = InlineSvgInvalidation::Rebuild;
+                layout.image = None;
+            } else if contains_change(root)
+                || input.elements.iter().any(|node| changed.contains(node))
+            {
+                layout.invalidation = InlineSvgInvalidation::ChangedLeaves(Arc::clone(
+                    shared_changes.get_or_insert_with(|| changed.iter().copied().collect()),
+                ));
+                layout.image = None;
+            }
+            true
         });
     }
 

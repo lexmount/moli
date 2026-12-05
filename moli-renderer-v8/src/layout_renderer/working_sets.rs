@@ -54,16 +54,6 @@ impl PublishedDocumentLayout {
         }
         self.work.take()
     }
-
-    pub(crate) fn clear_inline_svg_geometry(&mut self) {
-        if self.tree.has_svg_viewports() {
-            self.tree.clear_inline_svg_geometry();
-            self.retention = self.tree.retention_metrics();
-        }
-        if let Some(work) = &mut self.work {
-            work.clear_inline_svg_layouts();
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

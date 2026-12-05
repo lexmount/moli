@@ -1065,7 +1065,10 @@ mod tests {
                     elements: vec![source, source + 1],
                     embedded: Vec::new(),
                     hit_targets: Box::default(),
-                    depends_on_document: false,
+                    dom_metrics: Box::default(),
+                    reference_targets: Box::default(),
+                    has_unresolved_reference: false,
+                    reused_node_count: 0,
                     scene: crate::svg::SvgSceneInput {
                         transform: crate::LayoutTransform2D::IDENTITY,
                         clips_overflow: false,

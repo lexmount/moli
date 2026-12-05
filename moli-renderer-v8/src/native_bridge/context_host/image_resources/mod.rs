@@ -151,12 +151,20 @@ impl super::PageScriptHost {
             .layout_policy()
             .is_realtime()
             .then(|| self.image_resources.intrinsic_dimensions(element));
+        let svg_image = before.is_some()
+            && self
+                .dom_host()
+                .element(element)
+                .is_some_and(|element| element.is_svg_element("image"));
+        let ready = svg_image.then(|| self.image_resources.ready_for_layout(element));
         let result = update(self);
         if let Some(before) = before
-            && before != self.image_resources.intrinsic_dimensions(element)
+            && (before != self.image_resources.intrinsic_dimensions(element)
+                || ready
+                    .is_some_and(|ready| ready != self.image_resources.ready_for_layout(element)))
             && let Some(document) = self.dom_host().owner_document_handle(element)
         {
-            self.note_realtime_document_layout_input_change(document);
+            self.note_realtime_element_layout_input_change(document, element);
         }
         result
     }

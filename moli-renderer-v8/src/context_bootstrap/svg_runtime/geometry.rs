@@ -19,6 +19,12 @@ pub(super) fn graphics_bounds(
     if !dom.is_connected(handle) {
         return None;
     }
+    if let Some(bounds) = reads
+        .retained_metrics(handle)
+        .and_then(|metrics| metrics.object_bounds)
+    {
+        return Some(bounds);
+    }
     let mut current = Some(handle);
     let style = reads.svg_computed_values(handle)?;
     while let Some(candidate) = current {

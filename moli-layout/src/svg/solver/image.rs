@@ -22,14 +22,14 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
     style: &ComputedValues,
     viewport: SvgViewport,
     element_index: usize,
-) -> Option<SvgSceneNode> {
-    let image = reads.image(handle)?;
-    let rect = svg_image_positioning_rect(
-        style,
-        viewport,
-        image.intrinsic_width,
-        image.intrinsic_height,
-    )?;
+) -> Option<(SvgSceneNode, LayoutRect, LayoutTransform2D)> {
+    let image = reads.image(handle);
+    let (width, height) = image
+        .as_ref()
+        .map(|image| (image.intrinsic_width, image.intrinsic_height))
+        .or_else(|| reads.image_intrinsic_size(handle))
+        .unwrap_or_default();
+    let rect = svg_image_positioning_rect(style, viewport, width, height)?;
     let outer = resolve_svg_transform(style, viewport, || {
         Some(moli_svg::SvgGeometryBox {
             x: rect.x.into(),
@@ -41,32 +41,20 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
     let transform = outer.concatenate(LayoutTransform2D::translation(rect.x, rect.y));
     let bounds = LayoutRect::new(0.0, 0.0, rect.width, rect.height);
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
-        return Some(SvgSceneNode::Container {
-            element_index,
-            transform,
-            clip: None,
-            effects: None,
-            blend: crate::PaintBlendMode::Normal,
-            opacity: 1.0,
-            children: Vec::new(),
-        });
+        return Some((
+            SvgSceneNode::Container {
+                element_index,
+                transform,
+                clip: None,
+                effects: None,
+                blend: crate::PaintBlendMode::Normal,
+                opacity: 1.0,
+                children: Vec::new(),
+            },
+            rect,
+            outer,
+        ));
     }
-    let preserve_aspect_ratio = match reads.property(handle, SvgPropertyId::PreserveAspectRatio) {
-        Some(SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value))) => value,
-        _ => Default::default(),
-    };
-    let mapping = SvgViewport::new(bounds.width.into(), bounds.height.into()).view_box_transform(
-        SvgViewBox([0.0, 0.0, image.intrinsic_width, image.intrinsic_height]),
-        preserve_aspect_ratio,
-    )?;
-    let destination = mapping
-        .map_rect(LayoutRect::new(
-            0.0,
-            0.0,
-            image.intrinsic_width,
-            image.intrinsic_height,
-        ))
-        .bounding_rect();
     let mut snapshot = PaintSnapshot::new(
         PaintViewport::new(
             bounds.width.ceil().max(1.0) as u32,
@@ -75,7 +63,19 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
         ),
         PaintColor::TRANSPARENT,
     );
-    if style.clone_visibility() == visibility::T::Visible {
+    if let Some(image) = image
+        && style.clone_visibility() == visibility::T::Visible
+    {
+        let preserve_aspect_ratio = match reads.property(handle, SvgPropertyId::PreserveAspectRatio)
+        {
+            Some(SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value))) => value,
+            _ => Default::default(),
+        };
+        let mapping = SvgViewport::new(bounds.width.into(), bounds.height.into())
+            .view_box_transform(SvgViewBox([0.0, 0.0, width, height]), preserve_aspect_ratio)?;
+        let destination = mapping
+            .map_rect(LayoutRect::new(0.0, 0.0, width, height))
+            .bounding_rect();
         if let LayoutImageContent::SvgSource(svg) = image.content {
             if let Some(scene) = svg.layout(crate::LayoutSize::new(
                 destination.width,
@@ -111,11 +111,15 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
         blend: crate::svg::svg_blend_mode(style),
         opacity: style.clone_opacity(),
     };
-    Some(SvgSceneNode::Embedded {
-        element_index,
-        transform,
-        content: Box::new(content),
-    })
+    Some((
+        SvgSceneNode::Embedded {
+            element_index,
+            transform,
+            content: Box::new(content),
+        },
+        rect,
+        outer,
+    ))
 }
 
 pub fn svg_image_positioning_rect(

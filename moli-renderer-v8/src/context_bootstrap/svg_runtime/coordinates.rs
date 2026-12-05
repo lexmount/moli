@@ -108,6 +108,32 @@ fn graphics_transform_in_space(
         return None;
     }
     let (viewport, screen_transform) = layout_root_viewport(runtime, root)?;
+    if runtime.layout_policy().is_realtime()
+        && let Some(document) = dom.owner_document_handle(root)
+        && let Some(Some(transform)) =
+            runtime.with_latest_layout_tree_for_document(document, |tree| {
+                let outer = tree.svg_dom_metrics(root)?.local_transform?;
+                let mut transform = if space == SvgTransformSpace::Screen {
+                    screen_transform.concatenate(outer)
+                } else {
+                    outer
+                };
+                for &node in ancestors.iter().rev() {
+                    if space == SvgTransformSpace::NearestViewport
+                        && node != handle
+                        && dom
+                            .element(node)
+                            .is_some_and(|element| element.is_svg_element("svg"))
+                    {
+                        transform = LayoutTransform2D::IDENTITY;
+                    }
+                    transform = transform.concatenate(tree.svg_dom_metrics(node)?.local_transform?);
+                }
+                transform.is_finite().then_some(transform)
+            })
+    {
+        return Some(transform);
+    }
     let (mut viewport, outer) = svg_viewport_mapping(source, root, viewport)?;
     let mut transform = if space == SvgTransformSpace::Screen {
         screen_transform.concatenate(outer)

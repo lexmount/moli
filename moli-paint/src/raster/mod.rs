@@ -555,9 +555,11 @@ fn paint_fragment_stream(
             let transform = device_transform(*transform, scale);
             let plan = FilterPlan::new(graph, input, transform)?;
             resources.check_budget(plan.required_bytes)?;
+            let clip =
+                crate::geometry::to_backend_rect(graph.region()).map(|rect| (rect, transform));
             let source = plan
                 .source
-                .map(|area| raster_filter_source(snapshot, subtree, scale, area, resources))
+                .map(|area| raster_filter_source(snapshot, subtree, scale, area, clip, resources))
                 .transpose()?;
             svg_filter::evaluate(graph, plan, source, transform)
         } else {
@@ -570,7 +572,7 @@ fn paint_fragment_stream(
                 ),
                 layout: dimensions,
             };
-            let mut image = raster_filter_source(snapshot, subtree, scale, area, resources)?;
+            let mut image = raster_filter_source(snapshot, subtree, scale, area, None, resources)?;
             apply_software_color_filter(Arc::make_mut(&mut image.rgba).as_mut_slice(), filter);
             Some(image)
         };
@@ -612,6 +614,7 @@ fn raster_filter_source(
     fragments: &[PaintFragment],
     scale: f64,
     area: FilterArea,
+    clip: Option<(Rect, Affine)>,
     resources: &mut RasterPaintResources,
 ) -> Result<FilterImage, PaintError> {
     resources.check_budget(area.layout.byte_len)?;
@@ -635,6 +638,9 @@ fn raster_filter_source(
     let mut result = Ok(());
     VelloCpuImageRenderer::new(area.layout.width, area.layout.height).render_to_vec(
         |scene| {
+            if let Some((clip, transform)) = clip {
+                scene.push_clip_layer(Affine::translate(-area.origin()) * transform, &clip);
+            }
             result = paint_fragment_stream(
                 scene,
                 snapshot,
@@ -644,6 +650,9 @@ fn raster_filter_source(
                 Rect::new(0.0, 0.0, area.bounds.width(), area.bounds.height()),
                 resources,
             );
+            if clip.is_some() {
+                scene.pop_layer();
+            }
         },
         &mut rgba,
     );

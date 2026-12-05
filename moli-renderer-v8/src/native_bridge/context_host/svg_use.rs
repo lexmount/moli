@@ -354,7 +354,7 @@ impl PageScriptHost {
                 self.retire_computed_style_for_inactive_handle(node);
             }
         }
-        self.note_realtime_document_layout_input_change(document);
+        self.note_realtime_element_layout_input_change(document, element);
         self.image_resources.bump_visual_generation();
     }
 
