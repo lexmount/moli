@@ -24,9 +24,9 @@ and install the executable.
 
 Each artifact is built on its native GitHub-hosted runner. The packager strips
 only a staging copy, leaving the binary under `target/release` unchanged for
-debugging. Linux x86_64 and ARM64 release builds omit optional unwind tables
-for workspace Rust crates compiled with `panic = "abort"`. Native backtraces
-through those frames can be shorter.
+debugging. The packager loads `.cargo/release.toml` to omit optional unwind
+tables for Rust crates built for GNU/Linux x86_64 and ARM64. Native backtraces
+through functions that omit these tables can be shorter.
 
 Because stripping invalidates a Mach-O signature, macOS staging
 binaries are ad-hoc signed again and verified before packaging. They are not
