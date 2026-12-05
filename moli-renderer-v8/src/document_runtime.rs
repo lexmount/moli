@@ -1196,8 +1196,7 @@ impl DocumentRuntime {
         parent: DomHandle,
         child: DomHandle,
     ) -> DomMutationEffects {
-        self.assert_active_parser_document_incarnation();
-        self.append_child_effects_in_structural_scope(parent, child)
+        self.parser_insert_before_effects_in_structural_scope(parent, child, None)
     }
 
     #[track_caller]
@@ -1208,7 +1207,9 @@ impl DocumentRuntime {
         reference_child: Option<DomHandle>,
     ) -> DomMutationEffects {
         self.assert_active_parser_document_incarnation();
-        self.insert_before_effects_in_structural_scope(parent, child, reference_child)
+        let _guard = self.enter_structural_mutation();
+        self.dom_host
+            .parser_insert_before_effects(parent, child, reference_child)
     }
 
     #[track_caller]

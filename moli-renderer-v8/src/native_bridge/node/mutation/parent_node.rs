@@ -4,7 +4,7 @@ use super::core::{
 };
 use super::fragment::{
     build_insertion_fragment_from_handles, insert_fragment_with_validation,
-    validate_document_sequence, value_to_inserted_handle,
+    value_to_inserted_handle,
 };
 use super::*;
 use crate::custom_elements;
@@ -168,8 +168,7 @@ fn validate_parent_node_insertion(
         .iter()
         .flat_map(|handle| pre_insert_validation_handles(runtime, *handle))
         .collect::<Vec<_>>();
-    if !validate_document_sequence(
-        runtime,
+    if !runtime.dom_host().validate_document_sequence(
         parent,
         reference_child,
         &document_inserted,
@@ -301,7 +300,10 @@ fn validate_parent_node_replace_children(
         .iter()
         .flat_map(|handle| pre_insert_validation_handles(runtime, *handle))
         .collect::<Vec<_>>();
-    if !validate_document_sequence(runtime, parent, None, &document_inserted, inserted) {
+    if !runtime
+        .dom_host()
+        .validate_document_sequence(parent, None, &document_inserted, inserted)
+    {
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return false;
     }
