@@ -352,6 +352,16 @@ impl ParserDomReadConsumer for ContextDocumentParserOwner<'_, '_, '_> {
         self.host.dom_host().child_handles(node_id).collect()
     }
 
+    fn document_element_handle_for_document(
+        &mut self,
+        document_handle: DomHandle,
+    ) -> Option<DomHandle> {
+        self.host
+            .dom_host()
+            .dom()
+            .document_element_handle_for_document(document_handle)
+    }
+
     fn document_body_handle_for_document(
         &mut self,
         document_handle: DomHandle,
