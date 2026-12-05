@@ -170,7 +170,9 @@ impl CoreFunction {
                         normalize_space(input)
                             .split(' ')
                             .filter(|id| !id.is_empty())
-                            .flat_map(|id| document.get_elements_with_id(id))
+                            // XPath treats later elements with the same ID as
+                            // having no unique ID.
+                            .filter_map(|id| document.get_elements_with_id(id).next())
                             .map(|element| element.as_node()),
                     );
                 };
@@ -182,6 +184,7 @@ impl CoreFunction {
                     extend_result_with_matching_nodes(&argument.convert_to_string())
                 }
 
+                result.deduplicate();
                 result.sort();
                 Ok(Value::NodeSet(result))
             }
