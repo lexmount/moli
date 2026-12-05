@@ -620,7 +620,6 @@ pub(in crate::domains) fn project_page_output_finite(
         ProtocolOutputSlot::TopLevelLocationNavigation => {
             publish_prepared_top_level_navigation_owner_action(
                 conn,
-                &owner,
                 prepared_outputs,
                 context.renderer_source,
             );

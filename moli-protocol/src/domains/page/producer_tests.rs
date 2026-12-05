@@ -3265,7 +3265,6 @@ fn prepare_initial_document_navigation_for_test(
         .or_else(|| conn.target_page_residence_identity_for_owner(owner))
         .unwrap();
     let action = crate::conn::TopLevelNavigationOwnerAction::from_prepared(
-        owner.clone(),
         page,
         RendererDocumentSourcedTopLevelLocationNavigation::new(
             renderer_document_identity_for_test(1, 1),
@@ -3489,7 +3488,6 @@ async fn initial_document_navigation_noop_history_preserves_accepted_location() 
                 super::PreparedRendererNavigation::prepare_owner_action(
                     conn,
                     crate::conn::TopLevelNavigationOwnerAction::history(
-                        owner.clone(),
                         page,
                         moli_core::page::RendererPendingTopLevelHistoryTraversal { delta },
                     ),
@@ -3562,7 +3560,6 @@ async fn initial_document_navigation_valid_history_supersedes_older_admission() 
             super::PreparedRendererNavigation::prepare_owner_action(
                 conn,
                 crate::conn::TopLevelNavigationOwnerAction::history(
-                    owner.clone(),
                     page,
                     moli_core::page::RendererPendingTopLevelHistoryTraversal { delta: -1 },
                 ),
@@ -3685,7 +3682,6 @@ async fn initial_document_navigation_survives_newer_fragment_navigation() {
                         .target_page_residence_identity_for_owner(&owner)
                         .unwrap();
                     conn.publish_prepared_top_level_navigation_owner_action(
-                        &owner,
                         page,
                         RendererDocumentSourcedTopLevelLocationNavigation::new(
                             renderer_document_identity_for_test(1, 1),
@@ -3967,12 +3963,7 @@ async fn prepared_top_level_location_navigation_waits_for_its_scheduler_turn() {
         ));
 
     ctx.with_fixture(|conn| {
-        super::publish_prepared_top_level_navigation_owner_action(
-            conn,
-            &CommandOwnerScope::for_session("SID-location"),
-            &mut prepared,
-            None,
-        )
+        super::publish_prepared_top_level_navigation_owner_action(conn, &mut prepared, None)
     });
 
     ctx.with_fixture(|conn| {
@@ -4055,12 +4046,7 @@ async fn document_open_replacement_keeps_requested_top_level_navigation() {
             ),
         ));
     ctx.with_fixture(|conn| {
-        super::publish_prepared_top_level_navigation_owner_action(
-            conn,
-            &CommandOwnerScope::for_session("SID-document-open-location"),
-            &mut prepared,
-            None,
-        )
+        super::publish_prepared_top_level_navigation_owner_action(conn, &mut prepared, None)
     });
     let work = ctx.with_fixture(take_top_level_location_navigation_work_for_test);
     let (out, _scheduler_events) = ctx
@@ -4124,12 +4110,7 @@ async fn stale_page_residence_top_level_navigation_cannot_replace_current_page()
             ),
         ));
     ctx.with_fixture(|conn| {
-        super::publish_prepared_top_level_navigation_owner_action(
-            conn,
-            &CommandOwnerScope::for_session("SID-stale-page-location"),
-            &mut prepared,
-            None,
-        )
+        super::publish_prepared_top_level_navigation_owner_action(conn, &mut prepared, None)
     });
     let work = ctx.with_fixture(take_top_level_location_navigation_work_for_test);
     let (out, _scheduler_events) = ctx

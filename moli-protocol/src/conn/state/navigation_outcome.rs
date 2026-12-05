@@ -362,6 +362,8 @@ pub struct NavigationDispatchState {
     pub(crate) redirect_chain: Vec<moli_fetch::RedirectInfo>,
     pub(crate) redirect_headers: Option<moli_fetch::RequestHeaders>,
     pub navigate_id: Option<u64>,
+    pub(crate) initiating_session_id: Option<String>,
+    /// The page route captured at admission survives DevTools session detach.
     pub(crate) owner: CommandOwnerScope,
     pub(crate) result_projection: NavigationResultProjection,
     pub frame_id: String,
@@ -385,6 +387,10 @@ pub struct NavigationDispatchState {
 }
 
 impl NavigationDispatchState {
+    pub(crate) fn initiating_session_id(&self) -> Option<&str> {
+        self.initiating_session_id.as_deref()
+    }
+
     pub(crate) fn update_request_snapshot(&mut self, request: &moli_fetch::Request) {
         self.requested_url.clone_from(&request.url);
         self.request_method.clone_from(&request.method);

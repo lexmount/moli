@@ -1830,7 +1830,8 @@ fn no_content_navigation_retains_response_metadata_with_live_progress() {
             .runtime_slot
             .enable_primary_network_events();
         conn.install_browser_context_fixture_for_test(browser_context);
-        assert!(main_document_network_observed(&conn, Some("SID-1")));
+        let owner = CommandOwnerScope::for_session("SID-1");
+        assert!(main_document_network_observed(&conn, &owner));
         let state = NavigationDispatchState {
             web_mcp_invocation: None,
             navigation_initiator: None,
@@ -1839,7 +1840,8 @@ fn no_content_navigation_retains_response_metadata_with_live_progress() {
             redirect_chain: Vec::new(),
             redirect_headers: None,
             navigate_id: Some(1),
-            owner: CommandOwnerScope::for_session("SID-1"),
+            initiating_session_id: Some("SID-1".to_owned()),
+            owner,
             result_projection: NavigationResultProjection::Cdp(json!({
                 "frameId": "FRAME-1", "loaderId": "LOADER-1",
             })),

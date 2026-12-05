@@ -2679,20 +2679,15 @@ impl CdpConnection {
 
     /// Publishes a top-level navigation already moved into prepared output.
     ///
-    /// The prepared value retains its exact Page residence. The route is
-    /// captured here, while the output drain is still running under the
-    /// producer's owner scope. This boundary deliberately performs no
-    /// navigation: the returned scheduler work is the sole execution
-    /// authority.
+    /// The prepared value retains its exact Page residence for the scheduler
+    /// to use when it admits the navigation.
     pub(crate) fn publish_prepared_top_level_navigation_owner_action(
         &mut self,
-        owner: &CommandOwnerScope,
         page_owner: TargetPageResidenceIdentity,
         navigation: moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation,
         source: Option<moli_core::RendererOutputCursor>,
     ) {
-        let action =
-            TopLevelNavigationOwnerAction::from_prepared(owner.clone(), page_owner, navigation);
+        let action = TopLevelNavigationOwnerAction::from_prepared(page_owner, navigation);
         self.publish_top_level_navigation_owner_action(action, source);
     }
 

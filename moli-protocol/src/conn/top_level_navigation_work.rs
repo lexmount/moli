@@ -1,18 +1,14 @@
 use moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation;
 
-use super::{CommandOwnerScope, TargetPageResidenceIdentity};
+use super::TargetPageResidenceIdentity;
 
 /// One renderer-requested top-level navigation projected from a concrete
 /// renderer output record.
 ///
 /// The renderer freezes and moves the request at its producing turn boundary.
 /// Protocol only projects that immutable record into scheduler work; it never
-/// rescans mutable Page state. The action retains both identities needed at its
-/// eventual turn:
-///
-/// - `page_owner` rejects execution after Page replacement or retirement;
-/// - `owner_scope` restores the target route used by an implicit (`None`)
-///   session instead of resolving whichever target is current later.
+/// rescans mutable Page state. The captured Page residence identifies the
+/// target and rejects execution after the Page is replaced or retired.
 ///
 /// The source Document remains inside `navigation` as causal metadata. A
 /// same-Page `document.open()` replacement therefore does not manufacture a
@@ -20,7 +16,6 @@ use super::{CommandOwnerScope, TargetPageResidenceIdentity};
 /// stale.
 #[derive(Debug, PartialEq)]
 pub(crate) struct TopLevelNavigationOwnerAction {
-    owner_scope: CommandOwnerScope,
     page_owner: TargetPageResidenceIdentity,
     navigation: TopLevelNavigationRequest,
 }
@@ -40,35 +35,23 @@ impl TopLevelNavigationOwnerAction {
     /// concrete action rather than execute the navigation inline or rescan the
     /// current Page.
     pub(crate) fn from_prepared(
-        owner_scope: CommandOwnerScope,
         page_owner: TargetPageResidenceIdentity,
         navigation: RendererDocumentSourcedTopLevelLocationNavigation,
     ) -> Self {
         Self {
-            owner_scope,
             page_owner,
             navigation: TopLevelNavigationRequest::Location(navigation),
         }
     }
 
     pub(crate) fn history(
-        owner_scope: CommandOwnerScope,
         page_owner: TargetPageResidenceIdentity,
         traversal: moli_core::page::RendererPendingTopLevelHistoryTraversal,
     ) -> Self {
         Self {
-            owner_scope,
             page_owner,
             navigation: TopLevelNavigationRequest::History(traversal),
         }
-    }
-
-    pub(crate) fn session_id(&self) -> Option<&str> {
-        self.owner_scope.session_id()
-    }
-
-    pub(crate) fn owner_scope(&self) -> &CommandOwnerScope {
-        &self.owner_scope
     }
 
     pub(crate) fn page_owner(&self) -> &TargetPageResidenceIdentity {
@@ -100,13 +83,7 @@ impl TopLevelNavigationOwnerAction {
         }
     }
 
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        CommandOwnerScope,
-        TargetPageResidenceIdentity,
-        TopLevelNavigationRequest,
-    ) {
-        (self.owner_scope, self.page_owner, self.navigation)
+    pub(crate) fn into_parts(self) -> (TargetPageResidenceIdentity, TopLevelNavigationRequest) {
+        (self.page_owner, self.navigation)
     }
 }

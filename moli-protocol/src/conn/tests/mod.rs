@@ -1893,6 +1893,7 @@ fn materialized_navigation_test_state(
         redirect_chain: Vec::new(),
         redirect_headers: None,
         navigate_id,
+        initiating_session_id: None,
         owner: crate::conn::CommandOwnerScope::for_route(crate::conn::CdpSessionRoute::Browser),
         result_projection: NavigationResultProjection::Cdp(
             json!({ "frameId": "TID-nav", "loaderId": loader_id }),

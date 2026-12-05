@@ -279,7 +279,7 @@ pub(crate) fn accept_navigation_response(
             {
                 populate_auth_challenge_origin(
                     conn,
-                    pending.navigation.owner.session_id(),
+                    &pending.navigation.owner,
                     &head.final_url,
                     &mut challenge,
                 );

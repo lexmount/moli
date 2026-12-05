@@ -1,5 +1,172 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum NavigationAtDisconnect {
+    AwaitingHeaders,
+    StreamingBody,
+    StartedByScript,
+}
+
+#[tokio::test]
+async fn websocket_cdp_navigation_survives_disconnect_before_response_headers() {
+    assert_navigation_survives_disconnect(NavigationAtDisconnect::AwaitingHeaders).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_navigation_survives_disconnect_after_navigate_reply() {
+    assert_navigation_survives_disconnect(NavigationAtDisconnect::StreamingBody).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_navigation_survives_disconnect_after_script_navigation() {
+    assert_navigation_survives_disconnect(NavigationAtDisconnect::StartedByScript).await;
+}
+
+async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release_response = Arc::new(tokio::sync::Notify::new());
+    let fixture = Router::new()
+        .route(
+            "/source",
+            get(|| async { axum::response::Html("<title>Source</title>") }),
+        )
+        .route(
+            "/destination",
+            get({
+                let requested = requested.clone();
+                let release_response = release_response.clone();
+                move || {
+                    let requested = requested.clone();
+                    let release_response = release_response.clone();
+                    async move {
+                        const HEAD: &str = "<!doctype html><title>Destination</title>";
+                        const TAIL: &str = "<main id='destination'>new document</main>";
+                        requested.notify_one();
+                        let body = if matches!(phase, NavigationAtDisconnect::StreamingBody) {
+                            Body::from_stream(
+                                futures_util::stream::iter([Ok::<_, std::io::Error>(HEAD)]).chain(
+                                    futures_util::stream::once(async move {
+                                        release_response.notified().await;
+                                        Ok(TAIL)
+                                    }),
+                                ),
+                            )
+                        } else {
+                            release_response.notified().await;
+                            Body::from([HEAD, TAIL].concat())
+                        };
+                        ([(header::CONTENT_TYPE, "text/html")], body)
+                    }
+                }
+            }),
+        );
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "navigation-disconnect");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(addr).await.unwrap();
+    let (mut original, _) = connect_async(&endpoint).await.unwrap();
+    let source = format!("http://localhost:{}/source", fixture_addr.port());
+    let destination = format!("http://{fixture_addr}/destination");
+    let session_id = cdp_create_default_session_and_navigate(&mut original, &source).await;
+    let targets = send_cdp_command(&mut original, 6, "Target.getTargets", None, json!({})).await;
+    let target_id = targets.last().unwrap()["result"]["targetInfos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["url"] == source)
+        .and_then(|target| target["targetId"].as_str())
+        .expect("target with the source document");
+
+    match phase {
+        NavigationAtDisconnect::StartedByScript => {
+            let result = send_cdp_command(
+                &mut original,
+                7,
+                "Runtime.evaluate",
+                Some(&session_id),
+                json!({"expression": format!("location.href = {}", json!(destination))}),
+            )
+            .await;
+            assert_eq!(
+                result.last().unwrap()["result"]["result"]["value"],
+                destination
+            );
+        }
+        NavigationAtDisconnect::AwaitingHeaders | NavigationAtDisconnect::StreamingBody => {
+            send_cdp_command_without_wait(
+                &mut original,
+                7,
+                "Page.navigate",
+                Some(&session_id),
+                json!({"url": destination}),
+            )
+            .await;
+        }
+    }
+    timeout(Duration::from_secs(10), requested.notified())
+        .await
+        .expect("the fixture must receive the destination request before disconnect");
+    if matches!(phase, NavigationAtDisconnect::StreamingBody) {
+        let reply = recv_until_id(&mut original, 7).await;
+        assert!(
+            reply.last().unwrap()["result"]["loaderId"].is_string(),
+            "{reply:?}"
+        );
+    }
+    original.close(None).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        while let Some(message) = original.next().await {
+            if matches!(message.unwrap(), WsMessage::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the server must observe disconnect while the response is held");
+
+    let (mut replacement, _) = connect_async(&endpoint).await.unwrap();
+    let attached = send_cdp_command(
+        &mut replacement,
+        1,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": target_id, "flatten": true}),
+    )
+    .await;
+    let new_session_id = attached.last().unwrap()["result"]["sessionId"]
+        .as_str()
+        .expect("reattach to the same target");
+    assert_ne!(new_session_id, session_id);
+    release_response.notify_one();
+
+    let result = send_cdp_command(
+        &mut replacement,
+        7,
+        "Runtime.evaluate",
+        Some(new_session_id),
+        json!({
+            "expression": "new Promise(resolve => {
+                const read = () => resolve([location.href,
+                    document.querySelector('#destination')?.textContent, document.readyState]);
+                if (document.readyState === 'complete') read();
+                else addEventListener('load', read, {once: true});
+            })",
+            "awaitPromise": true,
+            "returnByValue": true,
+        }),
+    )
+    .await;
+    let response = result.last().unwrap();
+    assert_eq!(response["sessionId"], new_session_id);
+    assert_eq!(
+        response["result"]["result"]["value"],
+        json!([destination, "new document", "complete"]),
+        "{result:?}"
+    );
+    let _ = replacement.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
 #[tokio::test]
 async fn websocket_cdp_fragment_navigation_preserves_a_pending_document_request() {
     let requested = Arc::new(tokio::sync::Notify::new());

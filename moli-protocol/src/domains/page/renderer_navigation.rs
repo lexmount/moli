@@ -168,13 +168,14 @@ impl PreparedRendererNavigation {
         conn: &mut CdpConnection,
         action: crate::conn::TopLevelNavigationOwnerAction,
     ) -> Option<Self> {
+        let owner = CommandOwnerScope::for_page_residence(action.page_owner());
         // A synchronous popup's initial Document can accept Location changes
         // before protocol adoption. Its native output is already routable,
         // but navigation must wait until that exact Page has been installed.
         // Wait outside the producing output cursor, then recheck residence so
         // closing or replacing the target cannot revive a stale navigation.
         if conn
-            .pending_target_page_residence_identity_for_owner(action.owner_scope())
+            .pending_target_page_residence_identity_for_owner(&owner)
             .as_ref()
             == Some(action.page_owner())
         {
@@ -183,19 +184,17 @@ impl PreparedRendererNavigation {
             // admission of an already accepted Location navigation.
             if let Some(delta) = action.history_delta()
                 && !super::navigation::renderer_history_traversal_has_destination(
-                    conn,
-                    action.owner_scope(),
-                    delta,
+                    conn, &owner, delta,
                 )
             {
                 return None;
             }
             if let Some((waiter, admission)) = conn
-                .runtime_session_owner_slot_mut_for_owner(action.owner_scope())
+                .runtime_session_owner_slot_mut_for_owner(&owner)
                 .and_then(|slot| slot.reserve_initial_document_navigation())
             {
                 return Some(Self {
-                    owner: action.owner_scope().clone(),
+                    owner,
                     work: RendererNavigationWork::InitialDocument {
                         waiter,
                         admission,
@@ -206,7 +205,7 @@ impl PreparedRendererNavigation {
                 });
             }
         }
-        let (owner, page, request) = action.into_parts();
+        let (page, request) = action.into_parts();
         if !conn.target_page_output_residence_is_current(&page) {
             return None;
         }
@@ -534,14 +533,13 @@ impl PreparedRendererNavigationResult {
                 download.run(context).await;
                 let owner = state.owner.clone();
                 let finish_token = token.clone();
-                if let Some(finish) = driver.with_state(move |access| {
-                    access.prepare_navigation_protocol_finish(owner, finish_token, None)
-                })? {
-                    context
-                        .context_mut()
-                        .protocol_events_mut()
-                        .extend(finish.wait_using(driver).await?);
-                }
+                let finish = driver.with_state(move |access| {
+                    access.prepare_navigation_protocol_finish(owner, finish_token)
+                })?;
+                context
+                    .context_mut()
+                    .protocol_events_mut()
+                    .extend(finish.wait_using(driver).await?);
                 driver.with_state(move |access| {
                     access.finish_renderer_navigation_result(state.owner, state.loader_id)
                 })?;

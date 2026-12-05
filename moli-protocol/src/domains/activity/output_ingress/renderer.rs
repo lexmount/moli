@@ -64,18 +64,14 @@ pub(super) fn admit_browser_owner_action(
         }
         RendererOwnerAction::TopLevelLocationNavigation(navigation) => {
             conn.publish_prepared_top_level_navigation_owner_action(
-                owner,
                 page?.clone(),
                 navigation,
                 Some(cursor),
             );
         }
         RendererOwnerAction::TopLevelHistoryTraversal(traversal) => {
-            let action = crate::conn::TopLevelNavigationOwnerAction::history(
-                owner.clone(),
-                page?.clone(),
-                traversal,
-            );
+            let action =
+                crate::conn::TopLevelNavigationOwnerAction::history(page?.clone(), traversal);
             conn.publish_top_level_navigation_owner_action(action, Some(cursor));
         }
         RendererOwnerAction::SessionHistoryUpdate { update, .. } => {

@@ -248,6 +248,7 @@ fn prepare_subresource_fetch_pause_sources(
             let Some(ids) = super::navigation_interception::navigation_hop_ids(
                 conn,
                 owner,
+                owner.session_id(),
                 &fetch_snapshot,
                 &network_request_id,
                 &request_id,

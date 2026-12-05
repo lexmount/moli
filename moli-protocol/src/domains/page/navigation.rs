@@ -548,7 +548,7 @@ impl BackgroundMainDocumentBodyCompletion {
                 let encoded_data_length = body.len();
                 network::record_completed_main_document_response_body(
                     conn,
-                    self.state.session_id.as_deref(),
+                    &self.state.owner,
                     self.state.request_id.as_deref(),
                     self.synthetic,
                     &body,
@@ -1112,7 +1112,7 @@ pub(crate) fn superseded_intercepted_navigation_events(
     events.extend(
         output
             .into_plan()
-            .into_background_events(state.navigate_id, state.owner.session_id()),
+            .into_background_events(state.navigate_id, state.initiating_session_id()),
     );
     events
 }
@@ -1851,11 +1851,11 @@ pub(super) fn start_session_owner_navigation_from_renderer(
     initial_document_environment: Option<moli_core::page::RendererCapturedDocumentEnvironment>,
     navigation_initiator: Option<moli_core::page::RendererNavigationInitiator>,
 ) -> NavigateCommandStart {
-    let session_id = owner.session_id();
     let reloaded_after_crash_session_ids = reloaded_after_crash_session_ids(conn, owner);
     let result_payload = cdp_navigate_result_payload(
         None,
-        conn.runtime_session_owner_frame_id(session_id).as_deref(),
+        conn.runtime_session_owner_frame_id_for_owner(owner)
+            .as_deref(),
         None,
         url,
     );
@@ -2621,7 +2621,7 @@ fn overlay_navigation_request_headers(
 fn start_navigate_to_url_command_with_background_policy_and_request(
     conn: &mut CdpConnection,
     command_id: Option<u64>,
-    owner: &CommandOwnerScope,
+    command_owner: &CommandOwnerScope,
     url: &str,
     referrer: Option<&str>,
     result_projection: NavigationResultProjection,
@@ -2636,7 +2636,6 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     initial_document_environment: Option<moli_core::page::RendererCapturedDocumentEnvironment>,
     navigation_initiator: Option<moli_core::page::RendererNavigationInitiator>,
 ) -> NavigateCommandStart {
-    let command_session_id = owner.session_id();
     let mut out = Vec::new();
     let timestamp = monotonic_timestamp_seconds();
     let mut fetch_request_stage = FetchRequestStage::Request;
@@ -2654,37 +2653,46 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             error.to_string(),
         ));
     }
-    let mut navigation_preflight = conn.prepare_navigation_request_for_owner(
-        owner,
+    let Some((browser_context_id, Some(target_id))) =
+        conn.target_owner_identity_for_owner(command_owner)
+    else {
+        return NavigateCommandStart::CompletePlan(CommandOutputPlan::error(
+            -31998,
+            "TargetNotLoaded",
+        ));
+    };
+    // The target owns the request through commit. The CDP session started it
+    // and can receive its reply for as long as that session remains attached.
+    let owner = CommandOwnerScope::for_route(CdpSessionRoute::PageTarget {
+        browser_context_id,
+        target_id,
+        session_key: moli_page_types::DevToolsSessionKey::Primary,
+    });
+    let Some(preflight) = conn.prepare_navigation_request_for_owner(
+        &owner,
         &requested_url,
         referrer,
         url.starts_with("data:"),
+    ) else {
+        return NavigateCommandStart::CompletePlan(CommandOutputPlan::error(
+            -31998,
+            "TargetNotLoaded",
+        ));
+    };
+    let frame_id = preflight.frame_id;
+    let initiating_session_id = command_owner.session_id().map(str::to_owned);
+    let session_id = initiating_session_id.clone().or(preflight.session_id);
+    let mut headers = preflight.request_headers;
+    overlay_navigation_request_headers(
+        &mut headers,
+        moli_fetch::RequestHeaders::from_utf8(request_headers),
     );
-    let frame_id = navigation_preflight
-        .as_ref()
-        .map(|preflight| preflight.frame_id.clone())
-        .or_else(|| {
-            conn.target_owner_identity_for_owner(owner)
-                .and_then(|(_, target_id)| target_id)
-        })
-        .unwrap_or_else(|| "FRAME-0".to_owned());
-    let session_id = command_session_id.map(str::to_owned).or_else(|| {
-        navigation_preflight
-            .as_ref()
-            .and_then(|preflight| preflight.session_id.clone())
-    });
-    let document_loader_id = navigation_preflight
-        .as_ref()
-        .map(|preflight| preflight.document_loader_id.clone())
-        .unwrap_or_else(|| LOADER_ID.to_owned());
-    let inherited_security_origin = navigation_preflight
-        .as_ref()
-        .map(|preflight| preflight.inherited_security_origin.clone())
-        .unwrap_or_else(|| "null".to_owned());
-    let inherited_secure_context_type = navigation_preflight
-        .as_ref()
-        .map(|preflight| preflight.inherited_secure_context_type.clone())
-        .unwrap_or_else(|| "Secure".to_owned());
+    let mut result_projection = result_projection;
+    update_navigation_result_payload_identity(
+        &mut result_projection,
+        &frame_id,
+        &preflight.document_loader_id,
+    );
     let mut navigation_state = NavigationDispatchState {
         web_mcp_invocation,
         navigation_initiator,
@@ -2693,12 +2701,13 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         redirect_chain: Vec::new(),
         redirect_headers: None,
         navigate_id: command_id,
+        initiating_session_id,
         owner: owner.clone(),
         result_projection,
         frame_id: frame_id.clone(),
-        session_id: None,
-        request_id: None,
-        loader_id: document_loader_id.clone(),
+        session_id: session_id.clone(),
+        request_id: preflight.document_request_id,
+        loader_id: preflight.document_loader_id,
         request_announced: false,
         announced_redirects: 0,
         requested_url: requested_url.clone(),
@@ -2707,78 +2716,53 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             .as_deref()
             .map(|body| String::from_utf8_lossy(body).into_owned()),
         request_body_bytes: request_body,
-        request_headers: moli_fetch::RequestHeaders::from_utf8(request_headers),
+        request_headers: headers,
         request_load_policy,
         timestamp,
         source_document_security: NavigationSourceDocumentSecurityContext::new(
-            inherited_security_origin,
-            inherited_secure_context_type,
+            preflight.inherited_security_origin,
+            preflight.inherited_secure_context_type,
         ),
     };
     let mut pending_fetch_navigation = None;
 
-    if let Some(preflight) = navigation_preflight.take() {
-        navigation_state.session_id = session_id.clone();
-        let mut preflight_headers = preflight.request_headers;
-        overlay_navigation_request_headers(
-            &mut preflight_headers,
-            std::mem::take(&mut navigation_state.request_headers),
-        );
-        navigation_state.request_headers = preflight_headers;
-        navigation_state.loader_id = preflight.document_loader_id.clone();
-        update_navigation_result_payload_identity(
-            &mut navigation_state.result_projection,
-            &preflight.frame_id,
-            &preflight.document_loader_id,
-        );
-        if let Some(loader_id) = preflight.document_request_id {
-            navigation_state.request_id = Some(loader_id.clone());
-        }
-        if preflight.document_fetch_request_stage.is_some() || preflight.document_auth_required {
-            let request_stage = preflight
-                .document_fetch_request_stage
-                .unwrap_or(FetchRequestStage::Response);
-            fetch_request_stage = request_stage;
-            let Some(fetch_request_id) = preflight.fetch_navigation_request_id else {
-                return NavigateCommandStart::CompletePlan(CommandOutputPlan::error(
-                    -31998,
-                    "TargetNotLoaded",
-                ));
-            };
-            pending_fetch_navigation = Some(PendingFetchNavigation {
-                reserved_service_worker_client: None,
-                interception: None,
-                remaining_request_stages: Vec::new(),
-                redirected_request_id: None,
-                auth_retry_budget: Default::default(),
-                fetch_request_id,
-                interception_session_id: preflight
-                    .document_fetch_event_session_id
-                    .or_else(|| session_id.clone()),
-                document_navigation_token: None,
-                navigation: navigation_state.clone(),
-                request_cookie_report: None,
-                intercept_response: preflight.document_fetch_response_stage_candidate,
-                response_stage_url_match_policy: if preflight
-                    .document_fetch_response_stage_candidate
-                {
-                    ResponseStageUrlMatchPolicy::MatchFinalUrl
-                } else {
-                    ResponseStageUrlMatchPolicy::AlreadyMatched
-                },
-                auth_required_blocked_intercepts: preflight
-                    .document_auth_required_blocked_intercepts
-                    .clone(),
-            });
-        }
+    if preflight.document_fetch_request_stage.is_some() || preflight.document_auth_required {
+        fetch_request_stage = preflight
+            .document_fetch_request_stage
+            .unwrap_or(FetchRequestStage::Response);
+        let Some(fetch_request_id) = preflight.fetch_navigation_request_id else {
+            return NavigateCommandStart::CompletePlan(CommandOutputPlan::error(
+                -31998,
+                "TargetNotLoaded",
+            ));
+        };
+        pending_fetch_navigation = Some(PendingFetchNavigation {
+            reserved_service_worker_client: None,
+            interception: None,
+            remaining_request_stages: Vec::new(),
+            redirected_request_id: None,
+            auth_retry_budget: Default::default(),
+            fetch_request_id,
+            interception_session_id: preflight.document_fetch_event_session_id.or(session_id),
+            document_navigation_token: None,
+            navigation: navigation_state.clone(),
+            request_cookie_report: None,
+            intercept_response: preflight.document_fetch_response_stage_candidate,
+            response_stage_url_match_policy: if preflight.document_fetch_response_stage_candidate {
+                ResponseStageUrlMatchPolicy::MatchFinalUrl
+            } else {
+                ResponseStageUrlMatchPolicy::AlreadyMatched
+            },
+            auth_required_blocked_intercepts: preflight.document_auth_required_blocked_intercepts,
+        });
     }
 
     let navigation_loader_id = navigation_state.loader_id.as_str();
     let replaces_prepared_document = conn
-        .runtime_session_owner_slot_for_owner(owner)
+        .runtime_session_owner_slot_for_owner(&owner)
         .is_some_and(|slot| slot.has_prepared_document_output());
     let (document_navigation_token, target_info) = conn
-        .with_initial_navigation_url_change(owner, |conn| {
+        .with_initial_navigation_url_change(&owner, |conn| {
             conn.start_document_navigation_request(&navigation_state)
         });
     let Some(document_navigation_token) = document_navigation_token else {
@@ -2797,7 +2781,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     if replaces_prepared_document {
         for retirement in
             crate::domains::target::prepare_failed_dedicated_worker_retirements_for_owner(
-                conn, owner,
+                conn, &owner,
             )
         {
             out.extend(
@@ -2808,7 +2792,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         }
     }
     for superseded in
-        conn.take_superseded_intercepted_document_navigations(owner, &document_navigation_token)
+        conn.take_superseded_intercepted_document_navigations(&owner, &document_navigation_token)
     {
         out.extend(superseded_intercepted_navigation_events(conn, &superseded));
     }
@@ -2819,7 +2803,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         emit_navigation_started_for_session_owner(
             conn,
             &mut out,
-            owner,
+            &owner,
             &frame_id,
             navigation_loader_id,
             url,
@@ -2832,7 +2816,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         send_background_navigation_started(
             conn,
             document_navigation_token.clone(),
-            owner,
+            &owner,
             &frame_id,
             navigation_loader_id,
             url,
@@ -2842,7 +2826,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         emit_navigation_started_for_session_owner(
             conn,
             &mut out,
-            owner,
+            &owner,
             &frame_id,
             navigation_loader_id,
             url,
@@ -2911,7 +2895,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     }
 
     if allow_background_navigation
-        && let Some(sender) = conn.background_navigation_completion_sender_for_owner(owner)
+        && let Some(sender) = conn.background_navigation_completion_sender_for_owner(&owner)
     {
         let body_progress_source = if navigation_state.request_id.is_some() {
             let request_cookie_report = navigation_cookie_access_report_for_owner(
@@ -2936,7 +2920,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
                 crate::conn::BackgroundNavigationEarlyResult::new(
                     sender,
                     navigate_id,
-                    completion_state.owner.session_id().map(str::to_owned),
+                    completion_state.initiating_session_id.clone(),
                     completion_state.result_projection.payload().clone(),
                 )
             })

@@ -1204,7 +1204,6 @@ fn page_screencast_subscription_status_for_owner(
 #[cfg(test)]
 pub(in crate::domains) fn publish_prepared_top_level_navigation_owner_action(
     conn: &mut CdpConnection,
-    command_owner: &CommandOwnerScope,
     prepared_outputs: &mut ProtocolOutputPayloads,
     source: Option<moli_core::RendererOutputCursor>,
 ) {
@@ -1213,12 +1212,7 @@ pub(in crate::domains) fn publish_prepared_top_level_navigation_owner_action(
         .and_then(PagePreparedOutputSlot::take_top_level_location_navigation)
     {
         let (owner, navigation) = navigation.into_parts();
-        conn.publish_prepared_top_level_navigation_owner_action(
-            command_owner,
-            owner,
-            navigation,
-            source,
-        );
+        conn.publish_prepared_top_level_navigation_owner_action(owner, navigation, source);
     }
 }
 

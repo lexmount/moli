@@ -515,6 +515,7 @@ async fn get_request_post_data_returns_main_document_navigation_post_body() {
         redirect_chain: Vec::new(),
         redirect_headers: None,
         navigate_id: Some(1),
+        initiating_session_id: Some("SID-1".to_owned()),
         owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
         result_projection: crate::conn::NavigationResultProjection::Cdp(
             json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
@@ -612,6 +613,7 @@ async fn get_request_post_data_uses_text_projection_while_bidi_collector_keeps_t
         redirect_chain: Vec::new(),
         redirect_headers: None,
         navigate_id: Some(1),
+        initiating_session_id: Some("SID-1".to_owned()),
         owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
         result_projection: crate::conn::NavigationResultProjection::Cdp(
             json!({"frameId": "TID-1", "loaderId": LOADER_ID}),

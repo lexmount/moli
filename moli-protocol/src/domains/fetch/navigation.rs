@@ -117,7 +117,7 @@ pub(super) fn prepare_navigation_response_stage(
         .and_then(|snapshot| {
             snapshot
                 .matching_response_stage_pause_sessions(
-                    pending.navigation.owner.session_id(),
+                    pending.navigation.initiating_session_id(),
                     DevToolsNetworkResourceType::Document,
                     final_url,
                 )
@@ -405,7 +405,10 @@ pub(super) fn register_navigation_auth_required_event(
     let blocked_intercepts = navigation_auth_required_blocked_intercepts(conn, pending);
     let mut pending_auth = crate::conn::PendingFetchAuthNavigation {
         auth_retry_budget: pending.auth_retry_budget.clone(),
-        owner_session_id: pending.navigation.owner.session_id().map(str::to_owned),
+        owner_session_id: pending
+            .navigation
+            .initiating_session_id()
+            .map(str::to_owned),
         action_session_id: pending.interception_session_id.clone(),
         interception_session_id: pending.interception_session_id.clone(),
         owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
@@ -429,7 +432,7 @@ pub(super) fn register_navigation_auth_required_event(
         })
         .map(|snapshot| {
             snapshot.matching_auth_required_pause_sessions(
-                pending.navigation.owner.session_id(),
+                pending.navigation.initiating_session_id(),
                 &pending.navigation.requested_url,
             )
         })
@@ -437,7 +440,7 @@ pub(super) fn register_navigation_auth_required_event(
     if let Some(first_pause_session) = auth_sessions.first().cloned() {
         pending_auth.owner_session_id = routable_stage_owner_session_id(
             conn,
-            pending.navigation.owner.session_id(),
+            pending.navigation.initiating_session_id(),
             first_pause_session.session_id.as_deref(),
         );
         pending_auth.owner_kind = first_pause_session.owner_kind;
@@ -472,15 +475,8 @@ pub(super) fn register_navigation_auth_required_event(
         }
     }
     pending_auth.action_session_id = auth_event_session_id.clone();
-    let pending_owner_session_id = pending_auth
-        .owner_session_id
-        .as_deref()
-        .or(pending.navigation.owner.session_id());
-    let pending_owner = pending_owner_session_id
-        .map(CommandOwnerScope::for_session)
-        .unwrap_or_else(|| pending.navigation.owner.clone());
     conn.register_pending_fetch_auth_navigation_for_owner(
-        &pending_owner,
+        &pending.navigation.owner,
         pending.fetch_request_id.clone(),
         pending_auth.clone(),
     );
