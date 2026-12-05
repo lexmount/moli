@@ -531,7 +531,7 @@ impl HostTimeoutScheduler {
         id.get()
     }
 
-    pub(crate) fn queue_source_once_with_receiver<'s>(
+    pub(crate) fn queue_source_with_receiver<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'s, v8::Context>,
@@ -541,6 +541,7 @@ impl HostTimeoutScheduler {
         delay_ms: u32,
         owner: HostTimerOwner,
         extra_args: Vec<v8::Global<v8::Value>>,
+        is_interval: bool,
     ) -> u32 {
         let script_nonce = scope
             .get_current_host_defined_options()
@@ -577,62 +578,7 @@ impl HostTimeoutScheduler {
                         ),
                     }),
                     owner,
-                    is_interval: false,
-                    extra_args,
-                },
-                u64::from(delay_ms),
-                Instant::now(),
-            )
-            .get()
-    }
-
-    pub(crate) fn queue_source_interval_with_receiver<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        context: v8::Local<'s, v8::Context>,
-        receiver: v8::Local<'s, v8::Object>,
-        source: String,
-        provenance: CompiledStringProvenance,
-        delay_ms: u32,
-        owner: HostTimerOwner,
-        extra_args: Vec<v8::Global<v8::Value>>,
-    ) -> u32 {
-        let script_nonce = scope
-            .get_current_host_defined_options()
-            .and_then(|options| script_nonce_from_host_defined_options(scope, options));
-        let Some(owner) = scheduled_timer_owner_for_target(scope, owner, Some(receiver), context)
-        else {
-            return 0;
-        };
-        let receiver_is_current_global = receiver.strict_equals(context.global(scope).into());
-        let use_target_context = owner.window_target().is_some() && !receiver_is_current_global;
-        let context = match owner.window_binding() {
-            Some(binding) if use_target_context => binding.context(scope),
-            Some(_) | None => context,
-        };
-        let realm_token = if use_target_context {
-            owner
-                .window_binding()
-                .map(WindowExecutionContextBinding::realm_token)
-        } else {
-            timer_context_realm_token(scope, context)
-        };
-        self.scheduler
-            .schedule_after(
-                ScheduledTimerTask {
-                    callback: ScheduledTimerCallback::Source(ScheduledTimerSource {
-                        context: v8::Global::new(scope, context),
-                        realm_token,
-                        use_target_context,
-                        source,
-                        provenance,
-                        script_nonce,
-                        resource_initiator: crate::resource_initiator::CallbackInitiator::capture(
-                            scope,
-                        ),
-                    }),
-                    owner,
-                    is_interval: true,
+                    is_interval,
                     extra_args,
                 },
                 u64::from(delay_ms),

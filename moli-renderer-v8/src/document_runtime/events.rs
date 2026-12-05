@@ -243,8 +243,8 @@ impl DocumentRuntime {
         owner: HostTimerOwner,
         extra_args: Vec<v8::Global<v8::Value>>,
     ) -> u32 {
-        self.timeouts.queue_source_once_with_receiver(
-            scope, context, receiver, source, provenance, delay_ms, owner, extra_args,
+        self.timeouts.queue_source_with_receiver(
+            scope, context, receiver, source, provenance, delay_ms, owner, extra_args, false,
         )
     }
 
@@ -259,8 +259,8 @@ impl DocumentRuntime {
         owner: HostTimerOwner,
         extra_args: Vec<v8::Global<v8::Value>>,
     ) -> u32 {
-        self.timeouts.queue_source_interval_with_receiver(
-            scope, context, receiver, source, provenance, delay_ms, owner, extra_args,
+        self.timeouts.queue_source_with_receiver(
+            scope, context, receiver, source, provenance, delay_ms, owner, extra_args, true,
         )
     }
 
