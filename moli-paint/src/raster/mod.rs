@@ -27,7 +27,7 @@ use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
 use moli_layout::{PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot};
-use peniko::kurbo::{Affine, Rect};
+use peniko::kurbo::{Affine, Rect, Shape};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,
@@ -100,17 +100,18 @@ pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintErr
 /// Append a snapshot to an existing AnyRender scene in device pixels.
 ///
 /// The snapshot's capture surface clips the appended content. Software
-/// effects use bounded raster surfaces and contribute images to the scene.
+/// effects use bounded raster surfaces sized for the affected regions.
 /// A paint error leaves the destination scene untouched.
 pub fn append_snapshot_to_scene(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
 ) -> Result<(), PaintError> {
-    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
+    let output = capture_bounds(snapshot.surface)?;
+    validate_fragment_stream(snapshot)?;
     let mut recording = anyrender::Scene::new();
-    recording.push_clip_layer(Affine::IDENTITY, &dimensions.bounds());
-    let mut resources = RasterPaintResources::new(dimensions.byte_len);
-    paint_snapshot_contents(&mut recording, snapshot, dimensions, &mut resources)?;
+    recording.push_clip_layer(Affine::IDENTITY, &output);
+    let mut resources = RasterPaintResources::new(0);
+    paint_snapshot_contents(&mut recording, snapshot, output, &mut resources)?;
     recording.pop_layer();
     scene.append_scene(recording, Affine::IDENTITY);
     Ok(())
@@ -274,7 +275,6 @@ pub fn raster_snapshot_rows_into(
         snapshot,
         &snapshot.fragments,
         f64::from(snapshot.surface.device_scale),
-        layout,
         Rect::new(
             0.0,
             f64::from(start),
@@ -286,7 +286,7 @@ pub fn raster_snapshot_rows_into(
     let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
     renderer.render(
         |scene| {
-            paint_canvas(scene, snapshot.canvas_color, region);
+            paint_canvas(scene, snapshot.canvas_color, region.bounds());
             scene.append_scene(recording, Affine::translate((0.0, -f64::from(start))));
         },
         target,
@@ -322,7 +322,10 @@ fn render_snapshot(
     renderer.render(
         |scene| {
             let mut resources = RasterPaintResources::for_raster(dimensions.byte_len);
-            result = paint_snapshot_contents(scene, snapshot, dimensions, &mut resources);
+            result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), &mut resources);
+            if result.is_err() {
+                scene.reset();
+            }
         },
         pixels,
     );
@@ -332,17 +335,15 @@ fn render_snapshot(
 fn paint_snapshot_contents(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
-    dimensions: RasterBufferLayout,
+    output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    let output = dimensions.bounds();
-    paint_canvas(scene, snapshot.canvas_color, dimensions);
+    paint_canvas(scene, snapshot.canvas_color, output);
     paint_fragment_stream(
         scene,
         snapshot,
         &snapshot.fragments,
         f64::from(snapshot.surface.device_scale),
-        dimensions,
         output,
         resources,
     )
@@ -370,9 +371,8 @@ fn validate_resource_budget(
     dimensions: RasterBufferLayout,
     max_filter_depth: usize,
 ) -> Result<(), PaintError> {
-    // Backend filters may crop allocations to content bounds, whereas the
-    // software color-filter fallback uses a complete surface. Charging every
-    // nested filter as a complete surface is conservative and backend-neutral.
+    // Reserve the CPU framebuffer and a conservative allowance for nested
+    // filters. Effect execution checks the size of its actual work surfaces.
     let surface_count = max_filter_depth.saturating_add(1);
     let required_bytes = dimensions.byte_len.saturating_mul(surface_count);
     if required_bytes > MAX_TRANSIENT_RASTER_BYTES {
@@ -384,7 +384,7 @@ fn validate_resource_budget(
     Ok(())
 }
 
-fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayout, PaintError> {
+fn capture_bounds(surface: PaintCaptureSurface) -> Result<Rect, PaintError> {
     if !surface.css_width.is_finite()
         || !surface.css_height.is_finite()
         || surface.css_width <= 0.0
@@ -405,6 +405,12 @@ fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayou
 
     let width = (f64::from(surface.css_width) * f64::from(scale)).ceil();
     let height = (f64::from(surface.css_height) * f64::from(scale)).ceil();
+    Ok(Rect::new(0.0, 0.0, width, height))
+}
+
+fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayout, PaintError> {
+    let bounds = capture_bounds(surface)?;
+    let (width, height) = (bounds.width(), bounds.height());
     const MAX_DIMENSION: u32 = u16::MAX as u32;
     if width > f64::from(MAX_DIMENSION) || height > f64::from(MAX_DIMENSION) {
         return Err(PaintError::BackendDimensionLimit {
@@ -433,17 +439,13 @@ fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayou
     })
 }
 
-fn paint_canvas(
-    scene: &mut impl PaintScene,
-    canvas_color: PaintColor,
-    dimensions: RasterBufferLayout,
-) {
+fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: Rect) {
     scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
         to_backend_color(canvas_color),
         None,
-        &dimensions.bounds(),
+        &bounds,
     );
 }
 
@@ -486,7 +488,6 @@ fn paint_fragment_stream(
     snapshot: &PaintSnapshot,
     fragments: &[PaintFragment],
     scale: f64,
-    dimensions: RasterBufferLayout,
     output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
@@ -516,15 +517,7 @@ fn paint_fragment_stream(
                 .as_mut()
                 .is_some_and(|cache| cache.paint(scene, snapshot, image, scale, input));
             if !rasterized && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {
-                paint_fragment_stream(
-                    scene,
-                    &svg,
-                    &svg.fragments,
-                    scale,
-                    dimensions,
-                    input,
-                    resources,
-                )?;
+                paint_fragment_stream(scene, &svg, &svg.fragments, scale, input, resources)?;
             }
             index += 1;
             continue;
@@ -562,7 +555,7 @@ fn paint_fragment_stream(
                 }
                 _ => {}
             }
-            paint_fragment(scene, snapshot, fragment, scale, output, input);
+            paint_fragment(scene, snapshot, fragment, scale, output, input)?;
             index += 1;
             continue;
         };
@@ -581,8 +574,10 @@ fn paint_fragment_stream(
         };
 
         let subtree = &fragments[index + 1..end];
+        index = end + 1;
+        let transform = device_transform(*transform, scale);
+        let clip = to_backend_shape(clip);
         let filtered = if let PaintFilter::SvgGraph(graph) = filter {
-            let transform = device_transform(*transform, scale);
             let plan = FilterPlan::new(graph, input, transform)?;
             resources.check_budget(plan.required_bytes)?;
             let clip =
@@ -593,27 +588,23 @@ fn paint_fragment_stream(
                 .transpose()?;
             svg_filter::evaluate(graph, plan, source, transform)
         } else {
-            let area = FilterArea {
-                bounds: Rect::new(
-                    0.0,
-                    0.0,
-                    f64::from(dimensions.width),
-                    f64::from(dimensions.height),
-                ),
-                layout: dimensions,
+            // Pointwise color filters only need the layer's visible region.
+            let bounds = transform
+                .transform_rect_bbox(clip.bounding_box())
+                .intersect(input);
+            let Some(area) = FilterArea::new(bounds)? else {
+                continue;
             };
             let mut image = raster_filter_source(snapshot, subtree, scale, area, None, resources)?;
             apply_software_color_filter(Arc::make_mut(&mut image.rgba).as_mut_slice(), filter);
             Some(image)
         };
-        index = end + 1;
         let Some(filtered) = filtered else { continue };
 
-        let clip = to_backend_shape(clip);
         scene.push_layer(
             to_backend_blend_mode(*blend_mode, *composite),
             sanitize_unit(*opacity),
-            device_transform(*transform, scale),
+            transform,
             &clip,
             None,
             None,
@@ -676,11 +667,12 @@ fn raster_filter_source(
                 snapshot,
                 fragments,
                 scale,
-                area.layout,
-                Rect::new(0.0, 0.0, area.bounds.width(), area.bounds.height()),
+                area.layout.bounds(),
                 resources,
             );
-            if clip.is_some() {
+            if result.is_err() {
+                scene.reset();
+            } else if clip.is_some() {
                 scene.pop_layer();
             }
         },

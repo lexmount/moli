@@ -323,7 +323,6 @@ mod tests {
             snapshot,
             &snapshot.fragments,
             f64::from(snapshot.surface.device_scale),
-            layout,
             output,
             &mut resources,
         )
