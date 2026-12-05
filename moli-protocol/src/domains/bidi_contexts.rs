@@ -5,10 +5,18 @@ pub(crate) fn resolve_bidi_browser_context_ids(
     conn: &mut CdpConnection,
     browser_context_ids: &[crate::automation::DevToolsBrowserContextId],
 ) -> Result<Vec<String>, DevToolsError> {
+    resolve_browser_context_ids(conn, browser_context_ids, true)
+}
+
+pub(crate) fn resolve_browser_context_ids(
+    conn: &mut CdpConnection,
+    browser_context_ids: &[crate::automation::DevToolsBrowserContextId],
+    expand_default_alias: bool,
+) -> Result<Vec<String>, DevToolsError> {
     let mut resolved = Vec::new();
     for browser_context_id in browser_context_ids {
         let browser_context_id = browser_context_id.as_str();
-        if browser_context_id == "default" {
+        if expand_default_alias && browser_context_id == "default" {
             let mut default_context_ids = conn
                 .browser_contexts()
                 .filter(|context| is_moli_internal_default_user_context(&context.id))
