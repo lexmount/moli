@@ -127,35 +127,24 @@ pub fn scale_rgba8_nearest(
     target_width: u32,
     target_height: u32,
 ) -> Option<Vec<u8>> {
-    if !surface_matches_len(source, source_width, source_height) {
-        return None;
-    }
-    let mut scaled = vec![0; byte_len(target_width, target_height)?];
-    let scale_x = blit.source_width / blit.dest_width;
-    let scale_y = blit.source_height / blit.dest_height;
-    for target_y in 0..target_height {
-        let dest_y = target_top + target_y as i32;
-        let local_y = dest_y as f64 + 0.5 - blit.dest_y;
-        let src_y = blit.source_y + local_y * scale_y;
-        if !(0.0..f64::from(source_height)).contains(&src_y) {
-            continue;
-        }
-        let src_y = nearest_texel(src_y, source_height);
-        for target_x in 0..target_width {
-            let dest_x = target_left + target_x as i32;
-            let local_x = dest_x as f64 + 0.5 - blit.dest_x;
-            let src_x = blit.source_x + local_x * scale_x;
-            if !(0.0..f64::from(source_width)).contains(&src_x) {
-                continue;
-            }
-            let src_x = nearest_texel(src_x, source_width);
-            let source_index = ((src_y * source_width + src_x) * 4) as usize;
-            let target_index = ((target_y * target_width + target_x) * 4) as usize;
-            scaled[target_index..target_index + 4]
-                .copy_from_slice(&source[source_index..source_index + 4]);
-        }
-    }
-    Some(scaled)
+    scale_rgba8_with_sampler(
+        source,
+        source_width,
+        source_height,
+        blit,
+        target_left,
+        target_top,
+        target_width,
+        target_height,
+        |x, y| {
+            rgba8_pixel(
+                source,
+                source_width,
+                nearest_texel(x, source_width),
+                nearest_texel(y, source_height),
+            )
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -205,6 +194,40 @@ pub fn scale_rgba8_bilinear(
     target_width: u32,
     target_height: u32,
 ) -> Option<Vec<u8>> {
+    scale_rgba8_with_sampler(
+        source,
+        source_width,
+        source_height,
+        blit,
+        target_left,
+        target_top,
+        target_width,
+        target_height,
+        |x, y| {
+            // Texel centers are half-integers in the source image.
+            sample_rgba8_bilinear(
+                source,
+                source_width,
+                source_height,
+                (x - 0.5).clamp(0.0, f64::from(source_width - 1)),
+                (y - 0.5).clamp(0.0, f64::from(source_height - 1)),
+            )
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scale_rgba8_with_sampler(
+    source: &[u8],
+    source_width: u32,
+    source_height: u32,
+    blit: DrawImageBlit,
+    target_left: i32,
+    target_top: i32,
+    target_width: u32,
+    target_height: u32,
+    mut sample: impl FnMut(f64, f64) -> [u8; 4],
+) -> Option<Vec<u8>> {
     if !surface_matches_len(source, source_width, source_height) {
         return None;
     }
@@ -225,15 +248,7 @@ pub fn scale_rgba8_bilinear(
             if !(0.0..f64::from(source_width)).contains(&src_x) {
                 continue;
             }
-            // Texel centers are half-integers in the source image. Clamp
-            // the filter to image edges, after mapping the destination center.
-            let rgba = sample_rgba8_bilinear(
-                source,
-                source_width,
-                source_height,
-                (src_x - 0.5).clamp(0.0, f64::from(source_width - 1)),
-                (src_y - 0.5).clamp(0.0, f64::from(source_height - 1)),
-            );
+            let rgba = sample(src_x, src_y);
             let target_index = ((target_y * target_width + target_x) * 4) as usize;
             scaled[target_index..target_index + 4].copy_from_slice(&rgba);
         }
