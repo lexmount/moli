@@ -16,36 +16,10 @@ pub(crate) fn upgrade_handle_if_defined(
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    let already_handled = unsafe { &*host_ptr }
-        .custom_elements_for_node_handle(handle)
-        .is_some_and(|store| {
-            store.is_upgraded_handle(handle) || store.is_pending_construction_handle(handle)
-        });
-    if already_handled {
-        return true;
-    }
-    let Some(definition_name) = definition_name_for_handle(host_ptr, handle) else {
-        return true;
-    };
-    let Some(constructor) = unsafe { &*host_ptr }
-        .custom_elements_for_node_handle(handle)
-        .and_then(|store| store.definition_constructor(scope, &definition_name))
+    let Some((definition_name, constructor)) = existing_upgrade_definition(scope, host_ptr, handle)
     else {
         return true;
     };
-    if definition_disables_existing_shadow(host_ptr, handle) {
-        fail_existing_custom_element_construction(
-            scope,
-            host_ptr,
-            handle,
-            constructor,
-            ConstructionFailure::NotSupported(
-                "Custom element definition disabled shadow on an element with a shadow root",
-            ),
-            FailedExistingConstructionPrototype::PreserveCurrent,
-        );
-        return true;
-    }
     let Some(wrapper) = custom_element_wrapper_for_existing_upgrade(scope, host_ptr, handle) else {
         return false;
     };
@@ -87,36 +61,10 @@ pub(crate) fn upgrade_element_with_wrapper_if_defined<'s>(
     wrapper: v8::Local<'s, v8::Object>,
     handle: DomHandle,
 ) -> bool {
-    let already_handled = unsafe { &*host_ptr }
-        .custom_elements_for_node_handle(handle)
-        .is_some_and(|store| {
-            store.is_upgraded_handle(handle) || store.is_pending_construction_handle(handle)
-        });
-    if already_handled {
-        return true;
-    }
-    let Some(definition_name) = definition_name_for_handle(host_ptr, handle) else {
-        return true;
-    };
-    let Some(constructor) = unsafe { &*host_ptr }
-        .custom_elements_for_node_handle(handle)
-        .and_then(|store| store.definition_constructor(scope, &definition_name))
+    let Some((definition_name, constructor)) = existing_upgrade_definition(scope, host_ptr, handle)
     else {
         return true;
     };
-    if definition_disables_existing_shadow(host_ptr, handle) {
-        fail_existing_custom_element_construction(
-            scope,
-            host_ptr,
-            handle,
-            constructor,
-            ConstructionFailure::NotSupported(
-                "Custom element definition disabled shadow on an element with a shadow root",
-            ),
-            FailedExistingConstructionPrototype::PreserveCurrent,
-        );
-        return true;
-    }
     let upgraded = upgrade_existing_custom_element_with_constructor(
         scope,
         host_ptr,
@@ -131,4 +79,37 @@ pub(crate) fn upgrade_element_with_wrapper_if_defined<'s>(
         dispatch_form_disabled_callback_if_needed(scope, host_ptr, handle);
     }
     upgraded
+}
+
+fn existing_upgrade_definition<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) -> Option<(String, v8::Local<'s, v8::Function>)> {
+    let already_handled = unsafe { &*host_ptr }
+        .custom_elements_for_node_handle(handle)
+        .is_some_and(|store| {
+            store.is_upgraded_handle(handle) || store.is_pending_construction_handle(handle)
+        });
+    if already_handled {
+        return None;
+    }
+    let definition_name = definition_name_for_handle(host_ptr, handle)?;
+    let constructor = unsafe { &*host_ptr }
+        .custom_elements_for_node_handle(handle)
+        .and_then(|store| store.definition_constructor(scope, &definition_name))?;
+    if definition_disables_existing_shadow(host_ptr, handle) {
+        fail_existing_custom_element_construction(
+            scope,
+            host_ptr,
+            handle,
+            constructor,
+            ConstructionFailure::NotSupported(
+                "Custom element definition disabled shadow on an element with a shadow root",
+            ),
+            FailedExistingConstructionPrototype::PreserveCurrent,
+        );
+        return None;
+    }
+    Some((definition_name, constructor))
 }
