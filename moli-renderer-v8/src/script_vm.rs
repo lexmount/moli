@@ -1249,38 +1249,9 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .set_indexed_db_manager(manager.clone());
-        let mut context_ptrs: Vec<*const v8::Global<v8::Context>> = Vec::with_capacity(
-            1 + self.page_isolated_world_contexts.len() + self.child_frame_realm_store.len(),
-        );
-        context_ptrs.extend(
-            self.current_main_world()
-                .map(WindowRealmRuntime::context_ptr),
-        );
-        context_ptrs.extend(
-            self.page_isolated_world_contexts
-                .contexts()
-                .map(|world| &world.context as *const _),
-        );
-        context_ptrs.extend(
-            self.child_frame_realm_store
-                .values()
-                .map(|world| &world.context as *const _),
-        );
-
-        let _ = self
-            .renderer_document_isolate
-            .with_entered_renderer_document_isolate(|isolate| {
-                let scope = pin!(v8::HandleScope::new(isolate));
-                let scope = &mut scope.init();
-                for context_ptr in context_ptrs {
-                    let context = unsafe { v8::Local::new(scope, &*context_ptr) };
-                    crate::context_bootstrap::set_indexed_db_manager_for_context(
-                        context,
-                        manager.clone(),
-                    );
-                }
-                Ok(())
-            });
+        self.for_each_live_window_context(|context| {
+            crate::context_bootstrap::set_indexed_db_manager_for_context(context, manager.clone());
+        });
     }
 
     pub(super) fn set_storage_bucket_store(
@@ -1291,6 +1262,18 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .set_storage_bucket_store(store.clone());
+        self.for_each_live_window_context(|context| {
+            crate::context_bootstrap::set_storage_bucket_store_for_context(
+                context,
+                Some(store.clone()),
+            );
+        });
+    }
+
+    fn for_each_live_window_context(
+        &mut self,
+        mut update: impl for<'s> FnMut(v8::Local<'s, v8::Context>),
+    ) {
         let mut context_ptrs: Vec<*const v8::Global<v8::Context>> = Vec::with_capacity(
             1 + self.page_isolated_world_contexts.len() + self.child_frame_realm_store.len(),
         );
@@ -1316,10 +1299,7 @@ impl ScriptVm {
                 let scope = &mut scope.init();
                 for context_ptr in context_ptrs {
                     let context = unsafe { v8::Local::new(scope, &*context_ptr) };
-                    crate::context_bootstrap::set_storage_bucket_store_for_context(
-                        context,
-                        Some(store.clone()),
-                    );
+                    update(context);
                 }
                 Ok(())
             });
