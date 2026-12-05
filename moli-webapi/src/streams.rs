@@ -65,6 +65,18 @@ pub fn proxy_fetch_body_stream<'s>(
     Some(readable)
 }
 
+pub(crate) fn pipe_through_utf8_decoder<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let decoder = constructors::new_utf8_decoder_stream(scope)?;
+    let readable = stream_slot_object(scope, decoder, TRANSFORM_STREAM_READABLE_SLOT)?;
+    let writable = stream_slot_object(scope, decoder, TRANSFORM_STREAM_WRITABLE_SLOT)?;
+    let pipe = start_internal_readable_stream_pipe_to(scope, stream, writable)?;
+    suppress_promise_unhandled_rejection(scope, pipe);
+    Some(readable)
+}
+
 #[derive(Clone, Copy)]
 enum StreamPrototypeInstaller {
     ReadableStream,
