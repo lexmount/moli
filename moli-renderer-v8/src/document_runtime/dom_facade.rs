@@ -583,7 +583,7 @@ impl DocumentRuntime {
         handle: DomHandle,
         deep: bool,
     ) -> Option<DomHandle> {
-        let clone = self.clone_node_before_upgrade(scope, host_ptr, handle, deep)?;
+        let clone = self.clone_node_before_upgrade(scope, host_ptr, handle, deep, None)?;
         let upgraded =
             custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
                 custom_elements::upgrade_subtree_if_defined(scope, host_ptr, clone)
@@ -597,11 +597,14 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         deep: bool,
+        exclude_descendant: Option<fn(&Node) -> bool>,
     ) -> Option<DomHandle> {
         let character_set = self
             .document_character_set_for_handle(handle)
             .map(str::to_owned);
-        let (clone, sources) = self.dom_host.clone_node_with_sources(handle, deep)?;
+        let (clone, sources) =
+            self.dom_host
+                .clone_node_with_sources_excluding(handle, deep, exclude_descendant)?;
         if self.dom_host.node(clone).is_some_and(Node::is_document) {
             let host = unsafe { &mut *host_ptr };
             let context = host
