@@ -66,6 +66,7 @@ members = [
     "moli-structured-clone",
     "moli-stylesheet-blocking",
     "moli-svg",
+    "moli-svg-layout",
     "moli-system-fonts",
     "moli-system-locale",
     "moli-test-support",

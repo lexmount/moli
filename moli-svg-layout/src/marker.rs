@@ -5,9 +5,10 @@ use moli_layout::{
 use moli_svg::{SvgAttributeState, SvgMarkerVertex, SvgMarkerVertexKind, SvgPropertyId, SvgValue};
 use style::properties::LonghandId;
 
-use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
+use crate::SvgLayoutSource;
+use moli_dom::native::NativeNodeId;
 
-use super::inline_svg::clips_svg_overflow;
+use super::scene::clips_svg_overflow;
 
 pub(super) struct MarkerLayout {
     pub size: LayoutSize,
@@ -52,13 +53,12 @@ impl MarkerLayout {
 }
 
 pub(super) fn svg_marker_layout(
-    reads: &mut StyleObservation<'_>,
-    target: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    target: NativeNodeId,
     viewport: SvgViewport,
     consumer: &style::properties::ComputedValues,
 ) -> Option<MarkerLayout> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let tag = dom
         .element(target)
         .filter(|tag| tag.is_svg_element("marker"))?;
@@ -100,10 +100,7 @@ pub(super) fn svg_marker_layout(
     {
         return None;
     }
-    let (space, mapping) = crate::context_bootstrap::svg_runtime::svg_viewport_mapping(
-        element,
-        SvgViewport::new(width, height),
-    )?;
+    let (space, mapping) = crate::svg_viewport_mapping(element, SvgViewport::new(width, height))?;
     let reference = |property: SvgPropertyId, axis: &str| {
         let basis = space.percentage_basis(axis);
         match tag
@@ -134,7 +131,7 @@ pub(super) fn svg_marker_layout(
         || [LonghandId::OverflowX, LonghandId::OverflowY]
             .into_iter()
             .any(|property| {
-                runtime.computed_style_overrides_presentation_attribute(&definition_style, property)
+                reads.computed_style_overrides_presentation_attribute(&definition_style, property)
             });
     let clip = clips_svg_overflow(&definition_style) || !author_overflow;
     Some(MarkerLayout {

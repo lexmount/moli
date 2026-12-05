@@ -17,24 +17,23 @@ use style::{
     },
 };
 
-use crate::{
-    document_runtime::DomHandle,
-    native_bridge::{PageScriptHost, element::StyleObservation},
-};
+use crate::SvgLayoutSource;
+use moli_dom::native::NativeNodeId;
 
-use super::inline_svg_gradient::{computed_svg_color, svg_href_target};
+use super::gradient::{computed_svg_color, svg_href_target};
 
-pub(crate) struct SvgTextGeometry {
+pub struct SvgTextGeometry {
     pub bounds: LayoutRect,
     pub advance: f32,
 }
 
-pub(crate) fn prepare_svg_text_geometry(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
+pub fn prepare_svg_text_geometry(
+    reads: &dyn SvgLayoutSource<'_>,
+    handle: NativeNodeId,
     viewport: SvgViewport,
+    services: &mut DocumentLayoutServices,
 ) -> Option<SvgTextGeometry> {
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let mut root = handle;
     while dom
         .element(root)
@@ -42,34 +41,30 @@ pub(crate) fn prepare_svg_text_geometry(
     {
         root = dom.parent_node(root)?;
     }
-    let document = dom.owner_document_handle(root)?;
-    runtime.with_inline_svg_text_services(document, |services| {
-        let mut reads = StyleObservation::new(runtime);
-        let style = reads.svg_computed_values(root)?;
-        let text = shape_inline_svg_text(
-            &mut reads,
-            root,
-            &style,
-            viewport,
-            services?,
-            SvgTextPaintIntent::Geometry,
-        )?;
-        if root == handle {
-            Some(SvgTextGeometry {
-                bounds: text.layout.bounds(),
-                advance: text.layout.advance(),
-            })
-        } else {
-            let (_, range) = text.ranges.iter().find(|(node, _)| *node == handle)?;
-            let (bounds, advance) = text.layout.metrics_for_range(range.clone())?;
-            Some(SvgTextGeometry { bounds, advance })
-        }
-    })
+    let style = reads.svg_computed_values(root)?;
+    let text = shape_inline_svg_text(
+        reads,
+        root,
+        &style,
+        viewport,
+        services,
+        SvgTextPaintIntent::Geometry,
+    )?;
+    if root == handle {
+        Some(SvgTextGeometry {
+            bounds: text.layout.bounds(),
+            advance: text.layout.advance(),
+        })
+    } else {
+        let (_, range) = text.ranges.iter().find(|(node, _)| *node == handle)?;
+        let (bounds, advance) = text.layout.metrics_for_range(range.clone())?;
+        Some(SvgTextGeometry { bounds, advance })
+    }
 }
 
 pub(super) struct NativeSvgText {
     pub layout: Arc<SvgTextLayout>,
-    pub ranges: Vec<(DomHandle, Range<usize>)>,
+    pub ranges: Vec<(NativeNodeId, Range<usize>)>,
     pub fill_server: Option<SVGPaint>,
 }
 
@@ -88,14 +83,14 @@ enum SvgTextPaintMode {
 }
 
 pub(super) fn shape_inline_svg_text(
-    reads: &mut StyleObservation<'_>,
-    root: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    root: NativeNodeId,
     style: &ServoArc<ComputedValues>,
     viewport: SvgViewport,
     services: &mut DocumentLayoutServices,
     intent: SvgTextPaintIntent,
 ) -> Option<NativeSvgText> {
-    let dom = reads.runtime().dom_host();
+    let dom = reads.dom_host();
     let node = dom.element(root)?;
     if !node.is_svg_element("text") {
         return None;
@@ -133,7 +128,7 @@ pub(super) fn shape_inline_svg_text(
     let (shape_style, path_placement, mode) = if let Some(path) = text_path {
         if rotation.is_some()
             || desired_length.is_some()
-            || !text_style_supported(reads.runtime(), root, style)
+            || !text_style_supported(reads, root, style)
             || dom
                 .child_handles(root)
                 .filter(|&node| node != path)
@@ -245,13 +240,12 @@ pub(super) fn shape_inline_svg_text(
 }
 
 fn svg_text_path(
-    reads: &mut StyleObservation<'_>,
-    handle: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    handle: NativeNodeId,
     computed: &ComputedValues,
     viewport: SvgViewport,
 ) -> Option<(SvgTextPath, f64)> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let tag = dom.element(handle)?;
     if tag
         .attribute_ns("", "method")
@@ -262,8 +256,8 @@ fn svg_text_path(
         || tag.attribute_ns("", "textLength").is_some()
         || computed.clone_opacity() != 1.0
         || !computed.clone_filter().0.is_empty()
-        || super::inline_svg::has_mask(computed)
-        || super::inline_svg::svg_filter_attribute(runtime, handle, computed).is_some()
+        || super::scene::has_mask(computed)
+        || super::scene::svg_filter_attribute(reads, handle, computed).is_some()
         || !matches!(
             computed.clone_clip_path(),
             style::values::computed::basic_shape::ClipPath::None
@@ -279,12 +273,10 @@ fn svg_text_path(
         let target = svg_href_target(dom, handle, tag.svg_href()?)?;
         let element = dom.svg_element(target)?.as_geometry()?;
         let style = reads.svg_computed_values(target)?;
-        let geometry = crate::context_bootstrap::svg_runtime::svg_geometry_for_viewport(
-            runtime,
-            target,
-            Some(&style),
-            viewport,
-        )?;
+        let geometry =
+            crate::svg_geometry_for_viewport(element.element(), Some(&style), viewport, |unit| {
+                reads.length_context(target, unit)
+            })?;
         let transform = resolve_svg_transform(&style, viewport, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
@@ -327,23 +319,23 @@ struct SvgTextInput {
     text: String,
     space_before_next_char: bool,
     spans: Vec<SvgTextSpan>,
-    ranges: Vec<(DomHandle, Range<usize>)>,
+    ranges: Vec<(NativeNodeId, Range<usize>)>,
 }
 
 impl SvgTextInput {
     fn collect(
         &mut self,
-        reads: &mut StyleObservation<'_>,
-        node: DomHandle,
+        reads: &dyn SvgLayoutSource<'_>,
+        node: NativeNodeId,
         style: &ServoArc<ComputedValues>,
         mode: &SvgTextPaintMode,
         viewport: SvgViewport,
         depth: usize,
     ) -> Option<()> {
-        if depth >= 128 || !text_style_supported(reads.runtime(), node, style) {
+        if depth >= 128 || !text_style_supported(reads, node, style) {
             return None;
         }
-        let dom = reads.runtime().dom_host();
+        let dom = reads.dom_host();
         let start = self.text.len();
         let paint = text_paint(style, viewport, mode)?;
         for child in dom.child_handles(node) {
@@ -368,9 +360,8 @@ impl SvgTextInput {
                         span_style.clone_clip_path(),
                         style::values::computed::basic_shape::ClipPath::None
                     )
-                    || super::inline_svg::has_mask(&span_style)
-                    || super::inline_svg::svg_filter_attribute(reads.runtime(), child, &span_style)
-                        .is_some()
+                    || super::scene::has_mask(&span_style)
+                    || super::scene::svg_filter_attribute(reads, child, &span_style).is_some()
                     || resolve_svg_transform(&span_style, viewport, || None)?
                         != LayoutTransform2D::IDENTITY
                     || [
@@ -418,8 +409,12 @@ impl SvgTextInput {
     }
 }
 
-fn text_style_supported(runtime: &PageScriptHost, node: DomHandle, style: &ComputedValues) -> bool {
-    let Some(node) = runtime.dom_host().element(node) else {
+fn text_style_supported(
+    reads: &dyn SvgLayoutSource<'_>,
+    node: NativeNodeId,
+    style: &ComputedValues,
+) -> bool {
+    let Some(node) = reads.dom_host().element(node) else {
         return false;
     };
     style.clone_direction() == direction::T::Ltr

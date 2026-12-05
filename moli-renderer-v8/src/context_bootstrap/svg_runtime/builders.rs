@@ -3,8 +3,7 @@ use super::*;
 use crate::util::serialize_v8_iter_array;
 use crate::web_api_interfaces;
 use moli_layout::svg::{
-    SvgUsedLength, SvgViewport, resolve_absolute_svg_length, resolve_svg_geometry_length,
-    resolve_svg_length, resolve_svg_transform,
+    SvgViewport, resolve_absolute_svg_length, resolve_svg_length, resolve_svg_transform,
 };
 use moli_svg::{
     SvgAttributeGrammar, SvgAttributeSpec, SvgAttributeState, SvgElementKind,
@@ -1178,92 +1177,10 @@ pub(crate) fn svg_geometry_for_viewport(
     style: Option<&style::properties::ComputedValues>,
     viewport: SvgViewport,
 ) -> Option<SvgGeometryElement> {
-    let geometry = runtime.dom_host().svg_element(handle)?.as_geometry()?;
-    let optional_length = |property: SvgProperty| {
-        if let Some(value) =
-            style.and_then(|style| resolve_svg_geometry_length(style, viewport, property))
-        {
-            return match value {
-                SvgUsedLength::Length(value) => Some(value),
-                SvgUsedLength::Auto => None,
-            };
-        }
-        let length = geometry.length(property)?;
-        resolve_absolute_svg_length(length.value, length.unit).or_else(|| {
-            let context = if length.unit == SvgLengthUnit::Percentage {
-                Default::default()
-            } else {
-                let connected = runtime.dom_host().is_connected(handle);
-                svg_length_numeric_context(runtime, handle, length.unit, connected)
-            };
-            resolve_svg_length(
-                length.value,
-                length.unit,
-                viewport.percentage_basis(property.name().local_name),
-                context,
-            )
-        })
-    };
-    let length = |property| optional_length(property).unwrap_or(0.0);
-    let radius = |property, fallback| {
-        optional_length(property)
-            .or_else(|| optional_length(fallback))
-            .unwrap_or(0.0)
-    };
-    match geometry.element().descriptor().kind {
-        SvgElementKind::Circle => Some(SvgGeometryElement::Circle {
-            cx: length(SvgProperty::Cx),
-            cy: length(SvgProperty::Cy),
-            r: length(SvgProperty::R),
-        }),
-        SvgElementKind::Ellipse => Some(SvgGeometryElement::Ellipse {
-            cx: length(SvgProperty::Cx),
-            cy: length(SvgProperty::Cy),
-            rx: length(SvgProperty::Rx),
-            ry: length(SvgProperty::Ry),
-        }),
-        SvgElementKind::Line => Some(SvgGeometryElement::Line {
-            x1: length(SvgProperty::X1),
-            y1: length(SvgProperty::Y1),
-            x2: length(SvgProperty::X2),
-            y2: length(SvgProperty::Y2),
-        }),
-        SvgElementKind::Path => Some(SvgGeometryElement::Path {
-            path: match style {
-                Some(computed) => svg_computed_path(computed),
-                None => geometry
-                    .element()
-                    .raw_attribute(SvgProperty::D)
-                    .map(svg_geometry::parse_path_data)
-                    .unwrap_or_default(),
-            },
-        }),
-        SvgElementKind::Polygon | SvgElementKind::Polyline => {
-            Some(SvgGeometryElement::from_poly_points(
-                geometry
-                    .element()
-                    .raw_attribute(SvgProperty::Points)
-                    .unwrap_or_default(),
-                geometry.element().descriptor().kind == SvgElementKind::Polygon,
-            ))
-        }
-        SvgElementKind::Rect => Some(SvgGeometryElement::Rect {
-            x: length(SvgProperty::X),
-            y: length(SvgProperty::Y),
-            width: length(SvgProperty::Width),
-            height: length(SvgProperty::Height),
-            rx: radius(SvgProperty::Rx, SvgProperty::Ry),
-            ry: radius(SvgProperty::Ry, SvgProperty::Rx),
-        }),
-        _ => None,
-    }
-}
-
-fn svg_computed_path(computed: &style::properties::ComputedValues) -> moli_svg::SvgPath {
-    match computed.clone_d() {
-        style::values::computed::DProperty::Path(path) => super::path_data::geometry_path(&path),
-        style::values::computed::DProperty::None => Default::default(),
-    }
+    let dom = runtime.dom_host();
+    moli_svg_layout::svg_geometry_for_viewport(dom.svg_element(handle)?, style, viewport, |unit| {
+        svg_length_numeric_context(runtime, handle, unit, dom.is_connected(handle))
+    })
 }
 
 fn svg_geometry_length_attribute_for_handle(
@@ -1562,11 +1479,14 @@ fn svg_use_bounding_box(
     if reference_stack.contains(&handle) {
         return None;
     }
-    if let Some((_, target)) = super::svg_use_instance_for_native_layout(runtime, handle) {
+    if let Some((_, target)) =
+        moli_svg_layout::svg_use_instance_for_native_layout(runtime.dom_host(), handle)
+    {
         let target_element = runtime.dom_host().svg_element(target)?;
         let style = crate::native_bridge::element::StyleObservation::new(runtime)
             .svg_computed_values(handle)?;
-        let (viewport, mapping, _) = super::svg_use_viewport(&style, target_element, viewport)?;
+        let (viewport, mapping, _) =
+            moli_svg_layout::svg_use_viewport(&style, target_element, viewport)?;
         reference_stack.push(handle);
         let bounds = svg_bbox_for_handle(
             runtime,
@@ -3815,7 +3735,7 @@ fn svg_length_owner_attribute<'s>(
         })
 }
 
-pub(super) fn svg_length_numeric_context(
+pub(crate) fn svg_length_numeric_context(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: crate::document_runtime::DomHandle,
     unit: SvgLengthUnit,

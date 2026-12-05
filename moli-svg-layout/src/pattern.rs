@@ -7,12 +7,13 @@ use moli_svg::{
 };
 use style::properties::LonghandId;
 
-use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
+use crate::SvgLayoutSource;
+use moli_dom::native::NativeNodeId;
 
-use super::{inline_svg::clips_svg_overflow, inline_svg_gradient::svg_paint_server_chain};
+use super::{gradient::svg_paint_server_chain, scene::clips_svg_overflow};
 
 pub(super) struct PatternLayout {
-    pub source: DomHandle,
+    pub source: NativeNodeId,
     pub origin: [f64; 2],
     pub tile_size: LayoutSize,
     pub grid_to_user_space: LayoutTransform2D,
@@ -21,13 +22,12 @@ pub(super) struct PatternLayout {
 }
 
 pub(super) fn svg_pattern_layout(
-    reads: &mut StyleObservation<'_>,
-    element: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    element: NativeNodeId,
     viewport: SvgViewport,
     bounds: SvgGeometryBox,
 ) -> Option<PatternLayout> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let chain = svg_paint_server_chain(dom, element, |kind| kind == SvgElementKind::Pattern)?;
     let raw = |name| {
         chain
@@ -73,7 +73,7 @@ pub(super) fn svg_pattern_layout(
             || [LonghandId::OverflowX, LonghandId::OverflowY]
                 .into_iter()
                 .any(|property| {
-                    runtime.computed_style_overrides_presentation_attribute(&style, property)
+                    reads.computed_style_overrides_presentation_attribute(&style, property)
                 }))
     {
         return None;
@@ -90,15 +90,15 @@ pub(super) fn svg_pattern_layout(
         style.clone()
     };
     let transform = resolve_svg_transform(&transform_style, grid_viewport, || None)?;
-    let viewport_style = runtime.style_viewport();
+    let (viewport_width_px, viewport_height_px) = reads.css_viewport();
     let numeric = moli_css_parse::CssNumericContext {
         font_size_px: Some(f64::from(
             style
                 .effective_zoom
                 .unzoom(style.clone_font_size().computed_size().px()),
         )),
-        viewport_width_px: viewport_style.width,
-        viewport_height_px: viewport_style.height,
+        viewport_width_px,
+        viewport_height_px,
         ..Default::default()
     };
     let length = |property: SvgPropertyId| {
