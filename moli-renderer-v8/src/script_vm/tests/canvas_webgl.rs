@@ -979,9 +979,13 @@ fn html_canvas_linear_gradient_surface_is_available_for_fingerprinting_scripts()
     );
 }
 
-#[test]
-fn canvas_to_blob_encodes_jpeg_and_keeps_png_fallback() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-blob-encoding.test/");
+#[tokio::test(flavor = "current_thread")]
+async fn canvas_to_blob_encodes_jpeg_and_keeps_png_fallback() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://canvas-blob-encoding.test/",
+        &loader,
+    );
     vm.eval(
         r#"
 (() => {
@@ -1001,8 +1005,20 @@ fn canvas_to_blob_encodes_jpeg_and_keeps_png_fallback() {
 "#,
     )
     .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while vm
+        .eval_without_microtask_checkpoint_for_test(
+            "blobEncoding[0] !== undefined && blobEncoding[1] !== undefined",
+        )
+        .unwrap()
+        != "true"
+    {
+        wait_for_one_selected_page_task_executor_test_turn_until(&mut vm, &loader, deadline)
+            .await
+            .expect("both canvas blob callbacks should complete");
+    }
     assert_eq!(
-        vm.eval_after_selected_page_tasks("JSON.stringify(blobEncoding)")
+        vm.eval_without_microtask_checkpoint_for_test("JSON.stringify(blobEncoding)")
             .unwrap(),
         r#"[["image/jpeg",255,216,255],["image/png",137,80,78,71]]"#
     );
