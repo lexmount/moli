@@ -284,7 +284,7 @@ fn install_worker_create_image_bitmap<'s>(
 
 fn worker_create_image_bitmap_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
@@ -292,12 +292,19 @@ fn worker_create_image_bitmap_callback<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    let reason = worker_dom_exception_value(
-        scope,
-        "The source image could not be decoded.",
-        "InvalidStateError",
-    );
-    let _ = resolver.reject(scope, reason);
+    if let Ok(source) = args.get(0).try_cast::<v8::Object>()
+        && moli_webapi::interfaces::ImageBitmap::is_instance(scope, source)
+        && let Some(bitmap) = moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source)
+    {
+        let _ = resolver.resolve(scope, bitmap.into());
+    } else {
+        let reason = worker_dom_exception_value(
+            scope,
+            "The source image could not be decoded.",
+            "InvalidStateError",
+        );
+        let _ = resolver.reject(scope, reason);
+    }
     rv.set(promise.into());
 }
 
