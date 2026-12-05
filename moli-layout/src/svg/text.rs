@@ -25,6 +25,7 @@ pub struct SvgTextLayout {
     text: Arc<str>,
     runs: Vec<SvgGlyphs>,
     positions: Vec<SvgClusterPosition>,
+    paint_transforms: Vec<(usize, LayoutTransform2D)>,
 }
 
 pub struct SvgTextSpan {
@@ -416,6 +417,7 @@ impl SvgTextLayout {
             text,
             runs,
             positions,
+            paint_transforms: Vec::new(),
         };
         layout.update_bounds();
         (!layout.runs.is_empty()).then_some(layout)
@@ -559,12 +561,29 @@ impl SvgTextLayout {
         if lengths.is_empty() {
             return;
         }
-        let mut advances: Vec<_> = self
+
+        struct Adjustment {
+            advance: f32,
+            glyph_scale: f32,
+            resolved_by: Option<usize>,
+        }
+
+        let mut adjustments: Vec<_> = self
             .positions
             .iter()
-            .map(|cluster| cluster.advance)
+            .map(|cluster| Adjustment {
+                advance: cluster.advance,
+                glyph_scale: 1.0,
+                resolved_by: None,
+            })
             .collect();
-        let mut scales = vec![1.0; self.positions.len()];
+        let visual_order = |a: usize, b: usize| {
+            let a = &self.positions[a];
+            let b = &self.positions[b];
+            a.line
+                .cmp(&b.line)
+                .then_with(|| a.rect.x.total_cmp(&b.rect.x))
+        };
         for length in lengths {
             let start = self
                 .positions
@@ -572,47 +591,53 @@ impl SvgTextLayout {
             let end = self
                 .positions
                 .partition_point(|p| p.range.start < length.range.end);
-            let used: f32 = advances[start..end].iter().sum();
-            if used <= 0.0 || !used.is_finite() || used == length.length {
+            let Some(last) = (start..end).max_by(|&a, &b| visual_order(a, b)) else {
+                continue;
+            };
+            let span = &mut adjustments[start..end];
+            let last = last - start;
+            let trailing =
+                span[last].advance - self.positions[start + last].advance * span[last].glyph_scale;
+            let used = span.iter().map(|glyph| glyph.advance).sum::<f32>() - trailing;
+            if used <= 0.0 || !used.is_finite() {
                 continue;
             }
             if length.stretch_glyphs {
                 let scale = length.length / used;
-                for (advance, glyph_scale) in
-                    advances[start..end].iter_mut().zip(&mut scales[start..end])
-                {
-                    *advance *= scale;
-                    *glyph_scale *= scale;
-                }
-            } else if end - start > 1 {
-                // Add spacing between clusters in their visual order. There is
-                // no spacing after the visually last cluster of this element.
-                let last = (start..end)
-                    .max_by(|&a, &b| {
-                        let a = &self.positions[a];
-                        let b = &self.positions[b];
-                        a.line
-                            .cmp(&b.line)
-                            .then_with(|| a.rect.x.total_cmp(&b.rect.x))
-                    })
-                    .unwrap();
-                let spacing = (length.length - used) / (end - start - 1) as f32;
-                for (index, advance) in advances[start..end].iter_mut().enumerate() {
-                    if start + index != last {
-                        *advance += spacing;
+                for glyph in &mut *span {
+                    glyph.advance *= scale;
+                    if glyph.resolved_by.is_none() {
+                        glyph.glyph_scale = scale;
                     }
                 }
+                span[last].advance += trailing * (1.0 - scale);
+            } else {
+                // A resolved descendant contributes one spacing opportunity at its first cluster.
+                let can_add_spacing = |index, glyph: &Adjustment| {
+                    glyph.resolved_by.is_none_or(|first| first == start + index)
+                };
+                let opportunities = span
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, glyph)| can_add_spacing(index, glyph))
+                    .count();
+                if opportunities > 1 {
+                    let spacing = (length.length - used) / (opportunities - 1) as f32;
+                    for (index, glyph) in span.iter_mut().enumerate() {
+                        if can_add_spacing(index, glyph) {
+                            // Spacing after the last cluster shifts following text.
+                            glyph.advance += spacing;
+                        }
+                    }
+                }
+            }
+            for glyph in span {
+                glyph.resolved_by = Some(start);
             }
         }
 
         let mut order: Vec<_> = (0..self.positions.len()).collect();
-        order.sort_unstable_by(|&a, &b| {
-            let a = &self.positions[a];
-            let b = &self.positions[b];
-            a.line
-                .cmp(&b.line)
-                .then_with(|| a.rect.x.total_cmp(&b.rect.x))
-        });
+        order.sort_unstable_by(|&a, &b| visual_order(a, b));
         let mut offsets = vec![PaintPoint::ZERO; self.positions.len()];
         let mut offset = 0.0;
         let mut line = None;
@@ -623,11 +648,12 @@ impl SvgTextLayout {
                 offset = 0.0;
             }
             offsets[index].x = offset;
-            offset += advances[index] - cluster.advance;
+            offset += adjustments[index].advance - cluster.advance;
         }
         self.translate_clusters(&offsets);
         self.advance = 0.0;
-        for (cluster, scale) in self.positions.iter_mut().zip(scales) {
+        for (cluster, adjustment) in self.positions.iter_mut().zip(adjustments) {
+            let scale = adjustment.glyph_scale;
             cluster.advance *= scale;
             self.advance += cluster.advance;
             if scale != 1.0 {
@@ -660,7 +686,8 @@ impl SvgTextLayout {
             LayoutTransform2D::IDENTITY
         };
         let characters: Vec<_> = self.text.char_indices().collect();
-        for cluster in &mut self.positions {
+        self.paint_transforms.clear();
+        for (cluster_index, cluster) in self.positions.iter_mut().enumerate() {
             let Some(placement) = cluster.placement else {
                 continue;
             };
@@ -680,30 +707,38 @@ impl SvgTextLayout {
                     .concatenate(LayoutTransform2D::translation(-point.x, -point.y))
             };
             let center = rect.x + rect.width * 0.5;
-            let rotation = if angle == 0.0 {
-                placement
-            } else {
-                rotate_around(
-                    placement.map_point(PaintPoint::new(cluster.rect.x, cluster.baseline)),
-                    angle.to_radians(),
-                )
-                .concatenate(placement)
-            };
-            let rotation = if upright {
+            let origin = PaintPoint::new(cluster.rect.x, cluster.baseline);
+            let upright_rotation = if upright {
                 rotate_around(
                     PaintPoint::new(center, rect.y + rect.height * 0.5),
                     -quarter_turn,
                 )
-                .concatenate(rotation)
             } else {
-                rotation
+                LayoutTransform2D::IDENTITY
             };
+            let rotation = if angle == 0.0 {
+                placement
+            } else {
+                rotate_around(placement.map_point(origin), angle.to_radians())
+                    .concatenate(placement)
+            };
+            let rotation = upright_rotation.concatenate(rotation);
             cluster.placement = if let Some(path) = text_path_at(paths, cluster.range.start) {
                 let path = &paths[path];
                 path.path
                     .glyph_transform(center.into(), path.start_offset)
                     .map(|path| path.concatenate(rotation))
             } else {
+                if angle != 0.0 && placement.coefficients[0] != 1.0 {
+                    // Paint stretches the rotated glyph along the inline axis. The
+                    // API bounds are the rotated, already-stretched character cell.
+                    self.paint_transforms.push((
+                        cluster_index,
+                        axis.concatenate(upright_rotation)
+                            .concatenate(placement)
+                            .concatenate(rotate_around(origin, angle.to_radians())),
+                    ));
+                }
                 Some(axis.concatenate(rotation))
             };
         }
@@ -720,11 +755,21 @@ impl SvgTextLayout {
 
     pub(super) fn ink_bounds(&self) -> LayoutRect {
         let outset = self.stroke_outset();
+        let bounds =
+            self.paint_transforms
+                .iter()
+                .fold(self.bounds, |bounds, (index, transform)| {
+                    bounds.union(
+                        transform
+                            .map_rect(self.positions[*index].rect)
+                            .bounding_rect(),
+                    )
+                });
         LayoutRect::new(
-            self.bounds.x - outset,
-            self.bounds.y - outset,
-            self.bounds.width + 2.0 * outset,
-            self.bounds.height + 2.0 * outset,
+            bounds.x - outset,
+            bounds.y - outset,
+            bounds.width + 2.0 * outset,
+            bounds.height + 2.0 * outset,
         )
     }
 
@@ -751,6 +796,7 @@ impl SvgTextLayout {
         size_of::<Self>()
             + self.text.len()
             + self.positions.capacity() * size_of::<SvgClusterPosition>()
+            + self.paint_transforms.capacity() * size_of::<(usize, LayoutTransform2D)>()
             + self
                 .runs
                 .iter()
@@ -806,15 +852,22 @@ impl SvgTextLayout {
     }
 
     fn glyph_placement(&self, range: &Range<usize>) -> Option<LayoutTransform2D> {
-        self.cluster_for_range(range)
-            .and_then(|position| position.placement)
+        self.paint_placement(self.cluster_index(range))
     }
 
-    fn cluster_for_range(&self, range: &Range<usize>) -> Option<&SvgClusterPosition> {
-        let index = self
-            .positions
-            .partition_point(|position| position.range.end <= range.start);
-        self.positions.get(index)
+    fn cluster_index(&self, range: &Range<usize>) -> usize {
+        self.positions
+            .partition_point(|position| position.range.end <= range.start)
+    }
+
+    fn paint_placement(&self, index: usize) -> Option<LayoutTransform2D> {
+        match self
+            .paint_transforms
+            .binary_search_by_key(&index, |&(index, _)| index)
+        {
+            Ok(overridden) => Some(self.paint_transforms[overridden].1),
+            Err(_) => self.positions.get(index)?.placement,
+        }
     }
 
     fn paint_decorations(
@@ -825,8 +878,8 @@ impl SvgTextLayout {
     ) {
         for &index in indices {
             let mut pending: Option<PaintTextDecoration> = None;
-            for position in &self.positions {
-                let decoration = position.placement.and_then(|placement| {
+            for (cluster, position) in self.positions.iter().enumerate() {
+                let decoration = self.paint_placement(cluster).and_then(|placement| {
                     let mut decoration = position.decorations.as_ref()?[index].clone()?;
                     decoration.transform = transform.concatenate(placement);
                     Some(decoration)
@@ -905,7 +958,14 @@ impl SvgTextLayout {
                                 .map_or(0.0, |stroke| stroke.outline_outset(0.0));
                         let bounds = run.clusters[start..end]
                             .iter()
-                            .filter_map(|range| self.cluster_for_range(range)?.bounds())
+                            .filter_map(|range| {
+                                let index = self.cluster_index(range);
+                                Some(
+                                    self.paint_placement(index)?
+                                        .map_rect(self.positions[index].rect)
+                                        .bounding_rect(),
+                                )
+                            })
                             .reduce(LayoutRect::union)
                             .unwrap_or(self.bounds);
                         crate::overflow::outset_rect(bounds, outset, outset, outset, outset)

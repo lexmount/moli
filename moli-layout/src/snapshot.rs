@@ -359,11 +359,19 @@ pub enum PaintGradientHueDirection {
     Decreasing,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintGradientAlphaSpace {
+    #[default]
+    Premultiplied,
+    Straight,
+}
+
 /// Backend-neutral interpolation contract for one owned gradient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaintGradientInterpolation {
     pub color_space: PaintGradientColorSpace,
     pub hue_direction: PaintGradientHueDirection,
+    pub alpha_space: PaintGradientAlphaSpace,
 }
 
 /// One resolved gradient stop. Offsets are normalized to the gradient line.

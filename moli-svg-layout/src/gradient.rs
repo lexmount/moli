@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use moli_layout::{
-    LayoutPoint, LayoutTransform2D, PaintBrush, PaintColor, PaintGradientColorSpace,
-    PaintGradientExtend, PaintGradientInterpolation, PaintGradientStop, PaintLinearGradient,
-    PaintRadialGradient,
+    LayoutPoint, LayoutTransform2D, PaintBrush, PaintColor, PaintGradientAlphaSpace,
+    PaintGradientColorSpace, PaintGradientExtend, PaintGradientInterpolation, PaintGradientStop,
+    PaintLinearGradient, PaintRadialGradient,
     svg::{SvgViewport, resolve_svg_length, resolve_svg_transform},
 };
 use moli_svg::{
@@ -71,6 +71,7 @@ pub(super) fn gradient_brush(
         } else {
             PaintGradientColorSpace::Srgb
         },
+        alpha_space: PaintGradientAlphaSpace::Straight,
         ..Default::default()
     };
 
