@@ -179,17 +179,8 @@ fn dom_implementation_create_html_document_callback<'s>(
     else {
         return;
     };
-    let owner_document = dom_implementation_owner_document(scope, args.this());
-    let execution_context = owner_document.and_then(|document| {
-        let (host, handle) =
-            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, document)
-                .ok()?;
-        unsafe { &*host }.document_execution_context_for_node(handle)
-    });
-    let relevant_context = owner_document
-        .and_then(|document| crate::native_bridge::node_relevant_context(scope, document))
-        .or_else(|| args.this().get_creation_context(scope))
-        .unwrap_or_else(|| scope.get_current_context());
+    let (relevant_context, execution_context) =
+        dom_implementation_document_creation_context(scope, args.this());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_html_document_value(target_scope, parsed.title.as_deref()) {
         Some(value) => {
@@ -198,6 +189,27 @@ fn dom_implementation_create_html_document_callback<'s>(
         }
         None => rv.set_undefined(),
     }
+}
+
+fn dom_implementation_document_creation_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    implementation: v8::Local<'s, v8::Object>,
+) -> (
+    v8::Local<'s, v8::Context>,
+    Option<crate::native_bridge::DocumentExecutionContext>,
+) {
+    let owner_document = dom_implementation_owner_document(scope, implementation);
+    let execution_context = owner_document.and_then(|document| {
+        let (host, handle) =
+            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, document)
+                .ok()?;
+        unsafe { &*host }.document_execution_context_for_node(handle)
+    });
+    let relevant_context = owner_document
+        .and_then(|document| crate::native_bridge::node_relevant_context(scope, document))
+        .or_else(|| implementation.get_creation_context(scope))
+        .unwrap_or_else(|| scope.get_current_context());
+    (relevant_context, execution_context)
 }
 
 fn set_created_document_execution_context<'s>(
@@ -253,17 +265,8 @@ fn dom_implementation_create_document_callback<'s>(
     else {
         return;
     };
-    let owner_document = dom_implementation_owner_document(scope, args.this());
-    let execution_context = owner_document.and_then(|document| {
-        let (host, handle) =
-            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, document)
-                .ok()?;
-        unsafe { &*host }.document_execution_context_for_node(handle)
-    });
-    let relevant_context = owner_document
-        .and_then(|document| crate::native_bridge::node_relevant_context(scope, document))
-        .or_else(|| args.this().get_creation_context(scope))
-        .unwrap_or_else(|| scope.get_current_context());
+    let (relevant_context, execution_context) =
+        dom_implementation_document_creation_context(scope, args.this());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_document_value(
         target_scope,
