@@ -2043,16 +2043,7 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
                     go!(self: to State::Doctype);
                 } else {
                     // ↪ "[CDATA["
-                    if self
-                        .sink
-                        .adjusted_current_node_present_but_not_in_html_namespace()
-                        && eat_exact!(self, input, "[CDATA[")
-                    {
-                        // Consume those characters.
-                        // If there is an adjusted current node and it is not an element in the HTML namespace,
-                        // then switch to the CDATA section state. Otherwise, this is a cdata-in-html-content parse error.
-                        // Create a comment token whose data is "[CDATA[". Switch to the bogus comment state.
-                        // FIXME: Create that comment token.
+                    if self.sink.allows_cdata() && eat_exact!(self, input, "[CDATA[") {
                         go!(self: clear_temp; to State::CdataSection);
                     }
 

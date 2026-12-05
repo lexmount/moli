@@ -150,11 +150,16 @@ pub trait TokenSink {
     /// Signal that tokenization reached the end of the document.
     fn end(&self) {}
 
-    /// Used in the [markup declaration open state]. By default, this always
-    /// returns false and thus all CDATA sections are tokenized as bogus
-    /// comments.
+    /// Whether the adjusted current node allows CDATA in the
+    /// [markup declaration open state].
     ///
     /// [markup declaration open state]: https://html.spec.whatwg.org/multipage/#markup-declaration-open-state
+    fn allows_cdata(&self) -> bool {
+        self.adjusted_current_node_present_but_not_in_html_namespace()
+    }
+
+    /// Whether the adjusted current node exists and is outside the HTML
+    /// namespace.
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
         false
     }

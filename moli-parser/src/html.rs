@@ -2574,6 +2574,7 @@ mod tests {
 
     const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
     const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
+    const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
     #[test]
     fn registry_associations_follow_new_parser_nodes_without_replaying_prior_roots() {
@@ -3007,6 +3008,59 @@ mod tests {
             "plain annotation-xml must not opt into HTML integration point parsing"
         );
     }
+
+    #[test]
+    fn cdata_in_fragments_uses_the_adjusted_context_element() {
+        for (namespace, local_name, source, expected) in [
+            (
+                SVG_NS,
+                "foreignObject",
+                "<![CDATA[y]]>",
+                "<!--[CDATA[y]]-->",
+            ),
+            (SVG_NS, "title", "x<![CDATA[y]]>", "x<!--[CDATA[y]]-->"),
+            (MATHML_NS, "mi", "x<![CDATA[y]]>", "x<!--[CDATA[y]]-->"),
+            (SVG_NS, "path", "<![CDATA[y]]>", "y"),
+            (MATHML_NS, "mglyph", "x<![CDATA[y]]>", "xy"),
+        ] {
+            let document = HtmlParser::SCRIPTING_ENABLED
+                .parse_fragment_without_declarative_shadow_roots(
+                    Url::parse("https://example.test/").unwrap(),
+                    namespace,
+                    local_name,
+                    source.to_owned(),
+                );
+            let root = first_element_by_ns(&document, HTML_NS, "html");
+            assert_eq!(
+                document.inner_html(root).as_deref(),
+                Some(expected),
+                "{local_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn cdata_in_document_parsing_respects_annotation_xml_encoding() {
+        let document = parse_test_document(concat!(
+            "<!doctype html><math>",
+            "<annotation-xml encoding='TEXT/HTML'><![CDATA[y]]></annotation-xml>",
+            "<annotation-xml encoding='application/xml'><![CDATA[y]]></annotation-xml>",
+            "</math>",
+        ));
+        let annotations = document.elements_by_tag_name_ns(
+            document.document_node_id(),
+            Some(MATHML_NS),
+            "annotation-xml",
+            true,
+        );
+        assert_eq!(annotations.len(), 2);
+        assert_eq!(
+            document.inner_html(annotations[0]).as_deref(),
+            Some("<!--[CDATA[y]]-->")
+        );
+        assert_eq!(document.inner_html(annotations[1]).as_deref(), Some("y"));
+    }
+
     #[test]
     fn customizable_select_preserves_option_wrapper_elements() {
         let document = parse_test_document(concat!(

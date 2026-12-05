@@ -610,6 +610,23 @@ where
         !self.open_elems.borrow().is_empty()
             && *self.sink.elem_name(&self.adjusted_current_node()).ns() != ns!(html)
     }
+
+    fn allows_cdata(&self) -> bool {
+        if self.open_elems.borrow().is_empty() {
+            return false;
+        }
+
+        // Blink and WebKit tokenize CDATA as a comment at integration points.
+        // In a fragment this can be the context element, not the synthetic root.
+        let current = self.adjusted_current_node();
+        let name = self.sink.elem_name(&current);
+        let name = name.expanded();
+        *name.ns != ns!(html)
+            && !mathml_text_integration_point(name)
+            && !svg_html_integration_point(name)
+            && !(matches!(name, expanded_name!(mathml "annotation-xml"))
+                && self.sink.is_mathml_annotation_xml_integration_point(&current))
+    }
 }
 
 pub fn html_elem<Handle>(open_elems: &[Handle]) -> &Handle {

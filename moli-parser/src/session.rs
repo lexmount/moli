@@ -350,6 +350,10 @@ impl TokenSink for EmbedderPausingTreeBuilder {
         self.inner
             .adjusted_current_node_present_but_not_in_html_namespace()
     }
+
+    fn allows_cdata(&self) -> bool {
+        self.inner.allows_cdata()
+    }
 }
 
 impl HtmlParserSession {
