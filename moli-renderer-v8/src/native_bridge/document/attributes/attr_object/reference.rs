@@ -18,6 +18,22 @@ pub(crate) struct AttrReference<'s> {
 }
 
 impl<'s> AttrReference<'s> {
+    pub(crate) fn identity(&self) -> v8::Local<'s, v8::Object> {
+        self.state
+    }
+
+    pub(crate) fn wrapper_in_current_world(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let current = scope.get_current_context();
+        let creation = self.object.get_creation_context(scope)?;
+        if contexts_share_wrapper_world(creation, current) {
+            return Some(self.object);
+        }
+        attr_wrapper_in_world(scope, self.state, current)
+    }
+
     pub fn metadata(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

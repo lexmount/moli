@@ -8,8 +8,8 @@ pub(crate) use selection_drag::{
 use super::super::util::node_wrapper_from_handle;
 use super::range::{
     RangeBoundaryHandle, RangeBoundaryHandles, RangeBoundarySide, native_range_boundary_handles,
-    native_range_boundary_point, range_boundary_container_object, range_boundary_offset,
-    range_is_collapsed, set_range_boundary,
+    native_range_boundary_point, range_attribute_document, range_boundary_container_object,
+    range_boundary_offset, range_is_collapsed, set_range_boundary,
 };
 use super::*;
 use crate::document_runtime::DomHandle;
@@ -51,13 +51,15 @@ pub(in crate::context_bootstrap::range_algorithms) use tree_ops::{
     node_contains_handle, node_handle_for_range_insert, node_handle_for_tree_op,
     node_type_for_handle, node_wrapper_for_handle, node_wrapper_for_handle_prefer_paired,
     parent_handle, previous_sibling_handle, prospective_child_index_after_removal_handle,
-    range_insert_move_internal_handle, range_inserted_node_length_handle, range_node_length_handle,
-    range_slice_utf16_string, remove_child_internal_handle, set_character_data_utf16_units_handle,
+    range_attribute_document_handle, range_insert_move_internal_handle,
+    range_inserted_node_length_handle, range_node_length_handle, range_slice_utf16_string,
+    remove_child_internal_handle, set_character_data_utf16_units_handle,
     split_text_internal_handle, validate_pre_insert_internal_handle,
 };
 
 pub(in crate::context_bootstrap::range_algorithms) use ordering::common_ancestor_handle;
 
 pub(in crate::context_bootstrap::range_algorithms) use mutation::{
-    range_insert_node_handle_at_boundary, range_select_node_handle,
+    range_insert_node_handle_at_boundary, range_insertion_container_handle,
+    range_select_node_handle,
 };

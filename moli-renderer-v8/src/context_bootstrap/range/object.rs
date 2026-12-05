@@ -3,11 +3,14 @@ use super::static_storage::{
 };
 use super::*;
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::{RangeBoundarySide, RangeRecordHandle};
+use crate::native_bridge::{NativeNodeReference, RangeBoundarySide, RangeRecordHandle};
+use crate::util::{get_private_object, set_private_value};
+use moli_v8_util::private_key;
 
 pub(in crate::context_bootstrap) const RANGE_RECORD_LIFETIME_INTERNAL_FIELD_INDEX: usize = 0;
 pub(in crate::context_bootstrap) const RANGE_RECORD_ID_INTERNAL_FIELD_INDEX: usize = 1;
 pub(in crate::context_bootstrap) const RANGE_WRAPPER_INTERNAL_FIELD_COUNT: usize = 2;
+const RANGE_ATTRIBUTE_CONTAINER_SLOT: &str = "__moliRangeAttributeContainer";
 
 // Constructors read ordinary wrappers before branding is complete. Only native
 // world wrappers and registered native Proxies may use another object's storage.
@@ -179,6 +182,11 @@ pub(in crate::context_bootstrap) fn range_boundary_container_object<'s>(
     if let Some(native) = native_range_boundary_container_object(scope, range, side) {
         return Some(native);
     }
+    if let Some(attr) = range_attribute_container(scope, range)
+        && let NativeNodeReference::Attr(attr) = NativeNodeReference::from_object(scope, attr)?
+    {
+        return attr.wrapper_in_current_world(scope);
+    }
     static_range_boundary_container_object(scope, range, side)
 }
 
@@ -190,7 +198,29 @@ pub(in crate::context_bootstrap) fn range_boundary_offset<'s>(
     if let Some(native) = native_range_boundary_offset(scope, range, side) {
         return native as f64;
     }
+    if range_attribute_container(scope, range).is_some() {
+        return 0.0;
+    }
     static_range_boundary_offset(scope, range, side)
+}
+
+fn range_attribute_container<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let range = range_backing_object(scope, range)?;
+    get_private_object(scope, range, RANGE_ATTRIBUTE_CONTAINER_SLOT)
+}
+
+pub(in crate::context_bootstrap) fn range_attribute_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let node = range_attribute_container(scope, range)?;
+    let NativeNodeReference::Attr(attr) = NativeNodeReference::from_object(scope, node)? else {
+        return None;
+    };
+    attr.owner_document(scope)
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +284,15 @@ fn initialize_native_range_record<'s>(
         })
         .or_else(|| unsafe { &mut *host_ptr }.create_range_record(document_handle));
     if let Some(handle) = handle {
+        if existing_handle.is_some() {
+            let undefined = v8::undefined(scope);
+            set_private_value(
+                scope,
+                range,
+                RANGE_ATTRIBUTE_CONTAINER_SLOT,
+                undefined.into(),
+            );
+        }
         set_range_native_record_handle_storage(scope, range, handle);
         unsafe { &mut *host_ptr }.register_live_range_record(scope, range, handle);
     }
@@ -325,10 +364,49 @@ fn set_native_range_record_boundary<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return false;
     };
-    let Some(container_handle) = dom_handle_for_range_object(scope, host_ptr, container) else {
+    if let Some(container_handle) = dom_handle_for_range_object(scope, host_ptr, container) {
+        let Some(restored_tree_boundaries) = unsafe { &mut *host_ptr }.set_range_record_boundary(
+            handle,
+            side,
+            container_handle,
+            offset,
+        ) else {
+            return false;
+        };
+        if restored_tree_boundaries && let Some(backing) = range_backing_object(scope, range) {
+            let undefined = v8::undefined(scope);
+            set_private_value(
+                scope,
+                backing,
+                RANGE_ATTRIBUTE_CONTAINER_SLOT,
+                undefined.into(),
+            );
+        }
+        return true;
+    }
+
+    if offset != 0 {
+        return false;
+    }
+    let Some(NativeNodeReference::Attr(attr)) = NativeNodeReference::from_object(scope, container)
+    else {
         return false;
     };
-    unsafe { &mut *host_ptr }.set_range_record_boundary(handle, side, container_handle, offset)
+    let Some(backing) = range_backing_object(scope, range) else {
+        return false;
+    };
+    let Some(key) = private_key(scope, RANGE_ATTRIBUTE_CONTAINER_SLOT) else {
+        return false;
+    };
+    if backing.set_private(scope, key, attr.object.into()) != Some(true) {
+        return false;
+    }
+    if unsafe { &mut *host_ptr }.set_range_record_attr_root(handle) {
+        return true;
+    }
+    let undefined = v8::undefined(scope);
+    let _ = backing.set_private(scope, key, undefined.into());
+    false
 }
 
 fn dom_handle_for_range_object<'s>(

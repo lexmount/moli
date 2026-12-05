@@ -443,3 +443,51 @@ fn svg_length_specified_units_use_restricted_float_conversion() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn range_tracks_attribute_boundaries_when_returning_to_the_tree() {
+    let mut vm = new_storage_html_test_vm("https://range-attribute-boundaries.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const text = document.createTextNode('abcd');
+          document.body.append(text);
+          const attributeDocument = document.implementation.createHTMLDocument('attribute owner');
+          const owner = attributeDocument.createElement('div');
+          owner.setAttribute('data-range', 'value');
+          const attr = owner.getAttributeNode('data-range');
+          const range = document.createRange();
+          range.setStart(text, 1);
+          range.setEnd(text, 2);
+          range.setStart(attr, 0);
+
+          text.insertData(0, 'x');
+          owner.removeAttributeNode(attr);
+          attr.value = 'updated value';
+          if (range.startContainer !== attr || range.endContainer !== attr ||
+              !range.collapsed || range.toString() !== '') {
+            throw new Error('attribute boundary changed after tree edits or detachment');
+          }
+          const clone = range.cloneRange();
+          const fragment = clone.cloneContents();
+          if (clone.startContainer !== attr || fragment.ownerDocument !== attributeDocument ||
+              fragment.hasChildNodes()) {
+            throw new Error('cloning lost the attribute boundary or its document');
+          }
+          const parsed = range.createContextualFragment('<span>contents</span>');
+          if (parsed.ownerDocument !== attributeDocument || parsed.firstChild.localName !== 'span') {
+            throw new Error('contextual fragment used the wrong document');
+          }
+
+          range.setEnd(text, 2);
+          text.insertData(0, 'y');
+          return range.startContainer === text && range.endContainer === text &&
+            range.startOffset === 3 && range.endOffset === 3 && range.collapsed &&
+            clone.startContainer === attr;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
