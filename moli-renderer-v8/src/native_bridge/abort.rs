@@ -1,5 +1,5 @@
 use crate::abort_signal_route::AbortAlgorithm;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::super::document_runtime::EventTargetHandle;
 use super::super::util::{get_private_value, set_private_value};
@@ -454,22 +454,12 @@ impl AbortStore {
         dependent_signal_id: u32,
         input_signal_ids: impl IntoIterator<Item = u32>,
     ) {
-        let mut sources = Vec::new();
-        let mut seen = HashSet::new();
-        for input_signal_id in input_signal_ids {
-            let Some(state) = self.signal_state(input_signal_id) else {
-                continue;
-            };
-            let roots = state
-                .source_signals
-                .as_deref()
-                .unwrap_or(std::slice::from_ref(&input_signal_id));
-            for &source_signal_id in roots {
-                if seen.insert(source_signal_id) {
-                    sources.push(source_signal_id);
-                }
-            }
-        }
+        let sources = crate::abort_signal_dependencies::collect_source_signals(
+            input_signal_ids.into_iter().filter_map(|input| {
+                self.signal_state(input)
+                    .map(|state| (input, state.source_signals.as_deref()))
+            }),
+        );
         for &source_signal_id in &sources {
             if let Some(state) = self.signal_state_mut(source_signal_id) {
                 state.dependent_signals.push(dependent_signal_id);
