@@ -59,7 +59,7 @@ impl CanvasColor {
         color
             .flags
             .remove(ColorFlags::IS_LEGACY_SRGB | ColorFlags::ALPHA_IS_NONE);
-        let mut css = if missing_components
+        let css = if missing_components
             && matches!(color.color_space, ColorSpace::Hsl | ColorSpace::Hwb)
         {
             let name = match color.color_space {
@@ -88,19 +88,23 @@ impl CanvasColor {
             color.to_css_string()
         };
 
-        if alpha != Some(1.0) {
-            css.pop();
-            css.push_str(" / ");
-            if let Some(alpha) = alpha {
-                let rounded = (f64::from(alpha) * 1_000_000.0).round() / 1_000_000.0;
-                css.push_str(&rounded.to_string());
-            } else {
-                css.push_str("none");
-            }
-            css.push(')');
-        }
-        css
+        with_modern_color_alpha(css, alpha)
     }
+}
+
+fn with_modern_color_alpha(mut css: String, alpha: Option<f32>) -> String {
+    if alpha != Some(1.0) {
+        css.pop();
+        css.push_str(" / ");
+        if let Some(alpha) = alpha {
+            let rounded = (f64::from(alpha) * 1_000_000.0).round() / 1_000_000.0;
+            css.push_str(&rounded.to_string());
+        } else {
+            css.push_str("none");
+        }
+        css.push(')');
+    }
+    css
 }
 
 fn serialize_hsl_hwb_component(component: Option<f32>, unit: &str) -> String {
@@ -131,6 +135,67 @@ fn serialize_hsl_hwb_component(component: Option<f32>, unit: &str) -> String {
 pub fn parse_css_color_to_opaque_srgb_hex(value: &str) -> Option<String> {
     let [red, green, blue, _alpha] = parse_css_color_to_srgb_bytes(value)?;
     Some(format!("#{red:02x}{green:02x}{blue:02x}"))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorWellSpace {
+    #[default]
+    LimitedSrgb,
+    DisplayP3,
+}
+
+impl ColorWellSpace {
+    pub fn from_attribute(value: Option<&str>) -> Self {
+        if value.is_some_and(|value| value.eq_ignore_ascii_case("display-p3")) {
+            Self::DisplayP3
+        } else {
+            Self::LimitedSrgb
+        }
+    }
+
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::LimitedSrgb => "limited-srgb",
+            Self::DisplayP3 => "display-p3",
+        }
+    }
+}
+
+pub fn serialize_color_well_value(value: &str, space: ColorWellSpace, alpha: bool) -> String {
+    if space == ColorWellSpace::LimitedSrgb && !alpha {
+        return parse_css_color_to_opaque_srgb_hex(value).unwrap_or_else(|| "#000000".to_owned());
+    }
+
+    let color = parse_css_color_to_absolute(value).unwrap_or(AbsoluteColor::BLACK);
+    let mut serialized_color = match space {
+        ColorWellSpace::LimitedSrgb => {
+            let [red, green, blue, alpha] =
+                absolute_srgb_bytes(color).map(|component| f32::from(component) / 255.0);
+            AbsoluteColor::new(ColorSpace::Srgb, red, green, blue, alpha)
+        }
+        ColorWellSpace::DisplayP3 => {
+            let mut opacity = if alpha {
+                color.alpha().unwrap_or(0.0)
+            } else {
+                1.0
+            };
+            if color.is_legacy_syntax() {
+                // Legacy colors have an 8-bit alpha channel before conversion.
+                opacity = (opacity * 255.0).round() / 255.0;
+            }
+            let converted = color.to_color_space(ColorSpace::DisplayP3);
+            AbsoluteColor::new(
+                ColorSpace::DisplayP3,
+                converted.c0().unwrap_or(0.0),
+                converted.c1().unwrap_or(0.0),
+                converted.c2().unwrap_or(0.0),
+                opacity,
+            )
+        }
+    };
+    let opacity = serialized_color.alpha();
+    serialized_color.alpha = 1.0;
+    with_modern_color_alpha(serialized_color.to_css_string(), opacity)
 }
 
 /// Parse a CSS color and return clipped, unpremultiplied sRGB bytes.

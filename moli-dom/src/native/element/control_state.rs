@@ -4,6 +4,7 @@ use crate::forms::{
 };
 use crate::native::{DomStringValue, NativeNodeId};
 use indexmap::IndexSet;
+use moli_css_parse::ColorWellSpace;
 use moli_html_input_type::{InputType, InputValueMode};
 use std::collections::HashMap;
 
@@ -308,6 +309,8 @@ impl ElementControlState {
                 &default_value.clone().unwrap_or_default(),
                 InputValueSanitizationContext {
                     multiple: attribute("multiple").is_some(),
+                    color_alpha: attribute("alpha").is_some(),
+                    color_space: ColorWellSpace::from_attribute(attribute("colorspace")),
                     min: attribute("min"),
                     max: attribute("max"),
                     step: attribute("step"),
@@ -1030,7 +1033,12 @@ impl ElementControlState {
                     ));
                 }
             }
-            ("input", "multiple") if input_type == InputType::Email => {
+            ("input", attribute)
+                if matches!(
+                    (input_type, attribute),
+                    (InputType::Email, "multiple") | (InputType::Color, "alpha" | "colorspace")
+                ) =>
+            {
                 let source = if self.input_value_dirty {
                     self.input_value.clone().unwrap_or_default()
                 } else {
