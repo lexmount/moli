@@ -153,21 +153,7 @@ pub(in crate::streams) fn readable_stream_reader_read_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !readable_stream_reader_is_branded(scope, args.this()) {
-        let reason = reader_lock_released_type_error(scope);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        }
-        return;
-    }
-    let Some(stream) = stream_slot_object(scope, args.this(), READABLE_STREAM_READER_STREAM_SLOT)
-    else {
-        let reason = reader_lock_released_type_error(scope);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        } else {
-            rv.set_undefined();
-        }
+    let Some(stream) = reader_stream_or_rejected_promise(scope, args.this(), &mut rv) else {
         return;
     };
     if let Some(promise) = read_from_stream_as_promise(scope, stream) {
@@ -183,19 +169,7 @@ pub(in crate::streams) fn readable_stream_byob_reader_read_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !readable_stream_reader_is_branded(scope, args.this()) {
-        let reason = reader_lock_released_type_error(scope);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        }
-        return;
-    }
-    let Some(stream) = stream_slot_object(scope, args.this(), READABLE_STREAM_READER_STREAM_SLOT)
-    else {
-        let reason = reader_lock_released_type_error(scope);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        }
+    let Some(stream) = reader_stream_or_rejected_promise(scope, args.this(), &mut rv) else {
         return;
     };
     if v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)).is_err() {
@@ -388,21 +362,7 @@ pub(in crate::streams) fn readable_stream_reader_cancel_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !readable_stream_reader_is_branded(scope, args.this()) {
-        let reason = reader_lock_released_type_error(scope);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        }
-        return;
-    }
-    let Some(stream) = stream_slot_object(scope, args.this(), READABLE_STREAM_READER_STREAM_SLOT)
-    else {
-        let reason = reader_lock_released_type_error(scope);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        } else {
-            rv.set_undefined();
-        }
+    let Some(stream) = reader_stream_or_rejected_promise(scope, args.this(), &mut rv) else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<ReadableStreamReaderCancelArgs<'s>>(scope, &args)
@@ -415,6 +375,25 @@ pub(in crate::streams) fn readable_stream_reader_cancel_callback<'s>(
     } else {
         rv.set_undefined();
     }
+}
+
+fn reader_stream_or_rejected_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    reader: v8::Local<'s, v8::Object>,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if readable_stream_reader_is_branded(scope, reader)
+        && let Some(stream) = stream_slot_object(scope, reader, READABLE_STREAM_READER_STREAM_SLOT)
+    {
+        return Some(stream);
+    }
+    let reason = reader_lock_released_type_error(scope);
+    if let Some(promise) = rejected_promise_value(scope, reason) {
+        rv.set(promise);
+    } else {
+        rv.set_undefined();
+    }
+    None
 }
 
 pub(in crate::streams) fn readable_stream_reader_closed_getter<'s>(
