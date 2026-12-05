@@ -17,29 +17,11 @@ impl ServiceWorkerRuntimeService {
         completion_tx: &tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
     ) {
         let mut state = self.inner.state.lock();
-        state
-            .worker_client_lifecycle_watchers
-            .retain(|watcher| watcher.completion_tx.strong_count() > 0);
-        if state
-            .worker_client_lifecycle_watchers
-            .iter()
-            .any(|watcher| {
-                watcher.scope_url == *scope_url
-                    && watcher.storage_key == storage_key
-                    && watcher
-                        .completion_tx
-                        .upgrade()
-                        .is_some_and(|sender| sender.same_channel(completion_tx))
-            })
-        {
-            return;
-        }
-        state.worker_client_lifecycle_watchers.push(
-            super::super::state::ServiceWorkerWorkerClientLifecycleWatcher {
-                scope_url: scope_url.clone(),
-                storage_key: storage_key.to_owned(),
-                completion_tx: completion_tx.downgrade(),
-            },
+        watch_registration_from_worker_client_locked(
+            &mut state,
+            scope_url,
+            storage_key,
+            completion_tx,
         );
     }
 
@@ -367,6 +349,29 @@ impl ServiceWorkerRuntimeService {
         service_worker_control_state_from_registration_active_version(&state, registration)
     }
 
+    pub(crate) fn observe_controller_for_worker_client(
+        &self,
+        client_id: ServiceWorkerClientId,
+        completion_tx: &tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
+    ) -> Option<ServiceWorkerControlState> {
+        let mut state = self.inner.state.lock();
+        let client = state.live_clients.get(&client_id)?;
+        let registration = controller_registration_for_client_locked(&state, client)?;
+        let controller =
+            service_worker_control_state_from_registration_active_version(&state, registration)?;
+        let scope_url = registration.scope_url.clone();
+        let storage_key = registration.storage_key.clone();
+        // Keep the subscription and snapshot in one transaction so activation
+        // cannot finish between observing the controller and watching its state.
+        watch_registration_from_worker_client_locked(
+            &mut state,
+            &scope_url,
+            &storage_key,
+            completion_tx,
+        );
+        Some(controller)
+    }
+
     pub(crate) fn matching_controller_for_client_fetch(
         &self,
         client_id: ServiceWorkerClientId,
@@ -456,6 +461,38 @@ pub(super) fn controller_registration_for_client_locked<'a>(
         .filter(|registration| registration.controlled_client_ids.contains(&client.id))
         .filter(|registration| service_worker_registration_matches_client(registration, client))
         .max_by_key(|registration| registration.scope_url.as_str().len())
+}
+
+fn watch_registration_from_worker_client_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    scope_url: &Url,
+    storage_key: &str,
+    completion_tx: &tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>,
+) {
+    state
+        .worker_client_lifecycle_watchers
+        .retain(|watcher| watcher.completion_tx.strong_count() > 0);
+    if state
+        .worker_client_lifecycle_watchers
+        .iter()
+        .any(|watcher| {
+            watcher.scope_url == *scope_url
+                && watcher.storage_key == storage_key
+                && watcher
+                    .completion_tx
+                    .upgrade()
+                    .is_some_and(|sender| sender.same_channel(completion_tx))
+        })
+    {
+        return;
+    }
+    state.worker_client_lifecycle_watchers.push(
+        super::super::state::ServiceWorkerWorkerClientLifecycleWatcher {
+            scope_url: scope_url.clone(),
+            storage_key: storage_key.to_owned(),
+            completion_tx: completion_tx.downgrade(),
+        },
+    );
 }
 
 fn service_worker_control_state_from_registration_active_version(
