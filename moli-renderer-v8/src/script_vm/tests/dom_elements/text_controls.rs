@@ -1753,6 +1753,37 @@ fn input_color_value_parses_css_colors_across_value_sources() {
 }
 
 #[test]
+fn input_color_options_apply_to_parser_values_and_form_reset() {
+    let mut vm = new_storage_test_vm("https://forms-input-color-options.test/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const form = document.createElement('form');
+              form.innerHTML = '<input value="color(display-p3 .4 0 0 / .25)" colorspace="DISPLAY-P3" type="color" alpha>';
+              const input = form.firstElementChild;
+              const initial = input.value;
+
+              input.value = 'color(display-p3 0 .4 0 / .75)';
+              input.alpha = false;
+              input.alpha = true;
+              const dirty = input.value;
+
+              form.reset();
+              return [initial, dirty, input.value].join('|');
+            })()
+            "#,
+        )
+        .expect("color input options should apply during parsing and reset");
+
+    assert_eq!(
+        result,
+        "color(display-p3 0.4 0 0 / 0.25)|color(display-p3 0 0.4 0)|color(display-p3 0.4 0 0 / 0.25)"
+    );
+}
+
+#[test]
 fn text_control_selection_accessors_parse_webidl_values() {
     let mut vm = new_storage_test_vm("https://forms-selection-accessor-webidl.test/");
 
