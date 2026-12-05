@@ -1243,6 +1243,49 @@ async fn child_content_document_animation_start_scans_child_stylesheets() {
     assert_eq!(result, "1|250px|1");
 }
 
+#[test]
+fn css_keyframe_tree_counting_resamples_paused_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-keyframe-tree-counting.test/",
+        r#"<!doctype html><style>
+          @property --count { syntax: "<integer>"; inherits: false; initial-value: 0; }
+          @keyframes counts {
+            from { z-index: sibling-index(); --count: sibling-count(); }
+            50% { z-index: calc(2 * sibling-index()); --count: calc(2 * sibling-count()); }
+            to { z-index: 1; --count: 1; }
+          }
+          #target { position: relative; animation: counts 4s -2s linear paused; }
+        </style><main><div></div><div id="target"></div></main>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const parent = target.parentElement;
+  const style = getComputedStyle(target);
+  const sample = () => [style.zIndex, style.getPropertyValue('--count')];
+  const values = [sample()];
+  parent.prepend(document.createElement('div'), document.createTextNode('ignored'));
+  values.push(sample());
+  parent.append(document.createElement('div'));
+  values.push(sample());
+  parent.prepend(target);
+  values.push(sample());
+  target.style.setProperty('z-index', '123', 'important');
+  parent.lastElementChild.remove();
+  values.push(sample());
+  return JSON.stringify(values);
+})()
+"#,
+        )
+        .expect("paused keyframes should resolve against the current siblings");
+    assert_eq!(
+        result,
+        r#"[["4","4"],["6","6"],["6","8"],["2","8"],["123","6"]]"#
+    );
+}
+
 #[tokio::test]
 async fn css_animation_start_and_midpoint_style_are_observable() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

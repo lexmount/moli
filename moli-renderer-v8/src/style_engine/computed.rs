@@ -1,3 +1,4 @@
+mod css_animation;
 mod marker;
 mod resolution_pass;
 
