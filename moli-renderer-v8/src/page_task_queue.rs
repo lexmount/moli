@@ -1,6 +1,7 @@
 mod broadcast_channel_delivery;
 mod child_frame_task;
 mod child_module_dependency_fetch_start;
+mod child_module_owner;
 mod child_module_script_terminal;
 mod child_modulepreload_event_action;
 mod child_navigation_commit;
