@@ -1,6 +1,4 @@
-use moli_css_parse::CssNumericContext;
-use moli_dom::native::{DomHost, NativeNodeId, SvgElementRef};
-use moli_layout::{
+use crate::{
     LayoutRect, LayoutTransform2D,
     svg::{
         SvgUsedLength, SvgViewport, resolve_absolute_svg_length, resolve_svg_geometry_length,
@@ -8,20 +6,24 @@ use moli_layout::{
     },
 };
 use moli_svg::{
-    SvgAttributeState, SvgElementKind, SvgGeometryElement, SvgLengthUnit, SvgPropertyId, SvgValue,
+    SvgAttributeState, SvgCapabilities, SvgElementKind, SvgGeometryElement, SvgLengthUnit,
+    SvgPropertyId, SvgValue,
 };
 use style::properties::ComputedValues;
 
-pub fn svg_viewport_mapping(
-    element: SvgElementRef<'_>,
+use super::{SvgElement, SvgLayoutSource};
+
+pub fn svg_viewport_mapping<S: SvgLayoutSource>(
+    source: &S,
+    node: S::NodeId,
     viewport: SvgViewport,
 ) -> Option<(SvgViewport, LayoutTransform2D)> {
     let Some(SvgAttributeState::Valid(SvgValue::ViewBox(view_box))) =
-        element.base_value(SvgPropertyId::ViewBox)
+        source.property(node, SvgPropertyId::ViewBox)
     else {
         return Some((viewport, LayoutTransform2D::IDENTITY));
     };
-    let aspect_ratio = match element.base_value(SvgPropertyId::PreserveAspectRatio) {
+    let aspect_ratio = match source.property(node, SvgPropertyId::PreserveAspectRatio) {
         Some(SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value))) => value,
         _ => Default::default(),
     };
@@ -31,15 +33,16 @@ pub fn svg_viewport_mapping(
     ))
 }
 
-pub fn svg_nested_viewport(
-    element: SvgElementRef<'_>,
+pub fn svg_nested_viewport<S: SvgLayoutSource>(
+    source: &S,
+    node: S::NodeId,
     parent: SvgViewport,
-    length_context: impl Fn(SvgLengthUnit) -> CssNumericContext,
 ) -> Option<(SvgViewport, LayoutTransform2D, LayoutRect)> {
     // Nested SVG establishes its viewport from the SVG lengths. CSS box
     // sizing applies to the outermost SVG and can differ from these values.
     let length = |property: SvgPropertyId, fallback| {
-        let Some(SvgAttributeState::Valid(SvgValue::Length(length))) = element.base_value(property)
+        let Some(SvgAttributeState::Valid(SvgValue::Length(length))) =
+            source.property(node, property)
         else {
             return fallback;
         };
@@ -48,7 +51,7 @@ pub fn svg_nested_viewport(
                 let context = if length.unit == SvgLengthUnit::Percentage {
                     Default::default()
                 } else {
-                    length_context(length.unit)
+                    source.length_context(node, length.unit)
                 };
                 resolve_svg_length(
                     length.value,
@@ -66,7 +69,7 @@ pub fn svg_nested_viewport(
     if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
         return None;
     }
-    let (viewport, view_box) = svg_viewport_mapping(element, SvgViewport::new(width, height))?;
+    let (viewport, view_box) = svg_viewport_mapping(source, node, SvgViewport::new(width, height))?;
     let offset = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
     let clip = LayoutRect::new(x as f32, y as f32, width as f32, height as f32);
     Some((viewport, offset.concatenate(view_box), clip))
@@ -79,9 +82,10 @@ pub struct SvgUsePlacement {
     pub clip: Option<LayoutRect>,
 }
 
-pub fn svg_use_placement(
+pub fn svg_use_placement<S: SvgLayoutSource>(
+    source: &S,
+    target: S::NodeId,
     style: &ComputedValues,
-    target: SvgElementRef<'_>,
     parent: SvgViewport,
 ) -> Option<SvgUsePlacement> {
     let length = |property, fallback| match resolve_svg_geometry_length(style, parent, property) {
@@ -92,7 +96,7 @@ pub fn svg_use_placement(
     let y = length(SvgPropertyId::Y, 0.0);
     let translation = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
     if !matches!(
-        target.descriptor().kind,
+        source.descriptor(target)?.kind,
         SvgElementKind::Svg | SvgElementKind::Symbol
     ) {
         return translation.is_finite().then_some(SvgUsePlacement {
@@ -107,7 +111,8 @@ pub fn svg_use_placement(
     if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
         return None;
     }
-    let (viewport, view_box) = svg_viewport_mapping(target, SvgViewport::new(width, height))?;
+    let (viewport, view_box) =
+        svg_viewport_mapping(source, target, SvgViewport::new(width, height))?;
     Some(SvgUsePlacement {
         viewport,
         translation,
@@ -116,21 +121,21 @@ pub fn svg_use_placement(
     })
 }
 
-pub fn svg_use_instance_for_native_layout(
-    dom: &DomHost,
-    element: NativeNodeId,
-) -> Option<(NativeNodeId, NativeNodeId)> {
-    let (root, _) = dom.svg_use_instance(element)?;
-    Some((root, dom.first_child(root)?))
-}
-
-pub fn svg_geometry_for_viewport(
-    element: SvgElementRef<'_>,
+pub fn svg_geometry_for_viewport<S: SvgLayoutSource>(
+    source: &S,
+    node: S::NodeId,
     style: Option<&ComputedValues>,
     viewport: SvgViewport,
-    length_context: impl Fn(SvgLengthUnit) -> CssNumericContext,
 ) -> Option<SvgGeometryElement> {
-    let geometry = element.as_geometry()?;
+    let element = SvgElement::new(source, node)?;
+    let kind = element.descriptor().kind;
+    if !element
+        .descriptor()
+        .capabilities
+        .contains(SvgCapabilities::GEOMETRY)
+    {
+        return None;
+    }
     let optional_length = |property: SvgPropertyId| {
         if let Some(value) =
             style.and_then(|style| resolve_svg_geometry_length(style, viewport, property))
@@ -140,12 +145,18 @@ pub fn svg_geometry_for_viewport(
                 SvgUsedLength::Auto => None,
             };
         }
-        let length = geometry.length(property)?;
+        let SvgAttributeState::Valid(SvgValue::Length(length)) = element.base_value(property)?
+        else {
+            return None;
+        };
+        if !length.value.is_finite() {
+            return None;
+        }
         resolve_absolute_svg_length(length.value, length.unit).or_else(|| {
             let context = if length.unit == SvgLengthUnit::Percentage {
                 Default::default()
             } else {
-                length_context(length.unit)
+                source.length_context(node, length.unit)
             };
             resolve_svg_length(
                 length.value,
@@ -161,7 +172,7 @@ pub fn svg_geometry_for_viewport(
             .or_else(|| optional_length(fallback))
             .unwrap_or(0.0)
     };
-    match geometry.element().descriptor().kind {
+    match kind {
         SvgElementKind::Circle => Some(SvgGeometryElement::Circle {
             cx: length(SvgPropertyId::Cx),
             cy: length(SvgPropertyId::Cy),
@@ -182,8 +193,7 @@ pub fn svg_geometry_for_viewport(
         SvgElementKind::Path => Some(SvgGeometryElement::Path {
             path: match style {
                 Some(computed) => svg_computed_path(computed),
-                None => geometry
-                    .element()
+                None => element
                     .raw_attribute(SvgPropertyId::D)
                     .map(moli_svg::parse_path_data)
                     .unwrap_or_default(),
@@ -191,11 +201,10 @@ pub fn svg_geometry_for_viewport(
         }),
         SvgElementKind::Polygon | SvgElementKind::Polyline => {
             Some(SvgGeometryElement::from_poly_points(
-                geometry
-                    .element()
+                element
                     .raw_attribute(SvgPropertyId::Points)
                     .unwrap_or_default(),
-                geometry.element().descriptor().kind == SvgElementKind::Polygon,
+                kind == SvgElementKind::Polygon,
             ))
         }
         SvgElementKind::Rect => Some(SvgGeometryElement::Rect {
@@ -212,7 +221,7 @@ pub fn svg_geometry_for_viewport(
 
 fn svg_computed_path(computed: &style::properties::ComputedValues) -> moli_svg::SvgPath {
     match computed.clone_d() {
-        style::values::computed::DProperty::Path(path) => crate::path::geometry_path(&path),
+        style::values::computed::DProperty::Path(path) => super::path::geometry_path(&path),
         style::values::computed::DProperty::None => Default::default(),
     }
 }

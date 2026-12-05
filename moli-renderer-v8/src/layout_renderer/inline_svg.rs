@@ -8,9 +8,18 @@ use std::{
 use moli_layout::{
     DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, LayoutImageContent,
     LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle,
-    svg::SvgViewport,
+    svg::{
+        SvgViewport,
+        solver::{
+            SvgBoundsKind, SvgForeignObjectLayout, SvgLayoutSource, SvgReference, SvgTextGeometry,
+            SvgUseInstance, collect_svg_input, prepare_svg_text_geometry, svg_element_bounds,
+        },
+    },
 };
-use moli_svg_layout::{SvgForeignObjectLayout, SvgLayoutSource, collect_svg_input};
+use moli_svg::{SvgAttributeState, SvgElementDescriptor, SvgPropertyId};
+use moli_svg_layout::{
+    native_svg_hit_target, native_svg_reference_target, native_svg_text, native_svg_use_instance,
+};
 use style::{
     properties::{ComputedValues, LonghandId},
     servo_arc::Arc as ServoArc,
@@ -44,22 +53,65 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         &self,
         handle: DomHandle,
         viewport: SvgViewport,
-    ) -> Option<moli_svg_layout::SvgTextGeometry> {
+    ) -> Option<SvgTextGeometry> {
         let document = self.dom_host().owner_document_handle(handle)?;
         self.runtime
             .with_inline_svg_text_services(document, |services| {
-                moli_svg_layout::prepare_svg_text_geometry(self, handle, viewport, services?)
+                prepare_svg_text_geometry(self, handle, viewport, services?)
             })
     }
 
-    pub(crate) fn image_intrinsic_size(&self, handle: DomHandle) -> Option<(f32, f32)> {
-        self.runtime.image_resource_intrinsic_size(handle)
+    pub(crate) fn dom_host(&self) -> &'host DomHost {
+        self.runtime.dom_host()
+    }
+
+    pub(crate) fn element_bounds(
+        &self,
+        handle: DomHandle,
+        computed: &ComputedValues,
+        viewport: SvgViewport,
+        kind: SvgBoundsKind,
+    ) -> Option<moli_svg::SvgGeometryBox> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        self.runtime
+            .with_inline_svg_text_services(document, |services| {
+                let services = services.map(RefCell::new);
+                svg_element_bounds(self, handle, computed, viewport, kind, services.as_ref())
+            })
     }
 }
 
-impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
-    fn dom_host(&self) -> &'host DomHost {
-        self.runtime.dom_host()
+impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
+    type NodeId = DomHandle;
+
+    fn descriptor(&self, node: DomHandle) -> Option<&'static SvgElementDescriptor> {
+        self.dom_host().element(node)?.svg_descriptor()
+    }
+
+    fn children(&self, node: DomHandle) -> impl Iterator<Item = DomHandle> + '_ {
+        self.dom_host().child_handles(node)
+    }
+
+    fn parent(&self, node: DomHandle) -> Option<DomHandle> {
+        self.dom_host().parent_node(node)
+    }
+
+    fn text(&self, node: DomHandle) -> Option<&str> {
+        native_svg_text(self.dom_host(), node)
+    }
+
+    fn attribute(&self, node: DomHandle, namespace: &str, name: &str) -> Option<&str> {
+        self.dom_host().element(node)?.attribute_ns(namespace, name)
+    }
+
+    fn property(&self, node: DomHandle, property: SvgPropertyId) -> Option<SvgAttributeState> {
+        self.dom_host().svg_element(node)?.base_value(property)
+    }
+
+    fn root_style(&self, node: DomHandle) -> Option<ServoArc<ComputedValues>> {
+        let dom = self.dom_host();
+        let document = dom.owner_document_handle(node)?;
+        self.svg_computed_values(dom.document_element_handle_for_document(document)?)
     }
 
     fn svg_computed_values(&self, element: DomHandle) -> Option<ServoArc<ComputedValues>> {
@@ -85,15 +137,31 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
             .computed_style_overrides_presentation_attribute(style, property)
     }
 
-    fn specified_svg_url_is_local(
+    fn resolve_reference(
         &self,
-        style: &ComputedValues,
-        property: LonghandId,
-        url: &url::Url,
-    ) -> Option<bool> {
+        element: DomHandle,
+        reference: SvgReference<'_>,
+    ) -> Option<DomHandle> {
         self.depends_on_document.set(true);
-        self.runtime
-            .specified_svg_url_is_local(style, property, url)
+        native_svg_reference_target(
+            self.dom_host(),
+            element,
+            reference,
+            |node| self.svg_computed_values(node),
+            |style, property, url| {
+                self.runtime
+                    .specified_svg_url_is_local(style, property, url)
+            },
+        )
+    }
+
+    fn use_instance(&self, element: DomHandle) -> Option<SvgUseInstance<DomHandle>> {
+        self.depends_on_document.set(true);
+        native_svg_use_instance(self.dom_host(), element)
+    }
+
+    fn hit_target(&self, element: DomHandle) -> Option<DomHandle> {
+        native_svg_hit_target(self.dom_host(), element)
     }
 
     fn languages(&self, element: DomHandle) -> Cow<'_, [String]> {
@@ -119,23 +187,23 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
         self.runtime.ready_image_for_layout(element)
     }
 
+    fn image_intrinsic_size(&self, handle: DomHandle) -> Option<(f32, f32)> {
+        self.runtime.image_resource_intrinsic_size(handle)
+    }
+
     fn foreign_object(
         &self,
         element: DomHandle,
-        style: &ComputedValues,
-        viewport: SvgViewport,
+        size: LayoutSize,
+        clips_overflow: bool,
         services: &mut DocumentLayoutServices,
-        element_index: usize,
-        elements: &mut Vec<DomHandle>,
-    ) -> Option<SvgForeignObjectLayout> {
+    ) -> Option<SvgForeignObjectLayout<DomHandle>> {
         super::inline_svg_html::layout_svg_foreign_object(
             self.reads,
             element,
-            style,
-            viewport,
+            size,
+            clips_overflow,
             services,
-            element_index,
-            elements,
         )
     }
 }

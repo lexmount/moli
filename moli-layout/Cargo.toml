@@ -9,6 +9,7 @@ molio = []
 
 [dependencies]
 brotlic = "0.8.2"
+cssparser = "0.38"
 euclid = "=0.22.14"
 icu_properties = "2.3.0"
 kurbo = "=0.13.1"
@@ -35,7 +36,3 @@ parley = { version = "=0.11.0", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-moli-svg-layout = { path = "../moli-svg-layout" }
-url = "2.5.7"

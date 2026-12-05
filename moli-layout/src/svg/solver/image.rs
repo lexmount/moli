@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use moli_layout::{
+use crate::{
     LayoutImageContent, LayoutRect, LayoutTransform2D, PaintColor, PaintFragment, PaintImage,
     PaintImageSampling, PaintSnapshot, PaintSvgImage, PaintViewport,
     svg::{
@@ -14,17 +14,15 @@ use style::{
     properties::ComputedValues,
 };
 
-use crate::SvgLayoutSource;
-use moli_dom::native::NativeNodeId;
+use super::SvgLayoutSource;
 
-pub(super) fn svg_image_node(
-    reads: &dyn SvgLayoutSource<'_>,
-    handle: NativeNodeId,
+pub(super) fn svg_image_node<S: SvgLayoutSource>(
+    reads: &S,
+    handle: S::NodeId,
     style: &ComputedValues,
     viewport: SvgViewport,
     element_index: usize,
 ) -> Option<SvgSceneNode> {
-    let source = reads.dom_host().svg_element(handle)?;
     let image = reads.image(handle)?;
     let rect = svg_image_positioning_rect(
         style,
@@ -48,12 +46,12 @@ pub(super) fn svg_image_node(
             transform,
             clip: None,
             effects: None,
-            blend: moli_layout::PaintBlendMode::Normal,
+            blend: crate::PaintBlendMode::Normal,
             opacity: 1.0,
             children: Vec::new(),
         });
     }
-    let preserve_aspect_ratio = match source.base_value(SvgPropertyId::PreserveAspectRatio) {
+    let preserve_aspect_ratio = match reads.property(handle, SvgPropertyId::PreserveAspectRatio) {
         Some(SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value))) => value,
         _ => Default::default(),
     };
@@ -79,7 +77,7 @@ pub(super) fn svg_image_node(
     );
     if style.clone_visibility() == visibility::T::Visible {
         if let LayoutImageContent::SvgSource(svg) = image.content {
-            if let Some(scene) = svg.layout(moli_layout::LayoutSize::new(
+            if let Some(scene) = svg.layout(crate::LayoutSize::new(
                 destination.width,
                 destination.height,
             )) {
@@ -110,7 +108,7 @@ pub(super) fn svg_image_node(
         bounds,
         clips_overflow: true,
         snapshot: Arc::new(snapshot),
-        blend: moli_layout::svg::svg_blend_mode(style),
+        blend: crate::svg::svg_blend_mode(style),
         opacity: style.clone_opacity(),
     };
     Some(SvgSceneNode::Embedded {
