@@ -2749,14 +2749,21 @@ pub(super) fn svg_value_list_remove_item_callback<'s>(
         return;
     };
     let index = parsed.index;
-    let length = items.length();
-    if index >= length {
-        webidl::throw_index_size_error(scope);
-        return;
-    }
-    let Some(removed) = svg_list_item_or_throw(scope, items, index) else {
+    let Some((removed, next)) = svg_list_remove_item(scope, items, index) else {
         return;
     };
+    set_svg_value_list_items(scope, args.this(), next, kind);
+    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
+    rv.set(removed);
+}
+
+fn svg_list_remove_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    items: v8::Local<'s, v8::Array>,
+    index: u32,
+) -> Option<(v8::Local<'s, v8::Value>, v8::Local<'s, v8::Array>)> {
+    let length = items.length();
+    let removed = svg_list_item_or_throw(scope, items, index)?;
     let next = v8::Array::new(scope, length.saturating_sub(1) as i32);
     for old_index in 0..length {
         if old_index == index {
@@ -2771,9 +2778,7 @@ pub(super) fn svg_value_list_remove_item_callback<'s>(
             let _ = next.set_index(scope, new_index, value);
         }
     }
-    set_svg_value_list_items(scope, args.this(), next, kind);
-    reflect_svg_value_list_to_owner_attribute(scope, args.this(), kind);
-    rv.set(removed);
+    Some((removed, next))
 }
 
 pub(super) fn svg_length_list_append_item_callback<'s>(
@@ -3084,28 +3089,9 @@ pub(super) fn svg_transform_list_remove_item_callback<'s>(
     };
     let index = parsed.index;
     let items = svg_transform_list_items(scope, args.this());
-    let length = items.length();
-    if index >= length {
-        webidl::throw_index_size_error(scope);
-        return;
-    }
-    let Some(removed) = svg_list_item_or_throw(scope, items, index) else {
+    let Some((removed, next)) = svg_list_remove_item(scope, items, index) else {
         return;
     };
-    let next = v8::Array::new(scope, length.saturating_sub(1) as i32);
-    for old_index in 0..length {
-        if old_index == index {
-            continue;
-        }
-        let new_index = if old_index < index {
-            old_index
-        } else {
-            old_index - 1
-        };
-        if let Some(value) = items.get_index(scope, old_index) {
-            let _ = next.set_index(scope, new_index, value);
-        }
-    }
     set_svg_transform_list_items(scope, args.this(), next);
     reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set(removed);
