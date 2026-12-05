@@ -55,10 +55,6 @@ impl CustomElementReactionCoordinator {
         needs_backup_microtask
     }
 
-    pub(super) fn next_current_element(&mut self) -> Option<DomHandle> {
-        self.stack.last_mut()?.next()
-    }
-
     pub(super) fn next_backup_element(&mut self) -> Option<DomHandle> {
         self.backup_queue.next()
     }
