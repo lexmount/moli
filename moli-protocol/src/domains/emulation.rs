@@ -2265,7 +2265,9 @@ fn automation_command_session_id(context: &crate::automation::AutomationContext)
         .map(|session_id| session_id.as_str().to_owned())
 }
 
-use crate::domains::bidi_contexts::resolve_bidi_browser_context_ids;
+use crate::domains::bidi_contexts::{
+    resolve_bidi_browser_context_ids, resolve_browser_context_ids,
+};
 
 fn top_level_target_routes_for_browser_contexts(
     conn: &CdpConnection,
@@ -2466,39 +2468,12 @@ fn resolve_set_viewport_browser_context_ids(
     conn: &mut CdpConnection,
     command: &DevToolsSetViewportCommand,
 ) -> Result<Vec<String>, DevToolsError> {
-    let mut resolved = Vec::new();
-    for browser_context_id in &command.browser_context_ids {
-        let browser_context_id = browser_context_id.as_str();
-        if command.context.protocol == crate::automation::FrontendProtocol::WebDriverBidi
-            && browser_context_id == "default"
-        {
-            let mut default_context_ids = conn
-                .browser_contexts()
-                .filter(|context| is_moli_internal_default_user_context(&context.id))
-                .map(|context| context.id.clone())
-                .collect::<Vec<_>>();
-            if default_context_ids.is_empty() {
-                let id = conn.default_browser_context_id().to_owned();
-                conn.insert_browser_context(conn.new_browser_context(id.clone()));
-                default_context_ids.push(id);
-            }
-            resolved.extend(default_context_ids);
-            continue;
-        }
-        if !conn.has_browser_context_id(browser_context_id) {
-            return Err(DevToolsError::new(
-                DevToolsErrorKind::NoSuchTarget,
-                "UnknownBrowserContextId",
-            ));
-        }
-        resolved.push(browser_context_id.to_owned());
-    }
-    resolved.sort();
-    resolved.dedup();
-    Ok(resolved)
+    resolve_browser_context_ids(
+        conn,
+        &command.browser_context_ids,
+        command.context.protocol == crate::automation::FrontendProtocol::WebDriverBidi,
+    )
 }
-
-use crate::domains::bidi_contexts::is_moli_internal_default_user_context;
 
 fn start_browser_context_default_device_metrics_page_commands(
     browser_context: &mut BrowserContext,
