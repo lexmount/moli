@@ -17,6 +17,7 @@
 mod callback_function;
 mod callback_interface;
 mod invocation;
+mod rooted_callback;
 
 pub use callback_function::{PreparedWebIdlCallbackFunction, WebIdlCallbackFunction};
 pub use callback_interface::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};

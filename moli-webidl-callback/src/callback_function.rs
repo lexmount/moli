@@ -1,3 +1,5 @@
+use super::rooted_callback::RootedCallback;
+
 /// A rooted Web IDL callback function and the Realm anchors captured during
 /// conversion.
 ///
@@ -6,9 +8,7 @@
 /// objects. Construction validates `IsCallable` once and makes a non-callable
 /// state unrepresentable.
 pub struct WebIdlCallbackFunction {
-    callback: v8::Global<v8::Object>,
-    relevant_context: v8::Global<v8::Context>,
-    incumbent_context: v8::Global<v8::Context>,
+    rooted: RootedCallback,
 }
 
 impl WebIdlCallbackFunction {
@@ -19,9 +19,7 @@ impl WebIdlCallbackFunction {
         incumbent_context: v8::Local<'s, v8::Context>,
     ) -> Option<Self> {
         callback.is_callable().then(|| Self {
-            callback: v8::Global::new(scope, callback),
-            relevant_context: v8::Global::new(scope, relevant_context),
-            incumbent_context: v8::Global::new(scope, incumbent_context),
+            rooted: RootedCallback::new(scope, callback, relevant_context, incumbent_context),
         })
     }
 
@@ -30,11 +28,14 @@ impl WebIdlCallbackFunction {
     /// The owner can release its registry borrow before user code runs and
     /// synchronously reenters registration, retirement, or the owning API.
     pub fn prepare(&self, scope: &mut v8::PinScope<'_, '_>) -> PreparedWebIdlCallbackFunction {
+        let callback = self.rooted.callback(scope);
+        let relevant_context = self.rooted.relevant_context(scope);
+        let incumbent_context = self.rooted.incumbent_context(scope);
         PreparedWebIdlCallbackFunction::try_new(
             scope,
-            v8::Local::new(scope, &self.callback),
-            v8::Local::new(scope, &self.relevant_context),
-            v8::Local::new(scope, &self.incumbent_context),
+            callback,
+            relevant_context,
+            incumbent_context,
         )
         .expect("an owned callback function must remain callable when prepared")
     }
@@ -44,25 +45,25 @@ impl WebIdlCallbackFunction {
         scope: &mut v8::PinScope<'s, '_>,
         candidate: v8::Local<'s, v8::Object>,
     ) -> bool {
-        v8::Local::new(scope, &self.callback).strict_equals(candidate.into())
+        self.rooted.callback(scope).strict_equals(candidate.into())
     }
 
     pub fn value<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
-        v8::Local::new(scope, &self.callback).into()
+        self.rooted.callback(scope).into()
     }
 
     pub fn relevant_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.relevant_context)
+        self.rooted.relevant_context(scope)
     }
 
     pub fn incumbent_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.incumbent_context)
+        self.rooted.incumbent_context(scope)
     }
 }
 
@@ -72,9 +73,7 @@ impl WebIdlCallbackFunction {
 /// This value owns only the Web IDL callback facts. Page, Document, worker-run,
 /// task, exception, and return-value policy remain with its API owner.
 pub struct PreparedWebIdlCallbackFunction {
-    callback: v8::Global<v8::Object>,
-    relevant_context: v8::Global<v8::Context>,
-    incumbent_context: v8::Global<v8::Context>,
+    rooted: RootedCallback,
 }
 
 impl PreparedWebIdlCallbackFunction {
@@ -91,27 +90,25 @@ impl PreparedWebIdlCallbackFunction {
         incumbent_context: v8::Local<'s, v8::Context>,
     ) -> Option<Self> {
         callback.is_callable().then(|| Self {
-            callback: v8::Global::new(scope, callback),
-            relevant_context: v8::Global::new(scope, relevant_context),
-            incumbent_context: v8::Global::new(scope, incumbent_context),
+            rooted: RootedCallback::new(scope, callback, relevant_context, incumbent_context),
         })
     }
 
     pub fn callback<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-        v8::Local::new(scope, &self.callback)
+        self.rooted.callback(scope)
     }
 
     pub fn relevant_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.relevant_context)
+        self.rooted.relevant_context(scope)
     }
 
     pub fn incumbent_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.incumbent_context)
+        self.rooted.incumbent_context(scope)
     }
 }
