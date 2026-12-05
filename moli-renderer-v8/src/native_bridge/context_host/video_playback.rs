@@ -39,6 +39,7 @@ pub(super) struct VideoPlayback {
     shown: Option<VideoFrame>,
     queued: Option<VideoFrame>,
     clock: Option<PlaybackClock>,
+    played: Vec<(f64, f64)>,
     position: f64,
     at_end: bool,
     drained: bool,
@@ -118,6 +119,7 @@ impl VideoPlayback {
             shown: None,
             queued: None,
             clock: None,
+            played: Vec::new(),
             position: 0.0,
             at_end: false,
             drained: false,
@@ -151,8 +153,19 @@ impl VideoPlayback {
         position.min(end)
     }
 
+    fn played(&self) -> Vec<(f64, f64)> {
+        let mut ranges = self.played.clone();
+        if let Some(clock) = self.clock {
+            moli_video::add_range(&mut ranges, clock.position, self.current_time(), 0.0);
+        }
+        ranges
+    }
+
     fn update_clock(&mut self, playing: bool, rate: f64) {
         self.position = self.current_time();
+        if let Some(clock) = self.clock {
+            moli_video::add_range(&mut self.played, clock.position, self.position, 0.0);
+        }
         self.clock = (playing && rate > 0.0).then(|| PlaybackClock {
             anchor: Instant::now(),
             position: self.position,
@@ -420,6 +433,11 @@ impl PageScriptHost {
             .duration()
             .map(|duration| vec![(0.0, duration)])
             .unwrap_or_default()
+    }
+
+    pub(crate) fn video_played(&self, media: DomHandle) -> Vec<(f64, f64)> {
+        self.current_video(media)
+            .map_or_else(Vec::new, VideoPlayback::played)
     }
 
     pub(crate) fn video_current_time(&self, media: DomHandle) -> Option<f64> {
