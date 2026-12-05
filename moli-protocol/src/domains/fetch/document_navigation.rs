@@ -418,12 +418,17 @@ pub(super) fn start_request(
         )))
     } else {
         network::record_main_document_request_body(conn, &pending.navigation);
-        if pending.intercept_response {
+        if let Some(handler) = super::navigation::navigation_response_handler(
+            conn,
+            &pending,
+            &pending.navigation.requested_url,
+        ) {
             let mut output = CommandOutputBuffer::default();
             super::navigation::pause_data_url_response_stage_navigation_into_buffer(
                 conn,
                 &mut output,
                 pending,
+                handler,
             );
             let mut out = FetchCommandOutput::default();
             out.push_success();
@@ -628,7 +633,7 @@ pub(super) fn start_cancel_auth(
         pending.document_navigation_token.as_ref(),
         &pending.navigation,
     );
-    let (mut pending, response) = super::auth::canceled_auth_response(pending);
+    let (pending, response) = super::auth::canceled_auth_response(pending);
     if response
         .observation_journal()
         .terminal_response_is_failed_proxy_connect()
@@ -666,9 +671,9 @@ pub(super) fn start_cancel_auth(
             termination,
         );
     }
-    if super::navigation::prepare_navigation_response_stage(
+    if let Some(handler) = super::navigation::navigation_response_handler(
         conn,
-        &mut pending,
+        &pending,
         &response.response().final_url,
     ) {
         let command_id = pending.navigation.navigate_id;
@@ -681,6 +686,7 @@ pub(super) fn start_cancel_auth(
             conn,
             &mut output,
             pending,
+            handler,
             response,
         );
         let mut out = FetchCommandOutput::default();

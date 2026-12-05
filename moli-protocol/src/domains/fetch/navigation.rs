@@ -5,7 +5,7 @@ use crate::conn::{
     CapturedBody, CdpConnection, CommandOwnerScope, DocumentBodySource, DocumentNavigationToken,
     FetchAuthChallenge, NavigationDispatchState, PendingFetchNavigation,
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
-    PendingSubresourceFetchOwnerKind, decode_data_url_response,
+    PendingSubresourceFetchOwnerKind, TargetFetchResponseStageSession, decode_data_url_response,
 };
 use crate::domains::{command_output::CommandOutputBuffer, network, page};
 use moli_cookie_jar::StoredCookieQueryReport;
@@ -98,37 +98,33 @@ impl Drop for NavigationTermination {
     }
 }
 
-pub(super) fn prepare_navigation_response_stage(
+pub(super) fn navigation_response_handler(
     conn: &CdpConnection,
-    pending: &mut PendingFetchNavigation,
+    pending: &PendingFetchNavigation,
     final_url: &Url,
-) -> bool {
+) -> Option<TargetFetchResponseStageSession> {
     if !pending.intercept_response {
-        return false;
+        return None;
     }
     if !pending
         .response_stage_url_match_policy
         .requires_final_url_match()
     {
-        return true;
+        return Some(TargetFetchResponseStageSession {
+            session_id: pending.interception_session_id.clone(),
+            owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
+            blocked_intercepts: Vec::new(),
+        });
     }
-    let Some(response_stage) = conn
-        .target_fetch_subresource_interception_snapshot_for_owner(&pending.navigation.owner)
-        .and_then(|snapshot| {
-            snapshot
-                .matching_response_stage_pause_sessions(
-                    pending.navigation.initiating_session_id(),
-                    DevToolsNetworkResourceType::Document,
-                    final_url,
-                )
-                .into_iter()
-                .next()
-        })
-    else {
-        return false;
-    };
-    pending.interception_session_id = response_stage.session_id;
-    true
+    let owner = &pending.navigation.owner;
+    conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?
+        .matching_response_stage_pause_sessions(
+            None,
+            DevToolsNetworkResourceType::Document,
+            final_url,
+        )
+        .into_iter()
+        .next()
 }
 
 pub(super) fn navigation_response_stage_auth_can_stream(
@@ -144,6 +140,7 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     mut pending: PendingFetchNavigation,
+    handler: TargetFetchResponseStageSession,
     response: NetworkFetchResult<StreamingRawResponse>,
 ) {
     let response_head = response.response().head();
@@ -169,6 +166,8 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
             pending.fetch_request_id.clone(),
             pending.document_navigation_token.clone(),
             pending.navigation.clone(),
+            handler.session_id.clone(),
+            handler.owner_kind,
             DocumentBodySource::StreamingRaw {
                 requested_url: pending.navigation.requested_url.clone(),
                 request_method: pending.navigation.request_method.clone(),
@@ -181,7 +180,7 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
         .with_service_worker_client(pending.reserved_service_worker_client.take()),
     );
     out.extend_background_events_after_messages([navigation_response_stage_request_paused_event(
-        pending.interception_session_id.as_deref(),
+        handler.session_id.as_deref(),
         &pending.fetch_request_id,
         &pending.navigation,
         &final_url,
@@ -195,6 +194,7 @@ pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     pending: PendingFetchNavigation,
+    handler: TargetFetchResponseStageSession,
 ) {
     let (content_type, body) =
         match decode_data_url_response(pending.navigation.requested_url.as_str())
@@ -227,6 +227,7 @@ pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
         conn,
         out,
         pending,
+        handler,
         NetworkFetchResult::without_request_observation(response),
     );
 }
@@ -235,6 +236,7 @@ pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     mut pending: PendingFetchNavigation,
+    handler: TargetFetchResponseStageSession,
     response: NetworkFetchResult<RawResponse>,
 ) {
     let (response, network_observation_journal) = response.into_parts_with_observation_journal();
@@ -260,6 +262,8 @@ pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
             pending.fetch_request_id.clone(),
             pending.document_navigation_token.clone(),
             pending.navigation.clone(),
+            handler.session_id.clone(),
+            handler.owner_kind,
             DocumentBodySource::CapturedRaw {
                 requested_url: pending.navigation.requested_url.clone(),
                 request_method: pending.navigation.request_method.clone(),
@@ -273,7 +277,7 @@ pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
         .with_service_worker_client(pending.reserved_service_worker_client.take()),
     );
     out.extend_background_events_after_messages([navigation_response_stage_request_paused_event(
-        pending.interception_session_id.as_deref(),
+        handler.session_id.as_deref(),
         &pending.fetch_request_id,
         &pending.navigation,
         &final_url,
@@ -352,19 +356,6 @@ fn navigation_auth_required_blocked_intercepts(
 
 use crate::domains::activity::stage_blocked_intercepts;
 
-fn routable_stage_owner_session_id(
-    conn: &CdpConnection,
-    fallback_session_id: Option<&str>,
-    stage_session_id: Option<&str>,
-) -> Option<String> {
-    if let Some(stage_session_id) = stage_session_id
-        && conn.session_route(Some(stage_session_id)).is_some()
-    {
-        return Some(stage_session_id.to_owned());
-    }
-    fallback_session_id.map(str::to_owned)
-}
-
 fn update_navigation_request_for_response(
     navigation: &mut NavigationDispatchState,
     final_url: &Url,
@@ -405,10 +396,7 @@ pub(super) fn register_navigation_auth_required_event(
     let blocked_intercepts = navigation_auth_required_blocked_intercepts(conn, pending);
     let mut pending_auth = crate::conn::PendingFetchAuthNavigation {
         auth_retry_budget: pending.auth_retry_budget.clone(),
-        owner_session_id: pending
-            .navigation
-            .initiating_session_id()
-            .map(str::to_owned),
+        owner_session_id: pending.interception_session_id.clone(),
         action_session_id: pending.interception_session_id.clone(),
         interception_session_id: pending.interception_session_id.clone(),
         owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
@@ -425,24 +413,15 @@ pub(super) fn register_navigation_auth_required_event(
     };
     let mut auth_event_session_id = pending.interception_session_id.clone();
     let mut auth_event_blocked_intercepts = blocked_intercepts.clone();
+    let owner = &pending.navigation.owner;
     let auth_sessions = conn
-        .target_fetch_subresource_interception_snapshot_for_target(&pending.navigation.frame_id)
-        .or_else(|| {
-            conn.target_fetch_subresource_interception_snapshot_for_owner(&pending.navigation.owner)
-        })
+        .target_fetch_subresource_interception_snapshot_for_owner(owner)
         .map(|snapshot| {
-            snapshot.matching_auth_required_pause_sessions(
-                pending.navigation.initiating_session_id(),
-                &pending.navigation.requested_url,
-            )
+            snapshot.matching_auth_required_pause_sessions(None, &pending.navigation.requested_url)
         })
         .unwrap_or_default();
     if let Some(first_pause_session) = auth_sessions.first().cloned() {
-        pending_auth.owner_session_id = routable_stage_owner_session_id(
-            conn,
-            pending.navigation.initiating_session_id(),
-            first_pause_session.session_id.as_deref(),
-        );
+        pending_auth.owner_session_id = first_pause_session.session_id.clone();
         pending_auth.owner_kind = first_pause_session.owner_kind;
         auth_event_session_id = first_pause_session.session_id.clone();
         auth_event_blocked_intercepts = stage_blocked_intercepts(

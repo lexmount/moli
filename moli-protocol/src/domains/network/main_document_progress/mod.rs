@@ -1332,10 +1332,7 @@ pub(crate) fn emit_fetch_navigation_initial_request_for_pause_background_events(
     state: &NavigationDispatchState,
     cookie_access_report: Option<&StoredCookieQueryReport>,
 ) -> bool {
-    let mut session_ids = conn.network_event_session_ids_for_owner(&state.owner);
-    if session_ids.is_empty() {
-        session_ids.push(state.session_id.clone());
-    }
+    let session_ids = conn.network_event_session_ids_for_owner(&state.owner);
     let mut output = MainDocumentProgressOutputTarget::background_events(out);
     emit_main_document_initial_request_will_be_sent_for_sessions_into(
         &mut output,
@@ -1357,32 +1354,30 @@ pub(crate) fn emit_fetch_navigation_redirect_request_background_events(
     };
     let headers = state.request_headers.to_byte_strings();
     let timestamp = crate::conn::monotonic_timestamp_seconds();
-    for session_id in conn.network_event_session_ids_for_owner(&state.owner) {
-        emit::emit_main_document_request_will_be_sent(
-            out,
-            session_id.as_deref(),
-            request_id,
-            &state.frame_id,
-            &state.loader_id,
-            timestamp,
-            &state.requested_url,
-            &state.request_method,
-            state.request_body.as_deref(),
-            &headers,
-            SubresourceRequestInitiatorType::Script,
-            Some((
-                &redirect.from_url,
-                redirect.status,
-                None,
-                &redirect.headers,
-                redirect.from_cache,
-                redirect.negotiated_http_version,
-            )),
-            redirect.redirect_has_extra_info,
-            cookie_access_report,
-            false,
-        );
-    }
+    emit::emit_main_document_request_will_be_sent(
+        out,
+        &conn.network_event_session_ids_for_owner(&state.owner),
+        request_id,
+        &state.frame_id,
+        &state.loader_id,
+        timestamp,
+        &state.requested_url,
+        &state.request_method,
+        state.request_body.as_deref(),
+        &headers,
+        SubresourceRequestInitiatorType::Script,
+        Some((
+            &redirect.from_url,
+            redirect.status,
+            None,
+            &redirect.headers,
+            redirect.from_cache,
+            redirect.negotiated_http_version,
+        )),
+        redirect.redirect_has_extra_info,
+        cookie_access_report,
+        false,
+    );
 }
 
 pub(crate) fn emit_completed_fetch_navigation_hop_background_events(
@@ -2041,25 +2036,23 @@ impl MainDocumentNavigationProgressEvent {
                         redirect.negotiated_http_version,
                     )
                 });
-                for session_id in &target.session_ids {
-                    emit::emit_main_document_request_will_be_sent(
-                        output,
-                        session_id.as_deref(),
-                        &target.request_id,
-                        &target.frame_id,
-                        &target.loader_id,
-                        target.timestamp,
-                        &url,
-                        &method,
-                        request_body.as_deref(),
-                        &request_headers,
-                        request_initiator_type,
-                        redirect_response,
-                        redirect_has_extra_info,
-                        cookie_access_report.as_ref(),
-                        true,
-                    );
-                }
+                emit::emit_main_document_request_will_be_sent(
+                    output,
+                    &target.session_ids,
+                    &target.request_id,
+                    &target.frame_id,
+                    &target.loader_id,
+                    target.timestamp,
+                    &url,
+                    &method,
+                    request_body.as_deref(),
+                    &request_headers,
+                    request_initiator_type,
+                    redirect_response,
+                    redirect_has_extra_info,
+                    cookie_access_report.as_ref(),
+                    true,
+                );
             }
             Self::RequestWillBeSentExtraInfo {
                 target,

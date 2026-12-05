@@ -175,11 +175,6 @@ impl PreparedFetchCleanup {
                     if matches!(reason, FetchCleanupReason::Detached)
                         && pending.navigation.initiating_session_id() == owner.session_id()
                     {
-                        pending.navigation.session_id = conn
-                            .page_event_session_ids_for_owner(owner)
-                            .into_iter()
-                            .flatten()
-                            .find(|session| Some(session.as_str()) != owner.session_id());
                         pending.navigation.navigate_id = None;
                         pending.navigation.initiating_session_id = None;
                     }

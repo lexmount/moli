@@ -511,6 +511,8 @@ async fn fetch_body_stream_read_preserves_error_type_and_paused_transfer() {
         "fetch-typed-error".to_owned(),
         None,
         navigation,
+        None,
+        crate::conn::PendingSubresourceFetchOwnerKind::Fetch,
         body,
     )
     .open_body_stream("stream-typed-error".to_owned())
@@ -572,7 +574,6 @@ pub(super) fn navigation_fixture() -> (
             "frameId": "TID-1", "loaderId": "LID-test",
         })),
         frame_id: "TID-1".to_owned(),
-        session_id: Some("SID-1".to_owned()),
         request_id: Some("LID-test".to_owned()),
         loader_id: "LID-test".to_owned(),
         request_announced: true,
@@ -916,7 +917,6 @@ async fn background_claims_are_target_owned_in_inactive_browser_contexts() {
         initiating_session_id: Some("SID-other".into()),
         owner: CommandOwnerScope::for_session("SID-other"),
         frame_id: other_token.target_id.clone(),
-        session_id: Some("SID-other".into()),
         ..navigation.clone()
     };
     let (other_job, other_cancellation) =

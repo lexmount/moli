@@ -116,7 +116,6 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
             "loaderId": "LOADER-target",
         })),
         frame_id: "TID-target".to_owned(),
-        session_id: Some("SID-target".to_owned()),
         request_id: Some("LOADER-target".to_owned()),
         loader_id: "LOADER-target".to_owned(),
         request_announced: true,

@@ -1297,6 +1297,150 @@ enum FetchTransportFinish {
 }
 
 #[tokio::test]
+async fn websocket_cdp_document_response_pause_belongs_to_fetch_handler() {
+    assert_document_response_handler_ownership(false).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_script_navigation_response_uses_the_target_fetch_handler() {
+    assert_document_response_handler_ownership(true).await;
+}
+
+async fn assert_document_response_handler_ownership(renderer_initiated: bool) {
+    let fixture = Router::new().route(
+        "/response-owner",
+        get(|| async { axum::response::Html("<main id='arrived'>committed</main>") }),
+    );
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "document-response-owner");
+    let url = format!("http://{fixture_addr}/response-owner");
+    let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
+    let (mut driver, _) = connect_async(&endpoint).await.unwrap();
+    let (mut interceptor, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut driver, 1).await;
+    let target = cdp_create_attached_target(&mut driver, 2, &context).await;
+    let attached = send_cdp_command(
+        &mut interceptor,
+        1,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": target.target_id, "flatten": true}),
+    )
+    .await;
+    let handler = attached.last().unwrap()["result"]["sessionId"]
+        .as_str()
+        .expect("attach the Fetch handler");
+    for (socket, id, session, pattern) in [
+        (&mut driver, 4, target.session_id.as_str(), "*unmatched"),
+        (&mut interceptor, 2, handler, "*response-owner"),
+    ] {
+        let enabled = send_cdp_command(
+            socket,
+            id,
+            "Fetch.enable",
+            Some(session),
+            json!({"patterns": [{"urlPattern": pattern, "requestStage": "Response"}]}),
+        )
+        .await;
+        assert_eq!(enabled.last().unwrap()["result"], json!({}), "{enabled:?}");
+    }
+
+    if renderer_initiated {
+        let evaluated = send_cdp_command(
+            &mut driver,
+            7,
+            "Runtime.evaluate",
+            Some(&target.session_id),
+            json!({"expression": format!("location.href = {}", json!(url))}),
+        )
+        .await;
+        assert_eq!(evaluated.last().unwrap()["result"]["result"]["value"], url);
+    } else {
+        send_cdp_command_without_wait(
+            &mut driver,
+            7,
+            "Page.navigate",
+            Some(&target.session_id),
+            json!({"url": url}),
+        )
+        .await;
+    }
+    let paused = recv_until_match(&mut interceptor, |message| {
+        message["method"] == "Fetch.requestPaused"
+            && message["sessionId"] == handler
+            && message["params"]["request"]["url"] == url
+    })
+    .await;
+    let pause = &paused.last().unwrap()["params"];
+    assert_eq!(pause["responseStatusCode"], 200);
+    let request_id = &pause["requestId"];
+    let wrong_session = send_cdp_command(
+        &mut driver,
+        8,
+        "Fetch.continueResponse",
+        Some(&target.session_id),
+        json!({"requestId": request_id}),
+    )
+    .await;
+    assert_eq!(
+        wrong_session.last().unwrap()["error"]["message"],
+        "RequestNotFound",
+        "{wrong_session:?}"
+    );
+
+    let disabled = send_cdp_command(
+        &mut driver,
+        9,
+        "Fetch.disable",
+        Some(&target.session_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(disabled.last().unwrap()["result"], json!({}));
+    assert!(
+        wrong_session.iter().chain(&disabled).all(|message| {
+            message["id"] != 7 && message["method"] != "Network.requestWillBeSent"
+        }),
+        "{wrong_session:?} {disabled:?}"
+    );
+    let continued = send_cdp_command(
+        &mut interceptor,
+        7,
+        "Fetch.continueResponse",
+        Some(handler),
+        json!({"requestId": request_id}),
+    )
+    .await;
+    assert_eq!(
+        continued.last().unwrap()["result"],
+        json!({}),
+        "{continued:?}"
+    );
+    assert_eq!(continued.last().unwrap()["sessionId"], handler);
+    if !renderer_initiated {
+        let response = recv_until_id(&mut driver, 7).await;
+        let reply = response.last().unwrap();
+        assert_eq!(reply["sessionId"], target.session_id);
+        assert!(reply["result"]["loaderId"].is_string(), "{response:?}");
+        assert!(reply["result"].get("errorText").is_none(), "{response:?}");
+    }
+    assert_eq!(
+        cdp_runtime_evaluate_string(
+            &mut driver,
+            &target.session_id,
+            10,
+            "document.querySelector('#arrived').textContent",
+        )
+        .await,
+        "committed"
+    );
+    let _ = interceptor.close(None).await;
+    let _ = driver.close(None).await;
+    abort_test_cdp_server(protocol_server).await;
+}
+
+#[tokio::test]
 async fn websocket_cdp_fetch_frontend_disconnect_settles_other_sessions_navigation() {
     let requested = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
