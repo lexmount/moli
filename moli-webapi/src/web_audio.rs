@@ -36,6 +36,45 @@ pub const OFFLINE_AUDIO_COMPRESSORS_SLOT: &str = "__moliOfflineAudioCompressors"
 pub const DYNAMICS_COMPRESSOR_REDUCTION_SLOT: &str = "__moliDynamicsCompressorReduction";
 pub const ANALYSER_FFT_SIZE_SLOT: &str = "__moliAnalyserFftSize";
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+struct BaseAudioContextNodeFactoryDeclaration {
+    #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
+    create_biquad_filter: (),
+
+    #[webapi(method = "createGain", length = 0, callback = gain::create)]
+    create_gain: (),
+
+    #[webapi(
+        method = "createOscillator",
+        length = 0,
+        callback = oscillator::create
+    )]
+    create_oscillator: (),
+
+    #[webapi(
+        method = "createDynamicsCompressor",
+        length = 0,
+        callback = audio_context_create_dynamics_compressor_callback
+    )]
+    create_dynamics_compressor: (),
+
+    #[webapi(
+        method = "createAnalyser",
+        length = 0,
+        callback = audio_context_create_analyser_callback
+    )]
+    create_analyser: (),
+}
+
+/// Installs the native node factories shared by renderer and standalone realms.
+pub fn install_base_audio_context_node_factories<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) {
+    BaseAudioContextNodeFactoryDeclaration::initialize_prototype_template(scope, prototype);
+}
+
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::DynamicsCompressorNode)]
 struct DynamicsCompressorNodeObjectDeclaration<'scope> {
@@ -189,25 +228,11 @@ fn dynamics_compressor_reduction_getter_callback<'s>(
     rv.set(v8::Number::new(scope, value).into());
 }
 
-pub fn require_base_audio_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> bool {
-    if web_api_interfaces::BaseAudioContext::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(scope, "Illegal invocation: expected a BaseAudioContext.");
-    false
-}
-
 pub fn audio_context_create_dynamics_compressor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_base_audio_context(scope, args.this()) {
-        return;
-    }
     let threshold = audio_param(scope, -24.0, -100.0, 0.0);
     let knee = audio_param(scope, 30.0, 0.0, 40.0);
     let ratio = audio_param(scope, 12.0, 1.0, 20.0);
@@ -227,9 +252,6 @@ pub fn audio_context_create_analyser_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_base_audio_context(scope, args.this()) {
-        return;
-    }
     let node = AnalyserNodeObjectDeclaration::new(2048.0, -100.0, -30.0, 0.8)
         .bind(scope)
         .expect("AnalyserNode declaration should bind");
