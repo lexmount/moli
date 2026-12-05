@@ -1088,7 +1088,7 @@ async fn continue_request_with_post_data_marks_network_request_as_having_post_da
         .expect("fetch request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 342,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",

@@ -199,6 +199,18 @@ impl PendingSubresourceFetchOwnerKind {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum NavigationResponseStageOverride {
+    Fetch {
+        session_id: Option<String>,
+        lifetime: super::CommandWaitLifetime,
+    },
+    NetworkOrBidi {
+        session_id: Option<String>,
+        intercepts: Vec<DevToolsNetworkInterceptId>,
+    },
+}
+
 #[derive(Debug)]
 pub struct PendingFetchNavigation {
     pub(crate) reserved_service_worker_client:
@@ -214,8 +226,7 @@ pub struct PendingFetchNavigation {
     pub navigation: NavigationDispatchState,
     pub(crate) request_cookie_report: Option<StoredCookieQueryReport>,
     pub intercept_response: bool,
-    pub response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
-    pub auth_required_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
+    pub(crate) response_stage_override: Option<NavigationResponseStageOverride>,
 }
 
 impl PendingFetchNavigation {
@@ -293,7 +304,7 @@ pub struct PendingFetchAuthNavigation {
     pub auth_response: Arc<NetworkFetchResult<RawResponse>>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
-    pub response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
+    pub(crate) response_stage_override: Option<NavigationResponseStageOverride>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
 

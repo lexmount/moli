@@ -980,8 +980,7 @@ fn pending_navigation_rejects_generic_request_action_without_consuming_id() {
         navigation: test_navigation_dispatch_state("FETCH-NAV"),
         request_cookie_report: None,
         intercept_response: false,
-        response_stage_url_match_policy: crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
-        auth_required_blocked_intercepts: Vec::new(),
+        response_stage_override: None,
     });
 
     assert_eq!(
@@ -1035,8 +1034,7 @@ fn pending_auth_navigation_rejects_generic_request_action_without_consuming_id()
                 Url::parse("https://example.test/").unwrap(),
             ),
             intercept_response: false,
-            response_stage_url_match_policy:
-                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+            response_stage_override: None,
             auth_stage_chain: None,
         },
     );
@@ -1086,8 +1084,7 @@ fn unscoped_fetch_owned_auth_navigation_allows_routed_action_session() {
                 Url::parse("https://example.test/").unwrap(),
             ),
             intercept_response: false,
-            response_stage_url_match_policy:
-                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+            response_stage_override: None,
             auth_stage_chain: None,
         },
     );
@@ -1121,8 +1118,7 @@ fn unscoped_fetch_owned_auth_navigation_allows_routed_action_session() {
                 Url::parse("https://example.test/").unwrap(),
             ),
             intercept_response: false,
-            response_stage_url_match_policy:
-                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+            response_stage_override: None,
             auth_stage_chain: None,
         },
     );

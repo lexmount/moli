@@ -334,9 +334,17 @@ async fn devtools_network_intercept_commands_route_to_fetch_owner() {
             .expect("auth-only intercept should prepare navigation preflight")
     });
     assert!(preflight.document_auth_required);
+    let handler = ctx.with_fixture(|conn| {
+        conn.target_fetch_subresource_interception_snapshot_for_owner(&owner)
+            .unwrap()
+            .matching_auth_required_pause_sessions(None, &auth_url)
+            .into_iter()
+            .next()
+            .expect("auth-only handler")
+    });
     assert_eq!(
-        preflight
-            .document_auth_required_blocked_intercepts
+        handler
+            .blocked_intercepts
             .iter()
             .map(|intercept| intercept.as_str())
             .collect::<Vec<_>>(),

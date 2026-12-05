@@ -238,11 +238,21 @@ async fn dropping_a_completed_response_handoff_does_not_cancel_its_registered_pa
                 "params": {"requestId": request_id, "interceptResponse": response_stage},
             })).unwrap();
             let cmd = crate::conn::Cmd::from_parsed(&command).unwrap();
-            let Some(FetchCommandTaskStep::Pending(pending)) = ctx.with_fixture(|conn| try_start_fetch_command_dispatch(conn, &cmd))
-            else { panic!("the request must leave protocol state while waiting for headers"); };
+            let Some(FetchCommandTaskStep::Complete(ack)) = ctx.with_fixture(|conn| try_start_fetch_command_dispatch(conn, &cmd))
+            else { panic!("continueRequest must acknowledge without waiting for headers"); };
+            drop(ack);
+            let work = ctx.with_fixture(|conn| conn.take_published_protocol_work())
+                .into_iter()
+                .find(|work| work.kind() == crate::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction)
+                .expect("the target must own the accepted request");
+            let pending = ctx.state
+                .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
+                .unwrap()
+                .unwrap()
+                .unwrap();
             let completed = tokio::time::timeout(std::time::Duration::from_secs(5), ctx.drive_owned_wait(pending.wait())).await.unwrap();
             // This is the cancellation window between finite response admission
-            // and the actor consuming a ready command result. The pause already
+            // and the actor consuming the target workflow result. The pause already
             // owns the original navigation's response obligation.
             drop(completed);
             assert!(completions.try_recv().is_err(), "handoff drop must not synthesize a second source result");
@@ -509,7 +519,7 @@ async fn supersession_retires_an_auth_pause_without_client_credentials() {
     });
     ctx.process_async(json!({"id": 1, "sessionId": "SID-1", "method": "Fetch.enable", "params": {"handleAuthRequests": true}})).await;
     let old = start_request_pause(&mut ctx, 2, "SID-1", &format!("http://{addr}/")).await;
-    ctx.process_async(json!({"id": 3, "sessionId": "SID-1", "method": "Fetch.continueRequest", "params": {"requestId": old}})).await;
+    ctx.continue_request_and_wait_for_navigation(json!({"id": 3, "sessionId": "SID-1", "method": "Fetch.continueRequest", "params": {"requestId": old}})).await;
     assert!(
         ctx.sent
             .iter()
