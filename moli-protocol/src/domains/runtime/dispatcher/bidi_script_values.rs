@@ -79,21 +79,10 @@ pub(super) fn devtools_evaluate_script_params(
             command.preserve_remote_metadata,
         ),
     });
-    if command.user_gesture
-        && let Some(map) = params.as_object_mut()
-    {
-        map.insert("userGesture".to_owned(), Value::Bool(true));
-    }
-    if let Some(handler) = command.webdriver_bidi_file_prompt_handler.as_deref()
-        && let Some(map) = params.as_object_mut()
-    {
-        map.insert(
-            WEBDRIVER_BIDI_FILE_PROMPT_HANDLER_PARAM.to_owned(),
-            Value::String(handler.to_owned()),
-        );
-    }
-    apply_devtools_serialization_options(
+    apply_devtools_script_request_options(
         &mut params,
+        command.user_gesture,
+        command.webdriver_bidi_file_prompt_handler.as_deref(),
         command.serialization_options.as_ref(),
         command.materialize_bidi_script_result,
     );
@@ -143,21 +132,10 @@ pub(super) async fn devtools_call_function_params_using(
             command.preserve_remote_metadata,
         ),
     });
-    if command.user_gesture
-        && let Some(map) = params.as_object_mut()
-    {
-        map.insert("userGesture".to_owned(), Value::Bool(true));
-    }
-    if let Some(handler) = command.webdriver_bidi_file_prompt_handler.as_deref()
-        && let Some(map) = params.as_object_mut()
-    {
-        map.insert(
-            WEBDRIVER_BIDI_FILE_PROMPT_HANDLER_PARAM.to_owned(),
-            Value::String(handler.to_owned()),
-        );
-    }
-    apply_devtools_serialization_options(
+    apply_devtools_script_request_options(
         &mut params,
+        command.user_gesture,
+        command.webdriver_bidi_file_prompt_handler.as_deref(),
         command.serialization_options.as_ref(),
         command.materialize_bidi_script_result,
     );
@@ -431,11 +409,19 @@ pub(super) fn bidi_local_value_needs_js_deserialization_nested(
     }
 }
 
-fn apply_devtools_serialization_options(
+fn apply_devtools_script_request_options(
     params: &mut Value,
+    user_gesture: bool,
+    file_prompt_handler: Option<&str>,
     serialization_options: Option<&DevToolsSerializationOptions>,
     uses_bidi_serialization: bool,
 ) {
+    if user_gesture {
+        params["userGesture"] = Value::Bool(true);
+    }
+    if let Some(handler) = file_prompt_handler {
+        params[WEBDRIVER_BIDI_FILE_PROMPT_HANDLER_PARAM] = Value::String(handler.to_owned());
+    }
     if let Some(options) = serialization_options {
         params["serializationOptions"] = devtools_deep_serialization_options_json(options);
     } else if uses_bidi_serialization {
