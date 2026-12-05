@@ -1530,3 +1530,55 @@ fn detached_templates_share_their_inert_owner_document() {
 
     assert_eq!(result, "true|true|true|true|true|true|true|true|true");
 }
+
+#[test]
+fn adopt_and_import_attribute_nodes_preserve_identity_and_code_units() {
+    let mut vm = new_storage_test_vm("https://attribute-node-transfer.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const other = document.implementation.createHTMLDocument('');
+  const namespace = 'urn:attribute-test';
+  for (const source of [document, other]) {
+    for (const target of [document, other]) {
+      for (const attached of [false, true]) {
+        // Attaching namespaced Attrs currently normalizes unmatched surrogates.
+        const value = attached ? 'a\uD83D\uDE00b' : 'a\uD800b';
+        const owner = source.createElement('div');
+        const attr = source.createAttributeNS(namespace, 'p:item');
+        attr.value = value;
+        if (attached) owner.setAttributeNodeNS(attr);
+
+        const copy = target.importNode(attr, true);
+        if (copy === attr || copy.ownerDocument !== target || copy.ownerElement !== null ||
+            copy.namespaceURI !== namespace || copy.prefix !== 'p' || copy.value !== value ||
+            attr.ownerDocument !== source || attr.ownerElement !== (attached ? owner : null)) {
+          return 'import';
+        }
+
+        const observer = new MutationObserver(() => {});
+        observer.observe(owner, { attributes: true, attributeOldValue: true });
+        if (target.adoptNode(attr) !== attr || attr.ownerDocument !== target ||
+            attr.ownerElement !== null || attr.name !== 'p:item' || attr.value !== value ||
+            owner.hasAttributeNS(namespace, 'item')) {
+          return 'adopt';
+        }
+        const records = observer.takeRecords();
+        observer.disconnect();
+        if (records.length !== Number(attached) ||
+            (attached && (records[0].target !== owner || records[0].oldValue !== value ||
+              records[0].attributeName !== 'item' || records[0].attributeNamespace !== namespace))) {
+          return 'mutation';
+        }
+      }
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("transfer Attr nodes between native documents");
+
+    assert_eq!(result, "ok");
+}
