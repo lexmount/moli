@@ -1,8 +1,7 @@
 use super::iterators::live_url_search_params_iterator;
 use super::parse::url_search_params_pairs_from_constructor;
 use super::storage::{
-    initialize_url_search_params_object, set_url_search_params_pairs, url_search_params_is_object,
-    url_search_params_pairs,
+    initialize_url_search_params_object, set_url_search_params_pairs, url_search_params_pairs,
 };
 use super::*;
 use crate::callbacks::invoke_synchronous_webidl_callback_function;
@@ -48,45 +47,12 @@ struct UrlSearchParamsForEachArgs<'s> {
     this_arg: Option<v8::Local<'s, v8::Value>>,
 }
 
-fn require_url_search_params_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    method: &'static str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let object = args.this();
-    if !url_search_params_is_object(scope, object) {
-        throw_type_error(
-            scope,
-            &format!("Failed to execute '{method}' on 'URLSearchParams': Illegal invocation."),
-        );
-        return None;
-    }
-    Some(object)
-}
-
-fn require_url_search_params_property_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &'static str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if !url_search_params_is_object(scope, object) {
-        throw_type_error(
-            scope,
-            &format!("Failed to get '{name}' on 'URLSearchParams': Illegal invocation."),
-        );
-        return None;
-    }
-    Some(object)
-}
-
 pub(super) fn url_search_params_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "get") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameArgs>(scope, &args) else {
         return;
     };
@@ -107,9 +73,7 @@ pub(super) fn url_search_params_get_all_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "getAll") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameArgs>(scope, &args) else {
         return;
     };
@@ -129,9 +93,7 @@ pub(super) fn url_search_params_append_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "append") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameValueArgs>(scope, &args) else {
         return;
     };
@@ -146,9 +108,7 @@ pub(super) fn url_search_params_set_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "set") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameValueArgs>(scope, &args) else {
         return;
     };
@@ -163,9 +123,7 @@ pub(super) fn url_search_params_delete_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "delete") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameOptionalValueArgs>(scope, &args)
     else {
         return;
@@ -181,10 +139,7 @@ pub(super) fn url_search_params_size_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_property_receiver(scope, args.this(), "size")
-    else {
-        return;
-    };
+    let object = args.this();
     let size = url_search_params_pairs(scope, object).len() as f64;
     rv.set(v8::Number::new(scope, size).into());
 }
@@ -214,9 +169,7 @@ pub(super) fn url_search_params_has_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "has") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameOptionalValueArgs>(scope, &args)
     else {
         return;
@@ -231,9 +184,7 @@ pub(super) fn url_search_params_keys_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "keys") else {
-        return;
-    };
+    let object = args.this();
     if let Some(iter) =
         live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Keys)
     {
@@ -248,9 +199,7 @@ pub(super) fn url_search_params_values_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "values") else {
-        return;
-    };
+    let object = args.this();
     if let Some(iter) =
         live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Values)
     {
@@ -265,9 +214,7 @@ pub(super) fn url_search_params_entries_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "entries") else {
-        return;
-    };
+    let object = args.this();
     if let Some(iter) =
         live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Entries)
     {
@@ -282,9 +229,7 @@ pub(super) fn url_search_params_for_each_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "forEach") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsForEachArgs>(scope, &args) else {
         return;
     };
@@ -324,9 +269,7 @@ pub(super) fn url_search_params_sort_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "sort") else {
-        return;
-    };
+    let object = args.this();
     let mut params = SearchParams::from_pairs(url_search_params_pairs(scope, object));
     params.sort();
     set_url_search_params_pairs(scope, object, params.as_pairs());
@@ -338,9 +281,7 @@ pub(super) fn url_search_params_to_string_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_url_search_params_receiver(scope, &args, "toString") else {
-        return;
-    };
+    let object = args.this();
     let pairs = url_search_params_pairs(scope, object);
     let serialized = serialize_search_params_pairs(&pairs).unwrap_or_default();
     if let Some(value) = v8_string(scope, &serialized) {
