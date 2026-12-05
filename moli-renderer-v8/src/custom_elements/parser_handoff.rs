@@ -6,8 +6,9 @@ use super::parser_handoff_direct::construct_parser_created_custom_element_direct
 use super::{
     CustomElementRegistryAssociation, FailedExistingConstructionPrototype,
     custom_element_wrapper_for_existing_upgrade, enqueue_upgrade_reaction_if_defined,
-    set_dom_custom_element_is_name, set_dom_custom_element_state,
-    upgrade_existing_custom_element_with_constructor,
+    enter_upgrade_dynamic_markup_insertion, set_dom_custom_element_is_name,
+    set_dom_custom_element_state, upgrade_existing_custom_element_with_constructor,
+    with_custom_element_reaction_scope,
 };
 use crate::{
     document_runtime::DomHandle, dom::native::CustomElementState, native_bridge::PageScriptHost,
@@ -159,15 +160,19 @@ fn construct_parser_created_customized_builtin_existing_element(
         append_parser_custom_element_token_attributes(scope, host_ptr, handle, token_attributes);
         return Some(handle);
     };
-    let _ = upgrade_existing_custom_element_with_constructor(
-        scope,
-        host_ptr,
-        handle,
-        wrapper,
-        constructor,
-        &definition_match.definition_name,
-        FailedExistingConstructionPrototype::PreserveCurrent,
-    );
-    append_parser_custom_element_token_attributes(scope, host_ptr, handle, token_attributes);
+    let _dynamic_markup = enter_upgrade_dynamic_markup_insertion(host_ptr, handle);
+    let _parser_pause = unsafe { &mut *host_ptr }.enter_parser_pause();
+    with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+        let _ = upgrade_existing_custom_element_with_constructor(
+            scope,
+            host_ptr,
+            handle,
+            wrapper,
+            constructor,
+            &definition_match.definition_name,
+            FailedExistingConstructionPrototype::PreserveCurrent,
+        );
+        append_parser_custom_element_token_attributes(scope, host_ptr, handle, token_attributes);
+    });
     Some(handle)
 }
