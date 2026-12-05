@@ -1,5 +1,4 @@
 use super::*;
-use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, set_private_value};
 
 pub fn callback_value_string(
@@ -34,17 +33,6 @@ pub(crate) fn url_href_slot<'s>(
     get_private_value(scope, object, URL_HREF_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
-}
-
-pub(crate) fn require_url_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::URL::is_instance(scope, object) {
-        return Some(object);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
 }
 
 pub(crate) fn url_object_value<'s>(

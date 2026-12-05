@@ -1,4 +1,4 @@
-use super::helpers::{require_url_receiver, url_href_slot};
+use super::helpers::url_href_slot;
 use super::*;
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{callback_data_index_value, callback_data_item, get_private_value};
@@ -160,9 +160,7 @@ fn url_readonly_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(this) = require_url_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     url_attribute_getter(scope, this, attribute, &mut rv);
 }
 
@@ -180,9 +178,7 @@ fn url_writable_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(this) = require_url_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     url_attribute_getter(scope, this, attribute, &mut rv);
 }
 
@@ -286,9 +282,7 @@ fn url_writable_attribute_setter_callback<'s>(
     ) else {
         return;
     };
-    let Some(this) = require_url_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     // WebIDL conversion can run script that changes this URL. Read its current
     // record only after conversion, rather than overwriting those side effects.
     let Some(value) = url_attribute_usv_string(scope, args.get(0), attribute) else {
