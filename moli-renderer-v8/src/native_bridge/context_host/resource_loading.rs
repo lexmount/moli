@@ -791,6 +791,37 @@ impl PageScriptHost {
         ) {
             return None;
         }
+        self.record_media_adapter_subresource_fetch(
+            context,
+            owner,
+            registration,
+            dispatch,
+            credentials_mode,
+            request_mode,
+            network_partition_key,
+            policy_context,
+            info,
+            PendingSubresourceContinuation::Media {
+                media_handle,
+                sequence,
+            },
+        )
+    }
+
+    fn record_media_adapter_subresource_fetch(
+        &mut self,
+        context: v8::Global<v8::Context>,
+        owner: OwnerDispatchScope,
+        registration: SubresourceFetchRegistration,
+        dispatch: &crate::network_host::SubresourceRequestDispatch,
+        credentials_mode: moli_fetch::RequestCredentialsMode,
+        request_mode: moli_fetch::RequestMode,
+        network_partition_key: Option<String>,
+        policy_context: crate::types::SubresourcePolicyContext,
+        info: PendingSubresourceFetchInfo,
+        continuation: PendingSubresourceContinuation,
+    ) -> Option<u64> {
+        let internal_id = info.internal_id;
         let (load, request_origin) = self.require_document_resource_load_for_dispatch_scope(
             owner,
             info.resource_type,
@@ -818,10 +849,7 @@ impl PageScriptHost {
                 request_mode,
                 network_partition_key,
                 policy_context,
-                continuation: PendingSubresourceContinuation::Media {
-                    media_handle,
-                    sequence,
-                },
+                continuation,
                 deferred_request_started: false,
             },
         );
@@ -973,42 +1001,21 @@ impl PageScriptHost {
         ) {
             return None;
         }
-        let (load, request_origin) = self.require_document_resource_load_for_dispatch_scope(
+        self.record_media_adapter_subresource_fetch(
+            context,
             owner,
-            info.resource_type,
-            ResourceLoadDisposition::Ordinary,
-            registration.cancel_handle(),
-        );
-        let dispatch = matches!(registration, SubresourceFetchRegistration::Intercepted)
-            .then(|| Box::new(dispatch.clone()));
-        self.record_subresource_admission(
-            &registration,
-            &info,
-            SubresourceRequestInitiatorType::Other,
-            load.disposition(),
-        );
-        self.pending_subresource_fetches.insert(
-            internal_id,
-            PendingSubresourceFetchState {
-                dispatch,
-                redirect_headers: None,
-                request_origin,
-                info,
-                load,
-                execution_context: PendingSubresourceExecutionContext::adapter(owner, context),
-                credentials_mode,
-                request_mode,
-                network_partition_key,
-                policy_context,
-                continuation: PendingSubresourceContinuation::TextTrack {
-                    track_handle,
-                    sequence,
-                },
-                deferred_request_started: false,
+            registration,
+            dispatch,
+            credentials_mode,
+            request_mode,
+            network_partition_key,
+            policy_context,
+            info,
+            PendingSubresourceContinuation::TextTrack {
+                track_handle,
+                sequence,
             },
-        );
-        self.note_subresource_activity();
-        Some(internal_id)
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
