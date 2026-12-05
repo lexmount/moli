@@ -1,7 +1,9 @@
 use anyhow::Result;
 
 use super::*;
-use crate::automation::{AutomationContext, DevToolsNetworkResourceType};
+use crate::automation::{
+    AutomationContext, DevToolsNetworkInterceptId, DevToolsNetworkResourceType,
+};
 use crate::conn::state::{
     BrowserContextPageStorageHandles, BrowserContextResourceStorageHandles, DevToolsSessionState,
     PageNavigationHistoryEntry, PageTargetHost, RendererMainDocumentCommitSeed,
@@ -105,6 +107,7 @@ pub(super) struct TargetSessionStateMut<'a> {
 
 pub(crate) struct TargetNavigationRequestPreflight {
     pub(crate) frame_id: String,
+    pub(crate) session_id: Option<String>,
     pub(crate) document_fetch_event_session_id: Option<String>,
     pub(crate) inherited_security_origin: String,
     pub(crate) inherited_secure_context_type: String,
@@ -112,6 +115,7 @@ pub(crate) struct TargetNavigationRequestPreflight {
     pub(crate) document_fetch_request_stage: Option<FetchRequestStage>,
     pub(crate) document_fetch_response_stage_candidate: bool,
     pub(crate) document_auth_required: bool,
+    pub(crate) document_auth_required_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
     pub(crate) document_loader_id: String,
     pub(crate) document_request_id: Option<String>,
     pub(crate) fetch_navigation_request_id: Option<String>,
@@ -826,6 +830,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
         {
             let target = self.target();
             let frame_id = self.target_id.clone();
+            let target_session_id = target.session_id().map(str::to_owned);
             let inherited_security_origin = target.document.security.security_origin().to_owned();
             let inherited_secure_context_type =
                 target.document.security.secure_context_type().to_owned();
@@ -848,7 +853,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 .then(|| {
                     fetch_snapshot
                         .matching_request_stage_pause_sessions(
-                            None,
+                            target_session_id.as_deref(),
                             DevToolsNetworkResourceType::Document,
                             requested_url,
                         )
@@ -860,7 +865,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 .then(|| {
                     fetch_snapshot
                         .matching_response_stage_pause_sessions(
-                            None,
+                            target_session_id.as_deref(),
                             DevToolsNetworkResourceType::Document,
                             requested_url,
                         )
@@ -886,12 +891,21 @@ impl<'a> TargetSessionOwnerMut<'a> {
                             )))
                     .then_some(FetchRequestStage::Response)
                 });
-            let document_fetch_event_session_id = match document_request_pause {
-                Some(pause) => pause.session_id,
-                None => document_response_pause.and_then(|pause| pause.session_id),
-            };
+            let document_fetch_event_session_id = document_request_pause
+                .as_ref()
+                .and_then(|pause| pause.session_id.clone())
+                .or_else(|| {
+                    document_response_pause
+                        .as_ref()
+                        .and_then(|pause| pause.session_id.clone())
+                });
             let document_auth_required =
                 !is_data_url && fetch_config.matches_auth_required(requested_url);
+            let document_auth_required_blocked_intercepts = if document_auth_required {
+                fetch_config.matching_auth_required_network_intercepts(requested_url)
+            } else {
+                Vec::new()
+            };
             let observes_document_request = target_has_network_event_listeners
                 || (!is_data_url && (fetch_config.is_enabled() || document_auth_required));
             let needs_fetch_navigation_request_id =
@@ -908,6 +922,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 );
             Some(TargetNavigationRequestPreflight {
                 frame_id,
+                session_id: target_session_id,
                 document_fetch_event_session_id,
                 inherited_security_origin,
                 inherited_secure_context_type,
@@ -915,6 +930,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 document_fetch_request_stage,
                 document_fetch_response_stage_candidate,
                 document_auth_required,
+                document_auth_required_blocked_intercepts,
                 document_loader_id,
                 document_request_id,
                 fetch_navigation_request_id,
@@ -3446,6 +3462,11 @@ mod tests {
         );
         assert_eq!(preflight.fetch_navigation_request_id, None);
         assert!(!preflight.document_auth_required);
+        assert!(
+            preflight
+                .document_auth_required_blocked_intercepts
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3515,6 +3536,7 @@ mod tests {
             .expect("background preflight should prepare");
 
         assert_eq!(preflight.frame_id, "TID-background");
+        assert_eq!(preflight.session_id.as_deref(), Some("SID-background"));
         assert_eq!(
             preflight.document_fetch_request_stage,
             Some(FetchRequestStage::Response)
@@ -3594,6 +3616,7 @@ mod tests {
             .expect("background data URL preflight should prepare");
 
         assert_eq!(preflight.frame_id, "TID-background");
+        assert_eq!(preflight.session_id.as_deref(), Some("SID-background"));
         assert_eq!(preflight.document_fetch_request_stage, None);
         assert_eq!(
             preflight.document_request_id.as_deref(),
@@ -3601,6 +3624,11 @@ mod tests {
         );
         assert_eq!(preflight.fetch_navigation_request_id, None);
         assert!(!preflight.document_auth_required);
+        assert!(
+            preflight
+                .document_auth_required_blocked_intercepts
+                .is_empty()
+        );
     }
 
     #[test]

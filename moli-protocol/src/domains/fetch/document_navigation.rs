@@ -118,8 +118,8 @@ async fn finish(
                     }
                     DocumentNavigationOutcome::Transferred(plan) => {
                         context.retain_output(plan.into_background_event_plan(
-                            completed.state.reply_command_id(),
-                            completed.state.reply_session_id(),
+                            completed.state.navigate_id,
+                            completed.state.initiating_session_id(),
                         ));
                     }
                     DocumentNavigationOutcome::Superseded => {
@@ -189,33 +189,11 @@ enum DocumentNavigationOutcome {
     Superseded,
 }
 
-pub(crate) enum DocumentNavigationResponse {
+enum DocumentNavigationResponse {
     Prepared(PreparedFetchNavigationResponse),
     Request(Box<super::document_request::PreparedInterceptedNavigationRequest>),
     Load(Option<Box<crate::conn::BackgroundNavigationLoadJob>>),
     Failure(anyhow::Error),
-}
-
-impl DocumentNavigationResponse {
-    pub(crate) async fn prepare(
-        self,
-        driver: &mut ProtocolWorkflowDriver,
-    ) -> PreparedFetchNavigationResponse {
-        match self {
-            DocumentNavigationResponse::Failure(error) => {
-                PreparedFetchNavigationResponse::Result(Err(error))
-            }
-            DocumentNavigationResponse::Prepared(response) => response,
-            DocumentNavigationResponse::Request(request) => request.prepare(driver).await,
-            DocumentNavigationResponse::Load(job) => {
-                let response = match job {
-                    Some(job) => job.run(None).await.0,
-                    None => Err(moli_fetch::FetchCancelled.into()),
-                };
-                PreparedFetchNavigationResponse::Result(response)
-            }
-        }
-    }
 }
 
 impl PendingDocumentNavigation {
@@ -231,7 +209,20 @@ impl PendingDocumentNavigation {
         driver: &mut ProtocolWorkflowDriver,
     ) -> CompletedDocumentNavigation {
         let is_request = matches!(&self.response, DocumentNavigationResponse::Request(_));
-        let response = self.response.prepare(driver).await;
+        let response = match self.response {
+            DocumentNavigationResponse::Failure(error) => {
+                PreparedFetchNavigationResponse::Result(Err(error))
+            }
+            DocumentNavigationResponse::Prepared(response) => response,
+            DocumentNavigationResponse::Request(request) => request.prepare(driver).await,
+            DocumentNavigationResponse::Load(job) => {
+                let response = match job {
+                    Some(job) => job.run(None).await.0,
+                    None => Err(moli_fetch::FetchCancelled.into()),
+                };
+                PreparedFetchNavigationResponse::Result(response)
+            }
+        };
         let response = match response {
             PreparedFetchNavigationResponse::Captured(response) => match response {
                 Ok(response) => response.run().await,
@@ -346,8 +337,8 @@ pub(super) fn finish_untracked_navigation(
     output.push_success();
     output.extend_plan_as_background_events(
         source.into_plan(),
-        state.reply_command_id(),
-        state.reply_session_id(),
+        state.navigate_id,
+        state.initiating_session_id(),
     );
     FetchCommandTaskStep::Complete(output.into_output_plan())
 }
@@ -381,7 +372,7 @@ pub(super) fn start_request(
     conn: &mut CdpConnection,
     command_id: Option<u64>,
     owner: &CommandOwnerScope,
-    pending: crate::conn::PendingFetchNavigation,
+    mut pending: crate::conn::PendingFetchNavigation,
     auth: Option<moli_core::page::SubresourceAuthCredentials>,
     prior_journal: Option<moli_fetch::NetworkObservationJournal>,
     mut termination: Option<NavigationTermination>,
@@ -397,33 +388,65 @@ pub(super) fn start_request(
         .as_mut()
         .map(NavigationTermination::prepare_document_commit)
         .unwrap_or_else(PreparedDocumentCommitState::new);
-    let transferred = termination
-        .as_ref()
-        .map(NavigationTermination::response_transfer)
-        .unwrap_or_default();
-    let response = match prepare_document_navigation_request(
-        conn,
-        pending,
-        auth,
-        prior_journal,
-        transferred,
-    ) {
-        DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Transferred(
-            plan,
-        )) => {
-            if let Some(termination) = termination.as_mut() {
-                termination.disarm();
-            }
+    let scheme = pending.navigation.requested_url.scheme();
+    let handle_auth = scheme != "data"
+        && conn.target_fetch_matches_auth_required_for_owner(
+            &pending.navigation.owner,
+            &pending.navigation.requested_url,
+        );
+    let response = if handle_auth
+        || matches!(scheme, "http" | "https")
+        || (pending.intercept_response && scheme != "data")
+    {
+        DocumentNavigationResponse::Request(Box::new(
+            super::document_request::PreparedInterceptedNavigationRequest::new(
+                conn,
+                pending,
+                auth,
+                prior_journal,
+                termination
+                    .as_ref()
+                    .map(NavigationTermination::response_transfer)
+                    .unwrap_or_default(),
+            ),
+        ))
+    } else if auth.is_some() && !pending.auth_retry_budget.try_restart() {
+        DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Result(Ok(
+            NavigationLoadOutcome::network_failure(
+                moli_fetch::AuthRetryBudget::ERROR_TEXT.to_owned(),
+            ),
+        )))
+    } else {
+        network::record_main_document_request_body(conn, &pending.navigation);
+        if pending.intercept_response {
+            let mut output = CommandOutputBuffer::default();
+            super::navigation::pause_data_url_response_stage_navigation_into_buffer(
+                conn,
+                &mut output,
+                pending,
+            );
             let mut out = FetchCommandOutput::default();
             out.push_success();
             out.extend_plan_as_background_events(
-                plan,
-                state.reply_command_id(),
-                state.reply_session_id(),
+                output.into_plan(),
+                state.navigate_id,
+                state.initiating_session_id(),
             );
+            if let Some(termination) = termination.as_mut() {
+                termination.disarm();
+            }
             return FetchCommandTaskStep::Complete(out.into_output_plan());
+        } else {
+            DocumentNavigationResponse::Load(
+                conn.navigation_load_job_for_navigation(
+                    &token,
+                    &state,
+                    network::MainDocumentBodyProgressSource::default(),
+                    None,
+                )
+                .map(Box::new),
+            )
         }
-        response => response,
     };
     FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
         command_id,
@@ -440,73 +463,6 @@ pub(super) fn start_request(
             termination,
         },
     ))
-}
-
-pub(crate) fn prepare_document_navigation_request(
-    conn: &mut CdpConnection,
-    mut pending: crate::conn::PendingFetchNavigation,
-    auth: Option<moli_core::page::SubresourceAuthCredentials>,
-    prior_journal: Option<moli_fetch::NetworkObservationJournal>,
-    transferred: super::navigation::NavigationResponseTransfer,
-) -> DocumentNavigationResponse {
-    let scheme = pending.navigation.requested_url.scheme();
-    let handle_auth = scheme != "data"
-        && conn.target_fetch_matches_auth_required_for_owner(
-            pending.navigation.owner(),
-            &pending.navigation.requested_url,
-        );
-    if handle_auth
-        || matches!(scheme, "http" | "https")
-        || (scheme != "data"
-            && (pending.intercept_response || pending.response_stage_override.is_some()))
-    {
-        return DocumentNavigationResponse::Request(Box::new(
-            super::document_request::PreparedInterceptedNavigationRequest::new(
-                conn,
-                pending,
-                auth,
-                prior_journal,
-                transferred,
-            ),
-        ));
-    }
-    if auth.is_some() && !pending.auth_retry_budget.try_restart() {
-        return DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Result(Ok(
-            NavigationLoadOutcome::network_failure(
-                moli_fetch::AuthRetryBudget::ERROR_TEXT.to_owned(),
-            ),
-        )));
-    }
-    network::record_main_document_request_body(conn, &pending.navigation);
-    if let Some(handler) = super::navigation::navigation_response_handler(
-        conn,
-        &pending,
-        &pending.navigation.requested_url,
-    ) {
-        let mut output = CommandOutputBuffer::default();
-        super::navigation::pause_data_url_response_stage_navigation_into_buffer(
-            conn,
-            &mut output,
-            pending,
-            handler,
-        );
-        transferred.mark_transferred();
-        return DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Transferred(
-            output.into_plan(),
-        ));
-    }
-    DocumentNavigationResponse::Load(
-        conn.navigation_load_job_for_navigation(
-            pending
-                .document_navigation_token
-                .as_ref()
-                .expect("a prepared request has a navigation token"),
-            &pending.navigation,
-            network::MainDocumentBodyProgressSource::default(),
-            None,
-        )
-        .map(Box::new),
-    )
 }
 
 pub(super) fn start_fulfill(
@@ -566,8 +522,8 @@ pub(super) fn start_fulfill(
                     output.push_success();
                     output.extend_plan_as_background_events(
                         *plan,
-                        navigation.reply_command_id(),
-                        navigation.reply_session_id(),
+                        navigation.navigate_id,
+                        navigation.initiating_session_id(),
                     );
                     return FetchCommandTaskStep::Complete(output.into_output_plan());
                 }
@@ -672,7 +628,7 @@ pub(super) fn start_cancel_auth(
         pending.document_navigation_token.as_ref(),
         &pending.navigation,
     );
-    let (pending, response) = super::auth::canceled_auth_response(pending);
+    let (mut pending, response) = super::auth::canceled_auth_response(pending);
     if response
         .observation_journal()
         .terminal_response_is_failed_proxy_connect()
@@ -710,19 +666,21 @@ pub(super) fn start_cancel_auth(
             termination,
         );
     }
-    if let Some(handler) = super::navigation::navigation_response_handler(
+    if super::navigation::prepare_navigation_response_stage(
         conn,
-        &pending,
+        &mut pending,
         &response.response().final_url,
     ) {
-        let command_id = pending.navigation.reply_command_id();
-        let session_id = pending.navigation.reply_session_id().map(str::to_owned);
+        let command_id = pending.navigation.navigate_id;
+        let session_id = pending
+            .navigation
+            .initiating_session_id()
+            .map(str::to_owned);
         let mut output = CommandOutputBuffer::default();
         super::navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
             conn,
             &mut output,
             pending,
-            handler,
             response,
         );
         let mut out = FetchCommandOutput::default();

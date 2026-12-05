@@ -28,7 +28,7 @@ impl PreparedNavigationFailureCleanup {
             output.extend_background_events_after_messages(
                 super::super::web_mcp::navigation_failed(
                     conn,
-                    state.owner(),
+                    &state.owner,
                     invocation.invocation_id,
                 ),
             );
@@ -36,7 +36,7 @@ impl PreparedNavigationFailureCleanup {
         super::push_superseded_navigation_result(output, &state);
         Self {
             page: None,
-            renderer: conn.prepare_renderer_navigation_finish(state.owner(), &token),
+            renderer: conn.prepare_renderer_navigation_finish(&state.owner, &token),
         }
     }
 
@@ -58,7 +58,7 @@ pub(crate) fn prepare_failed_navigation_cleanup(
     state: NavigationDispatchState,
     failure: MaterializedFailedDocumentProgress,
 ) -> PreparedNavigationFailureCleanup {
-    let owner = state.owner().clone();
+    let owner = state.owner.clone();
     let loader = state.loader_id.clone();
     let current = conn.accepts_pending_document_navigation_for_owner(&owner, &token);
     if !current {

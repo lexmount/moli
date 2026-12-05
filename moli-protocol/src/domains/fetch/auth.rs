@@ -63,7 +63,8 @@ pub(super) fn navigation_for_auth_retry(
         navigation: pending.navigation,
         request_cookie_report: None,
         intercept_response: pending.intercept_response,
-        response_stage_override: pending.response_stage_override,
+        response_stage_url_match_policy: pending.response_stage_url_match_policy,
+        auth_required_blocked_intercepts: Vec::new(),
     }
 }
 
@@ -90,7 +91,8 @@ pub(super) fn canceled_auth_response(
             navigation: pending.navigation,
             request_cookie_report: pending.request_cookie_report,
             intercept_response: pending.intercept_response,
-            response_stage_override: pending.response_stage_override,
+            response_stage_url_match_policy: pending.response_stage_url_match_policy,
+            auth_required_blocked_intercepts: Vec::new(),
         },
         response,
     )
@@ -380,7 +382,7 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
                 .is_some_and(|chain| !chain.remaining_sessions.is_empty()) =>
         {
             FetchCommandTaskStep::Complete(
-                chained_navigation_auth_required_output_plan(conn, pending)
+                chained_navigation_auth_required_output_plan(conn, command_session_id, pending)
                     .unwrap_or_else(|| CommandOutputPlan::error(-32000, "RequestNotFound")),
             )
         }
@@ -478,9 +480,10 @@ fn chained_subresource_auth_required_output_plan(
 
 fn chained_navigation_auth_required_output_plan(
     conn: &mut CdpConnection,
+    command_session_id: Option<&str>,
     pending: PendingFetchAuthNavigation,
 ) -> Option<CommandOutputPlan> {
-    let event = next_chained_navigation_auth_required_event(conn, pending)?;
+    let event = next_chained_navigation_auth_required_event(conn, command_session_id, pending)?;
     let mut plan = CommandOutputPlan::default();
     plan.push_success();
     plan.push_background_event(event);
@@ -489,15 +492,31 @@ fn chained_navigation_auth_required_output_plan(
 
 fn next_chained_navigation_auth_required_event(
     conn: &mut CdpConnection,
+    command_session_id: Option<&str>,
     mut pending: PendingFetchAuthNavigation,
 ) -> Option<BackgroundProtocolEvent> {
     let next_pause = pending.pop_next_auth_required_pause()?;
-    pending.owner_session_id = next_pause.session_id.clone();
+    let previous_owner_session_id = pending.owner_session_id.clone();
+    let next_session_has_route = next_pause
+        .session_id
+        .as_deref()
+        .is_some_and(|session_id| conn.session_route(Some(session_id)).is_some());
+    pending.owner_session_id = if next_session_has_route {
+        next_pause.session_id.clone()
+    } else {
+        previous_owner_session_id.clone()
+    };
     pending.action_session_id = next_pause.session_id.clone();
     pending.owner_kind = next_pause.owner_kind;
+    let owner_session_id = next_pause
+        .session_id
+        .as_deref()
+        .filter(|_| next_session_has_route)
+        .or(previous_owner_session_id.as_deref())
+        .or(command_session_id);
     pending.fetch_request_id = next_pause.request_id.clone();
-    if !conn.register_pending_fetch_auth_navigation_for_owner(
-        pending.navigation.owner(),
+    if !conn.register_pending_fetch_auth_navigation_for_session_owner(
+        owner_session_id,
         next_pause.request_id.clone(),
         pending.clone(),
     ) {

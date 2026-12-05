@@ -31,12 +31,14 @@ fn test_navigation_dispatch_state(fetch_request_id: &str) -> NavigationDispatchS
         auxiliary_document_response: None,
         redirect_chain: Vec::new(),
         redirect_headers: None,
-        reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+        navigate_id: Some(1),
+        initiating_session_id: Some("SID-1".to_owned()),
+        owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
         result_projection: NavigationResultProjection::Cdp(
             json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
         ),
         frame_id: "TID-1".to_owned(),
+        session_id: Some("SID-1".to_owned()),
         request_id: Some(format!("NETWORK-{fetch_request_id}")),
         loader_id: "LID-0000000001".to_owned(),
         request_announced: false,
@@ -980,7 +982,8 @@ fn pending_navigation_rejects_generic_request_action_without_consuming_id() {
         navigation: test_navigation_dispatch_state("FETCH-NAV"),
         request_cookie_report: None,
         intercept_response: false,
-        response_stage_override: None,
+        response_stage_url_match_policy: crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+        auth_required_blocked_intercepts: Vec::new(),
     });
 
     assert_eq!(
@@ -1034,7 +1037,8 @@ fn pending_auth_navigation_rejects_generic_request_action_without_consuming_id()
                 Url::parse("https://example.test/").unwrap(),
             ),
             intercept_response: false,
-            response_stage_override: None,
+            response_stage_url_match_policy:
+                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
             auth_stage_chain: None,
         },
     );
@@ -1084,7 +1088,8 @@ fn unscoped_fetch_owned_auth_navigation_allows_routed_action_session() {
                 Url::parse("https://example.test/").unwrap(),
             ),
             intercept_response: false,
-            response_stage_override: None,
+            response_stage_url_match_policy:
+                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
             auth_stage_chain: None,
         },
     );
@@ -1118,7 +1123,8 @@ fn unscoped_fetch_owned_auth_navigation_allows_routed_action_session() {
                 Url::parse("https://example.test/").unwrap(),
             ),
             intercept_response: false,
-            response_stage_override: None,
+            response_stage_url_match_policy:
+                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
             auth_stage_chain: None,
         },
     );

@@ -434,14 +434,16 @@ async fn runtime_fetch_subresource_response_stage_preserves_binary_body_for_cdp_
         "params": { "requestId": request_id }
     }))
     .await;
-    let opened = take_response_by_id(&mut ctx, 36_015);
-    assert_eq!(opened["sessionId"], "SID-1");
-    let handle = opened["result"]["stream"].as_str().expect("stream handle");
+    ctx.expect_result(
+        36_015,
+        json!({ "stream": "BID-1:TID-1:STREAM-2" }),
+        Some("SID-1"),
+    );
 
     ctx.process_async(json!({
         "id": 36_016,
         "method": "IO.read",
-        "params": { "handle": handle }
+        "params": { "handle": "BID-1:TID-1:STREAM-2" }
     }))
     .await;
     ctx.expect_result(
@@ -4418,14 +4420,16 @@ async fn runtime_fetch_subresource_take_response_body_as_stream_at_response_stag
         "params": { "requestId": request_id }
     }))
     .await;
-    let opened = take_response_by_id(&mut ctx, 422);
-    assert_eq!(opened["sessionId"], "SID-1");
-    let handle = opened["result"]["stream"].as_str().expect("stream handle");
+    ctx.expect_result(
+        422,
+        json!({ "stream": "BID-1:TID-1:STREAM-2" }),
+        Some("SID-1"),
+    );
 
     ctx.process_async(json!({
         "id": 423,
         "method": "IO.read",
-        "params": { "handle": handle, "size": 8 }
+        "params": { "handle": "BID-1:TID-1:STREAM-2", "size": 8 }
     }))
     .await;
     ctx.expect_result(
@@ -4441,7 +4445,7 @@ async fn runtime_fetch_subresource_take_response_body_as_stream_at_response_stag
     ctx.process_async(json!({
         "id": 424,
         "method": "IO.read",
-        "params": { "handle": handle }
+        "params": { "handle": "BID-1:TID-1:STREAM-2" }
     }))
     .await;
     ctx.expect_result(
@@ -4512,7 +4516,7 @@ async fn runtime_fetch_subresource_take_response_body_as_stream_at_response_stag
     ctx.process_async(json!({
         "id": 429,
         "method": "IO.close",
-        "params": { "handle": handle }
+        "params": { "handle": "BID-1:TID-1:STREAM-2" }
     }))
     .await;
     ctx.expect_result(429, json!({}), None);
@@ -4619,14 +4623,16 @@ async fn runtime_xhr_subresource_take_response_body_as_stream_at_response_stage(
         "params": { "requestId": request_id }
     }))
     .await;
-    let opened = take_response_by_id(&mut ctx, 457);
-    assert_eq!(opened["sessionId"], "SID-1");
-    let handle = opened["result"]["stream"].as_str().expect("stream handle");
+    ctx.expect_result(
+        457,
+        json!({ "stream": "BID-1:TID-1:STREAM-2" }),
+        Some("SID-1"),
+    );
 
     ctx.process_async(json!({
         "id": 458,
         "method": "IO.read",
-        "params": { "handle": handle, "size": 8 }
+        "params": { "handle": "BID-1:TID-1:STREAM-2", "size": 8 }
     }))
     .await;
     ctx.expect_result(
@@ -4647,7 +4653,7 @@ async fn runtime_xhr_subresource_take_response_body_as_stream_at_response_stage(
         ctx.process_async(json!({
             "id": 459,
             "method": "IO.read",
-            "params": { "handle": handle }
+            "params": { "handle": "BID-1:TID-1:STREAM-2" }
         }))
         .await;
         let response = take_response_by_id(&mut ctx, 459);
@@ -4696,7 +4702,7 @@ async fn runtime_xhr_subresource_take_response_body_as_stream_at_response_stage(
     ctx.process_async(json!({
         "id": 462,
         "method": "IO.close",
-        "params": { "handle": handle }
+        "params": { "handle": "BID-1:TID-1:STREAM-2" }
     }))
     .await;
     ctx.expect_result(462, json!({}), None);
@@ -4822,14 +4828,16 @@ async fn runtime_fetch_redirect_subresource_take_response_body_as_stream_at_resp
         "params": { "requestId": request_id }
     }))
     .await;
-    let opened = take_response_by_id(&mut ctx, 467);
-    assert_eq!(opened["sessionId"], "SID-1");
-    let handle = opened["result"]["stream"].as_str().expect("stream handle");
+    ctx.expect_result(
+        467,
+        json!({ "stream": "BID-1:TID-1:STREAM-2" }),
+        Some("SID-1"),
+    );
 
     ctx.process_async(json!({
         "id": 468,
         "method": "IO.read",
-        "params": { "handle": handle, "size": 15 }
+        "params": { "handle": "BID-1:TID-1:STREAM-2", "size": 15 }
     }))
     .await;
     ctx.expect_result(
@@ -4845,7 +4853,7 @@ async fn runtime_fetch_redirect_subresource_take_response_body_as_stream_at_resp
     ctx.process_async(json!({
         "id": 469,
         "method": "IO.read",
-        "params": { "handle": handle }
+        "params": { "handle": "BID-1:TID-1:STREAM-2" }
     }))
     .await;
     ctx.expect_result(
@@ -4890,7 +4898,7 @@ async fn runtime_fetch_redirect_subresource_take_response_body_as_stream_at_resp
     ctx.process_async(json!({
         "id": 472,
         "method": "IO.close",
-        "params": { "handle": handle }
+        "params": { "handle": "BID-1:TID-1:STREAM-2" }
     }))
     .await;
     ctx.expect_result(472, json!({}), None);

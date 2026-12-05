@@ -1243,7 +1243,7 @@ async fn disable_clears_fetch_state() {
             redirected_request_id: None,
             auth_retry_budget: Default::default(),
             fetch_request_id: "INT-1".to_owned(),
-            interception_session_id: None,
+            interception_session_id: Some("SID-1".to_owned()),
             document_navigation_token: None,
             navigation: crate::conn::NavigationDispatchState {
                 web_mcp_invocation: None,
@@ -1252,12 +1252,16 @@ async fn disable_clears_fetch_state() {
                 auxiliary_document_response: None,
                 redirect_chain: Vec::new(),
                 redirect_headers: None,
-                reply_to: Some(crate::conn::NavigationReplyTarget::new(1, None)),
-                target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                navigate_id: Some(1),
+                initiating_session_id: None,
+                owner: crate::conn::CommandOwnerScope::for_route(
+                    crate::conn::CdpSessionRoute::Browser,
+                ),
                 result_projection: crate::conn::NavigationResultProjection::Cdp(
                     json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                 ),
                 frame_id: "TID-1".to_owned(),
+                session_id: Some("SID-1".to_owned()),
                 request_id: Some("REQ-1".to_owned()),
                 loader_id: "LID-0000000001".to_owned(),
                 request_announced: false,
@@ -1273,7 +1277,9 @@ async fn disable_clears_fetch_state() {
             },
             request_cookie_report: None,
             intercept_response: false,
-            response_stage_override: None,
+            response_stage_url_match_policy:
+                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+            auth_required_blocked_intercepts: Vec::new(),
         });
     bc.active_page_target_mut()
         .fetch_owner
@@ -1282,8 +1288,8 @@ async fn disable_clears_fetch_state() {
             PendingFetchAuthNavigation {
                 auth_retry_budget: Default::default(),
                 owner_session_id: None,
-                action_session_id: None,
-                interception_session_id: None,
+                action_session_id: Some("SID-1".to_owned()),
+                interception_session_id: Some("SID-1".to_owned()),
                 owner_kind: crate::conn::PendingSubresourceFetchOwnerKind::Fetch,
                 fetch_request_id: "INT-1".to_owned(),
                 response_stage_request_id: "INT-1".to_owned(),
@@ -1295,12 +1301,16 @@ async fn disable_clears_fetch_state() {
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
-                    reply_to: Some(crate::conn::NavigationReplyTarget::new(1, None)),
-                    target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                    navigate_id: Some(1),
+                    initiating_session_id: None,
+                    owner: crate::conn::CommandOwnerScope::for_route(
+                        crate::conn::CdpSessionRoute::Browser,
+                    ),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
                         json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                     ),
                     frame_id: "TID-1".to_owned(),
+                    session_id: Some("SID-1".to_owned()),
                     request_id: Some("REQ-1".to_owned()),
                     loader_id: "LID-0000000001".to_owned(),
                     request_announced: false,
@@ -1326,7 +1336,8 @@ async fn disable_clears_fetch_state() {
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
                 intercept_response: false,
-                response_stage_override: None,
+                response_stage_url_match_policy:
+                    crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
                 auth_stage_chain: None,
             },
         );
@@ -1542,12 +1553,14 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
-                    reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-                    target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                    navigate_id: Some(1),
+                    initiating_session_id: Some("SID-1".to_owned()),
+                    owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
                         json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                     ),
                     frame_id: "TID-1".to_owned(),
+                    session_id: Some("SID-1".to_owned()),
                     request_id: Some("REQ-8".to_owned()),
                     loader_id: "LID-0000000001".to_owned(),
                     request_announced: false,
@@ -1573,7 +1586,8 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
                 intercept_response: false,
-                response_stage_override: None,
+                response_stage_url_match_policy:
+                    crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
                 auth_stage_chain: None,
             },
         );
@@ -1625,12 +1639,14 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
-                    reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-                    target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                    navigate_id: Some(1),
+                    initiating_session_id: Some("SID-1".to_owned()),
+                    owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
                         json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                     ),
                     frame_id: "TID-1".to_owned(),
+                    session_id: Some("SID-1".to_owned()),
                     request_id: Some("REQ-9".to_owned()),
                     loader_id: "LID-0000000001".to_owned(),
                     request_announced: false,
@@ -1656,7 +1672,8 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
                 intercept_response: false,
-                response_stage_override: None,
+                response_stage_url_match_policy:
+                    crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
                 auth_stage_chain: None,
             },
         );
@@ -1809,12 +1826,14 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
             auxiliary_document_response: None,
             redirect_chain: Vec::new(),
             redirect_headers: None,
-            reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+            navigate_id: Some(1),
+            initiating_session_id: Some("SID-1".to_owned()),
+            owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
             result_projection: crate::conn::NavigationResultProjection::Cdp(
                 json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
             ),
             frame_id: "TID-1".to_owned(),
+            session_id: Some("SID-1".to_owned()),
             request_id: Some("REQ-11".to_owned()),
             loader_id: "LID-0000000001".to_owned(),
             request_announced: false,
@@ -1830,7 +1849,8 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
         },
         request_cookie_report: None,
         intercept_response: false,
-        response_stage_override: None,
+        response_stage_url_match_policy: crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+        auth_required_blocked_intercepts: Vec::new(),
     };
     let challenge = FetchAuthChallenge {
         origin: "http://example.test".to_owned(),
@@ -1880,15 +1900,14 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
             auxiliary_document_response: None,
             redirect_chain: Vec::new(),
             redirect_headers: None,
-            reply_to: Some(crate::conn::NavigationReplyTarget::new(
-                101,
-                owner.session_id(),
-            )),
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+            navigate_id: Some(101),
+            initiating_session_id: owner.session_id().map(str::to_owned),
+            owner: owner.clone(),
             result_projection: NavigationResultProjection::Cdp(
                 json!({"frameId":"TID-1", "loaderId":"LID-retired"}),
             ),
             frame_id: "TID-1".to_owned(),
+            session_id: Some("SID-1".to_owned()),
             request_id: Some("REQ-retired".to_owned()),
             loader_id: "LID-retired".to_owned(),
             request_announced: false,
@@ -1928,7 +1947,8 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                         },
                         request_cookie_report: None,
                         intercept_response: false,
-                        response_stage_override: None,
+                        response_stage_url_match_policy:
+                            crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
                         auth_stage_chain: None,
                     },
                 )
@@ -1949,7 +1969,9 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                         navigation,
                         request_cookie_report: None,
                         intercept_response: false,
-                        response_stage_override: None,
+                        response_stage_url_match_policy:
+                            crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched,
+                        auth_required_blocked_intercepts: Vec::new(),
                     },
                 )
                 .unwrap()

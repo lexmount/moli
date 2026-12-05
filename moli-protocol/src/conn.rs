@@ -168,10 +168,9 @@ pub(crate) use downloads::{DownloadCommandError, SharedDownloadRegistry};
 pub(crate) use fetch_support::PendingStreamingDocumentResponseNavigation;
 pub(crate) use fetch_support::{
     ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead,
-    CompletedFetchResponseBodyStreamReadDispatch, NavigationResponseStageOverride,
-    PendingDocumentBodyRead, PendingFetchResponseBodyStreamRead,
-    PendingFetchResponseBodyStreamReadDispatch, PendingFetchResponseBodyStreamReadStart,
-    PendingSubresourceFetchResidence,
+    CompletedFetchResponseBodyStreamReadDispatch, PendingDocumentBodyRead,
+    PendingFetchResponseBodyStreamRead, PendingFetchResponseBodyStreamReadDispatch,
+    PendingFetchResponseBodyStreamReadStart, PendingSubresourceFetchResidence,
 };
 pub use fetch_support::{
     DocumentBodySource, FetchAuthChallenge, FetchInterceptionPattern, FetchRequestStage,
@@ -732,8 +731,8 @@ pub(crate) use state::{
     DevToolsLogViolationThreshold, DocumentNavigationToken, DuplicatePendingRendererCommand,
     EffectiveTargetEmulationState, EffectiveTargetEmulationStateDelta, EmulatedNetworkConditions,
     EmulatedViewportSurface, InspectorCommandDispatch, NETWORK_ERROR_PAGE_URL,
-    NavigationReplyTarget, NavigationResultProjection, NavigationSourceDocumentSecurityContext,
-    NavigationTargetOwner, NetworkErrorPageNavigation, PageScreencastConfig, PageScreencastFormat,
+    NavigationResultProjection, NavigationSourceDocumentSecurityContext,
+    NetworkErrorPageNavigation, PageScreencastConfig, PageScreencastFormat,
     PendingBidiChannelListener, PendingInspectorAwait, PendingRendererCommandKey,
     PerformanceTimeDomain, PreparedRendererCallDispatch, ProfilerAction, ProfilerInspectorCommand,
     RendererCommandCorrelation, RendererCommandDescriptor, RendererCommandReplay,
@@ -1985,11 +1984,9 @@ impl CdpConnection {
         &mut self,
         navigation: &NavigationDispatchState,
     ) -> Option<DocumentNavigationToken> {
-        let token = self.start_document_navigation_for_owner(
-            navigation.owner(),
-            navigation.loader_id.clone(),
-        )?;
-        self.runtime_session_owner_slot_mut_for_owner(navigation.owner())
+        let token = self
+            .start_document_navigation_for_owner(&navigation.owner, navigation.loader_id.clone())?;
+        self.runtime_session_owner_slot_mut_for_owner(&navigation.owner)
             .expect("a newly admitted navigation must have a runtime slot")
             .page_slot_mut()
             .record_pending_navigation_url(&token, navigation.requested_url.clone());
@@ -4247,7 +4244,4 @@ pub struct PermissionOverride {
 #[cfg(test)]
 mod tests;
 
-pub(crate) use state::{
-    TargetFetchAuthRequiredSession, TargetFetchResponseStageSession,
-    TargetFetchSubresourceInterceptionSnapshot,
-};
+pub(crate) use state::TargetFetchSubresourceInterceptionSnapshot;

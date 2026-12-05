@@ -230,18 +230,17 @@ async fn request_paused_then_continue_request_resumes_main_document_navigation()
 #[tokio::test]
 async fn main_document_request_uses_loader_id_as_observed_network_request_id() {
     let mut ctx = TestContext::new();
-    let mut bc = attached_browser_context();
-    bc.active_page_target_mut()
-        .runtime_slot
-        .enable_primary_network_events();
-    ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context())
+    });
 
     ctx.process_async(json!({
         "id": 301,
-        "method": "Fetch.enable"
+        "method": "Fetch.enable",
+        "sessionId": "SID-1"
     }))
     .await;
-    ctx.expect_result(301, json!({}), None);
+    ctx.expect_result(301, json!({}), Some("SID-1"));
 
     ctx.process_async(json!({
         "id": 302,
@@ -260,7 +259,6 @@ async fn main_document_request_uses_loader_id_as_observed_network_request_id() {
 
     let paused = ctx.take_one();
     assert_eq!(paused["method"], "Fetch.requestPaused");
-    assert!(paused.get("sessionId").is_none());
     assert_eq!(paused["params"]["requestId"], "INT-1");
     assert_eq!(paused["params"]["networkId"], LOADER_ID);
 }
@@ -1088,7 +1086,7 @@ async fn continue_request_with_post_data_marks_network_request_as_having_post_da
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 342,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",

@@ -33,7 +33,7 @@ impl ProtocolWorkflowState<'_> {
         );
         context.retain_output(output);
         self.connection
-            .prepare_renderer_navigation_finish(state.owner(), &token)
+            .prepare_renderer_navigation_finish(&state.owner, &token)
     }
 
     pub(crate) fn prepare_renderer_navigation_result_with_output(

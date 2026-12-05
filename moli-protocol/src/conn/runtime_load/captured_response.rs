@@ -176,7 +176,7 @@ impl CdpConnection {
         let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let page_reservation =
-            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
+            self.reserve_renderer_page_for_owner(&navigation.owner, &load_inputs, &engine);
         Ok(PreparedNavigationLoadError {
             engine,
             page_reservation,
@@ -202,7 +202,7 @@ impl CdpConnection {
         let load_inputs =
             self.prepare_navigation_response_head(token, navigation, &mut head, interception)?;
         Ok(self.prepare_captured_navigation_response_with_load_inputs(
-            navigation.owner(),
+            &navigation.owner,
             load_inputs,
             navigation.requested_url.clone(),
             navigation.request_method.clone(),
@@ -222,7 +222,7 @@ impl CdpConnection {
         response_body: CapturedBody,
     ) -> PreparedCapturedNavigationResponse {
         self.prepare_captured_navigation_response_with_load_inputs(
-            navigation.owner(),
+            &navigation.owner,
             load_inputs,
             navigation.requested_url.clone(),
             navigation.request_method.clone(),
