@@ -18,7 +18,7 @@ mod tests;
 
 #[cfg(feature = "molio")]
 use crate::geometry::to_backend_rect;
-use crate::geometry::{device_transform, to_backend_shape};
+use crate::geometry::{device_transform, to_backend_shape, translate_fragment};
 use crate::scene::{paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color};
 use crate::validation::validate_fragment_stream;
 use crate::{PaintError, RasterImage};
@@ -26,7 +26,7 @@ use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
-use moli_layout::{PaintCaptureSurface, PaintColor, PaintFragment, PaintSnapshot};
+use moli_layout::{PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot};
 use peniko::kurbo::{Affine, Rect};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
@@ -35,6 +35,7 @@ use peniko::{
 #[cfg(feature = "molio")]
 use std::ops::Range;
 use std::sync::Arc;
+use svg_filter::{FilterArea, FilterImage, FilterPlan};
 use svg_image::SvgImageRasterCache;
 
 /// Maximum estimated RGBA bytes simultaneously owned by the output and nested
@@ -81,7 +82,7 @@ pub fn raster_svg_scene(
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
     let (dimensions, _) = validated_snapshot_layout(snapshot)?;
     let mut rgba = vec![0; dimensions.byte_len];
-    render_snapshot(snapshot, dimensions, &mut rgba);
+    render_snapshot(snapshot, dimensions, &mut rgba)?;
     unpremultiply::<false>(&mut rgba);
     Ok(RasterImage {
         width: dimensions.width,
@@ -119,7 +120,7 @@ pub fn raster_snapshot_into(
             actual: pixels.len(),
         });
     }
-    render_snapshot(snapshot, dimensions, pixels);
+    render_snapshot(snapshot, dimensions, pixels)?;
     convert_raster_output(pixels, format);
     Ok(dimensions)
 }
@@ -230,7 +231,7 @@ pub fn raster_snapshot_rows_into(
     let start = start / TILE_HEIGHT * TILE_HEIGHT;
     let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
     if (start == 0 && end == layout.height) || filter_depth > 0 {
-        render_snapshot(snapshot, layout, pixels);
+        render_snapshot(snapshot, layout, pixels)?;
         convert_raster_output(pixels, format);
         return Ok(layout);
     }
@@ -242,8 +243,7 @@ pub fn raster_snapshot_rows_into(
         byte_len: target.len(),
     };
     let mut recording = anyrender::Scene::new();
-    let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
-    let mut svg_images = SvgImageRasterCache::default();
+    let mut resources = RasterPaintResources::new(layout.byte_len);
     paint_fragment_stream(
         &mut recording,
         snapshot,
@@ -256,9 +256,8 @@ pub fn raster_snapshot_rows_into(
             f64::from(layout.width),
             f64::from(end),
         ),
-        &mut shadow_image_bytes,
-        &mut svg_images,
-    );
+        &mut resources,
+    )?;
     let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
     renderer.render(
         |scene| {
@@ -288,16 +287,19 @@ fn validated_snapshot_layout(
 }
 
 /// Paints premultiplied RGBA into the supplied pixel buffer.
-fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pixels: &mut [u8]) {
+fn render_snapshot(
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    pixels: &mut [u8],
+) -> Result<(), PaintError> {
     let scale = f64::from(snapshot.surface.device_scale);
-
+    let mut result = Ok(());
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
             paint_canvas(scene, snapshot.canvas_color, dimensions);
-            let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
-            let mut svg_images = SvgImageRasterCache::default();
-            paint_fragment_stream(
+            let mut resources = RasterPaintResources::new(dimensions.byte_len);
+            result = paint_fragment_stream(
                 scene,
                 snapshot,
                 &snapshot.fragments,
@@ -309,12 +311,12 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
                     f64::from(dimensions.width),
                     f64::from(dimensions.height),
                 ),
-                &mut shadow_image_bytes,
-                &mut svg_images,
+                &mut resources,
             );
         },
         pixels,
     );
+    result
 }
 
 // Vello's Pixmap stores premultiplied channels; RasterImage and our software
@@ -422,6 +424,33 @@ fn paint_canvas(
     );
 }
 
+struct RasterPaintResources {
+    shadow_image_bytes: usize,
+    svg_images: SvgImageRasterCache,
+    remaining_bytes: usize,
+}
+
+impl RasterPaintResources {
+    fn new(surface_bytes: usize) -> Self {
+        Self {
+            shadow_image_bytes: shadows::MAX_RASTER_SHADOW_IMAGE_BYTES,
+            svg_images: SvgImageRasterCache::default(),
+            remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
+        }
+    }
+
+    fn check_budget(&self, bytes: usize) -> Result<(), PaintError> {
+        if bytes > self.remaining_bytes {
+            return Err(PaintError::TransientRasterBudgetExceeded {
+                required_bytes: (MAX_TRANSIENT_RASTER_BYTES - self.remaining_bytes)
+                    .saturating_add(bytes),
+                max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+            });
+        }
+        Ok(())
+    }
+}
+
 fn paint_fragment_stream(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
@@ -429,9 +458,8 @@ fn paint_fragment_stream(
     scale: f64,
     dimensions: RasterBufferLayout,
     output: Rect,
-    shadow_image_bytes: &mut usize,
-    svg_images: &mut SvgImageRasterCache,
-) {
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
     // Keep the needed source region for each native filter. Unfiltered layers
     // and clips inherit it, and popping a filter restores its parent's region.
     let mut filter_inputs: Vec<(usize, Rect)> = Vec::new();
@@ -446,14 +474,16 @@ fn paint_fragment_stream(
                 shadow,
                 scale,
                 filter_inputs.is_empty().then_some(output),
-                shadow_image_bytes,
+                &mut resources.shadow_image_bytes,
             )
         {
             index += 1;
             continue;
         }
         if let PaintFragment::SvgImage(image) = fragment {
-            if !svg_images.paint(scene, snapshot, image, scale, input)
+            if !resources
+                .svg_images
+                .paint(scene, snapshot, image, scale, input)
                 && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image)
             {
                 paint_fragment_stream(
@@ -463,9 +493,8 @@ fn paint_fragment_stream(
                     scale,
                     dimensions,
                     input,
-                    shadow_image_bytes,
-                    svg_images,
-                );
+                    resources,
+                )?;
             }
             index += 1;
             continue;
@@ -521,38 +550,32 @@ fn paint_fragment_stream(
             unreachable!("isolated filters are represented by PushLayer")
         };
 
-        // Resolve a color-filter subtree into a temporary transparent image,
-        // transform its pixels once, then composite it with the layer's normal
-        // clip/opacity/blend contract. This surface belongs only to this raster
-        // call and is never cached by screenshot or screencast.
-        let mut filtered_rgba = Vec::new();
-        let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
-        renderer.render_to_vec(
-            |filtered_scene| {
-                paint_fragment_stream(
-                    filtered_scene,
-                    snapshot,
-                    &fragments[index + 1..end],
-                    scale,
-                    dimensions,
-                    output,
-                    shadow_image_bytes,
-                    svg_images,
-                );
-            },
-            &mut filtered_rgba,
-        );
-        unpremultiply::<false>(&mut filtered_rgba);
-        if let moli_layout::PaintFilter::SvgGraph(graph) = filter {
-            filtered_rgba = svg_filter::evaluate(
-                graph,
-                filtered_rgba,
-                dimensions,
-                device_transform(*transform, scale),
-            );
+        let subtree = &fragments[index + 1..end];
+        let filtered = if let PaintFilter::SvgGraph(graph) = filter {
+            let transform = device_transform(*transform, scale);
+            let plan = FilterPlan::new(graph, input, transform)?;
+            resources.check_budget(plan.required_bytes)?;
+            let source = plan
+                .source
+                .map(|area| raster_filter_source(snapshot, subtree, scale, area, resources))
+                .transpose()?;
+            svg_filter::evaluate(graph, plan, source, transform)
         } else {
-            apply_software_color_filter(&mut filtered_rgba, filter);
-        }
+            let area = FilterArea {
+                bounds: Rect::new(
+                    0.0,
+                    0.0,
+                    f64::from(dimensions.width),
+                    f64::from(dimensions.height),
+                ),
+                layout: dimensions,
+            };
+            let mut image = raster_filter_source(snapshot, subtree, scale, area, resources)?;
+            apply_software_color_filter(Arc::make_mut(&mut image.rgba).as_mut_slice(), filter);
+            Some(image)
+        };
+        index = end + 1;
+        let Some(filtered) = filtered else { continue };
 
         let clip = to_backend_shape(clip);
         scene.push_layer(
@@ -565,11 +588,11 @@ fn paint_fragment_stream(
         );
         let image = ImageBrush {
             image: ImageData {
-                data: Blob::new(Arc::new(filtered_rgba)),
+                data: Blob::new(filtered.rgba),
                 format: ImageFormat::Rgba8,
                 alpha_type: ImageAlphaType::Alpha,
-                width: dimensions.width,
-                height: dimensions.height,
+                width: filtered.area.layout.width,
+                height: filtered.area.layout.height,
             },
             sampler: ImageSampler {
                 x_extend: Extend::Pad,
@@ -578,10 +601,59 @@ fn paint_fragment_stream(
                 alpha: 1.0,
             },
         };
-        scene.draw_image(image.as_ref(), Affine::IDENTITY);
+        scene.draw_image(image.as_ref(), Affine::translate(filtered.area.origin()));
         scene.pop_layer();
-        index = end + 1;
     }
+    Ok(())
+}
+
+fn raster_filter_source(
+    snapshot: &PaintSnapshot,
+    fragments: &[PaintFragment],
+    scale: f64,
+    area: FilterArea,
+    resources: &mut RasterPaintResources,
+) -> Result<FilterImage, PaintError> {
+    resources.check_budget(area.layout.byte_len)?;
+    resources.remaining_bytes -= area.layout.byte_len;
+    let translated;
+    let fragments = if area.origin() == peniko::kurbo::Vec2::ZERO {
+        fragments
+    } else {
+        let translation = Affine::translate(-area.origin() / scale);
+        translated = fragments
+            .iter()
+            .cloned()
+            .map(|mut fragment| {
+                translate_fragment(&mut fragment, translation);
+                fragment
+            })
+            .collect::<Vec<_>>();
+        &translated
+    };
+    let mut rgba = Vec::new();
+    let mut result = Ok(());
+    VelloCpuImageRenderer::new(area.layout.width, area.layout.height).render_to_vec(
+        |scene| {
+            result = paint_fragment_stream(
+                scene,
+                snapshot,
+                fragments,
+                scale,
+                area.layout,
+                Rect::new(0.0, 0.0, area.bounds.width(), area.bounds.height()),
+                resources,
+            );
+        },
+        &mut rgba,
+    );
+    resources.remaining_bytes += area.layout.byte_len;
+    result?;
+    unpremultiply::<false>(&mut rgba);
+    Ok(FilterImage {
+        area,
+        rgba: Arc::new(rgba),
+    })
 }
 
 fn matching_layer_pop(fragments: &[PaintFragment], push_index: usize) -> usize {

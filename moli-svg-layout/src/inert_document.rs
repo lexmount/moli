@@ -11,10 +11,10 @@ use moli_css_parse::CssNumericContext;
 use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapshot};
 use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
-    DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D, PaintBlendMode,
-    svg::{SvgPaintScene, SvgSceneInput, SvgSceneNode, SvgViewport, resolve_svg_image_transform},
+    DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D,
+    svg::{SvgPaintScene, SvgSceneNode, SvgViewport},
 };
-use moli_svg::SvgLengthUnit;
+use moli_svg::{SvgAttributeState, SvgLengthUnit, SvgPropertyId, SvgValue};
 use moli_web_mime::{
     MimeSniffingContext, data_url_body_and_computed_mime_type, is_image_mime_essence,
     is_svg_image_mime_essence,
@@ -26,7 +26,9 @@ use style::{
 };
 use url::Url;
 
-use crate::{SvgLayoutSource, collect_svg_input, inert_style::ImageStylesheets, use_tree};
+use crate::{
+    SvgLayoutSource, inert_style::ImageStylesheets, scene::collect_svg_image_scene, use_tree,
+};
 
 const MAX_SVG_IMAGE_NODES: usize = 262_144;
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -191,55 +193,37 @@ impl SvgImageDocument {
             viewport: size,
         };
         let style = source.svg_computed_values(self.root)?;
-        if style.clone_display().is_none() {
-            return SvgSceneInput {
-                transform: LayoutTransform2D::IDENTITY,
-                clips_overflow: true,
-                root_mask: None,
-                children: Vec::new(),
-            }
-            .project(Some(size), false)
-            .0;
-        }
-        let geometry_size = LayoutSize::new(
-            self.metadata
-                .intrinsic_width
-                .filter(|&value| value > 0.0)
-                .unwrap_or(size.width),
-            self.metadata
-                .intrinsic_height
-                .filter(|&value| value > 0.0)
-                .unwrap_or(size.height),
+        let has_view_box = matches!(
+            host.svg_element(self.root)?.base_value(SvgPropertyId::ViewBox),
+            Some(SvgAttributeState::Valid(SvgValue::ViewBox(view_box)))
+                if SvgViewport::from_view_box(view_box).is_some()
         );
+        // A viewBox maps to the used viewport. Images with natural dimensions
+        // and no viewBox scale their natural coordinate space to that viewport.
+        let geometry_size = if has_view_box {
+            size
+        } else {
+            LayoutSize::new(
+                self.metadata
+                    .intrinsic_width
+                    .filter(|&value| value > 0.0)
+                    .unwrap_or(size.width),
+                self.metadata
+                    .intrinsic_height
+                    .filter(|&value| value > 0.0)
+                    .unwrap_or(size.height),
+            )
+        };
         let mut services = DocumentLayoutServices::default();
         let services = std::cell::RefCell::new(&mut services);
-        let mut input =
-            collect_svg_input(&source, self.root, &style, geometry_size, Some(&services))?;
-        let opacity = style.clone_opacity();
-        if opacity < 1.0 {
-            // A standalone image has no surrounding CSS box to apply opacity
-            // to the root group's composed pixels.
-            input.scene.children = vec![SvgSceneNode::Container {
-                element_index: 0,
-                transform: LayoutTransform2D::IDENTITY,
-                clip: None,
-                opacity,
-                blend: PaintBlendMode::Normal,
-                effects: None,
-                children: std::mem::take(&mut input.scene.children),
-            }];
-        }
-        input.scene.clips_overflow = true;
-        input.scene.transform = LayoutTransform2D::scale(
+        let mut scene =
+            collect_svg_image_scene(&source, self.root, &style, geometry_size, Some(&services))?;
+        scene.transform = LayoutTransform2D::scale(
             f64::from(size.width) / f64::from(geometry_size.width),
             f64::from(size.height) / f64::from(geometry_size.height),
         )
-        .concatenate(
-            resolve_svg_image_transform(&style, geometry_size)
-                .unwrap_or(LayoutTransform2D::IDENTITY),
-        )
-        .concatenate(input.scene.transform);
-        input.scene.project(Some(size), false).0
+        .concatenate(scene.transform);
+        scene.project(Some(size), false).0
     }
 }
 
@@ -472,6 +456,163 @@ mod tests {
     }
 
     #[test]
+    fn image_document_paints_use_effects_in_instance_coordinates() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
+            <defs>
+                <rect id="tile" width="20" height="8" fill="red"/>
+                <symbol id="scaled" viewBox="0 0 10 4">
+                    <rect width="10" height="4" fill="red"/>
+                </symbol>
+                <clipPath id="cut"><rect width="6" height="8"/></clipPath>
+                <mask id="half" maskContentUnits="objectBoundingBox">
+                    <rect width=".5" height="1" fill="white"/>
+                </mask>
+                <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="36" height="8">
+                    <feOffset dx="7"/>
+                </filter>
+            </defs>
+            <use href="#tile" x="8" y="1" clip-path="url(#cut)"/>
+            <use href="#scaled" x="8" y="11" width="20" height="8" mask="url(#half)"/>
+            <use href="#scaled" x="8" y="21" width="20" height="8" filter="url(#shift)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(48.0, 32.0)).unwrap());
+        for (y, left, right) in [(4, 8, 14), (14, 8, 18), (24, 15, 35)] {
+            assert_eq!(at(&rendered, left - 1, y), [0; 4]);
+            assert_eq!(at(&rendered, left, y), [255, 0, 0, 255]);
+            assert_eq!(at(&rendered, right - 1, y), [255, 0, 0, 255]);
+            assert_eq!(at(&rendered, right, y), [0; 4]);
+        }
+    }
+
+    #[test]
+    fn image_document_applies_root_filter_functions() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"
+                style="filter: opacity(0)">
+            <rect width="12" height="12" fill="red"/>
+        </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(12.0, 12.0)).unwrap());
+        assert_eq!(at(&rendered, 6, 6), [0; 4]);
+    }
+
+    #[test]
+    fn image_document_uses_the_used_viewport_for_explicit_viewbox_aspect_ratios() {
+        for (view_box, aspect, left, top, right, bottom) in [
+            (r#"viewBox="0 0 100 100""#, "xMidYMid meet", 60, 30, 80, 50),
+            (r#"viewBox="0 0 100 100""#, "xMidYMid slice", 20, 10, 60, 50),
+            (r#"viewBox="0 0 100 100""#, "none", 20, 30, 60, 50),
+            ("", "xMidYMid meet", 20, 30, 60, 50),
+        ] {
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"
+                    {view_box} preserveAspectRatio="{aspect}">
+                <rect x="10" y="30" width="20" height="20" fill="red"/>
+            </svg>"#
+            );
+            let parsed = image(source.as_bytes());
+            let rendered = pixels(&parsed.layout(LayoutSize::new(200.0, 100.0)).unwrap());
+            assert_eq!(at(&rendered, left, top), [255, 0, 0, 255], "{aspect}");
+            assert_eq!(
+                at(&rendered, right - 1, bottom - 1),
+                [255, 0, 0, 255],
+                "{aspect}"
+            );
+            for (x, y) in [
+                (left - 1, top),
+                (left, top - 1),
+                (right, top),
+                (left, bottom),
+            ] {
+                assert_eq!(at(&rendered, x, y), [0; 4], "{aspect} at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn image_document_filters_can_move_intermediate_ink_outside_the_viewport_and_back() {
+        for (source_x, away, primitive_region, returns) in [
+            (20, 150, "", true),
+            (20, 1_000_000, "", true),
+            (170, -150, "", true),
+            (20, 150, r#"x="0" width="100""#, false),
+        ] {
+            let source = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <filter id="effect" filterUnits="userSpaceOnUse" x="0" y="0" width="1000300" height="100">
+                    <feOffset dx="{away}" {primitive_region} result="away"/>
+                    <feOffset in="away" dx="{}" result="back"/>
+                    <feMerge><feMergeNode in="back"/></feMerge>
+                </filter>
+                <rect x="{source_x}" y="20" width="10" height="10" fill="red" filter="url(#effect)"/>
+            </svg>"##,
+                20 - source_x - away
+            );
+            let parsed = image(source.as_bytes());
+            let scene = parsed.layout(LayoutSize::new(100.0, 100.0)).unwrap();
+            let rendered = pixels(&scene);
+            assert_eq!(
+                at(&rendered, 25, 25),
+                if returns { [255, 0, 0, 255] } else { [0; 4] },
+                "{source_x}, {away}"
+            );
+            assert_eq!(at(&rendered, 19, 25), [0; 4]);
+            assert_eq!(at(&rendered, 30, 25), [0; 4]);
+            let pdf = moli_paint::pdf::pdf_snapshot(
+                &snapshot(&scene),
+                &moli_paint::pdf::PdfOptions::default(),
+            )
+            .expect("PDF should allocate for the filter output region");
+            assert!(pdf.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
+    fn image_document_uses_the_previous_filter_result_for_unresolved_inputs() {
+        for inputs in [
+            r#"in="SourceGraphic""#,
+            r#"in="SourceGraphic" in2="future""#,
+            r#"in="missing" in2="SourceGraphic""#,
+        ] {
+            let source = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12">
+                <filter id="effect" filterUnits="userSpaceOnUse" x="0" y="0" width="12" height="12"
+                        color-interpolation-filters="sRGB">
+                    <feFlood flood-color="red"/>
+                    <feComposite {inputs} operator="in"/>
+                    <feColorMatrix result="future"/>
+                </filter>
+                <rect width="12" height="12" fill="red" fill-opacity=".5" filter="url(#effect)"/>
+            </svg>"##
+            );
+            let parsed = image(source.as_bytes());
+            let rendered = pixels(&parsed.layout(LayoutSize::new(12.0, 12.0)).unwrap());
+            assert_eq!(at(&rendered, 6, 6), [255, 0, 0, 128], "{inputs}");
+        }
+    }
+
+    #[test]
+    fn image_document_assigns_collapsible_space_to_the_text_that_contains_it() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="188" height="68">
+            <g font-family="monospace" font-size="20">
+                <text><tspan x="10" y="24">A</tspan> <tspan x="150" y="24">B</tspan></text>
+                <text><tspan x="10" y="58">A</tspan><tspan x="150" y="58">B</tspan></text>
+            </g>
+        </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(188.0, 68.0)).unwrap());
+        assert!((150..168).any(|x| (38..59).any(|y| at(&rendered, x, y)[3] > 160)));
+        for x in 140..188 {
+            for y in 4..30 {
+                assert_eq!(at(&rendered, x, y), at(&rendered, x, y + 34), "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
     fn image_layout_uses_its_actual_media_viewport_and_shares_matching_scenes() {
         let image = image(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
@@ -501,9 +642,10 @@ mod tests {
         </svg>"#,
         );
         let rendered = pixels(&parsed.layout(LayoutSize::new(40.0, 20.0)).unwrap());
-        assert_eq!(at(&rendered, 8, 8), [0, 0, 0, 0]);
-        assert_eq!(at(&rendered, 12, 8), [255, 0, 0, 255]);
-        assert_eq!(at(&rendered, 27, 8), [0, 0, 0, 0]);
+        assert_eq!(at(&rendered, 4, 8), [0, 0, 0, 0]);
+        assert_eq!(at(&rendered, 5, 1), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 20, 16), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 21, 8), [0, 0, 0, 0]);
     }
 
     #[test]

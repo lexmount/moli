@@ -218,20 +218,13 @@ fn filter_graph(
             None => previous,
             Some("SourceGraphic") => SvgFilterInput::SourceGraphic,
             Some("SourceAlpha") => SvgFilterInput::SourceAlpha,
-            Some(name) => names
-                .get(name)
-                .copied()
-                .unwrap_or(SvgFilterInput::Transparent),
+            Some("BackgroundImage" | "BackgroundAlpha" | "FillPaint" | "StrokePaint") => {
+                SvgFilterInput::Transparent
+            }
+            Some(name) => names.get(name).copied().unwrap_or(previous),
         };
         let primary = input(primitive.attribute_ns("", "in").map(str::trim));
-        let secondary = || {
-            input(Some(
-                primitive
-                    .attribute_ns("", "in2")
-                    .map(str::trim)
-                    .unwrap_or("SourceGraphic"),
-            ))
-        };
+        let secondary = || input(primitive.attribute_ns("", "in2").map(str::trim));
         let computed = reads.svg_computed_values(handle)?;
         let flood = || {
             computed_svg_color(
@@ -360,7 +353,7 @@ fn filter_graph(
             linear_rgb,
         });
     }
-    SvgFilterGraph::new(nodes)
+    SvgFilterGraph::new(region, nodes)
 }
 
 fn color_transform(primitive: &Element) -> Option<SvgFilterColorTransform> {
