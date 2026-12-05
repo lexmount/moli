@@ -18,6 +18,24 @@ pub struct AudioNodeOptions {
     channel_interpretation: Option<ChannelInterpretation>,
 }
 
+pub(super) fn constructor_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !args.is_construct_call() {
+        throw_type_error(scope, "Audio node constructors require the new operator.");
+        return None;
+    }
+    let context = v8::Local::<v8::Object>::try_from(args.get(0)).ok();
+    let Some(context) = context
+        .filter(|context| web_api_interfaces::BaseAudioContext::is_instance(scope, *context))
+    else {
+        throw_type_error(scope, "Audio node constructors require a BaseAudioContext.");
+        return None;
+    };
+    Some(context)
+}
+
 pub fn apply_options<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,

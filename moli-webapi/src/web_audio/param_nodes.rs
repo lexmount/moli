@@ -168,15 +168,7 @@ fn construct<'s>(
     mut rv: v8::ReturnValue<'s>,
     kind: Kind,
 ) {
-    if !args.is_construct_call() {
-        throw_type_error(scope, "Audio node constructors require the new operator.");
-        return;
-    }
-    let context = v8::Local::<v8::Object>::try_from(args.get(0)).ok();
-    let Some(context) = context
-        .filter(|context| web_api_interfaces::BaseAudioContext::is_instance(scope, *context))
-    else {
-        throw_type_error(scope, "Audio node constructors require a BaseAudioContext.");
+    let Some(context) = node::constructor_context(scope, &args) else {
         return;
     };
     let options = match parse_options(scope, args.get(1), kind) {
