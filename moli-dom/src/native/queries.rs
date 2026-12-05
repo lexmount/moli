@@ -246,7 +246,7 @@ impl NativeDom {
             return None;
         }
         let first = *self.select_option_elements(select_id).first()?;
-        if !self.option_value(first)?.is_empty() {
+        if !self.option_value_dom_string(first)?.is_empty() {
             return None;
         }
         let has_optgroup =
