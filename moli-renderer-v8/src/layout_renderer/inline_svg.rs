@@ -431,31 +431,28 @@ pub(crate) fn project_paint(
 #[cfg(feature = "devtools")]
 pub(crate) fn solve_svg_layout(
     runtime: &PageScriptHost,
-    source_root: DomHandle,
+    document: DomHandle,
     document_viewport: moli_layout::LayoutViewport,
     node: DomHandle,
     style: &ResolvedLayoutStyle,
     viewport: LayoutSize,
     reuse: Option<InlineSvgReuse<'_, DomHandle>>,
+    services: &mut DocumentLayoutServices,
 ) -> Option<Arc<InlineSvgInput<DomHandle>>> {
-    let document = runtime.layout_document_for_source(source_root)?;
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
         runtime,
         document,
         document_viewport,
         None,
     ));
-    runtime.with_inline_svg_text_services(document, |services| {
-        let text_services = services.map(RefCell::new);
-        collect_input(
-            runtime,
-            node,
-            style,
-            viewport,
-            &reads,
-            text_services.as_ref(),
-            reuse,
-        )
-        .map(Arc::new)
-    })
+    collect_input(
+        runtime,
+        node,
+        style,
+        viewport,
+        &reads,
+        Some(&RefCell::new(services)),
+        reuse,
+    )
+    .map(Arc::new)
 }
