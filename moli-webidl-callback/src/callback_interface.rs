@@ -1,3 +1,5 @@
+use super::rooted_callback::RootedCallback;
+
 /// A rooted single-operation Web IDL callback interface and the Realm anchors
 /// captured at conversion.
 ///
@@ -6,9 +8,7 @@
 /// `handleEvent`, because that operation may be replaced with a function from a
 /// different Realm after registration.
 pub struct WebIdlCallbackInterface {
-    callback: v8::Global<v8::Object>,
-    relevant_context: v8::Global<v8::Context>,
-    incumbent_context: v8::Global<v8::Context>,
+    rooted: RootedCallback,
     callable_at_conversion: bool,
 }
 
@@ -20,9 +20,7 @@ impl WebIdlCallbackInterface {
         incumbent_context: v8::Local<'s, v8::Context>,
     ) -> Self {
         Self {
-            callback: v8::Global::new(scope, callback),
-            relevant_context: v8::Global::new(scope, relevant_context),
-            incumbent_context: v8::Global::new(scope, incumbent_context),
+            rooted: RootedCallback::new(scope, callback, relevant_context, incumbent_context),
             callable_at_conversion: callback.is_callable(),
         }
     }
@@ -32,11 +30,14 @@ impl WebIdlCallbackInterface {
     /// Event dispatch can therefore release all registration-store borrows
     /// before entering user code and its synchronous reentrancy.
     pub fn prepare(&self, scope: &mut v8::PinScope<'_, '_>) -> PreparedWebIdlCallbackInterface {
+        let callback = self.rooted.callback(scope);
+        let relevant_context = self.rooted.relevant_context(scope);
+        let incumbent_context = self.rooted.incumbent_context(scope);
         PreparedWebIdlCallbackInterface::new(
             scope,
-            v8::Local::new(scope, &self.callback),
-            v8::Local::new(scope, &self.relevant_context),
-            v8::Local::new(scope, &self.incumbent_context),
+            callback,
+            relevant_context,
+            incumbent_context,
             self.callable_at_conversion,
         )
     }
@@ -46,24 +47,24 @@ impl WebIdlCallbackInterface {
         scope: &mut v8::PinScope<'s, '_>,
         candidate: v8::Local<'s, v8::Object>,
     ) -> bool {
-        v8::Local::new(scope, &self.callback).strict_equals(candidate.into())
+        self.rooted.callback(scope).strict_equals(candidate.into())
     }
 
     pub fn value<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
-        v8::Local::new(scope, &self.callback).into()
+        self.rooted.callback(scope).into()
     }
 
     pub fn relevant_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.relevant_context)
+        self.rooted.relevant_context(scope)
     }
     pub fn incumbent_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.incumbent_context)
+        self.rooted.incumbent_context(scope)
     }
 
     pub fn callable_at_conversion(&self) -> bool {
@@ -74,9 +75,7 @@ impl WebIdlCallbackInterface {
 /// An independently rooted callback-interface snapshot ready for synchronous
 /// invocation.
 pub struct PreparedWebIdlCallbackInterface {
-    callback: v8::Global<v8::Object>,
-    relevant_context: v8::Global<v8::Context>,
-    incumbent_context: v8::Global<v8::Context>,
+    rooted: RootedCallback,
     callable_at_conversion: bool,
 }
 
@@ -90,29 +89,27 @@ impl PreparedWebIdlCallbackInterface {
         callable_at_conversion: bool,
     ) -> Self {
         Self {
-            callback: v8::Global::new(scope, callback),
-            relevant_context: v8::Global::new(scope, relevant_context),
-            incumbent_context: v8::Global::new(scope, incumbent_context),
+            rooted: RootedCallback::new(scope, callback, relevant_context, incumbent_context),
             callable_at_conversion,
         }
     }
 
     pub fn callback<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-        v8::Local::new(scope, &self.callback)
+        self.rooted.callback(scope)
     }
 
     pub fn relevant_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.relevant_context)
+        self.rooted.relevant_context(scope)
     }
 
     pub fn incumbent_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.incumbent_context)
+        self.rooted.incumbent_context(scope)
     }
 
     pub fn callable_at_conversion(&self) -> bool {
