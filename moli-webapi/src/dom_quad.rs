@@ -104,14 +104,34 @@ struct DomQuadConstructorDeclaration {
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "DOMQuadInit")]
 struct DomQuadInit {
-    #[webidl(with = optional_dom_point_member)]
-    p1: Option<geometry_runtime::DomPointInit>,
-    #[webidl(with = optional_dom_point_member)]
-    p2: Option<geometry_runtime::DomPointInit>,
-    #[webidl(with = optional_dom_point_member)]
-    p3: Option<geometry_runtime::DomPointInit>,
-    #[webidl(with = optional_dom_point_member)]
-    p4: Option<geometry_runtime::DomPointInit>,
+    #[webidl(dictionary)]
+    p1: geometry_runtime::DomPointInit,
+    #[webidl(dictionary)]
+    p2: geometry_runtime::DomPointInit,
+    #[webidl(dictionary)]
+    p3: geometry_runtime::DomPointInit,
+    #[webidl(dictionary)]
+    p4: geometry_runtime::DomPointInit,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "DOMQuad")]
+struct DomQuadConstructorArgs {
+    #[webidl(dictionary)]
+    p1: geometry_runtime::DomPointInit,
+    #[webidl(dictionary)]
+    p2: geometry_runtime::DomPointInit,
+    #[webidl(dictionary)]
+    p3: geometry_runtime::DomPointInit,
+    #[webidl(dictionary)]
+    p4: geometry_runtime::DomPointInit,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "DOMQuad.fromQuad")]
+struct DomQuadFromQuadArgs {
+    #[webidl(dictionary)]
+    quad: DomQuadInit,
 }
 
 pub fn dom_quad_constructor_callback<'s>(
@@ -127,17 +147,11 @@ pub fn dom_quad_constructor_callback<'s>(
         return;
     }
 
-    let mut points = [geometry_runtime::DomPointInit::default(); 4];
-    for (index, point) in points.iter_mut().enumerate() {
-        let Some(init) =
-            geometry_runtime::optional_dom_point_init_arg(scope, &args, index as i32, "DOMQuad")
-        else {
-            return;
-        };
-        *point = init;
-    }
-
-    let [p1, p2, p3, p4] = points.map(|point| build_dom_point(scope, point));
+    let Some(init) = webidl::parse_args::<DomQuadConstructorArgs>(scope, &args) else {
+        return;
+    };
+    let [p1, p2, p3, p4] =
+        [init.p1, init.p2, init.p3, init.p4].map(|point| build_dom_point(scope, point));
     DomQuadObjectDeclaration::new(p1, p2, p3, p4)
         .initialize(scope, args.this())
         .expect("DOMQuad declaration should initialize object");
@@ -179,21 +193,11 @@ fn dom_quad_from_quad_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(init) = dom_quad_init_arg(scope, &args) else {
+    let Some(parsed) = webidl::parse_args::<DomQuadFromQuadArgs>(scope, &args) else {
         return;
     };
-    rv.set(
-        build_dom_quad(
-            scope,
-            [
-                init.p1.unwrap_or_default(),
-                init.p2.unwrap_or_default(),
-                init.p3.unwrap_or_default(),
-                init.p4.unwrap_or_default(),
-            ],
-        )
-        .into(),
-    );
+    let DomQuadInit { p1, p2, p3, p4 } = parsed.quad;
+    rv.set(build_dom_quad(scope, [p1, p2, p3, p4]).into());
 }
 
 fn dom_quad_point_getter_callback<'s>(
@@ -268,43 +272,6 @@ fn point(x: f64, y: f64) -> geometry_runtime::DomPointInit {
         y,
         ..Default::default()
     }
-}
-
-fn dom_quad_init_arg<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<DomQuadInit> {
-    if args.length() == 0 || args.get(0).is_undefined() {
-        return Some(DomQuadInit::default());
-    }
-    match webidl::parse_dictionary::<DomQuadInit>(
-        scope,
-        args.get(0),
-        webidl::Context::argument("DOMQuad.fromQuad", 1),
-    ) {
-        Ok(Some(init)) => Some(init),
-        Ok(None) => Some(DomQuadInit::default()),
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            None
-        }
-    }
-}
-
-fn optional_dom_point_member<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &'static str,
-) -> Result<Option<geometry_runtime::DomPointInit>, webidl::WebIdlError> {
-    let context = webidl::Context::member("DOMQuadInit", name);
-    let Some(value) = webidl::property_result(scope, object, name, context)? else {
-        return Ok(None);
-    };
-    if value.is_undefined() {
-        return Ok(None);
-    }
-    webidl::parse_dictionary::<geometry_runtime::DomPointInit>(scope, value, context)
-        .map(|init| Some(init.unwrap_or_default()))
 }
 
 pub fn dom_quad_points<'s>(
