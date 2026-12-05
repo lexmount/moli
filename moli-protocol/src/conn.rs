@@ -168,9 +168,10 @@ pub(crate) use downloads::{DownloadCommandError, SharedDownloadRegistry};
 pub(crate) use fetch_support::PendingStreamingDocumentResponseNavigation;
 pub(crate) use fetch_support::{
     ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead,
-    CompletedFetchResponseBodyStreamReadDispatch, PendingDocumentBodyRead,
-    PendingFetchResponseBodyStreamRead, PendingFetchResponseBodyStreamReadDispatch,
-    PendingFetchResponseBodyStreamReadStart, PendingSubresourceFetchResidence,
+    CompletedFetchResponseBodyStreamReadDispatch, NavigationResponseStageOverride,
+    PendingDocumentBodyRead, PendingFetchResponseBodyStreamRead,
+    PendingFetchResponseBodyStreamReadDispatch, PendingFetchResponseBodyStreamReadStart,
+    PendingSubresourceFetchResidence,
 };
 pub use fetch_support::{
     DocumentBodySource, FetchAuthChallenge, FetchInterceptionPattern, FetchRequestStage,
@@ -4247,5 +4248,6 @@ pub struct PermissionOverride {
 mod tests;
 
 pub(crate) use state::{
-    TargetFetchResponseStageSession, TargetFetchSubresourceInterceptionSnapshot,
+    TargetFetchAuthRequiredSession, TargetFetchResponseStageSession,
+    TargetFetchSubresourceInterceptionSnapshot,
 };

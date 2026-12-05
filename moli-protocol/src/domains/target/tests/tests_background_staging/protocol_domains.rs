@@ -845,7 +845,7 @@ async fn same_context_background_session_can_stage_its_own_fetch_enable_before_a
     assert_eq!(paused["sessionId"], json!(second_session_id));
     assert_eq!(paused["params"]["frameId"], json!(second_target_id));
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 104194946,
         "method": "Fetch.continueRequest",
         "sessionId": second_session_id,
@@ -984,7 +984,7 @@ async fn same_context_background_fetch_continue_request_keeps_target_background(
         });
     }
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 104194966,
         "method": "Fetch.continueRequest",
         "sessionId": second_session_id,
@@ -1182,7 +1182,7 @@ async fn same_context_background_session_can_stage_its_own_fetch_auth_handling_b
         .expect("paused request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 104194960,
         "method": "Fetch.continueRequest",
         "sessionId": second_session_id,

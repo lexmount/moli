@@ -25,7 +25,7 @@ use crate::conn::{
     DocumentNavigationToken, FetchRequestStage, NavigationDispatchState, NavigationLoadOutcome,
     NavigationReplyTarget, NavigationRequestLoadPolicy, NavigationResultProjection,
     NavigationSourceDocumentSecurityContext, NavigationTargetOwner, PendingFetchNavigation,
-    ResponseStageUrlMatchPolicy, monotonic_timestamp_seconds,
+    monotonic_timestamp_seconds,
 };
 use moli_cookie_jar::{NetworkCookieRequestContext, StoredCookieQueryReport};
 
@@ -666,17 +666,7 @@ impl BackgroundNavigationCompletion {
     }
 }
 
-pub(crate) fn navigation_cookie_access_report(
-    conn: &CdpConnection,
-    owner_session_id: Option<&str>,
-    request_url: &Url,
-    method: &str,
-) -> Option<StoredCookieQueryReport> {
-    let owner = CommandOwnerScope::capture(conn, owner_session_id);
-    navigation_cookie_access_report_for_owner(conn, &owner, request_url, method)
-}
-
-fn navigation_cookie_access_report_for_owner(
+pub(crate) fn navigation_cookie_access_report_for_owner(
     conn: &CdpConnection,
     owner: &CommandOwnerScope,
     request_url: &Url,
@@ -688,7 +678,8 @@ fn navigation_cookie_access_report_for_owner(
         method,
         initiator_url.as_ref(),
     );
-    let browser_context = conn.browser_context.as_ref()?;
+    let (browser_context_id, _) = conn.target_owner_identity_for_owner(owner)?;
+    let browser_context = conn.browser_context_by_id(&browser_context_id)?;
     browser_context
         .observe_request_cookie_access_report(request_url, request_context)
         .unwrap_or_else(|error| {
@@ -2739,12 +2730,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             navigation: navigation_state.clone(),
             request_cookie_report: None,
             intercept_response: preflight.document_fetch_response_stage_candidate,
-            response_stage_url_match_policy: if preflight.document_fetch_response_stage_candidate {
-                ResponseStageUrlMatchPolicy::MatchFinalUrl
-            } else {
-                ResponseStageUrlMatchPolicy::AlreadyMatched
-            },
-            auth_required_blocked_intercepts: preflight.document_auth_required_blocked_intercepts,
+            response_stage_override: None,
         });
     }
 

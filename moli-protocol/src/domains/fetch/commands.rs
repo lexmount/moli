@@ -388,9 +388,13 @@ fn start_devtools_continue_intercepted_request_command(
     if let Some(mut pending) = take_pending_navigation(conn, owner, action_session_id, &request_id)
     {
         if command.intercept_response {
-            pending.intercept_response = true;
-            pending.response_stage_url_match_policy =
-                crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched;
+            pending.response_stage_override =
+                super::navigation_interception::capture_navigation_response_stage_override(
+                    conn,
+                    &pending,
+                    action_session_id,
+                    command.context.protocol,
+                );
         }
         let (method, body) = continue_request_method_and_body(
             command,
@@ -410,46 +414,30 @@ fn start_devtools_continue_intercepted_request_command(
         );
         pending.request_cookie_report = match pending.interception.as_ref() {
             Some(executor) => super::document_request::observe_navigation_request_cookies(executor),
-            None => page::navigation_cookie_access_report(
+            None => page::navigation_cookie_access_report_for_owner(
                 conn,
-                command_session_id,
+                pending.navigation.owner(),
                 &pending.navigation.requested_url,
                 &pending.navigation.request_method,
             ),
         };
-        if super::navigation_interception::advance_navigation_request_stage(conn, &mut pending) {
-            let event = super::request_paused_background_event(
-                pending.interception_session_id.as_deref(),
-                &pending,
-            );
-            let navigation_owner = pending.navigation.owner().clone();
-            conn.register_pending_fetch_navigation_request_for_owner(&navigation_owner, pending);
-            let mut plan = CommandOutputPlan::success();
-            plan.push_background_event(event);
-            return FetchCommandTaskStep::Complete(plan);
-        }
-        let termination = super::navigation::NavigationTermination::new(
-            conn,
-            owner,
-            pending.document_navigation_token.as_ref(),
-            &pending.navigation,
-        );
-        if super::document_navigation::can_start_request(pending.document_navigation_token.as_ref())
-        {
-            return super::document_navigation::start_request(
-                conn,
-                command_id,
-                owner,
-                pending,
-                None,
-                None,
-                termination,
+        if pending.document_navigation_token.is_none() {
+            return super::document_navigation::finish_untracked_navigation(
+                &pending.navigation,
+                Vec::new(),
             );
         }
-        return super::document_navigation::finish_untracked_navigation(
-            &pending.navigation,
-            Vec::new(),
-        );
+        let Some(resumed) =
+            super::navigation_interception::resume_navigation_request(conn, pending)
+        else {
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                -32000,
+                "RequestNotFound",
+            ));
+        };
+        let mut plan = CommandOutputPlan::success();
+        plan.extend(resumed);
+        return FetchCommandTaskStep::Complete(plan);
     }
     if command.context.protocol == FrontendProtocol::Cdp
         && pending_subresource_response_request_for_action_session(
