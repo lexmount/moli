@@ -11,8 +11,8 @@ use moli_layout::{
     svg::{
         SvgBrush, SvgEffects, SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern,
         SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke, SvgViewport,
-        resolve_svg_stroke, resolve_svg_transform, svg_blend_mode, svg_children_bounds,
-        svg_css_filter,
+        resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
+        svg_children_bounds, svg_css_filter,
     },
 };
 use moli_svg::{
@@ -34,7 +34,7 @@ use crate::{
     filter::svg_filter,
     geometry::{
         svg_geometry_for_viewport, svg_nested_viewport, svg_use_instance_for_native_layout,
-        svg_use_viewport, svg_viewport_mapping,
+        svg_use_placement, svg_viewport_mapping,
     },
     gradient::{computed_svg_color, computed_svg_url_target, gradient_brush},
     image::svg_image_node,
@@ -51,13 +51,68 @@ pub fn collect_svg_input(
     viewport: LayoutSize,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<InlineSvgInput<NativeNodeId>> {
-    if viewport.width <= 0.0 || viewport.height <= 0.0 {
+    collect_svg_root(
+        reads,
+        root,
+        computed,
+        viewport,
+        text_services,
+        RootSvg::Inline,
+    )
+}
+
+pub(crate) fn collect_svg_image_scene(
+    reads: &dyn SvgLayoutSource<'_>,
+    root: NativeNodeId,
+    computed: &ComputedValues,
+    viewport: LayoutSize,
+    text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
+) -> Option<SvgSceneInput> {
+    Some(
+        collect_svg_root(
+            reads,
+            root,
+            computed,
+            viewport,
+            text_services,
+            RootSvg::Image,
+        )?
+        .scene,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootSvg {
+    Inline,
+    Image,
+}
+
+fn collect_svg_root(
+    reads: &dyn SvgLayoutSource<'_>,
+    root: NativeNodeId,
+    computed: &ComputedValues,
+    size: LayoutSize,
+    text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
+    kind: RootSvg,
+) -> Option<InlineSvgInput<NativeNodeId>> {
+    if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
-    let size = viewport;
     let dom = reads.dom_host();
     let root_element = dom.svg_element(root)?;
-    let (viewport, transform) = svg_viewport_mapping(
+    let image = kind == RootSvg::Image;
+    if image && computed.clone_display().is_none() {
+        return Some(InlineSvgInput {
+            elements: vec![root],
+            scene: SvgSceneInput {
+                transform: LayoutTransform2D::IDENTITY,
+                clips_overflow: true,
+                root_mask: None,
+                children: Vec::new(),
+            },
+        });
+    }
+    let (viewport, mapping) = svg_viewport_mapping(
         root_element,
         SvgViewport::new(size.width.into(), size.height.into()),
     )?;
@@ -95,9 +150,10 @@ pub fn collect_svg_input(
     } else {
         None
     };
-    // CSS box effects run outside this viewport. Only SVG document references
-    // need the root SVG user space used by the typed scene.
-    if clip.is_some() || filter.is_some() {
+    // The inline SVG box applies CSS filters, opacity and transforms.
+    // An image viewport owns those effects along with its SVG references.
+    let css_filter = image && !computed.clone_filter().0.is_empty();
+    let effects = if clip.is_some() || filter.is_some() || css_filter {
         let bounds = svg_children_bounds(&children)?;
         let clip = match clip {
             Some(reference) => svg_clip(reads, root, &reference, viewport, bounds, text_services),
@@ -105,27 +161,43 @@ pub fn collect_svg_input(
         };
         let filter = match filter {
             Some(reference) => svg_filter(reads, root, reference, viewport, bounds),
+            None if css_filter => svg_css_filter(computed, viewport, bounds),
             None => None,
         };
+        (clip.is_some() || filter.is_some()).then(|| {
+            Box::new(SvgEffects {
+                clip,
+                filter,
+                mask: None,
+            })
+        })
+    } else {
+        None
+    };
+    let opacity = if image { computed.clone_opacity() } else { 1.0 };
+    if effects.is_some() || opacity < 1.0 {
         children = vec![SvgSceneNode::Container {
             element_index: 0,
             transform: LayoutTransform2D::IDENTITY,
             clip: None,
-            opacity: 1.0,
+            opacity,
             blend: PaintBlendMode::Normal,
-            effects: Some(Box::new(SvgEffects {
-                clip,
-                filter,
-                mask: None,
-            })),
+            effects,
             children,
         }];
     }
+    let transform = if image {
+        resolve_svg_image_transform(computed, size)
+            .unwrap_or(LayoutTransform2D::IDENTITY)
+            .concatenate(mapping)
+    } else {
+        mapping
+    };
     Some(InlineSvgInput {
         elements: collector.elements,
         scene: SvgSceneInput {
             transform,
-            clips_overflow: clips_svg_overflow(computed),
+            clips_overflow: image || clips_svg_overflow(computed),
             root_mask,
             children,
         },
@@ -399,48 +471,55 @@ impl NativeSvgCollector<'_, '_, '_> {
         }
         let (root, target) = svg_use_instance_for_native_layout(dom, element)?;
         let target_element = dom.svg_element(target)?;
-        let (viewport, mapping, clip) = svg_use_viewport(style, target_element, viewport)?;
-        let (children, clip) = if let Some(rect) = clip {
+        let placement = svg_use_placement(style, target_element, viewport)?;
+        let transform = local.concatenate(placement.translation);
+        let (children, clip) = if let Some(rect) = placement.clip {
             let style = self.reads.svg_computed_values(target)?;
             if style.clone_display().is_none() {
                 (Vec::new(), None)
             } else {
-                let mut children = self.children(target, viewport, depth)?;
-                let clip = clips_svg_overflow(&style).then_some((rect, local));
-                let effects = self.effects(target, &style, viewport, depth, || {
+                let children = self.children(target, placement.viewport, depth)?;
+                let clip = clips_svg_overflow(&style).then_some((rect, transform));
+                let effects = self.effects(target, &style, placement.viewport, depth, || {
                     svg_children_bounds(&children)
                 })?;
-                let blend = svg_blend_mode(&style);
-                let opacity = style.clone_opacity();
-                if opacity != 1.0 || blend != PaintBlendMode::Normal || effects.is_some() {
-                    let target_index = self.elements.len();
-                    self.elements.push(target);
-                    self.retained_bytes = self
-                        .retained_bytes
-                        .saturating_add(size_of::<NativeNodeId>() + size_of::<SvgSceneNode>())
-                        .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
-                    children = vec![SvgSceneNode::Container {
+                let target_index = self.elements.len();
+                self.elements.push(target);
+                self.retained_bytes = self
+                    .retained_bytes
+                    .saturating_add(size_of::<NativeNodeId>() + size_of::<SvgSceneNode>())
+                    .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
+                (
+                    vec![SvgSceneNode::Container {
                         element_index: target_index,
-                        transform: LayoutTransform2D::IDENTITY,
+                        transform: placement.view_box,
                         clip: None,
-                        opacity,
-                        blend,
+                        opacity: style.clone_opacity(),
+                        blend: svg_blend_mode(&style),
                         effects,
                         children,
-                    }];
-                }
-                (children, clip)
+                    }],
+                    clip,
+                )
             }
         } else {
-            (self.children(root, viewport, depth)?, None)
+            (self.children(root, placement.viewport, depth)?, None)
         };
+        // The use element's x/y establish its effects' user space. A
+        // referenced viewport's viewBox maps only the instance content.
+        let effects = self.effects(element, style, viewport, depth, || {
+            svg_children_bounds(&children)
+        })?;
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
         Some(SvgSceneNode::Container {
             element_index,
-            transform: local.concatenate(mapping),
+            transform,
             clip,
             opacity: style.clone_opacity(),
             blend: svg_blend_mode(style),
-            effects: None,
+            effects,
             children,
         })
     }

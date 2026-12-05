@@ -18,53 +18,210 @@ use peniko::{
 };
 
 use crate::{
+    PaintError,
     geometry::to_backend_rect,
     scene::{to_backend_blend_mode, to_backend_color},
 };
 
-use super::{RasterBufferLayout, unpremultiply};
+use super::{RasterBufferLayout, raster_buffer_layout, unpremultiply};
+
+/// A device-aligned rectangle in the caller's coordinate space. Each
+/// primitive can have a different origin, even far outside the viewport.
+#[derive(Clone, Copy)]
+pub(super) struct FilterArea {
+    pub bounds: Rect,
+    pub layout: RasterBufferLayout,
+}
+
+impl FilterArea {
+    fn new(bounds: Rect) -> Result<Option<Self>, PaintError> {
+        if empty(bounds) {
+            return Ok(None);
+        }
+        let bounds = bounds.expand();
+        let layout = raster_buffer_layout(bounds.width() as f32, bounds.height() as f32, 1.0)?;
+        Ok(Some(Self { bounds, layout }))
+    }
+
+    pub fn origin(self) -> Vec2 {
+        self.bounds.origin().to_vec2()
+    }
+}
+
+struct FilterStage {
+    output: FilterArea,
+    work: FilterArea,
+}
+
+pub(super) struct FilterPlan {
+    pub source: Option<FilterArea>,
+    pub required_bytes: usize,
+    stages: Vec<Option<FilterStage>>,
+    uses: Vec<usize>,
+    source_alpha: bool,
+}
+
+impl FilterPlan {
+    pub fn new(
+        graph: &SvgFilterGraph,
+        output: Rect,
+        transform: Affine,
+    ) -> Result<Self, PaintError> {
+        let map_region = |region| {
+            to_backend_rect(region)
+                .map_or(Rect::ZERO, |region| transform.transform_rect_bbox(region))
+        };
+        let region = map_region(graph.region());
+        let nodes = graph.nodes();
+        let mut needed = vec![Rect::ZERO; nodes.len()];
+        needed[nodes.len() - 1] = output.intersect(region);
+        let mut stages: Vec<_> = (0..nodes.len()).map(|_| None).collect();
+        let mut uses = vec![0; nodes.len()];
+        let mut source = Rect::ZERO;
+        let mut source_alpha = false;
+        let mut largest_surface = 0;
+        // Walk from the visible output back to the inputs. A large offset
+        // changes a request's origin without enlarging its allocation.
+        for (index, node) in nodes.iter().enumerate().rev() {
+            let request = needed[index]
+                .intersect(map_region(node.region))
+                .intersect(region);
+            let Some(output) = FilterArea::new(request)? else {
+                continue;
+            };
+            let input = input_region(&node.operation, output.bounds, transform);
+            let work = if matches!(
+                node.operation,
+                SvgFilterOperation::Blur { .. } | SvgFilterOperation::DropShadow { .. }
+            ) {
+                // A blur at the edge of a cropped request needs its sampling
+                // halo in the render target until the effect has been applied.
+                FilterArea::new(union(output.bounds, input))?.unwrap_or(output)
+            } else {
+                output
+            };
+            largest_surface = largest_surface.max(work.layout.byte_len);
+            for &reference in node.operation.inputs() {
+                match reference {
+                    SvgFilterInput::SourceGraphic | SvgFilterInput::SourceAlpha => {
+                        source = union(source, input);
+                        source_alpha |= reference == SvgFilterInput::SourceAlpha;
+                    }
+                    SvgFilterInput::Result(index) => {
+                        needed[index] = union(needed[index], input);
+                        uses[index] += 1;
+                    }
+                    SvgFilterInput::Transparent => {}
+                }
+            }
+            stages[index] = Some(FilterStage { output, work });
+        }
+        let source = FilterArea::new(source)?;
+        if let Some(source) = source {
+            largest_surface = largest_surface.max(source.layout.byte_len);
+        }
+        Ok(Self {
+            source,
+            stages,
+            uses,
+            source_alpha,
+            required_bytes: largest_surface.saturating_mul(graph.raster_temporary_surfaces()),
+        })
+    }
+}
+
+fn empty(rect: Rect) -> bool {
+    !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    if empty(a) {
+        b
+    } else if empty(b) {
+        a
+    } else {
+        a.union(b)
+    }
+}
+
+fn device_offset(transform: Affine, offset: LayoutPoint) -> Vec2 {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (x, y) = (f64::from(offset.x), f64::from(offset.y));
+    Vec2::new(a * x + c * y, b * x + d * y)
+}
+
+fn device_sigma(transform: Affine, sigma: f32) -> f32 {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    sigma * (((a.hypot(b) + c.hypot(d)) / 2.0) as f32)
+}
+
+fn input_region(operation: &SvgFilterOperation, output: Rect, transform: Affine) -> Rect {
+    let halo =
+        |sigma| f64::from(device_sigma(transform, sigma) * moli_image::GAUSSIAN_BLUR_OUTSET).ceil();
+    match *operation {
+        SvgFilterOperation::Blur { sigma, .. } => output.inflate(halo(sigma), halo(sigma)),
+        SvgFilterOperation::Offset { offset, .. } => output - device_offset(transform, offset),
+        SvgFilterOperation::DropShadow { offset, sigma, .. } => output
+            .union((output - device_offset(transform, offset)).inflate(halo(sigma), halo(sigma))),
+        _ => output,
+    }
+}
+
+pub(super) struct FilterImage {
+    pub area: FilterArea,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+impl FilterImage {
+    fn pixel(&self, area: FilterArea, index: usize) -> [u8; 4] {
+        let width = area.layout.width as usize;
+        let x = (index % width) as f64 + (area.bounds.x0 - self.area.bounds.x0);
+        let y = (index / width) as f64 + (area.bounds.y0 - self.area.bounds.y0);
+        let source = self.area.layout;
+        if x >= 0.0 && y >= 0.0 && x < f64::from(source.width) && y < f64::from(source.height) {
+            self.rgba.as_chunks::<4>().0[y as usize * source.width as usize + x as usize]
+        } else {
+            [0; 4]
+        }
+    }
+}
 
 pub(super) fn evaluate(
     graph: &SvgFilterGraph,
-    source: Vec<u8>,
-    layout: RasterBufferLayout,
+    plan: FilterPlan,
+    source: Option<FilterImage>,
     transform: Affine,
-) -> Vec<u8> {
-    let source = Arc::new(source);
-    let alpha = graph
-        .nodes()
-        .iter()
-        .any(|node| {
-            node.operation
-                .inputs()
-                .contains(&SvgFilterInput::SourceAlpha)
-        })
-        .then(|| {
-            Arc::new(
+) -> Option<FilterImage> {
+    let alpha = source
+        .as_ref()
+        .filter(|_| plan.source_alpha)
+        .map(|source| FilterImage {
+            area: source.area,
+            rgba: Arc::new(
                 source
+                    .rgba
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .flat_map(|pixel| [0, 0, 0, pixel[3]])
                     .collect(),
-            )
+            ),
         });
-    let mut remaining = graph.result_uses();
-    let mut results: Vec<Option<Arc<Vec<u8>>>> = Vec::with_capacity(graph.nodes().len());
-    for (index, node) in graph.nodes().iter().enumerate() {
+    let mut remaining = plan.uses;
+    let mut results: Vec<Option<FilterImage>> = (0..graph.nodes().len()).map(|_| None).collect();
+    for (index, (node, stage)) in graph.nodes().iter().zip(plan.stages).enumerate() {
+        let Some(stage) = stage else { continue };
         let input = |input| match input {
-            SvgFilterInput::SourceGraphic => Some(&source),
+            SvgFilterInput::SourceGraphic => source.as_ref(),
             SvgFilterInput::SourceAlpha => alpha.as_ref(),
             SvgFilterInput::Transparent => None,
             SvgFilterInput::Result(index) => results[index].as_ref(),
         };
-        let mut result = evaluate_node(&node.operation, input, layout, transform, node.linear_rgb);
-        clip_pixels(
-            &mut result,
-            layout,
-            to_backend_rect(node.region)
-                .map_or(Rect::ZERO, |region| transform.transform_rect_bbox(region)),
-        );
+        let rgba = evaluate_node(&node.operation, input, &stage, transform, node.linear_rgb);
+        results[index] = Some(FilterImage {
+            area: stage.output,
+            rgba: Arc::new(rgba),
+        });
         for &input in node.operation.inputs() {
             if let SvgFilterInput::Result(input) = input {
                 remaining[input] -= 1;
@@ -73,26 +230,20 @@ pub(super) fn evaluate(
                 }
             }
         }
-        if index + 1 == graph.nodes().len() {
-            return result;
-        }
-        results.push((remaining[index] > 0).then(|| Arc::new(result)));
     }
-    unreachable!("an SVG filter graph contains an output node")
+    results.pop().flatten()
 }
 
 fn evaluate_node<'a>(
     operation: &SvgFilterOperation,
-    input: impl Fn(SvgFilterInput) -> Option<&'a Arc<Vec<u8>>>,
-    layout: RasterBufferLayout,
+    input: impl Fn(SvgFilterInput) -> Option<&'a FilterImage>,
+    stage: &FilterStage,
     transform: Affine,
     linear_rgb: bool,
 ) -> Vec<u8> {
-    let [a, b, c, d, _, _] = transform.as_coeffs();
-    let scale = ((a.hypot(b) + c.hypot(d)) / 2.0) as f32;
-    let device_offset = |offset: LayoutPoint| {
-        let (x, y) = (f64::from(offset.x), f64::from(offset.y));
-        Vec2::new(a * x + c * y, b * x + d * y)
+    let FilterStage { output, work } = *stage;
+    let sample = |source: Option<&FilterImage>, index| {
+        source.map_or([0; 4], |source| source.pixel(output, index))
     };
     // Vello supplies transformed sampling, Gaussian blur and blend modes.
     // Its inputs and outputs remain ordinary RGBA surfaces between graph nodes.
@@ -100,21 +251,29 @@ fn evaluate_node<'a>(
         SvgFilterOperation::Blur {
             input: source,
             sigma,
-        } => render(layout, linear_rgb, |scene| {
-            effect_layer(scene, layout, FilterEffect::blur(sigma * scale), |scene| {
-                draw_input(scene, layout, input(source), linear_rgb, Affine::IDENTITY);
+        } => {
+            let rgba = render(work.layout, linear_rgb, |scene| {
+                effect_layer(
+                    scene,
+                    work.layout,
+                    FilterEffect::blur(device_sigma(transform, sigma)),
+                    |scene| {
+                        draw_input(scene, work, input(source), linear_rgb, Vec2::ZERO);
+                    },
+                );
             });
-        }),
+            crop(rgba, work, output)
+        }
         SvgFilterOperation::Offset {
             input: source,
             offset,
-        } => render(layout, linear_rgb, |scene| {
+        } => render(output.layout, linear_rgb, |scene| {
             draw_input(
                 scene,
-                layout,
+                output,
                 input(source),
                 linear_rgb,
-                Affine::translate(device_offset(offset)),
+                device_offset(transform, offset),
             );
         }),
         SvgFilterOperation::DropShadow {
@@ -123,33 +282,34 @@ fn evaluate_node<'a>(
             sigma,
             color,
         } => {
-            let offset = device_offset(offset);
+            let offset = device_offset(transform, offset);
             let effect = FilterEffect::drop_shadow(
                 offset.x as f32,
                 offset.y as f32,
-                sigma * scale,
+                device_sigma(transform, sigma),
                 to_backend_color(working_color(color, linear_rgb)),
             );
-            render(layout, linear_rgb, |scene| {
-                effect_layer(scene, layout, effect, |scene| {
-                    draw_input(scene, layout, input(source), linear_rgb, Affine::IDENTITY);
+            let rgba = render(work.layout, linear_rgb, |scene| {
+                effect_layer(scene, work.layout, effect, |scene| {
+                    draw_input(scene, work, input(source), linear_rgb, Vec2::ZERO);
                 });
-            })
+            });
+            crop(rgba, work, output)
         }
         SvgFilterOperation::Blend {
             inputs: [front, back],
             mode,
-        } => render(layout, linear_rgb, |scene| {
-            draw_input(scene, layout, input(back), linear_rgb, Affine::IDENTITY);
+        } => render(output.layout, linear_rgb, |scene| {
+            draw_input(scene, output, input(back), linear_rgb, Vec2::ZERO);
             scene.push_layer(
                 to_backend_blend_mode(mode, PaintCompositeMode::SrcOver),
                 1.0,
                 Affine::IDENTITY,
-                &surface(layout),
+                &surface(output.layout),
                 None,
                 None,
             );
-            draw_input(scene, layout, input(front), linear_rgb, Affine::IDENTITY);
+            draw_input(scene, output, input(front), linear_rgb, Vec2::ZERO);
             scene.pop_layer();
         }),
         SvgFilterOperation::Flood(color) => {
@@ -159,27 +319,26 @@ fn evaluate_node<'a>(
                 byte(color.blue),
                 byte(color.alpha),
             ];
-            let mut output = vec![0; layout.byte_len];
-            if rgba[3] != 0 {
-                output.as_chunks_mut::<4>().0.fill(rgba);
-            }
-            output
+            pixels(output.layout, |_| if rgba[3] == 0 { [0; 4] } else { rgba })
         }
         SvgFilterOperation::Color {
             input: source,
             operation: ref color,
-        } => color_transform(
-            input(source).map(|data| data.as_slice()),
-            layout,
-            color,
-            linear_rgb,
-        ),
+        } => {
+            let source = input(source);
+            color_transform(
+                |index| sample(source, index),
+                output.layout,
+                color,
+                linear_rgb,
+            )
+        }
         SvgFilterOperation::Merge(ref inputs) => {
             let inputs: Vec<_> = inputs.iter().filter_map(|&node| input(node)).collect();
-            pixels(layout, |index| {
+            pixels(output.layout, |index| {
                 let mut color = [0.0; 4];
                 for source in &inputs {
-                    let source = read_premultiplied(source.as_slice(), index, linear_rgb);
+                    let source = read_premultiplied(source.pixel(output, index), linear_rgb);
                     color = composite(source, color, SvgFilterComposite::Over);
                 }
                 write_premultiplied(color, linear_rgb)
@@ -189,15 +348,34 @@ fn evaluate_node<'a>(
             inputs: [front, back],
             operation,
         } => {
-            let front = input(front).map_or(&[][..], |bytes| bytes.as_slice());
-            let back = input(back).map_or(&[][..], |bytes| bytes.as_slice());
-            pixels(layout, |index| {
-                let front = read_premultiplied(front, index, linear_rgb);
-                let back = read_premultiplied(back, index, linear_rgb);
+            let front = input(front);
+            let back = input(back);
+            pixels(output.layout, |index| {
+                let front = read_premultiplied(sample(front, index), linear_rgb);
+                let back = read_premultiplied(sample(back, index), linear_rgb);
                 write_premultiplied(composite(front, back, operation), linear_rgb)
             })
         }
     }
+}
+
+fn crop(rgba: Vec<u8>, area: FilterArea, output: FilterArea) -> Vec<u8> {
+    if area.bounds == output.bounds {
+        return rgba;
+    }
+    let stride = area.layout.width as usize * 4;
+    let x = (output.bounds.x0 - area.bounds.x0) as usize * 4;
+    let y = (output.bounds.y0 - area.bounds.y0) as usize;
+    let width = output.layout.width as usize * 4;
+    let mut cropped = Vec::with_capacity(output.layout.byte_len);
+    for row in rgba
+        .chunks_exact(stride)
+        .skip(y)
+        .take(output.layout.height as usize)
+    {
+        cropped.extend_from_slice(&row[x..x + width]);
+    }
+    cropped
 }
 
 fn surface(layout: RasterBufferLayout) -> Rect {
@@ -238,26 +416,26 @@ fn effect_layer(
 
 fn draw_input(
     scene: &mut impl PaintScene,
-    layout: RasterBufferLayout,
-    source: Option<&Arc<Vec<u8>>>,
+    output: FilterArea,
+    source: Option<&FilterImage>,
     linear_rgb: bool,
-    transform: Affine,
+    offset: Vec2,
 ) {
     let Some(source) = source else { return };
     let data = if linear_rgb {
-        let mut converted = source.as_ref().clone();
+        let mut converted = source.rgba.as_ref().clone();
         translate_color_space(&mut converted, to_linear);
         Arc::new(converted)
     } else {
-        source.clone()
+        source.rgba.clone()
     };
     let brush = ImageBrush {
         image: ImageData {
             data: Blob::new(data),
             format: ImageFormat::Rgba8,
             alpha_type: ImageAlphaType::Alpha,
-            width: layout.width,
-            height: layout.height,
+            width: source.area.layout.width,
+            height: source.area.layout.height,
         },
         sampler: ImageSampler {
             x_extend: Extend::Pad,
@@ -266,7 +444,10 @@ fn draw_input(
             alpha: 1.0,
         },
     };
-    scene.draw_image(brush.as_ref(), transform);
+    scene.draw_image(
+        brush.as_ref(),
+        Affine::translate(source.area.origin() - output.origin() + offset),
+    );
 }
 
 fn to_linear(value: f32) -> f32 {
@@ -320,7 +501,7 @@ fn pixels(layout: RasterBufferLayout, color: impl Fn(usize) -> [u8; 4]) -> Vec<u
 }
 
 fn color_transform(
-    input: Option<&[u8]>,
+    input: impl Fn(usize) -> [u8; 4],
     layout: RasterBufferLayout,
     operation: &SvgFilterColorTransform,
     linear_rgb: bool,
@@ -336,7 +517,7 @@ fn color_transform(
         ],
     };
     pixels(layout, |index| {
-        let rgba = read(input.unwrap_or_default(), index, linear_rgb);
+        let rgba = read(input(index), linear_rgb);
         let result: [f32; 4] = std::array::from_fn(|channel| {
             let row = &matrix[channel * 5..channel * 5 + 5];
             (row[0] * rgba[0] + row[1] * rgba[1] + row[2] * rgba[2] + row[3] * rgba[3] + row[4])
@@ -349,10 +530,7 @@ fn color_transform(
     })
 }
 
-fn read(bytes: &[u8], index: usize, linear_rgb: bool) -> [f32; 4] {
-    let Some(pixel) = bytes.as_chunks::<4>().0.get(index) else {
-        return [0.0; 4];
-    };
+fn read(pixel: [u8; 4], linear_rgb: bool) -> [f32; 4] {
     let mut color = pixel.map(|byte| f32::from(byte) / 255.0);
     if linear_rgb {
         color[..3]
@@ -371,8 +549,8 @@ fn write(mut color: [f32; 4], linear_rgb: bool) -> [u8; 4] {
     color.map(byte)
 }
 
-fn read_premultiplied(bytes: &[u8], index: usize, linear_rgb: bool) -> [f32; 4] {
-    let [r, g, b, a] = read(bytes, index, linear_rgb);
+fn read_premultiplied(pixel: [u8; 4], linear_rgb: bool) -> [f32; 4] {
+    let [r, g, b, a] = read(pixel, linear_rgb);
     [r * a, g * a, b * a, a]
 }
 
@@ -407,23 +585,4 @@ fn composite(source: [f32; 4], destination: [f32; 4], operator: SvgFilterComposi
     std::array::from_fn(|index| {
         source[index] * source_factor + destination[index] * destination_factor
     })
-}
-
-fn clip_pixels(rgba: &mut [u8], layout: RasterBufferLayout, region: Rect) {
-    let region = region.intersect(surface(layout));
-    if region.is_zero_area() || !region.is_finite() {
-        rgba.fill(0);
-        return;
-    }
-    let left = region.x0.floor() as usize * 4;
-    let right = region.x1.ceil() as usize * 4;
-    let rows = region.y0.floor() as usize..region.y1.ceil() as usize;
-    for (y, row) in rgba.chunks_exact_mut(layout.width as usize * 4).enumerate() {
-        if rows.contains(&y) {
-            row[..left].fill(0);
-            row[right..].fill(0);
-        } else {
-            row.fill(0);
-        }
-    }
 }
