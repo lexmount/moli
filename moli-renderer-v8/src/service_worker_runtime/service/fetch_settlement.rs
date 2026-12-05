@@ -658,7 +658,8 @@ impl ServiceWorkerRuntimeService {
             },
             String::from_utf8_lossy(&response.body).into_owned(),
             response.body,
-        );
+        )
+        .with_redirect_source(moli_fetch::RedirectSource::ServiceWorker);
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Response(
                 ServiceWorkerDirectFetchResponse {
