@@ -14,9 +14,7 @@ pub fn headers_get_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     let Some(parsed) = webidl::parse_args::<HeadersNameArgs>(scope, &args) else {
         rv.set_null();
         return;
@@ -36,9 +34,7 @@ pub fn headers_has_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     let Some(parsed) = webidl::parse_args::<HeadersNameArgs>(scope, &args) else {
         rv.set_bool(false);
         return;
@@ -55,9 +51,7 @@ pub fn headers_get_set_cookie_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     let values = headers_list(scope, this)
         .into_iter()
         .filter_map(|(name, value)| name.eq_ignore_ascii_case("set-cookie").then_some(value))
