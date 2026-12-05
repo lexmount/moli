@@ -667,6 +667,40 @@ const input = {{toString() {{
 }
 
 #[test]
+fn location_navigation_encodes_queries_with_the_entry_document_encoding() {
+    for (operation, input, expected) in [
+        (
+            "location.href = input",
+            "next.html?q=ß#ß",
+            "https://location-encoding.test/base/next.html?q=%DF#%C3%9F",
+        ),
+        (
+            "location.assign(input)",
+            "https://location-encoding.test/absolute.html?q=ß",
+            "https://location-encoding.test/absolute.html?q=%DF",
+        ),
+        (
+            "location.replace(input)",
+            "?q=ß",
+            "https://location-encoding.test/base/?q=%DF",
+        ),
+    ] {
+        let mut vm = new_parsed_test_vm(
+            "https://location-encoding.test/entry/page.html",
+            "<!doctype html><head><base href='/base/'></head><body></body>",
+        );
+        vm.document_runtime
+            .set_document_character_set("windows-1252");
+        vm.eval(&format!("const input = {input:?}; {operation}; void 0;"))
+            .expect("legacy-encoded Location operation should evaluate");
+        let pending = vm
+            .take_pending_location_navigation_with_seed()
+            .expect("Location operation should queue a cross-document navigation");
+        assert_eq!(pending.url.as_str(), expected, "{operation}");
+    }
+}
+
+#[test]
 fn window_location_assignment_uses_the_href_setter_conversion() {
     for value in ["null", "undefined"] {
         let mut vm = new_storage_test_vm("https://location-forwarding.test/folder/page.html");

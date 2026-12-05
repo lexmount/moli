@@ -71,8 +71,7 @@ pub(crate) fn resolve_cross_window_location_target(
                 .and_then(crate::util::context_host_ptr_from_context_slot)
         })
         .or_else(|| context_host_ptr_from_global_bridge(scope))?;
-    super::window_runtime::entered_window_api_base_url(scope, unsafe { &*host })
-        .join(raw)
+    super::window_runtime::parse_entered_window_api_url(scope, unsafe { &*host }, raw)
         .ok()
         .map(|url| url.to_string())
 }

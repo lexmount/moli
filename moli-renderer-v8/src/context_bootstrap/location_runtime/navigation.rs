@@ -14,26 +14,23 @@ pub(in crate::context_bootstrap) fn resolve_location_navigation_target(
         }
         LocationNavigationKind::Assign | LocationNavigationKind::Replace => {
             let raw_target = raw_target?;
-            if let Ok(absolute) = url::Url::parse(&raw_target) {
-                return Some(absolute);
-            }
-
-            // Blink's Location::SetLocation completes a relative URL against
-            // EnteredDOMWindow(isolate)->document(), not the target Location's
-            // current Document. This matters when an opener navigates a popup
-            // more than once with the same relative string.
+            // Location uses the entry Document's base URL and encoding for
+            // both relative and absolute input.
             let entry_context = scope.get_entered_or_microtask_context();
             if let Some(host_ptr) = crate::util::context_host_ptr_from_context_slot(entry_context)
                 .or_else(|| context_host_ptr_from_global_bridge(scope))
-                && let Ok(resolved) =
-                    super::super::window_runtime::entered_window_api_base_url(scope, unsafe {
-                        &*host_ptr
-                    })
-                    .join(&raw_target)
+                && let Ok(resolved) = super::super::window_runtime::parse_entered_window_api_url(
+                    scope,
+                    unsafe { &*host_ptr },
+                    &raw_target,
+                )
             {
                 return Some(resolved);
             }
 
+            if let Ok(absolute) = url::Url::parse(&raw_target) {
+                return Some(absolute);
+            }
             url::Url::parse(current_href)
                 .ok()
                 .and_then(|base| base.join(&raw_target).ok())
