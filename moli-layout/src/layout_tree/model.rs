@@ -300,7 +300,7 @@ impl LayoutTransform2D {
         LayoutPoint::new((a * x + c * y + e) as f32, (b * x + d * y + f) as f32)
     }
 
-    pub(crate) fn map_quad(self, quad: LayoutQuad) -> LayoutQuad {
+    pub fn map_quad(self, quad: LayoutQuad) -> LayoutQuad {
         LayoutQuad {
             points: quad.points.map(|point| self.map_point(point)),
         }

@@ -8,7 +8,7 @@ use super::{
     hit_test::{LayoutCaretPosition, LayoutHit},
     model::{
         LayoutBoxModel, LayoutFragmentId, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect,
-        LayoutResolvedGridTracks, LayoutSize, LayoutViewport,
+        LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutViewport,
     },
     pass_result::LayoutPassMetrics,
     tree::FrozenLayoutTree,
@@ -126,19 +126,23 @@ pub struct LayoutScrollIntoViewGeometry<N> {
     pub scroll_containers: Vec<LayoutScrollContainerMetrics<N>>,
 }
 
-/// An ancestor clip mapped into viewport CSS pixels.
+/// An ancestor clip and its mapping into the intersection root's layout viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutIntersectionClip {
     pub rect: LayoutQuad,
+    pub to_root_viewport: LayoutTransform2D,
     pub is_scrollport: bool,
 }
 
-/// Owned inputs for one IntersectionObserver target/root pair.
+/// Owned inputs for one IntersectionObserver target/root pair, expressed in
+/// the CSS layout viewport that owns the root.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutIntersectionGeometry {
     pub target_rects: Vec<LayoutQuad>,
     pub root_rect: LayoutQuad,
     pub ancestor_clips: Vec<LayoutIntersectionClip>,
+    /// Maps the query's CSS viewport to the Document's viewport.
+    pub to_viewport: LayoutTransform2D,
     pub target_has_layout: bool,
     pub target_visible: bool,
     pub root_is_scroll_container: bool,

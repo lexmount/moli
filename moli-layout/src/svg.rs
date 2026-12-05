@@ -897,29 +897,37 @@ impl SvgSceneInput {
             + self.root_mask.as_ref().map_or(0, SvgMask::retained_bytes)
     }
 
-    pub(crate) fn for_each_embedded_transform(
+    pub(crate) fn try_for_each_embedded_placement(
         &self,
-        mut visit: impl FnMut(usize, LayoutTransform2D),
-    ) {
+        mut visit: impl FnMut(usize, LayoutTransform2D, &[LayoutQuad]) -> Option<()>,
+    ) -> Option<()> {
         fn walk(
             nodes: &[SvgSceneNode],
             index_offset: isize,
             transform: LayoutTransform2D,
-            visit: &mut impl FnMut(usize, LayoutTransform2D),
-        ) {
+            clips: &mut Vec<LayoutQuad>,
+            visit: &mut impl FnMut(usize, LayoutTransform2D, &[LayoutQuad]) -> Option<()>,
+        ) -> Option<()> {
             for node in nodes {
                 match node {
                     SvgSceneNode::Container {
                         transform: local,
+                        clip,
                         children,
                         ..
                     } => {
+                        let previous_clip_count = clips.len();
+                        if let Some((rect, placement)) = clip {
+                            clips.push(transform.concatenate(*placement).map_rect(*rect));
+                        }
                         walk(
                             children.nodes(),
                             index_offset + children.index_offset,
                             transform.concatenate(*local),
+                            clips,
                             visit,
-                        );
+                        )?;
+                        clips.truncate(previous_clip_count);
                     }
                     SvgSceneNode::Embedded {
                         element_index,
@@ -929,13 +937,21 @@ impl SvgSceneInput {
                         visit(
                             element_index.saturating_add_signed(index_offset),
                             transform.concatenate(*local),
-                        );
+                            clips,
+                        )?;
                     }
                     _ => {}
                 }
             }
+            Some(())
         }
-        walk(&self.children, 0, self.transform, &mut visit);
+        walk(
+            &self.children,
+            0,
+            self.transform,
+            &mut Vec::new(),
+            &mut visit,
+        )
     }
 
     pub fn project(

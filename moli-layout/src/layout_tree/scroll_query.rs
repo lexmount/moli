@@ -170,47 +170,137 @@ where
         target: N,
         root: Option<N>,
     ) -> Option<LayoutIntersectionGeometry> {
-        let target_output = self.source_output(target);
-        let target_box = target_output
-            .as_ref()
-            .and_then(|output| output.principal_box);
-        let root_box = root.and_then(|source| self.source_output(source)?.principal_box);
-        let root_is_layout_ancestor = match (target_box, root_box, root) {
+        let embeddings: Vec<_> = self.embedded_svg_css_ancestry(target).collect();
+        let mut tree = embeddings
+            .last()
+            .map_or(self, |(_, _, subtree)| subtree.tree.as_ref());
+        let output = tree.source_output(target).unwrap_or_default();
+        let mut target_rects = tree.client_rects_for_output(&output);
+        let target_box = output.principal_box;
+        let target_visible = target_box
+            .and_then(|id| tree.box_geometry(id))
+            .is_some_and(|geometry| geometry.visible);
+        let root_in_tree = |tree: &Self| {
+            root.and_then(|source| tree.local_principal_box_for_source(source))
+                .map(|layout_box| layout_box.id)
+        };
+        let mut scope_target = target_box;
+        let mut root_box = root_in_tree(tree);
+        let mut ancestor_clips = Vec::new();
+        let mut to_viewport = LayoutTransform2D::IDENTITY;
+        tree.append_intersection_clips(
+            &mut ancestor_clips,
+            &output.fragments,
+            scope_target,
+            root_box,
+        );
+
+        for &(parent, svg, subtree) in embeddings.iter().rev() {
+            let (size, space) = parent.local_svg_viewport_space(svg)?;
+            let svg_to_parent = space.local_to_viewport;
+            let to_parent = svg_to_parent.concatenate(subtree.to_svg_viewport);
+            if root_box.is_some() {
+                // Once the root is reached, the remaining embeddings only
+                // project the reported rectangles into the Document viewport.
+                to_viewport = to_parent.concatenate(to_viewport);
+                continue;
+            }
+            for quad in &mut target_rects {
+                *quad = to_parent.map_quad(*quad);
+            }
+            for clip in &mut ancestor_clips {
+                clip.to_root_viewport = to_parent.concatenate(clip.to_root_viewport);
+            }
+            if let Some(clip) = subtree.viewport_clip {
+                ancestor_clips.push(LayoutIntersectionClip {
+                    rect: LayoutTransform2D::IDENTITY.map_rect(clip),
+                    to_root_viewport: to_parent,
+                    is_scrollport: false,
+                });
+            }
+            ancestor_clips.extend(subtree.svg_ancestor_clips.iter().rev().map(|&quad| {
+                LayoutIntersectionClip {
+                    rect: quad,
+                    to_root_viewport: svg_to_parent,
+                    is_scrollport: false,
+                }
+            }));
+            let viewport = parent.svg_viewports.get(&svg)?;
+            if viewport.clips_overflow && root != Some(svg) {
+                ancestor_clips.push(LayoutIntersectionClip {
+                    rect: LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(
+                        0.0,
+                        0.0,
+                        size.width,
+                        size.height,
+                    )),
+                    to_root_viewport: svg_to_parent,
+                    is_scrollport: false,
+                });
+            }
+            tree = parent;
+            scope_target = Some(viewport.owner);
+            root_box = root_in_tree(tree);
+            tree.append_intersection_clips(&mut ancestor_clips, &[], scope_target, root_box);
+        }
+
+        let root_is_layout_ancestor = match (scope_target, root_box, root) {
             (_, _, None) => true,
             (Some(target_box), Some(root_box), Some(_)) => {
-                self.box_is_layout_descendant_of(target_box, root_box)
+                tree.box_is_layout_descendant_of(target_box, root_box)
             }
             _ => false,
         };
+        let (root_rect, root_is_scroll_container) = match root_box {
+            Some(id) => {
+                let geometry = tree.box_geometry(id)?;
+                let extent = tree.scroll_extent(id)?;
+                let space = tree.coordinate_space(geometry.coordinate_space)?;
+                let rect = if extent.clips_overflow {
+                    extent.scrollport
+                } else {
+                    geometry.border_box
+                };
+                (
+                    space.local_to_viewport.map_rect(rect),
+                    extent.is_scroll_container,
+                )
+            }
+            None if root.is_none() => {
+                let extent = tree.scroll_extent(tree.root_box)?;
+                (
+                    LayoutTransform2D::IDENTITY.map_rect(extent.scrollport),
+                    extent.is_scroll_container,
+                )
+            }
+            None => (
+                LayoutTransform2D::IDENTITY.map_rect(LayoutRect::ZERO),
+                false,
+            ),
+        };
+        Some(LayoutIntersectionGeometry {
+            target_rects,
+            root_rect,
+            ancestor_clips,
+            to_viewport,
+            target_has_layout: target_box.is_some(),
+            target_visible,
+            root_is_scroll_container,
+            root_is_layout_ancestor,
+        })
+    }
+
+    fn append_intersection_clips(
+        &self,
+        ancestor_clips: &mut Vec<LayoutIntersectionClip>,
+        fragments: &[LayoutFragmentId],
+        target_box: Option<LayoutOutputBoxId>,
+        root_box: Option<LayoutOutputBoxId>,
+    ) {
         let root_clip = root_box
             .and_then(|root_box| self.box_geometry(root_box))
             .and_then(|geometry| geometry.clip_chain);
-        let root_is_scroll_container = root_box
-            .or_else(|| root.is_none().then_some(self.root_box))
-            .and_then(|root_box| self.scroll_extent(root_box))
-            .is_some_and(|extent| extent.is_scroll_container);
-        let root_rect = if root.is_none() {
-            LayoutTransform2D::IDENTITY.map_rect(self.scroll_extent(self.root_box)?.scrollport)
-        } else if let Some((geometry, extent, space)) = root_box.and_then(|root_box| {
-            let geometry = self.box_geometry(root_box)?;
-            Some((
-                geometry,
-                self.scroll_extent(root_box)?,
-                self.coordinate_space(geometry.coordinate_space)?,
-            ))
-        }) {
-            let local_rect = if extent.clips_overflow {
-                extent.scrollport
-            } else {
-                geometry.border_box
-            };
-            space.local_to_viewport.map_rect(local_rect)
-        } else {
-            LayoutTransform2D::IDENTITY.map_rect(LayoutRect::ZERO)
-        };
-
         let mut clip_ids = HashSet::new();
-        let mut ancestor_clips = Vec::new();
         let mut add_clip_chain = |mut clip: Option<LayoutClipChainId>| {
             while let Some(id) = clip {
                 let Some(node) = self.clip_chain.get(id.index()) else {
@@ -236,41 +326,22 @@ where
                     };
                     ancestor_clips.push(LayoutIntersectionClip {
                         rect: space.local_to_viewport.map_rect(node.rect),
+                        to_root_viewport: LayoutTransform2D::IDENTITY,
                         is_scrollport,
                     });
                 }
                 clip = node.parent;
             }
         };
-        if let Some(target_output) = target_output.as_ref() {
-            for fragment in target_output
-                .fragments
-                .iter()
-                .filter_map(|id| self.fragment(*id))
-            {
-                add_clip_chain(fragment.clip_chain);
-            }
+        for fragment in fragments.iter().filter_map(|id| self.fragment(*id)) {
+            add_clip_chain(fragment.clip_chain);
         }
-        if target_output
-            .as_ref()
-            .is_none_or(|output| output.fragments.is_empty())
+        if fragments.is_empty()
             && let Some(target_box) = target_box
             && let Some(geometry) = self.box_geometry(target_box)
         {
             add_clip_chain(geometry.clip_chain);
         }
-        let target_visible = target_box
-            .and_then(|id| self.box_geometry(id))
-            .is_some_and(|geometry| geometry.visible);
-        Some(LayoutIntersectionGeometry {
-            target_rects: self.client_rects_for_source(target),
-            root_rect,
-            ancestor_clips,
-            target_has_layout: target_box.is_some(),
-            target_visible,
-            root_is_scroll_container,
-            root_is_layout_ancestor,
-        })
     }
 
     fn box_is_layout_descendant_of(

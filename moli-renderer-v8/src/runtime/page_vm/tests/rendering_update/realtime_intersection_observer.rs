@@ -25,6 +25,154 @@ async fn notify(page: &mut PageVm, loader: &crate::network::ResourceRequestClien
 }
 
 #[test]
+fn realtime_io_foreign_object_is_visible_before_and_after_paint() {
+    run_page_vm_large_stack_async_test("realtime-io-foreign-object-visible", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for paint_first in [false, true] {
+            let mut page = realtime_page(&loader);
+            page.vm_mut().eval(r#"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `<svg width="200" height="160">
+                    <foreignObject x="10" y="10" width="160" height="120" transform="translate(5 10)">
+                        <div id="target" style="width:80px;height:40px;background:red"></div>
+                    </foreignObject></svg>`;
+            "#).unwrap();
+            if paint_first {
+                page.vm_mut().publish_layout_for_test().unwrap();
+                assert_eq!(page.vm_mut().eval(r#"
+                    const r = target.getBoundingClientRect(); JSON.stringify([r.x,r.y,r.width,r.height])
+                "#).unwrap(), "[15,20,80,40]");
+            }
+            page.vm_mut()
+                .eval(
+                    r#"
+                window.samples = [];
+                new IntersectionObserver(([e]) => {
+                    const r = e.intersectionRect;
+                    samples.push([e.isIntersecting,e.intersectionRatio,r.x,r.y,r.width,r.height]);
+                }).observe(target);
+            "#,
+                )
+                .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            notify(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("JSON.stringify(samples)").unwrap(),
+                "[[true,1,15,20,80,40]]",
+                "paint first: {paint_first}"
+            );
+        }
+    });
+}
+
+#[test]
+fn realtime_io_foreign_object_clips_to_the_observers_explicit_root() {
+    run_page_vm_large_stack_async_test("realtime-io-foreign-object-roots", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut().eval(r#"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<div id="outer" style="width:60px;height:160px;overflow:hidden">
+                <svg id="svgRoot" width="200" height="160" viewBox="0 0 100 80">
+                    <foreignObject id="foreign" x="10" y="10" width="90" height="65">
+                        <div id="scroller" style="width:30px;height:40px;overflow:hidden">
+                            <div id="target" style="width:80px;height:40px"></div>
+                        </div>
+                    </foreignObject>
+                </svg></div>`;
+            window.samples = [[],[],[],[],[]];
+            [null,scroller,outer,svgRoot,document.getElementById('foreign')].forEach((root, index) => {
+                new IntersectionObserver(([e]) => {
+                    samples[index].push([e.isIntersecting,e.intersectionRatio,e.boundingClientRect.width,
+                        e.intersectionRect.width]);
+                    if (index === 1) samples[index].at(-1).push(e.rootBounds.x,e.rootBounds.width);
+                },{root,threshold:[0,.125,.25,.375,1]}).observe(target);
+            });
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(samples.map(s=>s[0]))")
+                .unwrap(),
+            "[[true,0.25,160,40],[true,0.375,160,60,20,60],[true,0.25,160,40],[true,0.375,160,60],[true,0.375,160,60]]"
+        );
+
+        page.vm_mut().eval("scroller.style.width='10px'").unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(samples.map(s=>s[1]))")
+                .unwrap(),
+            "[[true,0.125,160,20],[true,0.125,160,20,20,20],[true,0.125,160,20],[true,0.125,160,20],[true,0.125,160,20]]"
+        );
+    });
+}
+
+#[test]
+fn realtime_io_foreign_object_respects_the_svg_viewport_clips() {
+    run_page_vm_large_stack_async_test("realtime-io-svg-viewports", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut().eval(r#"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<svg id="outer" width="140" height="100" overflow="hidden">
+                <svg id="nested" x="30" y="5" width="50" height="90" overflow="hidden">
+                    <foreignObject id="embedded" x="10" y="10" width="30" height="70" overflow="hidden">
+                        <div id="target" style="width:80px;height:40px"></div>
+                    </foreignObject>
+                </svg></svg>`;
+            window.samples = [];
+            new IntersectionObserver(([e]) => samples.push([e.boundingClientRect.width,
+                e.intersectionRect.width,e.intersectionRatio]),{threshold:[0,.25,.375,.5,1]}).observe(target);
+        "#).unwrap();
+        for mutation in [
+            "",
+            "embedded.style.overflow='visible'",
+            "nested.style.overflow='visible';outer.setAttribute('width','60')",
+            "outer.style.overflow='visible'",
+        ] {
+            page.vm_mut().eval(mutation).unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            notify(&mut page, &loader).await;
+        }
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(samples)").unwrap(),
+            "[[80,30,0.375],[80,40,0.5],[80,20,0.25],[80,80,1]]"
+        );
+    });
+}
+
+#[test]
+fn realtime_io_foreign_object_scroll_margin_uses_inner_css_pixels() {
+    run_page_vm_large_stack_async_test("realtime-io-foreign-object-margin", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `<svg width="320" height="240" viewBox="0 0 160 120">
+                <foreignObject x="10" y="10" width="130" height="100">
+                    <div id="scroller" style="position:relative;width:25px;height:40px;overflow:hidden">
+                        <div id="target" style="position:absolute;left:30px;top:0;width:60px;height:30px"></div>
+                    </div>
+                </foreignObject></svg>`;
+            window.samples = [];
+            [{}, {scrollMargin:'10px'}, {root:scroller,scrollMargin:'10px'}].forEach((options, index) => {
+                new IntersectionObserver(([e]) => {
+                    samples[index] = [e.isIntersecting,e.boundingClientRect.width,e.intersectionRect.width];
+                },options).observe(target);
+            });
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(samples)").unwrap(),
+            "[[false,120,0],[true,120,10],[true,120,10]]"
+        );
+    });
+}
+
+#[test]
 fn realtime_io_css_clip_respects_root_boundary_and_scroll_margin() {
     run_page_vm_large_stack_async_test("realtime-io-css-clip", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

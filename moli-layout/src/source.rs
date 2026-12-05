@@ -777,6 +777,8 @@ pub struct InlineSvgEmbeddedLayout<N> {
     pub(crate) descendants: Range<usize>,
     pub(crate) tree: Arc<crate::FrozenLayoutTree<N>>,
     pub(crate) to_svg_viewport: crate::LayoutTransform2D,
+    pub(crate) viewport_clip: Option<crate::LayoutRect>,
+    pub(crate) svg_ancestor_clips: Box<[crate::LayoutQuad]>,
     retention: crate::LayoutTreeRetentionMetrics,
 }
 
@@ -792,6 +794,8 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgEmbeddedLayout<N> {
             descendants,
             tree: Arc::from(tree),
             to_svg_viewport: crate::LayoutTransform2D::IDENTITY,
+            viewport_clip: None,
+            svg_ancestor_clips: Box::default(),
             retention,
         }
     }
@@ -845,7 +849,10 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
             .saturating_add(self.scene.estimated_bytes())
             .saturating_add(size_of_val(self.hit_targets.as_ref()))
             .saturating_add(size_of_val(self.dom_metrics.as_ref()))
-            .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>());
+            .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>())
+            .saturating_add(self.embedded.iter().fold(0usize, |bytes, subtree| {
+                bytes.saturating_add(size_of_val(subtree.svg_ancestor_clips.as_ref()))
+            }));
         let bytes = self
             .reference_dependencies
             .iter()
