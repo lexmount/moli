@@ -5579,13 +5579,21 @@ globalThis.__readableStreamFromResult = "";
     ]
   };
 
-  let nullError = "none";
-  try {
-    ReadableStream.from(null);
-  } catch (error) {
-    nullError = error.name;
-  }
-  facts.nullError = nullError;
+  facts.primitiveErrors = [null, "ab"].map(value => {
+    try {
+      ReadableStream.from(value);
+      return "none";
+    } catch (error) {
+      return error.name;
+    }
+  });
+
+  const boxedStringReader = ReadableStream.from(Object("ab")).getReader();
+  facts.boxedStringValues = [
+    (await boxedStringReader.read()).value,
+    (await boxedStringReader.read()).value,
+    (await boxedStringReader.read()).done
+  ];
 
   const openMarker = new Error("open marker");
   let openIdentity = false;
@@ -5739,7 +5747,7 @@ globalThis.__readableStreamFromResult = "";
 
     assert_eq!(
         result,
-        r#"{"surface":["function","from",1,true,true,true],"nullError":"TypeError","openIdentity":true,"syncValues":["a","b",true],"asyncValues":["async",true,2],"finishedSkipsValue":true,"nextIdentity":true,"cancelPending":true,"cancelSettled":true,"undefinedReturnRejects":true,"reentrant":[true,1]}"#
+        r#"{"surface":["function","from",1,true,true,true],"primitiveErrors":["TypeError","TypeError"],"boxedStringValues":["a","b",true],"openIdentity":true,"syncValues":["a","b",true],"asyncValues":["async",true,2],"finishedSkipsValue":true,"nextIdentity":true,"cancelPending":true,"cancelSettled":true,"undefinedReturnRejects":true,"reentrant":[true,1]}"#
     );
 }
 
