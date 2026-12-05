@@ -814,20 +814,7 @@ pub(super) fn shared_worker_runtime_enable_command_output_plan_for_session(
             session_id,
         );
     }
-    let base_timestamp = monotonic_timestamp_seconds();
-    for (index, message) in runtime_messages.iter().enumerate() {
-        let (console_type, text) = runtime_console_message_type_and_text(&message.message);
-        push_runtime_console_api_called_background_event(
-            &mut plan,
-            Some(session_id),
-            console_type,
-            text,
-            &message.args,
-            message.stack.as_deref(),
-            message.execution_context_id,
-            base_timestamp + ((index + 1) as f64 * 0.000_001),
-        );
-    }
+    push_worker_runtime_console_replay(&mut plan, session_id, &runtime_messages);
     plan.push_success();
     plan
 }
@@ -873,11 +860,27 @@ pub(super) fn service_worker_runtime_enable_command_output_plan_for_session(
             session_id,
         );
     }
+    push_worker_runtime_console_replay(&mut plan, session_id, &runtime_messages);
+    push_runtime_exception_thrown_protocol_messages(
+        &mut plan,
+        session_id,
+        &exception_messages,
+        exception_start,
+    );
+    plan.push_success();
+    plan
+}
+
+fn push_worker_runtime_console_replay(
+    plan: &mut CommandOutputPlan,
+    session_id: &str,
+    runtime_messages: &[moli_core::page::RuntimeConsoleMessageSnapshot],
+) {
     let base_timestamp = monotonic_timestamp_seconds();
     for (index, message) in runtime_messages.iter().enumerate() {
         let (console_type, text) = runtime_console_message_type_and_text(&message.message);
         push_runtime_console_api_called_background_event(
-            &mut plan,
+            plan,
             Some(session_id),
             console_type,
             text,
@@ -887,14 +890,6 @@ pub(super) fn service_worker_runtime_enable_command_output_plan_for_session(
             base_timestamp + ((index + 1) as f64 * 0.000_001),
         );
     }
-    push_runtime_exception_thrown_protocol_messages(
-        &mut plan,
-        session_id,
-        &exception_messages,
-        exception_start,
-    );
-    plan.push_success();
-    plan
 }
 
 pub(super) fn push_execution_context_created_background_event(
