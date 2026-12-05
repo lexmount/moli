@@ -2,6 +2,7 @@ mod attribute;
 mod control_state;
 mod interface_names;
 mod rare_data;
+mod svg;
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +12,7 @@ pub use interface_names::{
     html_element_interface_name, is_mathml_namespace, mathml_element_interface_name,
     svg_element_interface_name,
 };
+pub use svg::{SvgElementRef, SvgGeometryRef};
 
 use super::inline_style::CssomStyleAttribute;
 use attribute::{normalized_option_text_content, split_class_names};
@@ -325,7 +327,7 @@ impl Element {
     }
 
     pub fn is_svg_element(&self, local_name: &str) -> bool {
-        self.namespace() == "http://www.w3.org/2000/svg" && self.local_name() == local_name
+        self.namespace() == moli_svg::SVG_NAMESPACE && self.local_name() == local_name
     }
 
     pub fn is_image_resource_element(&self) -> bool {
@@ -408,9 +410,7 @@ impl Element {
     pub fn script_source_attribute(&self) -> Option<&str> {
         match self.namespace.as_ref() {
             "http://www.w3.org/1999/xhtml" => self.attribute_ns("", "src"),
-            "http://www.w3.org/2000/svg" => self
-                .attribute_ns("", "href")
-                .or_else(|| self.attribute_ns("http://www.w3.org/1999/xlink", "href")),
+            moli_svg::SVG_NAMESPACE => self.svg_href(),
             _ => None,
         }
     }
@@ -1326,6 +1326,12 @@ impl Element {
         );
     }
 
+    fn invalidate_svg_attribute_at(&mut self, index: usize) {
+        let attribute = &self.attributes[index];
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+    }
+
     pub fn set_attribute(
         &mut self,
         local_name: String,
@@ -1348,6 +1354,7 @@ impl Element {
                 return false;
             }
             self.attributes[index].set_value(value);
+            self.invalidate_svg_attribute_at(index);
             let attribute_local_name = self.attributes[index].local_name.clone();
             self.sync_control_state_from_attribute(
                 attribute_local_name.as_ref(),
@@ -1359,6 +1366,8 @@ impl Element {
 
         let attribute = Attribute::new(local_name, namespace, prefix, value);
         let attribute_local_name = attribute.local_name.clone();
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.attributes.push(attribute);
         self.sync_control_state_from_attribute(
             attribute_local_name.as_ref(),
@@ -1384,12 +1393,15 @@ impl Element {
                 return false;
             }
             self.attributes[index].set_value(value);
+            self.invalidate_svg_attribute_at(index);
             self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
             return true;
         }
 
         let attribute = Attribute::new(local_name, namespace, prefix, value);
         let attribute_local_name = attribute.local_name.clone();
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.attributes.push(attribute);
         self.sync_control_state_from_attribute(
             attribute_local_name.as_ref(),
@@ -1421,6 +1433,8 @@ impl Element {
             return false;
         };
         let attribute = self.attributes.remove(index);
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
         self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         true
@@ -1434,6 +1448,8 @@ impl Element {
             return false;
         };
         let attribute = self.attributes.remove(index);
+        self.rare_data
+            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
         self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         true
