@@ -166,6 +166,7 @@ impl RendererSyntheticResponseBody {
             head,
             self.into_response_body(),
         )
+        .with_redirect_source(moli_fetch::RedirectSource::SyntheticResponse)
     }
 
     /// Clones a materialized navigation response while retaining the synthetic
@@ -178,6 +179,7 @@ impl RendererSyntheticResponseBody {
             head,
             self.clone_response_body(),
         )
+        .with_redirect_source(moli_fetch::RedirectSource::SyntheticResponse)
     }
 
     /// Compatibility alias for callers that still use the older materializing

@@ -270,6 +270,7 @@ impl ManualCorsRedirectState {
         let transition = advance_subresource_response(
             &mut self.request,
             head,
+            moli_fetch::RedirectSource::Network,
             network_response_extra_info,
             web_security_disabled,
         )?;

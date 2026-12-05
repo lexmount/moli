@@ -1,3 +1,4 @@
+use super::fulfilled_redirects::session_command;
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -285,6 +286,97 @@ async fn continue_redirect_with_request_edits(with_bidi: bool) {
     .await;
     ctx.expect_result(6, json!({}), Some("SID-1"));
     wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_navigation_handler_can_edit_a_restarted_redirect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (observed, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new()
+        .route(
+            "/start",
+            get(|| async { (StatusCode::FOUND, [("location", "/target")]) }),
+        )
+        .route(
+            "/target",
+            any(move |method: Method, body: bytes::Bytes| async move {
+                observed.send((method, body)).unwrap();
+                ([("content-type", "text/html")], "<title>done</title>")
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let source = format!("http://{addr}/start");
+    let target = format!("http://{addr}/target");
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut ctx = TestContext::new();
+            ctx.enable_background_navigation_scheduler_for_test();
+            let start = pause_main_fetch_navigation(&mut ctx, &source).await;
+            ctx.with_fixture(|conn| {
+                assert!(
+                    conn.browser_context
+                        .as_mut()
+                        .unwrap()
+                        .assign_attached_session_to_target("TID-1", "SID-2".into())
+                );
+            });
+            session_command(&mut ctx, "SID-2", 7, "Fetch.enable", json!({})).await;
+            session_command(
+                &mut ctx,
+                "SID-1",
+                8,
+                "Fetch.continueRequest",
+                json!({"requestId": start["params"]["requestId"]}),
+            )
+            .await;
+            let pause = wait_for_request_paused_on_session(
+                &mut ctx,
+                "SID-1",
+                &target,
+                Some("Document"),
+                "HTTP redirect pause",
+            )
+            .await;
+            session_command(
+                &mut ctx,
+                "SID-1",
+                9,
+                "Fetch.continueRequest",
+                json!({
+                    "requestId": pause["params"]["requestId"], "url": target,
+                    "method": "POST", "postData": STANDARD.encode("first"),
+                }),
+            )
+            .await;
+            let pause = wait_for_request_paused_on_session(
+                &mut ctx,
+                "SID-2",
+                &target,
+                Some("Document"),
+                "restarted navigation pause",
+            )
+            .await;
+            session_command(
+                &mut ctx,
+                "SID-2",
+                10,
+                "Fetch.continueRequest",
+                json!({
+                    "requestId": pause["params"]["requestId"],
+                    "method": "PUT", "postData": STANDARD.encode("second"),
+                }),
+            )
+            .await;
+            wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+            let (method, body) = requests
+                .try_recv()
+                .expect("restarted navigation on the wire");
+            assert_eq!(method, Method::PUT);
+            assert_eq!(body.as_ref(), b"second");
+        })
+        .await;
     server.abort();
 }
 

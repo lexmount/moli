@@ -296,7 +296,7 @@ fn prepare_subresource_fetch_pause_sources(
                 websocket_socket_id: info.websocket_socket_id,
                 is_http_redirect: redirect
                     .as_ref()
-                    .is_some_and(super::helpers::is_http_redirect),
+                    .is_some_and(super::helpers::follows_http_loader),
                 request_stage_chain: None,
             };
             if fetch_snapshot.matching_request_stage(resource_type, &info.url)
@@ -426,7 +426,7 @@ fn prepare_subresource_fetch_pause_sources(
             websocket_socket_id: info.websocket_socket_id,
             is_http_redirect: redirect
                 .as_ref()
-                .is_some_and(super::helpers::is_http_redirect),
+                .is_some_and(super::helpers::follows_http_loader),
             request_stage_chain: None,
         };
         let blocked_intercepts = fetch_snapshot.matching_network_intercepts(

@@ -201,6 +201,7 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                 interception: None,
                 remaining_request_stages: Vec::new(),
                 redirected_request_id: None,
+                url_overridden: false,
                 auth_retry_budget: Default::default(),
                 fetch_request_id: "FETCH-background".to_owned(),
                 interception_session_id: Some("bidi-session-1".to_owned()),

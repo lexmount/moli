@@ -865,11 +865,14 @@ pub struct NetworkResponseExtraInfo {
 }
 
 /// The producer of a redirect response, independent of cache and network
-/// observation metadata. Only network responses are subject to a CORS check.
+/// observation metadata. HTTP responses and their synthetic replacements
+/// are subject to CORS checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedirectSource {
     /// An HTTP response, including one reused from the HTTP cache.
     Network,
+    /// A synthetic response handled by the HTTP redirect pipeline.
+    SyntheticResponse,
     /// A response returned by a service worker's FetchEvent.respondWith().
     ServiceWorker,
     /// A browser-generated redirect such as an HTTPS upgrade or client hint retry.

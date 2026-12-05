@@ -62,7 +62,7 @@ pub(super) fn follow_intercepted_redirect(
     let response_extra_info = response.network_response_extra_info().cloned();
     let mut redirect = head.into_redirect(
         target,
-        moli_fetch::RedirectSource::Network,
+        response.redirect_source(),
         response_extra_info.is_some(),
     );
     redirect.request_extra_info = response.network_request_extra_info().cloned();

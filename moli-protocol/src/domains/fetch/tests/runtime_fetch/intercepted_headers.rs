@@ -1,3 +1,4 @@
+use super::fulfilled_redirects::session_command;
 use super::native_xhr::run_cdp_command_with_network_decisions;
 use super::*;
 use axum::{body::Bytes, http::Uri};
@@ -133,7 +134,7 @@ fn continue_request(pause: &Value, headers: Option<Vec<Value>>, method: Option<&
     if let Some(method) = method {
         params["method"] = json!(method);
     }
-    json!({"id":47003,"sessionId":"SID-1","method":"Fetch.continueRequest","params":params})
+    json!({"id":47003,"sessionId":pause["sessionId"],"method":"Fetch.continueRequest","params":params})
 }
 
 fn echo_headers(pause: &Value) -> Vec<Value> {
@@ -324,6 +325,107 @@ async fn http_redirect_continuation_keeps_the_redirect_method_and_body() {
             assert_terminal(&mut ctx, &pauses, "Network.loadingFinished").await;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_fetch_handler_can_edit_a_restarted_redirect() {
+    let fixture = Fixture::new().await;
+    let mut ctx = fixture.context(Api::Fetch).await;
+    ctx.with_fixture(|conn| {
+        assert!(
+            conn.browser_context
+                .as_mut()
+                .unwrap()
+                .assign_attached_session_to_target("TID-1", "SID-2".into())
+        );
+    });
+    session_command(
+        &mut ctx,
+        "SID-2",
+        47_004,
+        "Fetch.enable",
+        json!({
+            "patterns": [{"resourceType": "Fetch"}],
+        }),
+    )
+    .await;
+    let source = format!("{}/start/302", fixture.origin);
+    let target = format!("{}/target", fixture.origin);
+    let mut restarted = false;
+    let (result, pauses) = request(
+        &mut ctx,
+        Api::Fetch.expression(&source, "POST", json!({})),
+        |pause| {
+            if pause["params"]["request"]["url"] == source {
+                return continue_request(pause, None, None);
+            }
+            assert_eq!(pause["params"]["request"]["url"], target);
+            if restarted {
+                assert_eq!(pause["params"]["request"]["postData"], "first");
+                let mut command = continue_request(pause, None, Some("PUT"));
+                command["params"]["postData"] = json!(STANDARD.encode("second"));
+                command
+            } else {
+                restarted = true;
+                let mut command = continue_request(pause, None, Some("POST"));
+                command["params"]["url"] = json!(target);
+                command["params"]["postData"] = json!(STANDARD.encode("first"));
+                command
+            }
+        },
+    )
+    .await;
+    assert_eq!(pauses.len(), 4);
+    let result: Value = serde_json::from_str(result.as_str().unwrap()).unwrap();
+    assert_eq!(result["method"], "PUT");
+    assert_eq!(result["body"], "second");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn response_fulfilled_redirect_accepts_method_and_body_edits() {
+    let fixture = Fixture::new().await;
+    let mut ctx = fixture.context(Api::Fetch).await;
+    let source = format!("{}/response-source", fixture.origin);
+    let target = format!("{}/target", fixture.origin);
+    session_command(
+        &mut ctx,
+        "SID-1",
+        47_004,
+        "Fetch.enable",
+        json!({
+            "patterns": [
+                {"urlPattern": source, "requestStage": "Response"},
+                {"urlPattern": target, "requestStage": "Request"},
+            ],
+        }),
+    )
+    .await;
+    let (result, pauses) = request(
+        &mut ctx,
+        Api::Fetch.expression(&source, "GET", json!({})),
+        |pause| {
+            if pause["params"]["request"]["url"] == source {
+                assert_eq!(pause["params"]["responseStatusCode"], 200);
+                return json!({
+                    "id": 47003, "sessionId": "SID-1", "method": "Fetch.fulfillRequest",
+                    "params": {
+                        "requestId": pause["params"]["requestId"],
+                        "responseCode": 302, "body": "",
+                        "responseHeaders": [{"name": "Location", "value": target}],
+                    },
+                });
+            }
+            assert_eq!(pause["params"]["request"]["url"], target);
+            let mut command = continue_request(pause, None, Some("POST"));
+            command["params"]["postData"] = json!(STANDARD.encode("edit"));
+            command
+        },
+    )
+    .await;
+    assert_eq!(pauses.len(), 2);
+    let result: Value = serde_json::from_str(result.as_str().unwrap()).unwrap();
+    assert_eq!(result["method"], "POST");
+    assert_eq!(result["body"], "edit");
 }
 
 #[tokio::test(flavor = "multi_thread")]

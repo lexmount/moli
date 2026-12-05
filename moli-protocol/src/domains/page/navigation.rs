@@ -2741,6 +2741,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             interception: None,
             remaining_request_stages: Vec::new(),
             redirected_request_id: None,
+            url_overridden: false,
             auth_retry_budget: Default::default(),
             fetch_request_id,
             interception_session_id: preflight.document_fetch_event_session_id.or(session_id),

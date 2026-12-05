@@ -164,16 +164,23 @@ impl NavigationInterception {
         head: &ResponseHead,
         network_extra_info_available: bool,
     ) -> Result<Option<RedirectInfo>> {
-        self.follow_redirect_with_observation(head, network_extra_info_available, None)
+        self.follow_redirect_with_observation(
+            head,
+            moli_fetch::RedirectSource::Network,
+            network_extra_info_available,
+            None,
+        )
     }
 
     pub fn follow_redirect_with_response_extra_info(
         &mut self,
         head: &ResponseHead,
+        source: moli_fetch::RedirectSource,
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<Option<RedirectInfo>> {
         self.follow_redirect_with_observation(
             head,
+            source,
             response_extra_info.is_some(),
             response_extra_info,
         )
@@ -182,6 +189,7 @@ impl NavigationInterception {
     fn follow_redirect_with_observation(
         &mut self,
         head: &ResponseHead,
+        source: moli_fetch::RedirectSource,
         network_extra_info_available: bool,
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<Option<RedirectInfo>> {
@@ -194,6 +202,7 @@ impl NavigationInterception {
                 self.follow_redirect_to(
                     head.clone(),
                     next_url,
+                    source,
                     network_extra_info_available,
                     response_extra_info,
                 )
@@ -215,17 +224,15 @@ impl NavigationInterception {
         &mut self,
         head: ResponseHead,
         next_url: Url,
+        source: moli_fetch::RedirectSource,
         network_extra_info_available: bool,
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<RedirectInfo> {
         if !matches!(next_url.scheme(), "http" | "https") {
             bail!("document redirect to unsupported URL {next_url}");
         }
-        let mut redirect = head.into_redirect(
-            next_url.clone(),
-            moli_fetch::RedirectSource::Network,
-            network_extra_info_available,
-        );
+        let mut redirect =
+            head.into_redirect(next_url.clone(), source, network_extra_info_available);
         redirect.response_extra_info = response_extra_info;
         self.request.follow_redirect(redirect.clone())?;
         self.loader.restart_after_response()?;
@@ -240,7 +247,13 @@ impl NavigationInterception {
     ) -> Result<RedirectInfo> {
         self.loader.note_external_response_ready()?;
         self.request.observe_redirect_requests(&head.redirect_chain);
-        self.follow_redirect_to(head, next_url, false, None)
+        self.follow_redirect_to(
+            head,
+            next_url,
+            moli_fetch::RedirectSource::SyntheticResponse,
+            false,
+            None,
+        )
     }
 }
 

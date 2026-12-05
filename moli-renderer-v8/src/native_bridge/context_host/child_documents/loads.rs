@@ -991,7 +991,8 @@ impl PageScriptHost {
                         crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
                             head,
                             moli_fetch::ResponseBody::materialized_bytes(body),
-                        ),
+                        )
+                        .with_redirect_source(moli_fetch::RedirectSource::SyntheticResponse),
                     )
                 }),
             None => Err(UNSUPPORTED_CHILD_DOCUMENT_BOOTSTRAP.to_owned()),
@@ -1385,9 +1386,14 @@ impl ChildDocumentFetch {
             request.capture_dispatched_request(request.request_headers.to_byte_strings())
         });
         let network_response_extra_info = response.network_response_extra_info().cloned();
+        let redirect_source = response.redirect_source();
         let (mut head, body) = response.into_body();
         if let Some(redirect) = request
-            .follow_redirect_with_response_extra_info(&head, network_response_extra_info.clone())
+            .follow_redirect_with_response_extra_info(
+                &head,
+                redirect_source,
+                network_response_extra_info.clone(),
+            )
             .map_err(|error| error.to_string())?
         {
             self.discard_response_body();

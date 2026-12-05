@@ -37,6 +37,7 @@ pub(super) fn network_response_extra_info(
 pub(super) fn advance_subresource_response(
     request: &mut Request,
     head: ResponseHead,
+    source: RedirectSource,
     network_response_extra_info: Option<NetworkResponseExtraInfo>,
     web_security_disabled: bool,
 ) -> Result<SubresourceResponseTransition, String> {
@@ -48,6 +49,7 @@ pub(super) fn advance_subresource_response(
     advance_validated_subresource_response(
         request,
         head,
+        source,
         network_response_extra_info,
         web_security_disabled,
     )
@@ -56,6 +58,7 @@ pub(super) fn advance_subresource_response(
 pub(super) fn advance_validated_subresource_response(
     request: &mut Request,
     head: ResponseHead,
+    source: RedirectSource,
     network_response_extra_info: Option<NetworkResponseExtraInfo>,
     web_security_disabled: bool,
 ) -> Result<SubresourceResponseTransition, String> {
@@ -87,11 +90,7 @@ pub(super) fn advance_validated_subresource_response(
     else {
         return Ok(SubresourceResponseTransition::FinalResponse);
     };
-    let mut redirect = head.into_redirect(
-        next_url,
-        RedirectSource::Network,
-        network_response_extra_info.is_some(),
-    );
+    let mut redirect = head.into_redirect(next_url, source, network_response_extra_info.is_some());
     redirect.response_extra_info = network_response_extra_info;
     request
         .follow_redirect_with_web_security(redirect, web_security_disabled)
