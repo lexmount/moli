@@ -91,6 +91,39 @@ impl NativeDom {
         None
     }
 
+    pub fn selectedcontent_nearest_ancestor_select(
+        &self,
+        selectedcontent_id: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        if !self
+            .node(selectedcontent_id)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.is_html_element("selectedcontent"))
+        {
+            return None;
+        }
+
+        let mut nearest_select = None;
+        let mut current = self.parent_node(selectedcontent_id);
+        while let Some(parent) = current {
+            let Some(element) = self.node(parent).and_then(Node::as_element) else {
+                current = self.parent_node(parent);
+                continue;
+            };
+            if element.is_html_option() || element.is_html_element("selectedcontent") {
+                return None;
+            }
+            if element.is_html_select() {
+                if nearest_select.is_some() {
+                    return None;
+                }
+                nearest_select = Some(parent);
+            }
+            current = self.parent_node(parent);
+        }
+        nearest_select
+    }
+
     pub fn select_selected_option_elements(&self, select_id: NativeNodeId) -> Vec<NativeNodeId> {
         let options = self.select_option_elements(select_id);
         let Some(select) = self.node(select_id).and_then(Node::as_element) else {

@@ -562,10 +562,7 @@ impl DocumentRuntime {
         handle: DomHandle,
         deep: bool,
     ) -> Option<DomHandle> {
-        let clone = self.dom_host.clone_node(handle, deep)?;
-        let registry_retargets =
-            custom_elements::registry_association_retargets_for_clone(host_ptr, handle, clone);
-        custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
+        let clone = self.clone_node_before_upgrade(host_ptr, handle, deep)?;
         let upgraded =
             custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
                 custom_elements::upgrade_subtree_if_defined(scope, host_ptr, clone)
@@ -573,6 +570,19 @@ impl DocumentRuntime {
         if !upgraded {
             return None;
         }
+        Some(clone)
+    }
+
+    pub(super) fn clone_node_before_upgrade(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        deep: bool,
+    ) -> Option<DomHandle> {
+        let clone = self.dom_host.clone_node(handle, deep)?;
+        let registry_retargets =
+            custom_elements::registry_association_retargets_for_clone(host_ptr, handle, clone);
+        custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
         Some(clone)
     }
 
