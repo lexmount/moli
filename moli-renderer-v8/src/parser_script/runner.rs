@@ -411,20 +411,7 @@ where
         Owner: ParserScriptBeginExecutionOwner<C>,
     {
         self.update_current_parser_blocking_and_keep(|script| {
-            if !owner.is_current_parser_script_owner(script.context()) {
-                return None;
-            }
-            let ParserClassicScriptRunnerStep::Ready(_) = script.runner_step()? else {
-                return None;
-            };
-            let executable_script = script
-                .runner_script()
-                .cloned()
-                .and_then(ParserExecutableClassicScript::from_prepared_script)?;
-            let execution = script.begin_runner_ready_execution(script_handle)?;
-            let action =
-                ParserPendingClassicScriptBeginExecutionAction::new(execution, executable_script);
-            owner.parser_script_begin_execution_action(action)
+            Self::begin_ready_execution_with_owner(script, script_handle, owner)
         })
     }
 
@@ -437,21 +424,32 @@ where
         Owner: ParserScriptBeginExecutionOwner<C>,
     {
         self.deferred_scripts.update_current_and_keep(|script| {
-            if !owner.is_current_parser_script_owner(script.context()) {
-                return None;
-            }
-            let ParserClassicScriptRunnerStep::Ready(_) = script.runner_step()? else {
-                return None;
-            };
-            let executable_script = script
-                .runner_script()
-                .cloned()
-                .and_then(ParserExecutableClassicScript::from_prepared_script)?;
-            let execution = script.begin_runner_ready_execution(script_handle)?;
-            owner.parser_script_begin_execution_action(
-                ParserPendingClassicScriptBeginExecutionAction::new(execution, executable_script),
-            )
+            Self::begin_ready_execution_with_owner(script, script_handle, owner)
         })
+    }
+
+    fn begin_ready_execution_with_owner<Owner>(
+        script: &mut ParserClassicScriptRunnerItem<C>,
+        script_handle: DomHandle,
+        owner: &mut Owner,
+    ) -> Option<Owner::BeginExecutionAction>
+    where
+        Owner: ParserScriptBeginExecutionOwner<C>,
+    {
+        if !owner.is_current_parser_script_owner(script.context()) {
+            return None;
+        }
+        let ParserClassicScriptRunnerStep::Ready(_) = script.runner_step()? else {
+            return None;
+        };
+        let executable_script = script
+            .runner_script()
+            .cloned()
+            .and_then(ParserExecutableClassicScript::from_prepared_script)?;
+        let execution = script.begin_runner_ready_execution(script_handle)?;
+        owner.parser_script_begin_execution_action(
+            ParserPendingClassicScriptBeginExecutionAction::new(execution, executable_script),
+        )
     }
 
     pub(crate) fn take_current_parser_blocking_disposed_ready_action_with_owner<Owner>(
