@@ -16,12 +16,12 @@ use crate::geometry::{
 };
 use anyrender::PaintScene;
 use moli_layout::{
-    PaintBrush, PaintGradientColorSpace, PaintGradientExtend, PaintGradientHueDirection,
-    PaintLineJoin, PaintStroke,
+    PaintBrush, PaintGradientAlphaSpace, PaintGradientColorSpace, PaintGradientExtend,
+    PaintGradientHueDirection, PaintGradientInterpolation, PaintLineJoin, PaintStroke,
 };
 use peniko::color::{ColorSpaceTag, HueDirection};
 use peniko::kurbo::{Affine, BezPath, Join, Stroke};
-use peniko::{Color, Extend, Fill, Gradient};
+use peniko::{Color, Extend, Fill, Gradient, InterpolationAlphaSpace};
 
 pub(super) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, scale: f64) {
     let width = f64::from(finite_nonnegative(stroke.width));
@@ -65,40 +65,34 @@ pub(super) fn paint_fill(
             scene.fill(rule, transform, to_backend_color(*color), None, shape)
         }
         PaintBrush::LinearGradient(gradient) => {
-            let gradient = Gradient::new_linear(
-                (f64::from(gradient.start.x), f64::from(gradient.start.y)),
-                (f64::from(gradient.end.x), f64::from(gradient.end.y)),
+            let gradient = interpolate_gradient(
+                Gradient::new_linear(
+                    (f64::from(gradient.start.x), f64::from(gradient.start.y)),
+                    (f64::from(gradient.end.x), f64::from(gradient.end.y)),
+                ),
+                gradient.interpolation,
             )
             .with_extend(to_backend_extend(gradient.extend))
-            .with_interpolation_cs(to_backend_gradient_color_space(
-                gradient.interpolation.color_space,
-            ))
-            .with_hue_direction(to_backend_gradient_hue_direction(
-                gradient.interpolation.hue_direction,
-            ))
             .with_stops(backend_gradient_stops(&gradient.stops).as_slice());
             scene.fill(rule, transform, &gradient, None, shape);
         }
         PaintBrush::RadialGradient(gradient) => {
-            let gradient_brush = Gradient::new_two_point_radial(
-                (
-                    f64::from(gradient.start_center.x),
-                    f64::from(gradient.start_center.y),
+            let gradient_brush = interpolate_gradient(
+                Gradient::new_two_point_radial(
+                    (
+                        f64::from(gradient.start_center.x),
+                        f64::from(gradient.start_center.y),
+                    ),
+                    finite_nonnegative(gradient.start_radius),
+                    (
+                        f64::from(gradient.end_center.x),
+                        f64::from(gradient.end_center.y),
+                    ),
+                    finite_nonnegative(gradient.end_radius),
                 ),
-                finite_nonnegative(gradient.start_radius),
-                (
-                    f64::from(gradient.end_center.x),
-                    f64::from(gradient.end_center.y),
-                ),
-                finite_nonnegative(gradient.end_radius),
+                gradient.interpolation,
             )
             .with_extend(to_backend_extend(gradient.extend))
-            .with_interpolation_cs(to_backend_gradient_color_space(
-                gradient.interpolation.color_space,
-            ))
-            .with_hue_direction(to_backend_gradient_hue_direction(
-                gradient.interpolation.hue_direction,
-            ))
             .with_stops(backend_gradient_stops(&gradient.stops).as_slice());
             scene.fill(
                 rule,
@@ -109,18 +103,15 @@ pub(super) fn paint_fill(
             );
         }
         PaintBrush::ConicGradient(gradient) => {
-            let gradient_brush = Gradient::new_sweep(
-                (f64::from(gradient.center.x), f64::from(gradient.center.y)),
-                finite_or_zero(gradient.start_angle_radians),
-                finite_or_zero(gradient.end_angle_radians),
+            let gradient_brush = interpolate_gradient(
+                Gradient::new_sweep(
+                    (f64::from(gradient.center.x), f64::from(gradient.center.y)),
+                    finite_or_zero(gradient.start_angle_radians),
+                    finite_or_zero(gradient.end_angle_radians),
+                ),
+                gradient.interpolation,
             )
             .with_extend(to_backend_extend(gradient.extend))
-            .with_interpolation_cs(to_backend_gradient_color_space(
-                gradient.interpolation.color_space,
-            ))
-            .with_hue_direction(to_backend_gradient_hue_direction(
-                gradient.interpolation.hue_direction,
-            ))
             .with_stops(backend_gradient_stops(&gradient.stops).as_slice());
             scene.fill(
                 rule,
@@ -131,6 +122,18 @@ pub(super) fn paint_fill(
             );
         }
     }
+}
+
+fn interpolate_gradient(gradient: Gradient, interpolation: PaintGradientInterpolation) -> Gradient {
+    gradient
+        .with_interpolation_cs(to_backend_gradient_color_space(interpolation.color_space))
+        .with_hue_direction(to_backend_gradient_hue_direction(
+            interpolation.hue_direction,
+        ))
+        .with_interpolation_alpha_space(match interpolation.alpha_space {
+            PaintGradientAlphaSpace::Premultiplied => InterpolationAlphaSpace::Premultiplied,
+            PaintGradientAlphaSpace::Straight => InterpolationAlphaSpace::Unpremultiplied,
+        })
 }
 
 fn to_backend_gradient_color_space(color_space: PaintGradientColorSpace) -> ColorSpaceTag {

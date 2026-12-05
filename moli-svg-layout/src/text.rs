@@ -572,7 +572,7 @@ impl<'dom> SvgTextInput<'dom> {
     }
 
     fn normalized_source(&self) -> (String, Vec<TextOffset>) {
-        use white_space_collapse::T::{BreakSpaces, Collapse, Preserve, PreserveBreaks};
+        use white_space_collapse::T::{BreakSpaces, Collapse, Preserve};
 
         let mut text = String::new();
         let mut counts = vec![TextOffset::default(); self.source.len()];
@@ -591,22 +591,18 @@ impl<'dom> SvgTextInput<'dom> {
                     continue;
                 }
                 carriage_return = character == '\r';
-                let character = if carriage_return { '\n' } else { character };
+                // A segment break in unwrapped SVG text occupies one space.
+                let character = match character {
+                    '\t' | '\r' | '\n' => ' ',
+                    _ => character,
+                };
                 if matches!(whitespace, Preserve | BreakSpaces) || xml_space {
                     if let Some(origin) = pending.take() {
                         push(origin, ' ', &mut text);
                     }
-                    let character = match character {
-                        '\t' => ' ',
-                        '\n' if xml_space => ' ',
-                        _ => character,
-                    };
                     push(index, character, &mut text);
-                } else if character == '\n' && whitespace == PreserveBreaks {
-                    pending = None;
-                    push(index, '\n', &mut text);
                 } else if character.is_ascii_whitespace() {
-                    if pending.is_none() && !text.is_empty() && !text.ends_with('\n') {
+                    if pending.is_none() && !text.is_empty() {
                         pending = Some(index);
                     }
                 } else {

@@ -795,6 +795,25 @@ mod tests {
     }
 
     #[test]
+    fn image_document_interpolates_svg_gradient_channels_before_alpha_compositing() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="20">
+            <linearGradient id="g">
+                <stop stop-color="red" stop-opacity="0"/>
+                <stop offset="1" stop-color="blue"/>
+            </linearGradient>
+            <rect width="100" height="20" fill="white"/>
+            <rect width="100" height="20" fill="url(#g)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(100.0, 20.0)).unwrap());
+        let actual = at(&rendered, 49, 10);
+        for (channel, expected) in actual.into_iter().zip([193, 129, 192, 255]) {
+            assert!(channel.abs_diff(expected) <= 2, "{actual:?}");
+        }
+    }
+
+    #[test]
     fn image_document_resolves_branched_filter_inputs_and_primitive_subregions() {
         let parsed = image(
             br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12">
