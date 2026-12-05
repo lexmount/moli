@@ -1159,6 +1159,41 @@ fn element_internals_commits_validity_after_argument_validation() {
 }
 
 #[test]
+fn moving_first_legend_updates_form_disabled_callbacks_in_both_fieldsets() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              customElements.define('legend-control', class extends HTMLElement {
+                static formAssociated = true;
+                changes = [];
+                formDisabledCallback(disabled) { this.changes.push(disabled); }
+              });
+              const container = document.createElement('div');
+              container.innerHTML = `
+                <fieldset disabled>
+                  <legend><legend-control></legend-control></legend>
+                  <legend><legend-control></legend-control></legend>
+                </fieldset>
+                <fieldset disabled>
+                  <legend><legend-control></legend-control></legend>
+                </fieldset>`;
+              document.body.append(container);
+              const [source, destination] = container.querySelectorAll('fieldset');
+              const [movedControl, sourceControl, destinationControl] =
+                container.querySelectorAll('legend-control');
+              destination.moveBefore(source.firstElementChild, destination.firstElementChild);
+              return JSON.stringify([movedControl.changes, sourceControl.changes, destinationControl.changes]);
+            })()
+            "#,
+        )
+        .expect("moving a legend should update form-disabled reactions");
+
+    assert_eq!(result, "[[],[true,false],[true]]");
+}
+
+#[test]
 fn form_associated_custom_element_validation_participates_in_forms() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
 
@@ -1188,6 +1223,16 @@ fn form_associated_custom_element_validation_participates_in_forms() {
               const root = document.body || document.documentElement || document;
               root.appendChild(control);
               const missingMessage = probe(() => control.i.setValidity({ valueMissing: true }));
+              const normalizedMessage = "\uD800\nfirst\nsecond\n";
+              control.i.setValidity({ valueMissing: true }, "\uD800\rfirst\r\nsecond\n");
+              if (control.i.validationMessage !== normalizedMessage) {
+                throw new Error("validationMessage did not preserve UTF-16 while normalizing newlines");
+              }
+              const emptyMessage = probe(() => control.i.setValidity({ customError: true }, ""));
+              if (emptyMessage !== "TypeError:0" || !control.i.validity.valueMissing ||
+                  control.i.validity.customError || control.i.validationMessage !== normalizedMessage) {
+                throw new Error("setValidity changed state after rejecting an empty message");
+              }
               control.i.setValidity({ valueMissing: true }, "missing");
               const invalidEvents = [];
               control.addEventListener("invalid", event => {
