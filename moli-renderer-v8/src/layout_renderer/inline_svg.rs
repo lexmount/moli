@@ -1,11 +1,16 @@
-use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::Arc};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    sync::Arc,
+};
 
 use moli_layout::{
-    DocumentLayoutServices, InlineSvgInput, LayoutImageContent, LayoutImageResource, LayoutQuad,
-    LayoutSize, ReplacedMetrics, ResolvedLayoutStyle,
-    svg::{SvgSceneNode, SvgViewport},
+    DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, LayoutImageContent,
+    LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle,
+    svg::SvgViewport,
 };
-use moli_svg_layout::{SvgLayoutSource, collect_svg_input};
+use moli_svg_layout::{SvgForeignObjectLayout, SvgLayoutSource, collect_svg_input};
 use style::{
     properties::{ComputedValues, LonghandId},
     servo_arc::Arc as ServoArc,
@@ -20,6 +25,7 @@ use crate::{
 pub(crate) struct PageSvgLayoutSource<'a, 'host> {
     runtime: &'host PageScriptHost,
     reads: &'a RefCell<StyleObservation<'host>>,
+    depends_on_document: Cell<bool>,
 }
 
 impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
@@ -27,7 +33,11 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         runtime: &'host PageScriptHost,
         reads: &'a RefCell<StyleObservation<'host>>,
     ) -> Self {
-        Self { runtime, reads }
+        Self {
+            runtime,
+            reads,
+            depends_on_document: Cell::new(false),
+        }
     }
 
     pub(crate) fn text_geometry(
@@ -53,6 +63,11 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
     }
 
     fn svg_computed_values(&self, element: DomHandle) -> Option<ServoArc<ComputedValues>> {
+        if self.runtime.dom_host().element(element).is_some_and(|tag| {
+            matches!(tag.local_name(), "use" | "text" | "image" | "foreignObject")
+        }) {
+            self.depends_on_document.set(true);
+        }
         self.reads.borrow_mut().svg_computed_values(element)
     }
 
@@ -76,11 +91,13 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
         property: LonghandId,
         url: &url::Url,
     ) -> Option<bool> {
+        self.depends_on_document.set(true);
         self.runtime
             .specified_svg_url_is_local(style, property, url)
     }
 
     fn languages(&self, element: DomHandle) -> Cow<'_, [String]> {
+        self.depends_on_document.set(true);
         self.runtime
             .owner_dispatch_scope_for_node(element)
             .and_then(|scope| {
@@ -110,7 +127,7 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
         services: &mut DocumentLayoutServices,
         element_index: usize,
         elements: &mut Vec<DomHandle>,
-    ) -> Option<SvgSceneNode> {
+    ) -> Option<SvgForeignObjectLayout> {
         super::inline_svg_html::layout_svg_foreign_object(
             self.reads,
             element,
@@ -154,14 +171,22 @@ fn intrinsic_size_attribute(value: &str) -> &str {
     }
 }
 
-pub(crate) type SvgGeometry = Vec<(DomHandle, Vec<(DomHandle, LayoutQuad)>)>;
+pub(crate) type SvgGeometry = Vec<InlineSvgGeometry<DomHandle>>;
 
 #[cfg(test)]
 thread_local! { static SCENE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
+thread_local! { static SOLVE_COUNT: Cell<usize> = const { Cell::new(0) }; }
+
+#[cfg(test)]
 pub(crate) fn scene_count() -> usize {
     SCENE_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn solve_count() -> usize {
+    SOLVE_COUNT.with(Cell::get)
 }
 
 pub(crate) fn pending_svg_geometry(
@@ -213,13 +238,17 @@ pub(crate) fn prepare_svg_geometry(
             .into_iter()
             .map(|(node, size)| {
                 let computed = reads.borrow_mut().read(node).computed_values();
-                let objects = computed
+                let input = computed
                     .and_then(|computed| {
                         let style = ResolvedLayoutStyle::from_stylo(computed);
                         collect_input(runtime, node, &style, size, &reads, text_services.as_ref())
                     })
-                    .map_or_else(Vec::new, |input| project_geometry(&input));
-                (node, objects)
+                    .map(Arc::new);
+                InlineSvgGeometry {
+                    root: node,
+                    objects: input.as_deref().map_or_else(Vec::new, project_geometry),
+                    input,
+                }
             })
             .collect()
     })
@@ -233,64 +262,53 @@ pub(super) fn collect_input<'host>(
     reads: &RefCell<StyleObservation<'host>>,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<InlineSvgInput<DomHandle>> {
-    collect_svg_input(
-        &PageSvgLayoutSource::new(runtime, reads),
+    #[cfg(test)]
+    SOLVE_COUNT.with(|count| count.set(count.get() + 1));
+    let source = PageSvgLayoutSource::new(runtime, reads);
+    let mut input = collect_svg_input(
+        &source,
         root,
         root_style.stylo_computed_values()?,
         viewport,
         text_services,
-    )
+    )?;
+    input.depends_on_document = source.depends_on_document.get();
+    Some(input)
 }
 
 pub(crate) fn project_geometry(input: &InlineSvgInput<DomHandle>) -> Vec<(DomHandle, LayoutQuad)> {
     #[cfg(test)]
     SCENE_COUNT.with(|count| count.set(count.get() + 1));
-    object_quads(input, input.scene.project(None, true).1)
+    input.project(None, true).1
 }
 
-fn object_quads(
-    input: &InlineSvgInput<DomHandle>,
-    objects: Vec<(usize, LayoutQuad)>,
-) -> Vec<(DomHandle, LayoutQuad)> {
-    objects
-        .into_iter()
-        .filter_map(|(index, bounds)| {
-            if index == 0 {
-                return None;
-            }
-            Some((*input.elements.get(index)?, bounds))
-        })
-        .collect()
-}
-
-pub(super) fn project_paint(
+pub(crate) fn project_paint(
     input: &InlineSvgInput<DomHandle>,
     viewport: LayoutSize,
     collect_geometry: bool,
 ) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
     #[cfg(test)]
     SCENE_COUNT.with(|count| count.set(count.get() + 1));
-    let (paint, objects) = input.scene.project(Some(viewport), collect_geometry);
+    let (paint, objects) = input.project(Some(viewport), collect_geometry);
     Some((
         LayoutImageResource {
             intrinsic_width: viewport.width,
             intrinsic_height: viewport.height,
             content: LayoutImageContent::SvgScene(Arc::new(paint?)),
         },
-        object_quads(input, objects),
+        objects,
     ))
 }
 
 #[cfg(feature = "devtools")]
-pub(crate) fn prepare_svg_paint(
+pub(crate) fn solve_svg_layout(
     runtime: &PageScriptHost,
     source_root: DomHandle,
     document_viewport: moli_layout::LayoutViewport,
     node: DomHandle,
     style: &ResolvedLayoutStyle,
     viewport: LayoutSize,
-    collect_geometry: bool,
-) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
+) -> Option<Arc<InlineSvgInput<DomHandle>>> {
     let document = runtime.layout_document_for_source(source_root)?;
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
         runtime,
@@ -300,14 +318,14 @@ pub(crate) fn prepare_svg_paint(
     ));
     runtime.with_inline_svg_text_services(document, |services| {
         let text_services = services.map(RefCell::new);
-        let input = collect_input(
+        collect_input(
             runtime,
             node,
             style,
             viewport,
             &reads,
             text_services.as_ref(),
-        )?;
-        project_paint(&input, viewport, collect_geometry)
+        )
+        .map(Arc::new)
     })
 }

@@ -414,6 +414,22 @@ where
             .map_or_else(Vec::new, |output| self.client_rects_for_output(&output))
     }
 
+    pub(crate) fn client_rects_for_sources<'a>(
+        &'a self,
+        sources: &'a [N],
+    ) -> impl Iterator<Item = (N, LayoutQuad)> + 'a {
+        let mut outputs = sources.iter().map(|&source| (source, None)).collect();
+        self.source_outputs(&mut outputs);
+        sources.iter().flat_map(move |&source| {
+            outputs
+                .get(&source)
+                .and_then(Option::as_ref)
+                .map_or_else(Vec::new, |output| self.client_rects_for_output(output))
+                .into_iter()
+                .map(move |quad| (source, quad))
+        })
+    }
+
     pub(super) fn client_rects_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
         output
             .fragments
@@ -1037,6 +1053,7 @@ mod tests {
             crate::pass::InlineSvgViewport {
                 owner: LayoutOutputBoxId::from_index(0),
                 size: crate::LayoutSize::new(100.0, 100.0),
+                clips_overflow: false,
                 prepared: false,
             },
         );
@@ -1044,8 +1061,11 @@ mod tests {
             .get_or_insert_with(|| Box::new(crate::layout_tree::FrozenInlineSvgInputs::new()))
             .insert(
                 source,
-                crate::InlineSvgInput {
+                std::sync::Arc::new(crate::InlineSvgInput {
                     elements: vec![source, source + 1],
+                    embedded: Vec::new(),
+                    hit_targets: Box::default(),
+                    depends_on_document: false,
                     scene: crate::svg::SvgSceneInput {
                         transform: crate::LayoutTransform2D::IDENTITY,
                         clips_overflow: false,
@@ -1054,7 +1074,7 @@ mod tests {
                             scene_bytes / size_of::<crate::svg::SvgSceneNode>(),
                         ),
                     },
-                },
+                }),
             );
     }
 

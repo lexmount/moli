@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 mod filter;
+mod hit;
 mod text;
 pub use filter::{
     SvgFilterColorTransform, SvgFilterComposite, SvgFilterGraph, SvgFilterInput, SvgFilterNode,
     SvgFilterOperation,
 };
+pub use hit::SvgHitTarget;
 pub use text::{
     SvgTextLayout, SvgTextLengthSpan, SvgTextPath, SvgTextPathSpan, SvgTextPosition, SvgTextSpan,
 };
@@ -149,6 +151,8 @@ pub struct SvgShapeInput {
     pub transform: LayoutTransform2D,
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
+    /// Stroke metrics when the stroke can receive events without drawing ink.
+    pub hit_stroke: Option<Box<kurbo::Stroke>>,
     pub opacity: f32,
     pub blend: PaintBlendMode,
     pub crisp_edges: bool,
@@ -753,12 +757,11 @@ pub enum SvgSceneNode {
     },
 }
 
-/// Frozen paint and local geometry of content placed inside an SVG viewport.
+/// Paint and placement of content within an SVG viewport.
 pub struct SvgEmbeddedContent {
     pub bounds: LayoutRect,
     pub clips_overflow: bool,
     pub snapshot: Arc<PaintSnapshot>,
-    pub geometry: Vec<(usize, LayoutQuad)>,
     pub opacity: f32,
     pub blend: PaintBlendMode,
 }
@@ -771,8 +774,13 @@ impl SvgEmbeddedContent {
             + self.snapshot.fonts.capacity() * size_of::<crate::PaintFontResource>()
             + self.snapshot.images.capacity() * size_of::<crate::PaintImageResource>()
             + self.snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
-            + self.geometry.capacity() * size_of::<(usize, LayoutQuad)>()
     }
+}
+
+#[derive(Default)]
+pub struct SvgSceneGeometry {
+    pub(crate) objects: Vec<(usize, LayoutQuad)>,
+    pub(crate) embedded: Vec<(usize, LayoutTransform2D)>,
 }
 
 impl SvgSceneInput {
@@ -786,7 +794,7 @@ impl SvgSceneInput {
         &self,
         viewport: Option<LayoutSize>,
         collect_geometry: bool,
-    ) -> (Option<SvgPaintScene>, Vec<(usize, LayoutQuad)>) {
+    ) -> (Option<SvgPaintScene>, SvgSceneGeometry) {
         let mut projection = SvgProjection {
             paint: viewport.map(|size| SvgPaintScene {
                 size,
@@ -798,7 +806,7 @@ impl SvgSceneInput {
                 requires_raster_tiles: false,
                 commands: Vec::new(),
             }),
-            objects: collect_geometry.then(Vec::new),
+            geometry: collect_geometry.then(SvgSceneGeometry::default),
         };
         projection.project_children(&self.children, self.transform);
         if let Some(paint) = &mut projection.paint {
@@ -811,7 +819,7 @@ impl SvgSceneInput {
                     .iter()
                     .any(SvgPaintCommand::requires_raster_tiles);
         }
-        (projection.paint, projection.objects.unwrap_or_default())
+        (projection.paint, projection.geometry.unwrap_or_default())
     }
 }
 
@@ -848,7 +856,7 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
 pub fn svg_children_bounds(children: &[SvgSceneNode]) -> Option<moli_svg::SvgGeometryBox> {
     let mut projection = SvgProjection {
         paint: None,
-        objects: None,
+        geometry: None,
     };
     let bounds = projection.project_children(children, LayoutTransform2D::IDENTITY)?;
     Some(moli_svg::SvgGeometryBox {
@@ -861,7 +869,7 @@ pub fn svg_children_bounds(children: &[SvgSceneNode]) -> Option<moli_svg::SvgGeo
 
 struct SvgProjection {
     paint: Option<SvgPaintScene>,
-    objects: Option<Vec<(usize, LayoutQuad)>>,
+    geometry: Option<SvgSceneGeometry>,
 }
 
 impl SvgProjection {
@@ -909,8 +917,8 @@ impl SvgProjection {
                 effects,
             } => {
                 let local_to_viewport = parent.concatenate(*transform);
-                if let Some(objects) = &mut self.objects {
-                    objects.extend(
+                if let Some(geometry) = &mut self.geometry {
+                    geometry.objects.extend(
                         spans
                             .iter()
                             .map(|(index, bounds)| (*index, local_to_viewport.map_rect(*bounds))),
@@ -962,15 +970,8 @@ impl SvgProjection {
                         blend: content.blend,
                     });
                 }
-                if let Some(objects) = &mut self.objects {
-                    objects.extend(content.geometry.iter().map(|(index, quad)| {
-                        (
-                            *index,
-                            LayoutQuad {
-                                points: quad.points.map(|point| local_to_viewport.map_point(point)),
-                            },
-                        )
-                    }));
+                if let Some(geometry) = &mut self.geometry {
+                    geometry.embedded.push((*element_index, local_to_viewport));
                 }
                 (*element_index, *transform, content.bounds)
             }
@@ -1016,8 +1017,10 @@ impl SvgProjection {
                 (*element_index, *transform, bounds?)
             }
         };
-        if let Some(objects) = &mut self.objects {
-            objects.push((index, parent.concatenate(local).map_rect(bounds)));
+        if let Some(geometry) = &mut self.geometry {
+            geometry
+                .objects
+                .push((index, parent.concatenate(local).map_rect(bounds)));
         }
         Some(local.map_rect(bounds).bounding_rect())
     }
@@ -1044,6 +1047,9 @@ impl SvgShapeInput {
                 size_of::<SvgShapeStroke>()
                     + stroke.brush.retained_bytes()
                     + stroke.style.dash_pattern.capacity() * size_of::<f64>()
+            })
+            + self.hit_stroke.as_deref().map_or(0, |stroke| {
+                size_of::<kurbo::Stroke>() + stroke.dash_pattern.capacity() * size_of::<f64>()
             })
     }
 }

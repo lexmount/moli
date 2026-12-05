@@ -26,10 +26,13 @@ impl PublishedDocumentLayout {
         frame: Option<DomHandle>,
         owner: Option<FrameDocumentTaskOwner>,
         tree: FrozenLayoutTree<DomHandle>,
-        work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+        mut work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
         revisions: Option<DocumentLayoutRevisions>,
     ) -> Self {
         let retention = tree.retention_metrics();
+        if let Some(work) = &mut work {
+            work.prune_inline_svg_layouts(&tree);
+        }
         Self {
             frame,
             owner,
@@ -58,7 +61,7 @@ impl PublishedDocumentLayout {
             self.retention = self.tree.retention_metrics();
         }
         if let Some(work) = &mut self.work {
-            work.clear_inline_svg_images();
+            work.clear_inline_svg_layouts();
         }
     }
 }

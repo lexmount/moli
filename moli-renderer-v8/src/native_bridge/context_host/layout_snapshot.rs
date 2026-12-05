@@ -140,9 +140,19 @@ impl LatestLayoutTreeCache {
         let member = self
             .member_mut(document)
             .ok_or(LayoutError::NoLayoutSnapshot)?;
+        let solved = if member.work.is_some() {
+            scenes.iter().map(|scene| scene.root).collect()
+        } else {
+            Vec::new()
+        };
         member
             .tree
-            .append_svg_geometry_with_metrics(root, scenes, &mut retention)?;
+            .append_inline_svg_geometry_with_metrics(root, scenes, &mut retention)?;
+        if let Some(work) = &mut member.work {
+            for root in solved {
+                work.bind_inline_svg_layout(root, member.tree.inline_svg_input(root));
+            }
+        }
         member.retention = member.tree.retention_metrics();
         Ok(())
     }
