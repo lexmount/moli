@@ -1446,3 +1446,32 @@ impl Element {
         }
     }
 }
+
+pub(super) fn parse_html_non_negative_integer(value: &str) -> Option<u32> {
+    let mut chars = value
+        .chars()
+        .skip_while(|ch| matches!(ch, '\t' | '\n' | '\u{000c}' | '\r' | ' '));
+    let negative = match chars.clone().next() {
+        Some('+') => {
+            chars.next();
+            false
+        }
+        Some('-') => {
+            chars.next();
+            true
+        }
+        _ => false,
+    };
+
+    let mut value = 0_u32;
+    let mut had_digit = false;
+    for ch in chars {
+        let Some(digit) = ch.to_digit(10) else {
+            break;
+        };
+        had_digit = true;
+        value = value.saturating_mul(10).saturating_add(digit);
+    }
+
+    (had_digit && (!negative || value == 0)).then_some(value)
+}
