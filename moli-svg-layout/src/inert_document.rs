@@ -12,7 +12,7 @@ use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapsh
 use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
     DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D, PaintBlendMode,
-    svg::{SvgPaintScene, SvgSceneInput, SvgSceneNode, SvgViewport},
+    svg::{SvgPaintScene, SvgSceneInput, SvgSceneNode, SvgViewport, resolve_svg_image_transform},
 };
 use moli_svg::SvgLengthUnit;
 use moli_web_mime::{
@@ -234,6 +234,10 @@ impl SvgImageDocument {
             f64::from(size.width) / f64::from(geometry_size.width),
             f64::from(size.height) / f64::from(geometry_size.height),
         )
+        .concatenate(
+            resolve_svg_image_transform(&style, geometry_size)
+                .unwrap_or(LayoutTransform2D::IDENTITY),
+        )
         .concatenate(input.scene.transform);
         input.scene.project(Some(size), false).0
     }
@@ -448,14 +452,18 @@ mod tests {
             .expect("valid SVG image document")
     }
 
-    fn pixels(scene: &SvgPaintScene) -> moli_paint::RasterImage {
+    fn snapshot(scene: &SvgPaintScene) -> PaintSnapshot {
         let size = scene.size();
         let mut snapshot = PaintSnapshot::new(
             PaintViewport::new(size.width as u32, size.height as u32, 1.0),
             PaintColor::TRANSPARENT,
         );
         scene.paint_image(&mut snapshot, LayoutTransform2D::IDENTITY);
-        moli_paint::raster_snapshot(&snapshot).unwrap()
+        snapshot
+    }
+
+    fn pixels(scene: &SvgPaintScene) -> moli_paint::RasterImage {
+        moli_paint::raster_snapshot(&snapshot(scene)).unwrap()
     }
 
     fn at(image: &moli_paint::RasterImage, x: usize, y: usize) -> [u8; 4] {
@@ -482,6 +490,96 @@ mod tests {
         let large = pixels(&large);
         assert_eq!(at(&large, 15, 5), [0, 255, 0, 255]);
         assert_eq!(at(&large, 17, 5), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn image_root_transform_applies_to_the_viewport_after_viewbox_mapping() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg"
+                width="20" height="10" viewBox="0 0 10 5" transform="translate(5 1)">
+            <rect width="4" height="4" fill="red"/>
+        </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(40.0, 20.0)).unwrap());
+        assert_eq!(at(&rendered, 8, 8), [0, 0, 0, 0]);
+        assert_eq!(at(&rendered, 12, 8), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 27, 8), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn image_document_paints_positioned_text_with_independent_fill_and_stroke_servers() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="48">
+            <defs>
+                <linearGradient id="green"><stop stop-color="lime"/><stop offset="1" stop-color="#00ff18"/></linearGradient>
+                <linearGradient id="blue"><stop stop-color="blue"/><stop offset="1" stop-color="#1800ff"/></linearGradient>
+            </defs>
+            <text x="4" y="24" font-size="20" font-family="sans-serif" fill="red">A<tspan
+                x="36" y="20" fill="none" stroke="url(#blue)" stroke-width="2"
+                stroke-linejoin="round" stroke-dasharray="3 1">B</tspan><tspan
+                x="68" y="41" fill="url(#green)" stroke="purple" stroke-width="1">C</tspan></text>
+        </svg>"##,
+        );
+        let scene = parsed.layout(LayoutSize::new(100.0, 48.0)).unwrap();
+        let snapshot = snapshot(&scene);
+        let rendered = moli_paint::raster_snapshot(&snapshot).unwrap();
+        let has_color =
+            |xs: std::ops::Range<_>, ys: std::ops::Range<_>, accept: fn([u8; 4]) -> bool| {
+                ys.into_iter()
+                    .any(|y| xs.clone().any(|x| accept(at(&rendered, x, y))))
+            };
+        assert!(has_color(4..22, 8..25, |[r, g, b, a]| r > 200
+            && g < 32
+            && b < 32
+            && a > 160));
+        assert!(has_color(32..55, 4..23, |[r, g, b, a]| b > 200
+            && r < 32
+            && g < 32
+            && a > 160));
+        assert!(has_color(66..92, 24..44, |[r, g, b, a]| g > 200
+            && r < 32
+            && b < 32
+            && a > 160));
+        assert!(has_color(66..92, 24..44, |[r, g, b, a]| r > 64
+            && g < 32
+            && b > 64
+            && a > 160));
+        assert_eq!(at(&rendered, 25, 16), [0; 4]);
+        let pdf = moli_paint::pdf::pdf_snapshot(&snapshot, &moli_paint::pdf::PdfOptions::default())
+            .expect("gradient glyph coverage must export to PDF");
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn image_document_preserves_xml_space_and_text_path_siblings() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="110" height="98"
+                xml:space="preserve">
+            <defs><path id="line" d="M37 50 H76"/></defs>
+            <g font-family="monospace" font-size="16" fill="red">
+                <text x="3" y="18">  A</text>
+                <text x="3" y="38" xml:space="default">  A</text>
+                <text x="3" y="72">A<textPath href="#line" startOffset="6">B</textPath>C</text>
+                <text x="3" y="93"><tspan textLength="40" lengthAdjust="spacingAndGlyphs" rotate="20 0">AB</tspan><tspan fill="blue">C</tspan></text>
+            </g>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(110.0, 98.0)).unwrap());
+        let has_ink = |xs: std::ops::Range<_>, ys: std::ops::Range<_>| {
+            ys.into_iter()
+                .any(|y| xs.clone().any(|x| at(&rendered, x, y)[3] > 160))
+        };
+        assert!(!has_ink(3..16, 5..19));
+        assert!(has_ink(16..38, 5..19));
+        assert!(has_ink(3..16, 24..39));
+        assert!(has_ink(3..16, 57..73));
+        assert!(has_ink(43..59, 35..52));
+        assert!(has_ink(76..92, 35..52));
+        assert!(!has_ink(0..3, 74..98));
+        assert!((43..59).any(|x| (76..94).any(|y| {
+            let [r, g, b, a] = at(&rendered, x, y);
+            b > 200 && r < 32 && g < 32 && a > 160
+        })));
     }
 
     #[test]

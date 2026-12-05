@@ -5318,6 +5318,7 @@ version = "0.1.0"
 dependencies = [
  "brotlic",
  "euclid",
+ "icu_properties",
  "kurbo",
  "moli-css-parse",
  "moli-image",

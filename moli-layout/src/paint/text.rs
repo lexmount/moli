@@ -262,7 +262,7 @@ impl TextRunPaint {
             transform: self.transform,
             // Text clipping uses both fill and stroke as opaque ink,
             // even when the authored stroke color is transparent.
-            stroke: brush.stroke.map(|mut stroke| {
+            stroke: brush.stroke.clone().map(|mut stroke| {
                 if self.phase == TextPaintPhase::ClipMask {
                     stroke.color = PaintColor::BLACK;
                 }

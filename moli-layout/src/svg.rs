@@ -6,7 +6,9 @@ pub use filter::{
     SvgFilterColorTransform, SvgFilterComposite, SvgFilterGraph, SvgFilterInput, SvgFilterNode,
     SvgFilterOperation,
 };
-pub use text::{SvgTextLayout, SvgTextPath, SvgTextSpan};
+pub use text::{
+    SvgTextLayout, SvgTextLengthSpan, SvgTextPath, SvgTextPathSpan, SvgTextPosition, SvgTextSpan,
+};
 
 use moli_css_parse::CssNumericContext;
 use moli_svg::{
@@ -23,8 +25,8 @@ use style::{
 
 use crate::{
     LayoutPoint, LayoutQuad, LayoutRect, LayoutSize, LayoutTransform2D, PaintBlendMode, PaintBrush,
-    PaintColor, PaintFillRule, PaintFilter, PaintFragment, PaintLineCap, PaintLineJoin, PaintPath,
-    PaintPathElement, PaintShape, PaintSnapshot, PaintStroke,
+    PaintColor, PaintFillRule, PaintFilter, PaintFragment, PaintGlyphRun, PaintLineCap,
+    PaintLineJoin, PaintPath, PaintPathElement, PaintShape, PaintSnapshot, PaintStroke,
 };
 
 /// Filled SVG paths in viewport-local coordinates. DOM provenance stays with
@@ -45,7 +47,7 @@ enum SvgPaintCommand {
     Shape(SvgPaintShape),
     Text {
         text: Arc<SvgTextLayout>,
-        fill: Option<SvgBrush>,
+        brushes: Arc<[SvgBrush]>,
         transform: LayoutTransform2D,
     },
     PushClip {
@@ -383,7 +385,7 @@ impl SvgMaskShape {
     fn fragment_count(&self) -> usize {
         match self {
             Self::Path { .. } => 1,
-            Self::Text { text, .. } => text.paint_fragment_count(),
+            Self::Text { text, .. } => text.paint_fragment_count(&[]),
             Self::Clipped { children, clip, .. } => {
                 clip.fragment_count() + children.iter().map(Self::fragment_count).sum::<usize>()
             }
@@ -408,7 +410,7 @@ impl SvgMaskShape {
             Self::Text {
                 text,
                 transform: local,
-            } => text.paint(snapshot, transform.concatenate(*local)),
+            } => text.paint(snapshot, transform.concatenate(*local), &[]),
             Self::Clipped {
                 children,
                 clip,
@@ -675,7 +677,7 @@ pub enum SvgSceneNode {
         element_index: usize,
         transform: LayoutTransform2D,
         text: Arc<SvgTextLayout>,
-        fill: Option<SvgBrush>,
+        brushes: Arc<[SvgBrush]>,
         spans: Box<[(usize, LayoutRect)]>,
         opacity: f32,
         blend: PaintBlendMode,
@@ -756,14 +758,14 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
                 SvgSceneNode::Shape(shape) => shape.retained_bytes(),
                 SvgSceneNode::Text {
                     text,
-                    fill,
+                    brushes,
                     spans,
                     effects,
                     ..
                 } => {
                     text.retained_bytes()
                         + size_of_val(spans.as_ref())
-                        + fill.as_ref().map_or(0, SvgBrush::retained_bytes)
+                        + brushes.iter().map(SvgBrush::retained_bytes).sum::<usize>()
                         + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
                 }
                 SvgSceneNode::Embedded { content, .. } => content.retained_bytes(),
@@ -835,7 +837,7 @@ impl SvgProjection {
                 element_index,
                 transform,
                 text,
-                fill,
+                brushes,
                 spans,
                 opacity,
                 blend,
@@ -858,7 +860,7 @@ impl SvgProjection {
                     paint.note_paint_bounds(text.ink_bounds(), transform);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
-                        fill: fill.clone(),
+                        brushes: brushes.clone(),
                         transform,
                     });
                     if let Some(effects) = effects.as_deref() {
@@ -1065,12 +1067,7 @@ impl SvgPaintScene {
                             .as_ref()
                             .map_or(0, |stroke| brush_fragments(&stroke.brush)),
                     ),
-                SvgPaintCommand::Text { text, fill, .. } => {
-                    text.paint_fragment_count().saturating_add(
-                        fill.as_ref()
-                            .map_or(0, |brush| brush_fragments(brush).saturating_add(4)),
-                    )
-                }
+                SvgPaintCommand::Text { text, brushes, .. } => text.paint_fragment_count(brushes),
                 SvgPaintCommand::Embedded { snapshot, .. } => {
                     snapshot.fragments.len().saturating_add(4)
                 }
@@ -1315,16 +1312,9 @@ impl SvgPaintScene {
                 SvgPaintCommand::Shape(shape) => shape.paint(snapshot, transform),
                 SvgPaintCommand::Text {
                     text,
-                    fill,
+                    brushes,
                     transform: local,
-                } => {
-                    let transform = transform.concatenate(*local);
-                    if let Some(fill) = fill {
-                        paint_text_with_fill(snapshot, text, fill, transform);
-                    } else {
-                        text.paint(snapshot, transform);
-                    }
-                }
+                } => text.paint(snapshot, transform.concatenate(*local), brushes),
                 SvgPaintCommand::PushClip {
                     shape,
                     transform: local,
@@ -1451,13 +1441,13 @@ fn expand_stroke_bounds(bounds: LayoutRect, outset: f32) -> LayoutRect {
     )
 }
 
-fn paint_text_with_fill(
+fn paint_text_with_brush(
     snapshot: &mut PaintSnapshot,
-    text: &SvgTextLayout,
+    mut run: PaintGlyphRun,
     fill: &SvgBrush,
+    bounds: LayoutRect,
     transform: LayoutTransform2D,
 ) {
-    let bounds = text.ink_bounds();
     snapshot.push_fragment(PaintFragment::PushLayer {
         opacity: 1.0 - f32::EPSILON,
         blend_mode: crate::PaintBlendMode::Normal,
@@ -1484,15 +1474,26 @@ fn paint_text_with_fill(
             fill_rule: PaintFillRule::NonZero,
         });
     }
+    // The mask must cover the whole source layer, including antialiased
+    // edges of its clip. Reusing the source clip leaves a colored fringe.
+    let mask_bounds = crate::overflow::outset_rect(
+        transform.map_rect(bounds).bounding_rect(),
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+    );
     snapshot.push_fragment(PaintFragment::PushLayer {
         opacity: 1.0,
         blend_mode: crate::PaintBlendMode::Normal,
         composite: crate::PaintCompositeMode::DestIn,
-        clip: PaintShape::rect(bounds),
-        transform,
+        clip: PaintShape::rect(mask_bounds),
+        transform: LayoutTransform2D::IDENTITY,
         filter: None,
     });
-    text.paint(snapshot, transform);
+    // The mask glyphs supply alpha coverage for the paint server.
+    run.text = None;
+    snapshot.push_fragment(PaintFragment::GlyphRun(run));
     snapshot.push_fragment(PaintFragment::PopLayer);
     snapshot.push_fragment(PaintFragment::PopLayer);
 }
@@ -1664,6 +1665,23 @@ pub fn resolve_svg_stroke(
     path_length: Option<f64>,
 ) -> Option<kurbo::Stroke> {
     use kurbo::Shape;
+    resolve_svg_stroke_style(style, viewport, || {
+        path_length.map_or(1.0, |path_length| {
+            let length = moli_svg::geometry_path(geometry).map_or(0.0, |path| path.perimeter(1e-6));
+            if length == 0.0 {
+                0.0
+            } else {
+                (length / path_length).min(f64::from(f32::MAX))
+            }
+        })
+    })
+}
+
+pub fn resolve_svg_stroke_style(
+    style: &ComputedValues,
+    viewport: SvgViewport,
+    dash_scale: impl FnOnce() -> f64,
+) -> Option<kurbo::Stroke> {
     use style::properties::generated::longhands::{
         stroke_linecap::computed_value::T as LineCap,
         stroke_linejoin::computed_value::T as LineJoin,
@@ -1691,18 +1709,7 @@ pub fn resolve_svg_stroke(
     let SVGLength::LengthPercentage(offset) = style.clone_stroke_dashoffset() else {
         return None;
     };
-    let dash_scale = if !dashes.is_empty()
-        && let Some(path_length) = path_length
-    {
-        let length = moli_svg::geometry_path(geometry).map_or(0.0, |path| path.perimeter(1e-6));
-        if length == 0.0 {
-            0.0
-        } else {
-            (length / path_length).min(f64::from(f32::MAX))
-        }
-    } else {
-        1.0
-    };
+    let dash_scale = if dashes.is_empty() { 1.0 } else { dash_scale() };
     let dash_length =
         |value| (used_length(value) * dash_scale).clamp(f64::from(f32::MIN), f64::from(f32::MAX));
     stroke
@@ -1879,9 +1886,24 @@ pub fn resolve_svg_transform(
         TransformBox::FillBox | TransformBox::ContentBox => layout_rect(bounds()?),
         TransformBox::StrokeBox | TransformBox::BorderBox => return None,
     };
+    resolve_svg_transform_in_box(style, reference)
+}
+
+/// The outer SVG image has a viewport box even outside an HTML layout tree.
+pub fn resolve_svg_image_transform(
+    style: &ComputedValues,
+    size: LayoutSize,
+) -> Option<LayoutTransform2D> {
+    resolve_svg_transform_in_box(style, LayoutRect::new(0.0, 0.0, size.width, size.height))
+}
+
+fn resolve_svg_transform_in_box(
+    style: &ComputedValues,
+    reference: LayoutRect,
+) -> Option<LayoutTransform2D> {
     let zoom = style.effective_zoom;
     let resolved = crate::style::resolve_stylo_2d_transform(
-        box_style,
+        style.get_box(),
         LayoutRect::new(
             zoom.zoom(reference.x),
             zoom.zoom(reference.y),
