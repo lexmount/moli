@@ -9,7 +9,7 @@ use super::{
 use crate::native_bridge::element::{
     TextEditInputType, contenteditable_editing_host, dispatch_text_control_event,
     form_control_is_effectively_disabled, is_text_control,
-    queue_text_control_document_selection_change_event, replace_contenteditable_selection,
+    queue_text_control_selection_change_event, replace_contenteditable_selection,
     replace_text_control_selection, replace_text_control_selection_for_insert_html,
     text_control_value,
 };
@@ -860,7 +860,9 @@ fn exec_command_delete_text_control(
         runtime.set_selection_range_with_direction(handle, caret, caret, "none");
     if changed || selection_changed {
         dispatch_text_control_event(scope, runtime_ptr, handle, "input");
-        queue_text_control_document_selection_change_event(scope, runtime_ptr, handle);
+    }
+    if selection_changed {
+        queue_text_control_selection_change_event(scope, runtime_ptr, handle);
     }
     Some(changed || selection_changed)
 }

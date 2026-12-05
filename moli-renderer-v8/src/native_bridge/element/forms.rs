@@ -240,9 +240,9 @@ pub(in crate::native_bridge) use self::submission::{
 #[cfg(feature = "devtools")]
 pub(crate) use self::text_control::replace_text_control_selection_after_beforeinput;
 pub(crate) use self::text_control::{
-    dispatch_text_control_event, is_text_control,
-    queue_text_control_document_selection_change_event, replace_text_control_selection,
-    replace_text_control_selection_for_insert_html, text_control_value,
+    dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
+    replace_text_control_selection, replace_text_control_selection_for_insert_html,
+    text_control_value,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use self::text_control::{
