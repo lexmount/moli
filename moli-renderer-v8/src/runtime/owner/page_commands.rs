@@ -925,7 +925,12 @@ impl RendererOwnerHandle {
                     ))
                     .into();
                 }
+                let lifecycle_runnable = entry.document_lifecycle_owner_turn_is_runnable();
                 self.restore_live_page_entry(token, entry);
+                // The awaited Promise may be resolved by this Document's lifecycle.
+                if lifecycle_runnable {
+                    self.signal_internal_document_lifecycle_turn(token);
+                }
                 RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
                     turn: Box::new(RenderRuntimeTurn::WaitLivePageRuntimeExpressionAwait {
                         token,
