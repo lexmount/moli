@@ -304,6 +304,7 @@ impl NetworkPreparedOutputs {
             document_url: info.document_url.clone(),
             resource_type: info.resource_type,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: None,
         };
         let network_output =
@@ -550,6 +551,7 @@ mod tests {
             document_url: Url::parse("https://example.test/page").unwrap(),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: None,
         }
     }
@@ -625,6 +627,7 @@ mod tests {
             document_url: Url::parse("https://example.test/page").unwrap(),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: None,
         };
         ctx.with_fixture(|conn| {

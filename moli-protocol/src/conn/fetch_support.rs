@@ -1486,6 +1486,7 @@ pub struct PendingSubresourceFetchRequest {
     pub document_url: Url,
     pub resource_type: SubresourceResourceType,
     pub websocket_socket_id: Option<u64>,
+    pub(crate) is_http_redirect: bool,
     pub request_stage_chain: Option<Box<PendingSubresourceFetchRequestStageChain>>,
 }
 
@@ -1658,6 +1659,7 @@ impl PendingSubresourceFetchRequest {
         };
         if let Some(url) = url {
             chain.url = url;
+            chain.url_overridden = true;
         }
         if let Some(method) = method {
             chain.method = method;
@@ -1685,7 +1687,7 @@ impl PendingSubresourceFetchRequest {
             return (None, None, None, None);
         };
         (
-            Some(chain.url.clone()),
+            chain.url_overridden.then(|| chain.url.clone()),
             Some(chain.method.clone()),
             chain.body_override.clone().map(Some),
             chain.header_override.clone(),
@@ -1708,6 +1710,7 @@ impl PendingSubresourceFetchRequest {
 pub struct PendingSubresourceFetchRequestStageChain {
     pub header_override: Option<moli_fetch::RequestHeaderOverride>,
     pub url: Url,
+    pub(crate) url_overridden: bool,
     pub method: String,
     pub headers: moli_fetch::RequestHeaders,
     pub body: Option<String>,
