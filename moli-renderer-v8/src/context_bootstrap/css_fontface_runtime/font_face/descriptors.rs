@@ -6,14 +6,21 @@ pub(super) struct FontFaceDescriptor {
     pub(super) slot: &'static str,
     css_name: &'static str,
     initial: &'static str,
+    dictionary_member: fn(&FontFaceDescriptors) -> Option<&str>,
 }
 
 impl FontFaceDescriptor {
-    const fn new(slot: &'static str, css_name: &'static str, initial: &'static str) -> Self {
+    const fn new(
+        slot: &'static str,
+        css_name: &'static str,
+        initial: &'static str,
+        dictionary_member: fn(&FontFaceDescriptors) -> Option<&str>,
+    ) -> Self {
         Self {
             slot,
             css_name,
             initial,
+            dictionary_member,
         }
     }
 
@@ -37,35 +44,70 @@ impl FontFaceDescriptor {
 
 // Keep the order aligned with the accessor callback-data indexes.
 pub(super) const FONT_FACE_WRITABLE_ATTRIBUTES: &[FontFaceDescriptor] = &[
-    FontFaceDescriptor::new(FONT_FACE_FAMILY_SLOT, "font-family", ""),
-    FontFaceDescriptor::new(FONT_FACE_STYLE_SLOT, "font-style", "normal"),
-    FontFaceDescriptor::new(FONT_FACE_WEIGHT_SLOT, "font-weight", "normal"),
-    FontFaceDescriptor::new(FONT_FACE_STRETCH_SLOT, "font-stretch", "normal"),
-    FontFaceDescriptor::new(FONT_FACE_VARIANT_SLOT, "font-variant", "normal"),
+    FontFaceDescriptor::new(FONT_FACE_FAMILY_SLOT, "font-family", "", |_| None),
+    FontFaceDescriptor::new(FONT_FACE_STYLE_SLOT, "font-style", "normal", |options| {
+        options.style.as_deref()
+    }),
+    FontFaceDescriptor::new(FONT_FACE_WEIGHT_SLOT, "font-weight", "normal", |options| {
+        options.weight.as_deref()
+    }),
+    FontFaceDescriptor::new(
+        FONT_FACE_STRETCH_SLOT,
+        "font-stretch",
+        "normal",
+        |options| options.stretch.as_deref(),
+    ),
+    FontFaceDescriptor::new(
+        FONT_FACE_VARIANT_SLOT,
+        "font-variant",
+        "normal",
+        |options| options.variant.as_deref(),
+    ),
     FontFaceDescriptor::new(
         FONT_FACE_FEATURE_SETTINGS_SLOT,
         "font-feature-settings",
         "normal",
+        |options| options.feature_settings.as_deref(),
     ),
     FontFaceDescriptor::new(
         FONT_FACE_VARIATION_SETTINGS_SLOT,
         "font-variation-settings",
         "normal",
+        |options| options.variation_settings.as_deref(),
     ),
-    FontFaceDescriptor::new(FONT_FACE_DISPLAY_SLOT, "font-display", "auto"),
-    FontFaceDescriptor::new(FONT_FACE_UNICODE_RANGE_SLOT, "unicode-range", "U+0-10FFFF"),
-    FontFaceDescriptor::new(FONT_FACE_ASCENT_OVERRIDE_SLOT, "ascent-override", "normal"),
+    FontFaceDescriptor::new(FONT_FACE_DISPLAY_SLOT, "font-display", "auto", |options| {
+        options.display.as_deref()
+    }),
+    FontFaceDescriptor::new(
+        FONT_FACE_UNICODE_RANGE_SLOT,
+        "unicode-range",
+        "U+0-10FFFF",
+        |options| options.unicode_range.as_deref(),
+    ),
+    FontFaceDescriptor::new(
+        FONT_FACE_ASCENT_OVERRIDE_SLOT,
+        "ascent-override",
+        "normal",
+        |options| options.ascent_override.as_deref(),
+    ),
     FontFaceDescriptor::new(
         FONT_FACE_DESCENT_OVERRIDE_SLOT,
         "descent-override",
         "normal",
+        |options| options.descent_override.as_deref(),
     ),
     FontFaceDescriptor::new(
         FONT_FACE_LINE_GAP_OVERRIDE_SLOT,
         "line-gap-override",
         "normal",
+        |options| options.line_gap_override.as_deref(),
     ),
-    FontFaceDescriptor::new(FONT_FACE_SIZE_ADJUST_SLOT, "size-adjust", "100%"),
+    FontFaceDescriptor::new(
+        FONT_FACE_SIZE_ADJUST_SLOT,
+        "size-adjust",
+        "100%",
+        |options| options.size_adjust.as_deref(),
+    ),
 ];
 
 pub(super) fn parse_font_face_descriptors<'s>(
@@ -83,24 +125,10 @@ pub(super) fn parse_font_face_descriptors<'s>(
             return None;
         }
     };
-    let raw = [
-        parsed.style,
-        parsed.weight,
-        parsed.stretch,
-        parsed.variant,
-        parsed.feature_settings,
-        parsed.variation_settings,
-        parsed.display,
-        parsed.unicode_range,
-        parsed.ascent_override,
-        parsed.descent_override,
-        parsed.line_gap_override,
-        parsed.size_adjust,
-    ];
     let mut invalid = false;
     let values = std::array::from_fn(|index| {
         let descriptor = FONT_FACE_WRITABLE_ATTRIBUTES[index + 1];
-        let Some(raw) = raw[index].as_deref() else {
+        let Some(raw) = (descriptor.dictionary_member)(&parsed) else {
             return descriptor.initial.to_owned();
         };
         descriptor.parse(raw).unwrap_or_else(|| {
