@@ -731,8 +731,8 @@ pub(crate) use state::{
     DevToolsLogViolationThreshold, DocumentNavigationToken, DuplicatePendingRendererCommand,
     EffectiveTargetEmulationState, EffectiveTargetEmulationStateDelta, EmulatedNetworkConditions,
     EmulatedViewportSurface, InspectorCommandDispatch, NETWORK_ERROR_PAGE_URL,
-    NavigationResultProjection, NavigationSourceDocumentSecurityContext,
-    NetworkErrorPageNavigation, PageScreencastConfig, PageScreencastFormat,
+    NavigationReplyTarget, NavigationResultProjection, NavigationSourceDocumentSecurityContext,
+    NavigationTargetOwner, NetworkErrorPageNavigation, PageScreencastConfig, PageScreencastFormat,
     PendingBidiChannelListener, PendingInspectorAwait, PendingRendererCommandKey,
     PerformanceTimeDomain, PreparedRendererCallDispatch, ProfilerAction, ProfilerInspectorCommand,
     RendererCommandCorrelation, RendererCommandDescriptor, RendererCommandReplay,
@@ -1984,9 +1984,11 @@ impl CdpConnection {
         &mut self,
         navigation: &NavigationDispatchState,
     ) -> Option<DocumentNavigationToken> {
-        let token = self
-            .start_document_navigation_for_owner(&navigation.owner, navigation.loader_id.clone())?;
-        self.runtime_session_owner_slot_mut_for_owner(&navigation.owner)
+        let token = self.start_document_navigation_for_owner(
+            navigation.owner(),
+            navigation.loader_id.clone(),
+        )?;
+        self.runtime_session_owner_slot_mut_for_owner(navigation.owner())
             .expect("a newly admitted navigation must have a runtime slot")
             .page_slot_mut()
             .record_pending_navigation_url(&token, navigation.requested_url.clone());

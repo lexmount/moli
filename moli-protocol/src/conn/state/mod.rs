@@ -148,6 +148,7 @@ pub use navigation_outcome::{
     NavigationRequestLoadPolicy, NoContentNavigation, TargetInfo,
 };
 pub(crate) use navigation_outcome::{
-    NETWORK_ERROR_PAGE_URL, NavigationResultProjection, NavigationSourceDocumentSecurityContext,
-    NetworkErrorPageNavigation, RendererMainDocumentCommitSeed,
+    NETWORK_ERROR_PAGE_URL, NavigationReplyTarget, NavigationResultProjection,
+    NavigationSourceDocumentSecurityContext, NavigationTargetOwner, NetworkErrorPageNavigation,
+    RendererMainDocumentCommitSeed,
 };

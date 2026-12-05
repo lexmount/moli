@@ -78,7 +78,7 @@ impl MainDocumentNavigationActivity {
     }
 
     pub(crate) fn owner_scope(&self) -> &CommandOwnerScope {
-        &self.state.owner
+        self.state.owner()
     }
 
     pub(crate) fn with_network_error_page_result(
@@ -138,7 +138,7 @@ impl MainDocumentNavigationActivity {
         crate::domains::target::emit_target_info_changed_for_owner_background_event(
             conn,
             &mut target_info_events,
-            &self.state.owner,
+            self.state.owner(),
         );
         out.extend_background_events_after_messages(target_info_events);
         if timing_enabled {
@@ -157,7 +157,7 @@ impl MainDocumentNavigationActivity {
         }
         if let LoadedNavigationResultMode::NetworkErrorPage { commit, .. } = &self.result_mode {
             out.extend_background_events_after_messages(
-                page::main_document_commit_background_events(conn, &self.state.owner, commit),
+                page::main_document_commit_background_events(conn, self.state.owner(), commit),
             );
         }
         if let Some(renderer_output_boundary) = renderer_output_boundary {
@@ -225,7 +225,7 @@ impl MainDocumentNavigationActivity {
             page::emit_bound_renderer_document_lifecycle_background_events(
                 conn,
                 &mut renderer_lifecycle_events,
-                &self.state.owner,
+                self.state.owner(),
                 binding,
                 &initial_renderer_document_lifecycle_events,
             );
@@ -237,7 +237,7 @@ impl MainDocumentNavigationActivity {
         }
         if !reached_domcontentloaded {
             tracing::debug!(
-                session_id = self.state.initiating_session_id(),
+                session_id = self.state.reply_session_id(),
                 "renderer page creation reached commit without DOMContentLoaded or termination"
             );
         }
@@ -290,15 +290,15 @@ impl MainDocumentNavigationActivity {
         }
 
         let download = pending_download?;
-        match conn.prepare_pending_download_activation_delivery(&self.state.owner, download, false)
+        match conn.prepare_pending_download_activation_delivery(self.state.owner(), download, false)
         {
             Ok(pending) => Some(pending),
             Err(error) => {
                 let mut output = CommandOutputBuffer::default();
                 self.emit_navigation_error_into_buffer(&mut output, &format!("{error:#}"));
                 out.extend_background_events(output.into_plan().into_background_events(
-                    self.state.navigate_id,
-                    self.state.initiating_session_id(),
+                    self.state.reply_command_id(),
+                    self.state.reply_session_id(),
                 ));
                 None
             }
@@ -317,13 +317,13 @@ impl MainDocumentNavigationActivity {
             // The document token is the document identity. A same-document
             // navigation may update the target URL between DCL and load, but
             // it must not make the current document's load completion stale.
-            return conn.accepts_document_body_completion_for_owner(&self.state.owner, token);
+            return conn.accepts_document_body_completion_for_owner(self.state.owner(), token);
         }
         let Some((page, document)) = source else {
             return false;
         };
-        conn.renderer_page_residence_identity_for_owner(&self.state.owner) == Some(page)
-            && conn.target_root_document_lifecycle_identity_for_owner(&self.state.owner)
+        conn.renderer_page_residence_identity_for_owner(self.state.owner()) == Some(page)
+            && conn.target_root_document_lifecycle_identity_for_owner(self.state.owner())
                 == Some(document)
     }
 
@@ -339,7 +339,7 @@ impl MainDocumentNavigationActivity {
         out: &mut CommandOutputBuffer,
         error_text: &str,
     ) {
-        if self.state.navigate_id.is_none() {
+        if self.state.reply_command_id().is_none() {
             return;
         }
         match self.state.result_projection.protocol() {
@@ -377,7 +377,7 @@ impl MainDocumentNavigationActivity {
             &mut self.progress_gate,
         );
         let events = output.events_after_progress();
-        for session_id in conn.subscribed_page_event_session_ids_for_owner(&self.state.owner) {
+        for session_id in conn.subscribed_page_event_session_ids_for_owner(self.state.owner()) {
             page::emit_navigation_frame_stop_after_download_background_events(
                 events,
                 session_id.as_deref(),
@@ -392,7 +392,7 @@ impl MainDocumentNavigationActivity {
         out: &mut CommandOutputBuffer,
         result_payload: Value,
     ) {
-        let navigate_id = self.state.navigate_id;
+        let navigate_id = self.state.reply_command_id();
         {
             let mut background_events = Vec::new();
             let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
@@ -410,8 +410,8 @@ impl MainDocumentNavigationActivity {
     #[cfg(test)]
     pub(crate) fn navigation_error_messages_for_test(&mut self, message: &str) -> Vec<Value> {
         let state = self.state();
-        let navigate_id = state.navigate_id;
-        let navigate_session_id = state.initiating_session_id().map(str::to_owned);
+        let navigate_id = state.reply_command_id();
+        let navigate_session_id = state.reply_session_id().map(str::to_owned);
         let mut background_events = Vec::new();
         let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
             &mut background_events,
@@ -435,7 +435,7 @@ impl MainDocumentNavigationActivity {
     }
 
     fn emit_navigation_error_into_buffer(&mut self, out: &mut CommandOutputBuffer, message: &str) {
-        let navigate_id = self.state().navigate_id;
+        let navigate_id = self.state().reply_command_id();
         {
             let mut background_events = Vec::new();
             let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
@@ -471,7 +471,7 @@ impl MainDocumentNavigationActivity {
         network::emit_pending_network_backlog_activity_background_events(
             conn,
             out,
-            network::NetworkBacklogProjectionContext::for_owner(&self.state.owner),
+            network::NetworkBacklogProjectionContext::for_owner(self.state.owner()),
         );
         if timing_enabled {
             tracing::info!(
@@ -585,7 +585,7 @@ impl MainDocumentFailedNavigationActivity {
         out: &mut CommandOutputBuffer,
         message: &str,
     ) {
-        let navigate_id = self.state.navigate_id;
+        let navigate_id = self.state.reply_command_id();
         {
             let mut background_events = Vec::new();
             let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
@@ -687,9 +687,11 @@ mod tests {
             auxiliary_document_response: None,
             redirect_chain: Vec::new(),
             redirect_headers: None,
-            navigate_id: Some(77),
-            initiating_session_id: Some("SID-nav".to_owned()),
-            owner: CommandOwnerScope::for_session("SID-nav"),
+            reply_to: Some(crate::conn::NavigationReplyTarget::new(77, Some("SID-nav"))),
+            target_owner: crate::conn::NavigationTargetOwner::for_target(
+                "BID-load-publication",
+                "TID-load-publication",
+            ),
             result_projection: NavigationResultProjection::Cdp(
                 json!({ "frameId": "FRAME-1", "loaderId": "LID-1" }),
             ),
@@ -870,7 +872,7 @@ mod tests {
         conn.install_browser_context_fixture_for_test(browser_context);
 
         let state = NavigationDispatchState {
-            owner: CommandOwnerScope::capture(&conn, None),
+            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-page"),
             ..navigation_state()
         };
         let final_url = Url::parse("https://example.test/download").unwrap();
@@ -916,7 +918,7 @@ mod tests {
         conn.install_browser_context_fixture_for_test(browser_context);
 
         let state = NavigationDispatchState {
-            owner: CommandOwnerScope::capture(&conn, None),
+            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-page"),
             ..navigation_state()
         };
         let MaterializedNavigationLoadOutcome::Failed(failure) =
@@ -1134,7 +1136,10 @@ mod tests {
             .page_domain_enabled = true;
         let ctx = crate::testing::TestContext::from_conn(CdpConnection::new());
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
-        let state = navigation_state();
+        let state = NavigationDispatchState {
+            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-child", "FRAME-1"),
+            ..navigation_state()
+        };
         let activity = MainDocumentNavigationActivity::new(
             state.clone(),
             Url::parse("https://example.test/parent").unwrap(),
@@ -1193,7 +1198,7 @@ mod tests {
         let mut out = Vec::new();
         output
             .into_plan()
-            .emit_into(&mut out, state.navigate_id, state.initiating_session_id());
+            .emit_into(&mut out, state.reply_command_id(), state.reply_session_id());
         let dcl_index = out
             .iter()
             .position(|message| message["method"] == json!("Page.domContentEventFired"))
@@ -1230,7 +1235,13 @@ mod tests {
         let mut conn = CdpConnection::new();
         conn.install_browser_context_fixture_for_test(browser_context);
         let activity = MainDocumentNavigationActivity::new(
-            navigation_state(),
+            NavigationDispatchState {
+                target_owner: crate::conn::NavigationTargetOwner::for_target(
+                    "BID-reload",
+                    "TID-reload",
+                ),
+                ..navigation_state()
+            },
             final_url.clone(),
             empty_main_document_progress_gate_for_test(),
             Some(old_token),
@@ -1282,7 +1293,13 @@ mod tests {
         let mut conn = CdpConnection::new();
         conn.install_browser_context_fixture_for_test(browser_context);
         let activity = MainDocumentNavigationActivity::new(
-            navigation_state(),
+            NavigationDispatchState {
+                target_owner: crate::conn::NavigationTargetOwner::for_target(
+                    "BID-same-doc",
+                    "TID-same-doc",
+                ),
+                ..navigation_state()
+            },
             final_url,
             empty_main_document_progress_gate_for_test(),
             Some(token),

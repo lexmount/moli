@@ -50,7 +50,7 @@ pub(crate) fn prepare_navigation_request_pause(
     conn: &mut CdpConnection,
     pending: &mut PendingFetchNavigation,
 ) -> bool {
-    let owner = &pending.navigation.owner;
+    let owner = pending.navigation.owner();
     let Some(snapshot) = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)
     else {
         return false;
@@ -113,7 +113,7 @@ pub(super) fn advance_navigation_request_stage(
     conn: &CdpConnection,
     pending: &mut PendingFetchNavigation,
 ) -> bool {
-    let owner = &pending.navigation.owner;
+    let owner = pending.navigation.owner();
     let active_sessions = conn
         .target_fetch_subresource_interception_snapshot_for_owner(owner)
         .map(|snapshot| snapshot.fetch_session_ids(None))
@@ -137,7 +137,7 @@ pub(crate) fn resume_navigation_request(
     mut pending: PendingFetchNavigation,
 ) -> Option<CommandOutputPlan> {
     let token = pending.document_navigation_token.as_ref()?;
-    if !conn.accepts_pending_document_navigation_for_owner(&pending.navigation.owner, token) {
+    if !conn.accepts_pending_document_navigation_for_owner(pending.navigation.owner(), token) {
         return None;
     }
     let mut plan = CommandOutputPlan::default();
@@ -146,7 +146,7 @@ pub(crate) fn resume_navigation_request(
             pending.interception_session_id.as_deref(),
             &pending,
         );
-        let owner = pending.navigation.owner.clone();
+        let owner = pending.navigation.owner().clone();
         conn.register_pending_fetch_navigation_request_for_owner(&owner, pending)?;
         plan.push_background_event(event);
     } else {

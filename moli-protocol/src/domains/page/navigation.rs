@@ -23,9 +23,9 @@ use crate::conn::{
     BackgroundNavigationClaimError, BackgroundNavigationLoadJob, BackgroundProtocolEvent,
     CapturedBody, CdpConnection, CdpSessionRoute, Cmd, CommandDispatchContext, CommandOwnerScope,
     DocumentNavigationToken, FetchRequestStage, NavigationDispatchState, NavigationLoadOutcome,
-    NavigationRequestLoadPolicy, NavigationResultProjection,
-    NavigationSourceDocumentSecurityContext, PendingFetchNavigation, ResponseStageUrlMatchPolicy,
-    monotonic_timestamp_seconds,
+    NavigationReplyTarget, NavigationRequestLoadPolicy, NavigationResultProjection,
+    NavigationSourceDocumentSecurityContext, NavigationTargetOwner, PendingFetchNavigation,
+    ResponseStageUrlMatchPolicy, monotonic_timestamp_seconds,
 };
 use moli_cookie_jar::{NetworkCookieRequestContext, StoredCookieQueryReport};
 
@@ -497,7 +497,7 @@ pub struct BackgroundMainDocumentBodyCompletion {
 impl BackgroundMainDocumentBodyCompletion {
     pub(crate) fn new(
         token: DocumentNavigationToken,
-        state: NavigationDispatchState,
+        mut state: NavigationDispatchState,
         body: Result<CapturedBody>,
         synthetic: bool,
         body_progress_source: network::MainDocumentBodyProgressSource,
@@ -506,6 +506,7 @@ impl BackgroundMainDocumentBodyCompletion {
         response_headers: Vec<(String, Vec<u8>)>,
         response_from_cache: bool,
     ) -> Self {
+        state.reply_to = None;
         Self {
             token,
             state,
@@ -520,7 +521,7 @@ impl BackgroundMainDocumentBodyCompletion {
     }
 
     pub(crate) fn is_current_for_connection(&self, conn: &CdpConnection) -> bool {
-        conn.accepts_document_body_completion_for_owner(&self.state.owner, &self.token)
+        conn.accepts_document_body_completion_for_owner(self.state.owner(), &self.token)
     }
 
     pub(crate) fn record_if_current(
@@ -537,7 +538,7 @@ impl BackgroundMainDocumentBodyCompletion {
             }
             (Ok(body), None) => {
                 let _ = conn.record_main_document_resource_body_for_owner(
-                    &self.state.owner,
+                    self.state.owner(),
                     self.state.frame_id.clone(),
                     self.state.loader_id.clone(),
                     self.final_url,
@@ -548,7 +549,7 @@ impl BackgroundMainDocumentBodyCompletion {
                 let encoded_data_length = body.len();
                 network::record_completed_main_document_response_body(
                     conn,
-                    &self.state.owner,
+                    self.state.owner(),
                     self.state.request_id.as_deref(),
                     self.synthetic,
                     &body,
@@ -998,7 +999,8 @@ fn direct_navigation_result_from_completed_load(
     completed: &CompletedNavigateLoadCommand,
     result: &mut DirectNavigationResult,
 ) -> Result<(), DevToolsError> {
-    if !conn.accepts_pending_document_navigation_for_owner(&completed.state.owner, &completed.token)
+    if !conn
+        .accepts_pending_document_navigation_for_owner(completed.state.owner(), &completed.token)
     {
         if superseded_cdp_page_navigate_payload(&completed.state).is_some() {
             result.set_cdp_navigation_aborted(&completed.state.frame_id);
@@ -1081,7 +1083,7 @@ pub(crate) fn push_superseded_navigation_result(
     out: &mut CommandOutputBuffer,
     state: &NavigationDispatchState,
 ) {
-    if state.navigate_id.is_none() {
+    if state.reply_command_id().is_none() {
         return;
     }
     if let Some(result) = superseded_cdp_page_navigate_payload(state) {
@@ -1112,7 +1114,7 @@ pub(crate) fn superseded_intercepted_navigation_events(
     events.extend(
         output
             .into_plan()
-            .into_background_events(state.navigate_id, state.initiating_session_id()),
+            .into_background_events(state.reply_command_id(), state.reply_session_id()),
     );
     events
 }
@@ -2653,21 +2655,13 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             error.to_string(),
         ));
     }
-    let Some((browser_context_id, Some(target_id))) =
-        conn.target_owner_identity_for_owner(command_owner)
-    else {
+    let Some(target_owner) = NavigationTargetOwner::capture(conn, command_owner) else {
         return NavigateCommandStart::CompletePlan(CommandOutputPlan::error(
             -31998,
             "TargetNotLoaded",
         ));
     };
-    // The target owns the request through commit. The CDP session started it
-    // and can receive its reply for as long as that session remains attached.
-    let owner = CommandOwnerScope::for_route(CdpSessionRoute::PageTarget {
-        browser_context_id,
-        target_id,
-        session_key: moli_page_types::DevToolsSessionKey::Primary,
-    });
+    let owner = target_owner.scope().clone();
     let Some(preflight) = conn.prepare_navigation_request_for_owner(
         &owner,
         &requested_url,
@@ -2680,7 +2674,6 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         ));
     };
     let frame_id = preflight.frame_id;
-    let initiating_session_id = command_owner.session_id().map(str::to_owned);
     let mut headers = preflight.request_headers;
     overlay_navigation_request_headers(
         &mut headers,
@@ -2699,9 +2692,8 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         auxiliary_document_response: document_response,
         redirect_chain: Vec::new(),
         redirect_headers: None,
-        navigate_id: command_id,
-        initiating_session_id,
-        owner: owner.clone(),
+        reply_to: command_id.map(|id| NavigationReplyTarget::new(id, command_owner.session_id())),
+        target_owner,
         result_projection,
         frame_id: frame_id.clone(),
         request_id: preflight.document_request_id,
@@ -2838,7 +2830,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         if fetch_request_stage == FetchRequestStage::Request && request_pause {
             pending.request_cookie_report = navigation_cookie_access_report_for_owner(
                 conn,
-                &pending.navigation.owner,
+                pending.navigation.owner(),
                 &pending.navigation.requested_url,
                 &pending.navigation.request_method,
             );
@@ -2855,7 +2847,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
                 pending.interception_session_id.as_deref(),
                 &pending,
             ));
-            let pending_owner = pending.navigation.owner.clone();
+            let pending_owner = pending.navigation.owner().clone();
             let _ =
                 conn.register_pending_fetch_navigation_request_for_owner(&pending_owner, pending);
             let mut output = CommandOutputBuffer::default();
@@ -2865,7 +2857,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         if pending.navigation.request_id.is_some() {
             pending.request_cookie_report = navigation_cookie_access_report_for_owner(
                 conn,
-                &pending.navigation.owner,
+                pending.navigation.owner(),
                 &pending.navigation.requested_url,
                 &pending.navigation.request_method,
             );
@@ -2899,7 +2891,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         let body_progress_source = if navigation_state.request_id.is_some() {
             let request_cookie_report = navigation_cookie_access_report_for_owner(
                 conn,
-                &navigation_state.owner,
+                navigation_state.owner(),
                 &navigation_state.requested_url,
                 &navigation_state.request_method,
             );
@@ -2915,11 +2907,10 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         let mut completion_state = navigation_state;
         completion_state.request_announced = completion_state.request_id.is_some();
         let early_result = conn.background_event_sender().and_then(|sender| {
-            completion_state.navigate_id.map(|navigate_id| {
+            completion_state.reply_to.clone().map(|reply_to| {
                 crate::conn::BackgroundNavigationEarlyResult::new(
                     sender,
-                    navigate_id,
-                    completion_state.initiating_session_id.clone(),
+                    reply_to,
                     completion_state.result_projection.payload().clone(),
                 )
             })
@@ -2948,8 +2939,10 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
                             completion_state.clone(),
                         );
                     let (navigation, early_result_sent) = job.run(Some(body_completion_sink)).await;
+                    // This token has a single load task. An early reply from
+                    // that task clears the lifecycle completion's reply.
                     if early_result_sent {
-                        completion_state.navigate_id = None;
+                        completion_state.reply_to = None;
                     }
                     if moli_trace::cdp_nav_timing_enabled() {
                         tracing::info!(
@@ -2974,7 +2967,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     let body_progress_source = if navigation_state.request_id.is_some() {
         let request_cookie_report = navigation_cookie_access_report_for_owner(
             conn,
-            &navigation_state.owner,
+            navigation_state.owner(),
             &navigation_state.requested_url,
             &navigation_state.request_method,
         );

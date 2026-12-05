@@ -5,6 +5,7 @@ enum NavigationAtDisconnect {
     AwaitingHeaders,
     StreamingBody,
     StartedByScript,
+    WithoutFrontend,
 }
 
 #[tokio::test]
@@ -22,9 +23,16 @@ async fn websocket_cdp_navigation_survives_disconnect_after_script_navigation() 
     assert_navigation_survives_disconnect(NavigationAtDisconnect::StartedByScript).await;
 }
 
+#[tokio::test]
+async fn websocket_cdp_navigation_finishes_without_a_frontend() {
+    assert_navigation_survives_disconnect(NavigationAtDisconnect::WithoutFrontend).await;
+}
+
 async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
     let requested = Arc::new(tokio::sync::Notify::new());
     let release_response = Arc::new(tokio::sync::Notify::new());
+    let finished = Arc::new(tokio::sync::Notify::new());
+    let without_frontend = matches!(phase, NavigationAtDisconnect::WithoutFrontend);
     let fixture = Router::new()
         .route(
             "/source",
@@ -53,10 +61,27 @@ async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
                             )
                         } else {
                             release_response.notified().await;
-                            Body::from([HEAD, TAIL].concat())
+                            let load_probe = if without_frontend {
+                                "<script>addEventListener('load', () => {
+                                    setTimeout(() => fetch('/finished'), 0);
+                                }, {once: true})</script>"
+                            } else {
+                                ""
+                            };
+                            Body::from([HEAD, TAIL, load_probe].concat())
                         };
                         ([(header::CONTENT_TYPE, "text/html")], body)
                     }
+                }
+            }),
+        )
+        .route(
+            "/finished",
+            get({
+                let finished = finished.clone();
+                move || async move {
+                    finished.notify_one();
+                    axum::http::StatusCode::NO_CONTENT
                 }
             }),
         );
@@ -92,7 +117,9 @@ async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
                 destination
             );
         }
-        NavigationAtDisconnect::AwaitingHeaders | NavigationAtDisconnect::StreamingBody => {
+        NavigationAtDisconnect::AwaitingHeaders
+        | NavigationAtDisconnect::StreamingBody
+        | NavigationAtDisconnect::WithoutFrontend => {
             send_cdp_command_without_wait(
                 &mut original,
                 7,
@@ -113,16 +140,40 @@ async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
             "{reply:?}"
         );
     }
-    original.close(None).await.unwrap();
-    timeout(Duration::from_secs(10), async {
-        while let Some(message) = original.next().await {
-            if matches!(message.unwrap(), WsMessage::Close(_)) {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("the server must observe disconnect while the response is held");
+    if without_frontend {
+        let detached = send_cdp_command(
+            &mut original,
+            8,
+            "Target.detachFromTarget",
+            None,
+            json!({"sessionId": session_id}),
+        )
+        .await;
+        assert_eq!(
+            detached.last().unwrap()["result"],
+            json!({}),
+            "{detached:?}"
+        );
+        let info = send_cdp_command(
+            &mut original,
+            9,
+            "Target.getTargetInfo",
+            None,
+            json!({"targetId": target_id}),
+        )
+        .await;
+        assert_eq!(
+            info.last().unwrap()["result"]["targetInfo"]["attached"],
+            false
+        );
+    }
+    close_navigation_socket(&mut original).await;
+    if without_frontend {
+        release_response.notify_one();
+        timeout(Duration::from_secs(10), finished.notified())
+            .await
+            .expect("the load handler's timer must run before attaching another frontend");
+    }
 
     let (mut replacement, _) = connect_async(&endpoint).await.unwrap();
     let attached = send_cdp_command(
@@ -137,21 +188,28 @@ async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
         .as_str()
         .expect("reattach to the same target");
     assert_ne!(new_session_id, session_id);
-    release_response.notify_one();
+    if !without_frontend {
+        release_response.notify_one();
+    }
 
+    let expression = if without_frontend {
+        "[location.href, document.querySelector('#destination').textContent, document.readyState]"
+    } else {
+        "new Promise(resolve => {
+            const read = () => resolve([location.href,
+                document.querySelector('#destination')?.textContent, document.readyState]);
+            if (document.readyState === 'complete') read();
+            else addEventListener('load', read, {once: true});
+        })"
+    };
     let result = send_cdp_command(
         &mut replacement,
         7,
         "Runtime.evaluate",
         Some(new_session_id),
         json!({
-            "expression": "new Promise(resolve => {
-                const read = () => resolve([location.href,
-                    document.querySelector('#destination')?.textContent, document.readyState]);
-                if (document.readyState === 'complete') read();
-                else addEventListener('load', read, {once: true});
-            })",
-            "awaitPromise": true,
+            "expression": expression,
+            "awaitPromise": !without_frontend,
             "returnByValue": true,
         }),
     )
@@ -164,6 +222,180 @@ async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
         "{result:?}"
     );
     let _ = replacement.close(None).await;
+    abort_test_cdp_server(server).await;
+}
+
+async fn close_navigation_socket(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) {
+    socket.close(None).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        while let Some(message) = socket.next().await {
+            if matches!(message.unwrap(), WsMessage::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the server must observe disconnect while the response is held");
+}
+
+#[tokio::test]
+async fn websocket_cdp_navigation_remains_observable_after_initiator_disconnects() {
+    const HTML: &str = "<!doctype html><main id='destination'>observed document</main>";
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let fixture = Router::new().route(
+        "/observed",
+        get({
+            let requested = requested.clone();
+            let release = release.clone();
+            move || async move {
+                requested.notify_one();
+                release.notified().await;
+                axum::response::Html(HTML)
+            }
+        }),
+    );
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "navigation-observer");
+    let destination = format!("http://{fixture_addr}/observed");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(addr).await.unwrap();
+    let (mut original, _) = connect_async(&endpoint).await.unwrap();
+    let (mut observer, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut original, 1).await;
+    let target = cdp_create_attached_target(&mut original, 2, &context).await;
+    let attached = send_cdp_command(
+        &mut observer,
+        1,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": target.target_id, "flatten": true}),
+    )
+    .await;
+    let session_id = attached.last().unwrap()["result"]["sessionId"]
+        .as_str()
+        .expect("observer session");
+    assert_ne!(session_id, target.session_id);
+    let enabled = send_cdp_command(
+        &mut observer,
+        2,
+        "Network.enable",
+        Some(session_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    let runtime = send_cdp_command(
+        &mut observer,
+        3,
+        "Runtime.enable",
+        Some(session_id),
+        json!({}),
+    )
+    .await;
+    let mut initial_context = runtime
+        .iter()
+        .find(|message| {
+            message["method"] == "Runtime.executionContextCreated"
+                && message["params"]["context"]["auxData"]["isDefault"] == true
+        })
+        .cloned();
+    if initial_context.is_none() {
+        initial_context = recv_until_match(&mut observer, |message| {
+            message["method"] == "Runtime.executionContextCreated"
+                && message["params"]["context"]["auxData"]["isDefault"] == true
+        })
+        .await
+        .pop();
+    }
+    let old_context = initial_context.unwrap()["params"]["context"]["uniqueId"].clone();
+    assert!(old_context.is_string());
+
+    send_cdp_command_without_wait(
+        &mut original,
+        7,
+        "Page.navigate",
+        Some(&target.session_id),
+        json!({"url": destination}),
+    )
+    .await;
+    timeout(Duration::from_secs(10), requested.notified())
+        .await
+        .expect("navigation must reach the fixture before disconnect");
+    let sent = recv_until_match(&mut observer, |message| {
+        message["method"] == "Network.requestWillBeSent"
+            && message["sessionId"] == session_id
+            && message["params"]["request"]["url"] == destination
+    })
+    .await;
+    let request_id = &sent.last().unwrap()["params"]["requestId"];
+    assert!(request_id.is_string());
+    close_navigation_socket(&mut original).await;
+    release.notify_one();
+
+    let mut finished = false;
+    let mut context_id = None;
+    let events = recv_until_match(&mut observer, |message| {
+        if message["sessionId"] == session_id {
+            if message["method"] == "Network.loadingFinished"
+                && message["params"]["requestId"] == *request_id
+            {
+                finished = true;
+            }
+            if message["method"] == "Runtime.executionContextCreated"
+                && message["params"]["context"]["auxData"]["isDefault"] == true
+                && message["params"]["context"]["uniqueId"] != old_context
+            {
+                context_id = message["params"]["context"]["id"].as_i64();
+            }
+        }
+        finished && context_id.is_some()
+    })
+    .await;
+    let body = send_cdp_command(
+        &mut observer,
+        4,
+        "Network.getResponseBody",
+        Some(session_id),
+        json!({"requestId": request_id}),
+    )
+    .await;
+    assert_eq!(
+        body.last().unwrap()["result"],
+        json!({"body": HTML, "base64Encoded": false}),
+        "{body:?}"
+    );
+    assert!(
+        sent.iter()
+            .chain(&events)
+            .chain(&body)
+            .all(|message| message["id"] != 7),
+        "the observer must never receive the source session's response"
+    );
+    let evaluated = send_cdp_command(
+        &mut observer,
+        7,
+        "Runtime.evaluate",
+        Some(session_id),
+        json!({
+            "contextId": context_id.unwrap(),
+            "expression": "[location.href, document.querySelector('#destination').textContent]",
+            "returnByValue": true,
+        }),
+    )
+    .await;
+    let reply = evaluated.last().unwrap();
+    assert_eq!(reply["sessionId"], session_id);
+    assert_eq!(
+        reply["result"]["result"]["value"],
+        json!([destination, "observed document"]),
+        "{evaluated:?}"
+    );
+    let _ = observer.close(None).await;
     abort_test_cdp_server(server).await;
 }
 
