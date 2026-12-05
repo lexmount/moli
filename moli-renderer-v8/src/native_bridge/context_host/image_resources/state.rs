@@ -21,7 +21,7 @@ pub(crate) struct ReadyImageForLayout {
     pub(crate) intrinsic_width: f32,
     pub(crate) intrinsic_height: f32,
     pub(crate) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(crate) svg: Option<Arc<moli_image::SvgImage>>,
+    pub(crate) svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
 }
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
@@ -49,7 +49,7 @@ enum ImageResourceState {
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
     pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(super) svg: Option<Arc<moli_image::SvgImage>>,
+    pub(super) svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
     pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
 }
 
@@ -206,7 +206,7 @@ impl ImageResourceStore {
                 identity: current,
                 state: ImageResourceState::DecodeQueued(descriptor),
                 ..
-            }) if current == identity => *descriptor,
+            }) if current == identity => descriptor.clone(),
             _ => return false,
         };
         let (pixels, svg) = match ready.content {
@@ -255,7 +255,7 @@ impl ImageResourceStore {
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
         pixels: Option<Arc<moli_image::RgbaImage>>,
-        svg: Option<Arc<moli_image::SvgImage>>,
+        svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
         decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
@@ -316,22 +316,36 @@ impl ImageResourceStore {
             return None;
         };
         let url = url::Url::parse(slot.identity.request_key.url()).ok()?;
-        let readable = resource.descriptor.readable_from_request_origin;
-        if url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
+        let local_data = url.scheme() == "data";
+        let readable = local_data || resource.descriptor.readable_from_request_origin;
+        if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
             return None;
         }
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let super::ImageDecodeMetadata::Raster(metadata) = resource.descriptor.decode_metadata
-        else {
-            return None;
+        let (pixels, presentation_size) = match resource.descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Raster(metadata) => {
+                let (width, height) = metadata.presentation_dimensions();
+                (
+                    resource.pixels.clone()?,
+                    (f64::from(width) / density, f64::from(height) / density),
+                )
+            }
+            super::ImageDecodeMetadata::Svg(metadata) => {
+                let (width, height) = (resource.descriptor.width, resource.descriptor.height);
+                let scene = resource
+                    .svg
+                    .as_ref()?
+                    .layout(moli_layout::LayoutSize::new(width as f32, height as f32))?;
+                let image = moli_paint::raster_svg_scene(&scene, width, height).ok()?;
+                let pixels = Arc::new(
+                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
+                );
+                let (width, height) = metadata.density_corrected_natural_size(density);
+                (pixels, (f64::from(width), f64::from(height)))
+            }
         };
-        let (width, height) = metadata.presentation_dimensions();
-        Some((
-            resource.pixels.clone()?,
-            (f64::from(width) / density, f64::from(height) / density),
-            readable,
-        ))
+        Some((pixels, presentation_size, readable))
     }
 
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {

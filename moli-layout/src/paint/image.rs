@@ -148,13 +148,15 @@ pub(super) fn project_replaced_image<N>(
             sampling,
             transform: image_transform,
         }));
-    } else if let Some(svg) = resource.svg.clone() {
-        let image = snapshot.add_svg_image(svg);
-        snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
-            image,
-            destination,
-            transform: image_transform,
-        }));
+    } else if let Some(svg) = &resource.svg {
+        if let Some(scene) = svg.layout(painted) {
+            let image = snapshot.add_svg_image(scene);
+            snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+                image,
+                destination,
+                transform: image_transform,
+            }));
+        }
     } else if let Some(scene) = &resource.svg_scene {
         let transform = image_transform
             .concatenate(crate::LayoutTransform2D::translation(

@@ -54,8 +54,28 @@ pub enum RasterPixelFormat {
 }
 
 /// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
+pub fn raster_svg_scene(
+    scene: &moli_layout::svg::SvgPaintScene,
+    width: u32,
+    height: u32,
+) -> Result<RasterImage, PaintError> {
+    let mut snapshot = PaintSnapshot::new(
+        moli_layout::PaintViewport::new(width, height, 1.0),
+        moli_layout::PaintColor::TRANSPARENT,
+    );
+    let size = scene.size();
+    scene.paint_image(
+        &mut snapshot,
+        moli_layout::LayoutTransform2D::scale(
+            f64::from(width) / f64::from(size.width),
+            f64::from(height) / f64::from(size.height),
+        ),
+    );
+    raster_snapshot(&snapshot)
+}
+
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
-    let dimensions = validated_snapshot_layout(snapshot)?;
+    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
     let mut rgba = vec![0; dimensions.byte_len];
     render_snapshot(snapshot, dimensions, &mut rgba);
     unpremultiply::<false>(&mut rgba);
@@ -88,7 +108,7 @@ pub fn raster_snapshot_into(
     pixels: &mut [u8],
     format: RasterPixelFormat,
 ) -> Result<RasterBufferLayout, PaintError> {
-    let dimensions = validated_snapshot_layout(snapshot)?;
+    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
     if pixels.len() != dimensions.byte_len {
         return Err(PaintError::UnexpectedBufferLength {
             expected: dimensions.byte_len,
@@ -188,7 +208,7 @@ pub fn raster_snapshot_rows_into(
     format: RasterPixelFormat,
     rows: Range<u32>,
 ) -> Result<RasterBufferLayout, PaintError> {
-    let layout = validated_snapshot_layout(snapshot)?;
+    let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
     if pixels.len() != layout.byte_len {
         return Err(PaintError::UnexpectedBufferLength {
             expected: layout.byte_len,
@@ -205,17 +225,7 @@ pub fn raster_snapshot_rows_into(
     const TILE_HEIGHT: u32 = 4;
     let start = start / TILE_HEIGHT * TILE_HEIGHT;
     let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
-    if (start == 0 && end == layout.height)
-        || snapshot.fragments.iter().any(|fragment| {
-            matches!(
-                fragment,
-                PaintFragment::PushLayer {
-                    filter: Some(_),
-                    ..
-                }
-            )
-        })
-    {
+    if (start == 0 && end == layout.height) || filter_depth > 0 {
         render_snapshot(snapshot, layout, pixels);
         convert_raster_output(pixels, format);
         return Ok(layout);
@@ -262,10 +272,13 @@ fn convert_raster_output(pixels: &mut [u8], format: RasterPixelFormat) {
     }
 }
 
-fn validated_snapshot_layout(snapshot: &PaintSnapshot) -> Result<RasterBufferLayout, PaintError> {
+fn validated_snapshot_layout(
+    snapshot: &PaintSnapshot,
+) -> Result<(RasterBufferLayout, usize), PaintError> {
     let dimensions = validate_dimensions(snapshot.surface)?;
-    validate_resource_budget(dimensions, validate_fragment_stream(snapshot)?)?;
-    Ok(dimensions)
+    let filter_depth = validate_fragment_stream(snapshot)?;
+    validate_resource_budget(dimensions, filter_depth)?;
+    Ok((dimensions, filter_depth))
 }
 
 /// Paints premultiplied RGBA into the supplied pixel buffer.
@@ -427,6 +440,21 @@ fn paint_fragment_stream(
                 shadow_image_bytes,
             )
         {
+            index += 1;
+            continue;
+        }
+        if let PaintFragment::SvgImage(image) = fragment {
+            if let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {
+                paint_fragment_stream(
+                    scene,
+                    &svg,
+                    &svg.fragments,
+                    scale,
+                    dimensions,
+                    input,
+                    shadow_image_bytes,
+                );
+            }
             index += 1;
             continue;
         }

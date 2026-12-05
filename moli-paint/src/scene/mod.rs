@@ -23,6 +23,7 @@ use border::paint_border;
 use brush::{paint_fill, paint_stroke};
 pub(crate) use effects::{backend_filter, paint_box_shadow};
 use image::{paint_image, paint_svg_image};
+pub(crate) use image::{svg_image_snapshot, svg_scene_snapshot};
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};
@@ -107,7 +108,9 @@ pub(crate) fn paint_fragment(
         PaintFragment::TextShadow(shadow) => paint_text_shadow(scene, snapshot, shadow, scale),
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
         PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale),
-        PaintFragment::SvgImage(image) => paint_svg_image(scene, snapshot, image, scale),
+        PaintFragment::SvgImage(image) => {
+            paint_svg_image(scene, snapshot, image, scale, output, input)
+        }
         PaintFragment::Tiles(tiles) => {
             tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)
         }

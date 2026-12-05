@@ -10,10 +10,18 @@
 //! Resource identities and balanced scopes shared by paint backends.
 
 use crate::PaintError;
-use moli_layout::{PaintFragment, PaintSnapshot};
+use moli_layout::{LayoutTransform2D, PaintFragment, PaintSnapshot, svg::SvgPaintScene};
+use std::{collections::HashMap, sync::Arc};
 
 /// Returns the maximum nested filter depth for raster surface byte accounting.
 pub(crate) fn validate_fragment_stream(snapshot: &PaintSnapshot) -> Result<usize, PaintError> {
+    validate_snapshot(snapshot, &mut HashMap::new())
+}
+
+fn validate_snapshot(
+    snapshot: &PaintSnapshot,
+    svg_filter_depths: &mut HashMap<*const SvgPaintScene, usize>,
+) -> Result<usize, PaintError> {
     let mut layers = Vec::new();
     let mut filter_depth = 0usize;
     let mut max_filter_depth = 0;
@@ -53,10 +61,27 @@ pub(crate) fn validate_fragment_stream(snapshot: &PaintSnapshot) -> Result<usize
                     index: image.image.index(),
                 });
             }
-            PaintFragment::SvgImage(image) if snapshot.svg_image(image.image).is_none() => {
-                return Err(PaintError::MissingSvgImageResource {
-                    index: image.image.index(),
-                });
+            PaintFragment::SvgImage(image) => {
+                let resource =
+                    snapshot
+                        .svg_image(image.image)
+                        .ok_or(PaintError::MissingSvgImageResource {
+                            index: image.image.index(),
+                        })?;
+                let key = Arc::as_ptr(&resource.image);
+                let image_depth = if let Some(depth) = svg_filter_depths.get(&key) {
+                    *depth
+                } else {
+                    let image = crate::scene::svg_scene_snapshot(
+                        snapshot,
+                        &resource.image,
+                        LayoutTransform2D::IDENTITY,
+                    );
+                    let depth = validate_snapshot(&image, svg_filter_depths)?;
+                    svg_filter_depths.insert(key, depth);
+                    depth
+                };
+                max_filter_depth = max_filter_depth.max(filter_depth + image_depth);
             }
             PaintFragment::Tiles(tiles) => match tiles.source {
                 moli_layout::PaintTileSource::Image(image, _)
@@ -82,8 +107,7 @@ pub(crate) fn validate_fragment_stream(snapshot: &PaintSnapshot) -> Result<usize
             | PaintFragment::TextDecoration(_)
             | PaintFragment::GlyphRun(_)
             | PaintFragment::TextShadow(_)
-            | PaintFragment::Image(_)
-            | PaintFragment::SvgImage(_) => {}
+            | PaintFragment::Image(_) => {}
         }
     }
     if !layers.is_empty() {

@@ -660,10 +660,10 @@ impl PaintSvgImageId {
     }
 }
 
-/// One parsed immutable SVG tree shared with the renderer resource owner.
+/// Native vector commands resolved for one SVG image viewport.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaintSvgImageResource {
-    pub image: std::sync::Arc<moli_image::SvgImage>,
+    pub image: std::sync::Arc<crate::svg::SvgPaintScene>,
 }
 
 /// One resolved SVG destination in local CSS pixels.
@@ -1110,10 +1110,10 @@ impl PaintSnapshot {
         self.images.get(id.index())
     }
 
-    /// Adds one renderer-owned immutable SVG tree without rasterizing it.
+    /// Adds a native SVG scene without rasterizing it.
     pub fn add_svg_image(
         &mut self,
-        image: std::sync::Arc<moli_image::SvgImage>,
+        image: std::sync::Arc<crate::svg::SvgPaintScene>,
     ) -> PaintSvgImageId {
         let id = PaintSvgImageId::from_index(self.svg_images.len());
         self.svg_images.push(PaintSvgImageResource { image });
