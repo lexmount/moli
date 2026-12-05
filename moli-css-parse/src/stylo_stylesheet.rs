@@ -15,8 +15,12 @@ use style::{
     font_face::FontFaceRule,
     parser::{Parse, ParserContext},
     properties::{PropertyDeclarationBlock, parse_property_declaration_list},
-    shared_lock::ToCssWithGuard,
-    stylesheets::{CssRule, CssRuleType, Namespaces, Origin, PageSelectors, UrlExtraData},
+    servo_arc::Arc,
+    shared_lock::{SharedRwLock, ToCssWithGuard},
+    stylesheets::{
+        AllowImportRules, CssRule, CssRuleType, Namespaces, Origin, PageSelectors, Stylesheet,
+        UrlExtraData,
+    },
 };
 use style_traits::{CssStringWriter, ParsingMode};
 
@@ -31,6 +35,29 @@ pub type CssDetachedRuleListMutation = style::moli_rule_tree::CssStylesheetMutat
 
 /// Canonical text and ordering metadata for one parsed stylesheet rule.
 pub type CssParsedRuleText = style::moli_rule_tree::CssStylesheetRuleText;
+
+/// Parses a sheet for a cascade whose owner supplies any imported sheets.
+pub fn parse_stylesheet_without_import_loader(
+    lock: &SharedRwLock,
+    base_url: &url::Url,
+    css_text: &str,
+    origin: Origin,
+    quirks_mode: QuirksMode,
+    media_text: &str,
+) -> Stylesheet {
+    let media = crate::parse_media_query_list_with_context(media_text, base_url, quirks_mode);
+    Stylesheet::from_str(
+        css_text,
+        UrlExtraData::from(base_url.clone()),
+        origin,
+        Arc::new(lock.wrap(media)),
+        lock.clone(),
+        None,
+        None,
+        quirks_mode,
+        AllowImportRules::No,
+    )
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CssFontFaceDescriptorEntryView {

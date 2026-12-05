@@ -5,7 +5,7 @@ use moli_layout::{
         solver::{SvgBoundsKind, SvgLayoutSource},
     },
 };
-use moli_svg::{SvgElementKind, SvgGeometryBox};
+use moli_svg::{SvgCapabilities, SvgElementKind, SvgGeometryBox};
 use style::properties::ComputedValues;
 
 use crate::{document_runtime::DomHandle, layout_renderer::PageSvgLayoutSource};
@@ -19,8 +19,14 @@ pub(super) fn graphics_bounds(
     if !dom.is_connected(handle) {
         return None;
     }
+    let descriptor = dom.svg_element(handle)?.descriptor();
+    let prepare_scene = !descriptor.capabilities.contains(SvgCapabilities::GEOMETRY)
+        && !matches!(
+            descriptor.kind,
+            SvgElementKind::Image | SvgElementKind::ForeignObject
+        );
     if let Some(bounds) = reads
-        .retained_metrics(handle)
+        .retained_metrics(handle, prepare_scene)
         .and_then(|metrics| metrics.object_bounds)
     {
         return Some(bounds);

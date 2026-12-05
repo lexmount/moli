@@ -395,6 +395,7 @@ impl SvgLayoutSource for ImageLayoutSource<'_> {
                     url,
                 )
             },
+            |_, _, _| {},
         )
     }
 

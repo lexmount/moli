@@ -931,7 +931,7 @@ where
                         let invalidation = std::mem::take(&mut layout.invalidation);
                         if !matches!(invalidation, InlineSvgInvalidation::Clean) {
                             let reuse = match &invalidation {
-                                InlineSvgInvalidation::ChangedLeaves(changed_nodes) => layout
+                                InlineSvgInvalidation::ChangedNodes(changed_nodes) => layout
                                     .input
                                     .as_deref()
                                     .map(|previous| crate::InlineSvgReuse {

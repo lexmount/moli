@@ -174,6 +174,10 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         flat_parent(self.host(), self.root, node)
     }
 
+    fn svg_id_target(&self, scope: DomHandle, id: &str) -> Option<DomHandle> {
+        moli_svg_dom::svg_id_target(self.host(), scope, id)
+    }
+
     fn hyperlink(&self, node: DomHandle) -> Option<moli_layout::LayoutHyperlink<DomHandle>> {
         let host = self.host();
         if !host.is_html_element_named(node, "a") {

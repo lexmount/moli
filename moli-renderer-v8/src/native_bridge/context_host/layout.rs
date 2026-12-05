@@ -906,7 +906,7 @@ impl PageScriptHost {
         if self.layout_policy.uses_real_layout()
             && (!self.layout_policy.is_realtime() || mode == LayoutQueryMode::Observable)
         {
-            self.prepare_svg_query_geometry(document, queries)?;
+            self.prepare_svg_query_geometry(document, queries, None)?;
         }
         let value = self
             .with_latest_layout_tree_for_document(document, |tree| {
@@ -948,14 +948,29 @@ impl PageScriptHost {
     pub(crate) fn retained_svg_dom_metrics(
         &self,
         node: DomHandle,
+        prepare_scene: bool,
     ) -> Option<moli_layout::SvgDomMetrics> {
-        if !self.layout_policy.is_realtime() {
+        if !self.layout_policy.is_realtime() || !self.dom_host().is_connected(node) {
             return None;
         }
         let document = self.dom_host().owner_document_handle(node)?;
-        self.with_latest_layout_tree_for_document(document, |tree| tree.svg_dom_metrics(node))??;
+        let metrics = || {
+            self.with_latest_layout_tree_for_document(document, |tree| tree.svg_dom_metrics(node))?
+        };
+        if !prepare_scene {
+            // A shape can answer a local bound without solving all its siblings.
+            metrics()?;
+        }
         self.ensure_observable_document_layout(document).ok()?;
-        self.with_latest_layout_tree_for_document(document, |tree| tree.svg_dom_metrics(node))?
+        if let Some(metrics) = metrics() {
+            return Some(metrics);
+        }
+        if !prepare_scene {
+            return None;
+        }
+        self.prepare_svg_query_geometry(document, &[], Some(node))
+            .ok()?;
+        metrics()
     }
 
     fn layout_member_is_live(&self, document: DomHandle, member: &PublishedDocumentLayout) -> bool {
@@ -1048,6 +1063,7 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         queries: &[LayoutQuery<DomHandle>],
+        svg_metrics_source: Option<DomHandle>,
     ) -> Result<(), LayoutError> {
         let points = queries.iter().filter_map(|query| match *query {
             LayoutQuery::HitTest { point, .. } | LayoutQuery::HitTestAll { point, .. } => {
@@ -1065,6 +1081,7 @@ impl PageScriptHost {
                 LayoutQuery::IntersectionGeometry { target, .. } => Some(target),
                 _ => None,
             })
+            .chain(svg_metrics_source)
             .peekable();
         if sources.peek().is_none() && points.peek().is_none() {
             return Ok(());
@@ -1075,6 +1092,11 @@ impl PageScriptHost {
                 .with_latest_layout_tree_for_document(document, |tree| {
                     let mut pending =
                         crate::layout_renderer::pending_svg_geometry(self, tree, sources);
+                    if let Some(source) = svg_metrics_source
+                        && let Some(size) = tree.pending_svg_viewport(source)
+                    {
+                        pending.push((source, size));
+                    }
                     if points.peek().is_some() {
                         let mut seen: std::collections::HashSet<_> =
                             pending.iter().map(|(root, _)| *root).collect();
@@ -1149,6 +1171,7 @@ impl PageScriptHost {
                 point,
                 ignore_pointer_events_none: false,
             }],
+            None,
         )
     }
 

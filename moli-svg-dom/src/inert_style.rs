@@ -5,14 +5,11 @@ use std::{collections::HashMap, sync::LazyLock};
 use euclid::{Scale, Size2D};
 use moli_dom::native::{DomHost, NativeNodeId};
 use moli_layout::LayoutSize;
-use moli_selector::{InlineStyleSnapshot, StyloDomStyleAdapter};
+use moli_selector::{
+    InlineStyleSnapshot, StyloDomStyleAdapter, StyloLayoutThreadGuard, layout_style_context,
+};
 use style::{
-    Atom,
-    animation::DocumentAnimationSet,
-    context::{
-        QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters,
-        SharedStyleContext, StyleContext, StyleSystemOptions, ThreadLocalStyleContext,
-    },
+    context::{QuirksMode, StyleContext, ThreadLocalStyleContext},
     device::{Device, servo::FontMetricsProvider},
     dom::TElement,
     font_metrics::FontMetrics,
@@ -24,13 +21,9 @@ use style::{
     selector_parser::SnapshotMap,
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock, StylesheetGuards},
-    stylesheets::{
-        AllowImportRules, CssRuleType, DocumentStyleSheet, Origin, Stylesheet, UrlExtraData,
-    },
+    stylesheets::{CssRuleType, DocumentStyleSheet, Origin, UrlExtraData},
     stylist::Stylist,
-    thread_state::{self, ThreadState},
     traversal::restyle_element,
-    traversal_flags::TraversalFlags,
     values::{
         computed::{CSSPixelLength, Length, font::GenericFontFamily},
         specified::font::QueryFontMetricsFlags,
@@ -138,7 +131,7 @@ impl ImageStylesheets {
             stylist.append_stylesheet(sheet.clone(), &guard);
         }
         stylist.flush(&StylesheetGuards::same(&guard));
-        let _layout = LayoutThread::enter();
+        let _layout = StyloLayoutThreadGuard::enter();
         adapter.with_bound_host(host, |binding| {
             for (&node, declarations) in &self.inline {
                 adapter.set_inline_style_attribute(
@@ -152,20 +145,8 @@ impl ImageStylesheets {
                     },
                 );
             }
-            let shared = SharedStyleContext {
-                stylist: &stylist,
-                visited_styles_enabled: false,
-                options: StyleSystemOptions {
-                    disable_style_sharing_cache: true,
-                    ..Default::default()
-                },
-                guards: StylesheetGuards::same(&guard),
-                current_time_for_animations: 0.0,
-                traversal_flags: TraversalFlags::SkipAnimationUpdates,
-                snapshot_map: &SnapshotMap::new(),
-                animations: DocumentAnimationSet::default(),
-                registered_speculative_painters: &NoPainters,
-            };
+            let snapshots = SnapshotMap::new();
+            let shared = layout_style_context(&stylist, StylesheetGuards::same(&guard), &snapshots);
             let mut local = ThreadLocalStyleContext::new();
             let mut context = StyleContext {
                 shared: &shared,
@@ -203,19 +184,16 @@ fn parse_sheet(
     media: &str,
     origin: Origin,
 ) -> DocumentStyleSheet {
-    let media =
-        moli_css_parse::parse_media_query_list_with_context(media, url, QuirksMode::NoQuirks);
-    DocumentStyleSheet::new(Arc::new(Stylesheet::from_str(
-        source,
-        UrlExtraData::from(url.clone()),
-        origin,
-        Arc::new(lock.wrap(media)),
-        lock.clone(),
-        None,
-        None,
-        QuirksMode::NoQuirks,
-        AllowImportRules::No,
-    )))
+    DocumentStyleSheet::new(Arc::new(
+        moli_css_parse::parse_stylesheet_without_import_loader(
+            lock,
+            url,
+            source,
+            origin,
+            QuirksMode::NoQuirks,
+            media,
+        ),
+    ))
 }
 
 #[derive(Debug)]
@@ -239,33 +217,5 @@ impl FontMetricsProvider for ImageFontMetrics {
                 .computed_size()
                 .px(),
         )
-    }
-}
-
-struct NoPainters;
-
-impl RegisteredSpeculativePainters for NoPainters {
-    fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
-        None
-    }
-}
-
-struct LayoutThread(bool);
-
-impl LayoutThread {
-    fn enter() -> Self {
-        let entered = !thread_state::get().contains(ThreadState::LAYOUT);
-        if entered {
-            thread_state::enter(ThreadState::LAYOUT);
-        }
-        Self(entered)
-    }
-}
-
-impl Drop for LayoutThread {
-    fn drop(&mut self) {
-        if self.0 {
-            thread_state::exit(ThreadState::LAYOUT);
-        }
     }
 }

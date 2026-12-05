@@ -13,6 +13,7 @@ import base64
 import io
 import json
 import math
+import socket
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -101,6 +102,33 @@ SHARED_MUTATION = """(() => {
     for (const stop of document.querySelectorAll('stop')) stop.setAttribute('stop-color', 'blue');
     return [before, boxes()];
 })()"""
+RETAINED_DEFINITIONS = """<svg width="0" height="0"><defs id="earlier"></defs></svg>
+<svg width="0" height="0"><defs id="definitions"><linearGradient id="gradient">
+    <stop stop-color="red"/><stop offset="1" stop-color="red"/>
+</linearGradient></defs></svg>
+<svg width="32" height="24" style="position:absolute;left:0;top:0">
+    <rect width="32" height="24" fill="url(#gradient) blue"/>
+</svg>
+<svg width="32" height="24" style="position:absolute;left:36px;top:0">
+    <foreignObject width="32" height="24" overflow="hidden">
+        <div style="width:100%;height:100%;display:flex">
+            <svg viewBox="0 0 32 24" preserveAspectRatio="none" style="flex:none;width:100%;height:100%">
+                <rect width="32" height="24" fill="url(#gradient) blue"/>
+            </svg>
+        </div>
+    </foreignObject>
+</svg>
+<svg width="32" height="24" style="position:absolute;left:72px;top:0">
+    <rect width="32" height="24" fill="lime"/>
+</svg>
+<div id="shadow-host"></div>
+<script>
+const earlier = document.getElementById('earlier');
+const definitions = document.getElementById('definitions');
+const gradient = document.getElementById('gradient');
+const shadow = document.getElementById('shadow-host').attachShadow({mode:'open'});
+shadow.innerHTML = '<svg width="0" height="0"><defs></defs></svg>';
+</script>"""
 VIEWPORT = """<svg width="50vw" height="50vh" viewBox="0 0 100 50" preserveAspectRatio="none">
     <g transform="translate(7 5) rotate(24)">
       <path id="curve" d="M0 0 Q20 10 40 14" stroke="red"/>
@@ -112,6 +140,23 @@ VIEWPORT_GEOMETRY = """(() => {
     const matrix = curve.getScreenCTM();
     const p = curve.getPointAtLength(15);
     return [[x, y, width, height], [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f], [p.x, p.y]];
+})()"""
+EMBEDDED_VIEWPORT = """<svg width="200" height="100" viewBox="0 0 100 50">
+  <foreignObject x="10" y="5" width="30" height="20">
+    <div style="padding-left:3px;padding-top:2px">
+      <svg width="20" height="10" viewBox="0 0 10 5">
+        <rect id="nested" x="1" y="1" width="2" height="3" fill="red"/>
+      </svg>
+    </div>
+  </foreignObject>
+</svg>"""
+EMBEDDED_GEOMETRY = """(() => {
+    const node = document.querySelector('#nested');
+    const matrix = m => m && [m.a, m.b, m.c, m.d, m.e, m.f];
+    const screen = matrix(node.getScreenCTM());
+    const ctm = matrix(node.getCTM());
+    const {x, y, width, height} = node.getBoundingClientRect();
+    return {screen, ctm, rect: [x, y, width, height], hit: document.elementFromPoint(32, 24)?.id};
 })()"""
 CANVAS = """(async () => {
     const canvas = document.createElement('canvas');
@@ -207,6 +252,8 @@ def cases():
         Case("shared definition mutation", SHARED, SHARED_MUTATION,
              {"first consumer": (35, 18), "second consumer": (135, 18), "independent scene": (235, 18)}),
         Case("CSS viewport units and rotated curve", VIEWPORT, VIEWPORT_GEOMETRY, numeric_tolerance=0.1),
+        Case("SVG viewport inside foreignObject", EMBEDDED_VIEWPORT, EMBEDDED_GEOMETRY,
+             {"rect": (32, 24), "outside rect": (40, 24)}),
         Case("SVG canvas size and ImageBitmap resizing", svg_canvas_images(), CANVAS),
     ]
 
@@ -303,6 +350,95 @@ async def check(case, args, client, session, directory):
     print(f"PASS {case.name} ({len(case.points)} pixel samples)")
 
 
+async def target_session(client):
+    target, _ = await command(client, "Target.createTarget", {"url": "about:blank"})
+    attached, _ = await command(client, "Target.attachToTarget", {
+        "targetId": target["targetId"], "flatten": True,
+    })
+    session = attached["sessionId"]
+    await command(client, "Page.enable", session=session)
+    await command(client, "Emulation.setDeviceMetricsOverride", {
+        "width": WIDTH, "height": HEIGHT, "deviceScaleFactor": 1, "mobile": False,
+    }, session)
+    return session
+
+
+async def retained_definition_pixels(client, session):
+    await load(client, session, Case("", RETAINED_DEFINITIONS).page_url())
+    _, events = await command(client, "Page.startScreencast", {"format": "png"}, session)
+    def is_frame(event):
+        return event.get("method") == "Page.screencastFrame" and event.get("sessionId") == session
+
+    frame = next((event for event in events if is_frame(event)), None)
+    deadline = asyncio.get_running_loop().time() + 10
+    while frame is None:
+        event = await asyncio.wait_for(client.recv(), deadline - asyncio.get_running_loop().time())
+        if is_frame(event):
+            frame = event
+    points = {"direct": (8, 8), "embedded": (44, 8), "independent": (80, 8)}
+    params = frame["params"]
+    result = {"first frame": pixels(base64.b64decode(params["data"]), points)}
+    await command(client, "Page.screencastFrameAck", {"sessionId": params["sessionId"]}, session)
+    for label, script in [
+        ("earlier duplicate ID", """earlier.innerHTML = '<linearGradient id="gradient"><stop stop-color="blue"/></linearGradient>'"""),
+        ("duplicate removed", "earlier.textContent = ''"),
+        ("definition removed", "gradient.remove()"),
+        ("definition restored", "definitions.append(gradient)"),
+        ("definition moved out of scope", "shadow.querySelector('defs').append(gradient)"),
+    ]:
+        evaluation, _ = await command(client, "Runtime.evaluate", {"expression": script}, session)
+        if "exceptionDetails" in evaluation:
+            raise RuntimeError(f"Retained SVG mutation failed for {label}: {evaluation['exceptionDetails']}")
+        frame, _ = await command(client, "Page.captureScreenshot", {"format": "png"}, session)
+        result[label] = pixels(base64.b64decode(frame["data"]), points)
+    await command(client, "Page.stopScreencast", session=session)
+    return result
+
+
+async def check_retained_definitions(args, chromium, session, directory):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with (directory / "moli.log").open("w+") as log:
+        process = subprocess.Popen([
+            args.moli, "serve", "--realtime", "--screencast-interval-ms", "50",
+            "--port", str(port), "--profile-dir", directory / "moli",
+        ], stdout=log, stderr=subprocess.STDOUT)
+        client = None
+        try:
+            deadline = asyncio.get_running_loop().time() + 15
+            while client is None:
+                try:
+                    client = await connect_raw_cdp(f"http://127.0.0.1:{port}")
+                except OSError:
+                    if process.poll() is not None or asyncio.get_running_loop().time() >= deadline:
+                        log.seek(0)
+                        raise RuntimeError(f"Moli CDP failed to start: {log.read()}") from None
+                    await asyncio.sleep(0.05)
+            moli_session = await target_session(client)
+            actual, expected = await asyncio.gather(
+                retained_definition_pixels(client, moli_session),
+                retained_definition_pixels(chromium, session),
+            )
+            compare(actual, expected, 3, "retained SVG definitions")
+            print("PASS retained SVG definitions (6 frames, 3 pixel samples each)")
+        finally:
+            if client:
+                await client.websocket.close()
+            stop_browser(process)
+
+
+def stop_browser(process):
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=3)
+
+
 async def run_suite(args, directory):
     profile = directory / "chrome"
     process = subprocess.Popen([
@@ -321,28 +457,15 @@ async def run_suite(args, directory):
             await asyncio.sleep(0.05)
         port = int(active_port.read_text().splitlines()[0])
         client = await connect_raw_cdp(f"http://127.0.0.1:{port}")
-        target, _ = await command(client, "Target.createTarget", {"url": "about:blank"})
-        attached, _ = await command(client, "Target.attachToTarget", {
-            "targetId": target["targetId"], "flatten": True,
-        })
-        session = attached["sessionId"]
-        await command(client, "Page.enable", session=session)
-        await command(client, "Emulation.setDeviceMetricsOverride", {
-            "width": WIDTH, "height": HEIGHT, "deviceScaleFactor": 1, "mobile": False,
-        }, session)
+        session = await target_session(client)
         for case in cases():
             await load(client, session, case.page_url())
             await check(case, args, client, session, directory)
+        await check_retained_definitions(args, client, session, directory)
     finally:
         if client:
             await client.websocket.close()
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
+        stop_browser(process)
 
 
 def main():

@@ -85,6 +85,7 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
         {
             self.hit_children(
                 &self.scene.children,
+                0,
                 self.scene.transform,
                 point,
                 ignore_none,
@@ -97,6 +98,7 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
     fn hit_children(
         &self,
         children: &[SvgSceneNode],
+        index_offset: isize,
         parent: LayoutTransform2D,
         point: LayoutPoint,
         ignore_none: bool,
@@ -127,6 +129,7 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
                     ..
                 } => (*element_index, *transform, None),
             };
+            let index = index.saturating_add_signed(index_offset);
             let transform = parent.concatenate(transform);
             let Some(inverse) = transform.inverse() else {
                 continue;
@@ -146,7 +149,14 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
                     }) {
                         continue;
                     }
-                    self.hit_children(children, transform, point, ignore_none, hits);
+                    self.hit_children(
+                        children.nodes(),
+                        index_offset + children.index_offset,
+                        transform,
+                        point,
+                        ignore_none,
+                        hits,
+                    );
                 }
                 SvgSceneNode::Embedded { content, .. } => {
                     let inside = content.bounds.contains(local);
@@ -208,7 +218,9 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
                         let source_index = spans
                             .iter()
                             .find(|span| span.range.contains(&range.start))
-                            .map_or(index, |span| span.element_index);
+                            .map_or(index, |span| {
+                                span.element_index.saturating_add_signed(index_offset)
+                            });
                         let Some(target) = self.hit_targets.get(source_index).copied().flatten()
                         else {
                             continue;
