@@ -1790,3 +1790,28 @@ fn text_encoder_stream_preserves_utf16_chunk_boundaries() {
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(checks.len(), 49);
 }
+
+#[test]
+fn text_decoder_resets_fatal_stream_state_and_bom_handling() {
+    let mut vm = new_storage_test_vm("https://text-decoder-fatal-recovery.test/");
+    vm.eval(include_str!(
+        "../../../../tests/fixtures/text-decoder-fatal-recovery.js"
+    ))
+    .expect("fatal decoder recovery contract should load");
+    vm.eval("runFatalDecoderRecoveryContract().then(result => globalThis.__fatalDecoderRecoveryResults = result)")
+        .expect("fatal decoder recovery contract should execute");
+    let facts: serde_json::Value = serde_json::from_str(
+        &vm.eval("JSON.stringify(__fatalDecoderRecoveryResults)")
+            .expect("fatal decoder recovery results should serialize"),
+    )
+    .expect("fatal decoder recovery results should be valid JSON");
+    let checks = facts["checks"]
+        .as_array()
+        .expect("fatal decoder recovery checks");
+    let failures = checks
+        .iter()
+        .filter(|check| check["passed"] != true)
+        .collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(checks.len(), 30);
+}

@@ -1969,3 +1969,39 @@ async fn worker_xmlhttprequest_abort_uses_internal_state_and_preserves_reopened_
         r#"{"unsent":0,"opened":1,"completed":[4,200,"complete"],"reset":[0,0,"","","",""],"states":[1,4],"aborts":0,"events":["abort-ready:4:0","reopened:1","abort:1","loadend:1","after-abort:1","load:second","loadend:4"]}"#
     );
 }
+
+#[tokio::test]
+async fn worker_text_decoder_resets_fatal_stream_state_and_bom_handling() {
+    ensure_v8();
+    let source = [
+        include_str!("../../../../../tests/fixtures/text-decoder-fatal-recovery.js"),
+        r#"
+runFatalDecoderRecoveryContract().then(
+    result => { postMessage(result); close(); },
+    error => { postMessage({ failure: String(error) }); close(); }
+);
+"#,
+    ]
+    .join("\n");
+    let mut handle = spawn_worker(
+        source,
+        "https://text-decoder-fatal-recovery.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("fatal decoder recovery contract should complete");
+    handle.terminate_and_join();
+    let facts: serde_json::Value = serde_json::from_str(&expect_post_json(
+        message.expect("worker result channel should stay open"),
+    ))
+    .expect("fatal decoder recovery results should be valid JSON");
+    let checks = facts["checks"]
+        .as_array()
+        .expect("fatal decoder recovery checks");
+    let failures = checks
+        .iter()
+        .filter(|check| check["passed"] != true)
+        .collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(checks.len(), 30);
+}
