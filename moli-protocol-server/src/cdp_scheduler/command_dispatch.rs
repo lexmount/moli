@@ -39,7 +39,7 @@ impl CommandTurnOutput {
         self
     }
 
-    #[cfg(feature = "ace-protocol")]
+    #[cfg(any(test, feature = "ace-protocol"))]
     pub(super) fn with_after_delivery(mut self, complete: impl FnOnce() + 'static) -> Self {
         self.after_delivery = Some(Box::new(complete));
         self
