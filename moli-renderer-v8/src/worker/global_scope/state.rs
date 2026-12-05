@@ -264,7 +264,7 @@ pub(crate) fn worker_service_worker_control_state(
     let state = state.borrow();
     let runtime = state.service_worker_runtime.as_ref()?;
     let client_id = state.service_worker_client_id?;
-    runtime.matching_controller_for_client(client_id)
+    runtime.observe_controller_for_worker_client(client_id, &state.worker_wake_tx)
 }
 
 /// Returns the native secure-context policy, independently of public bindings.
