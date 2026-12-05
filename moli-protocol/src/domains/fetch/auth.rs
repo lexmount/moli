@@ -368,7 +368,7 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
             }
         }
     }
-    let pending = take_pending_auth_navigation_for_action_session(
+    let mut pending = take_pending_auth_navigation_for_action_session(
         conn,
         owner,
         action_session_id,
@@ -376,17 +376,12 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
     )?;
 
     Some(match command.action {
-        DevToolsAuthChallengeAction::Default
-            if pending
-                .auth_stage_pause_state()
-                .is_some_and(|chain| !chain.remaining_sessions.is_empty()) =>
-        {
-            FetchCommandTaskStep::Complete(
-                chained_navigation_auth_required_output_plan(conn, pending)
-                    .unwrap_or_else(|| CommandOutputPlan::error(-32000, "RequestNotFound")),
-            )
-        }
         DevToolsAuthChallengeAction::Default => {
+            if let Some(event) = forward_navigation_auth_challenge(conn, &mut pending) {
+                let mut plan = CommandOutputPlan::success();
+                plan.push_background_event(event);
+                return Some(FetchCommandTaskStep::Complete(plan));
+            }
             if super::document_navigation::can_start_request(
                 pending.document_navigation_token.as_ref(),
             ) {
@@ -479,38 +474,38 @@ fn chained_subresource_auth_required_output_plan(
     Some(plan)
 }
 
-fn chained_navigation_auth_required_output_plan(
+pub(super) fn forward_navigation_auth_challenge(
     conn: &mut CdpConnection,
-    pending: PendingFetchAuthNavigation,
-) -> Option<CommandOutputPlan> {
-    let event = next_chained_navigation_auth_required_event(conn, pending)?;
-    let mut plan = CommandOutputPlan::default();
-    plan.push_success();
-    plan.push_background_event(event);
-    Some(plan)
-}
-
-fn next_chained_navigation_auth_required_event(
-    conn: &mut CdpConnection,
-    mut pending: PendingFetchAuthNavigation,
+    pending: &mut PendingFetchAuthNavigation,
 ) -> Option<BackgroundProtocolEvent> {
-    let next_pause = pending.pop_next_auth_required_pause()?;
-    pending.owner_session_id = next_pause.session_id.clone();
-    pending.action_session_id = next_pause.session_id.clone();
-    pending.owner_kind = next_pause.owner_kind;
-    pending.fetch_request_id = next_pause.request_id.clone();
-    if !conn.register_pending_fetch_auth_navigation_for_owner(
-        pending.navigation.owner(),
-        next_pause.request_id.clone(),
-        pending.clone(),
-    ) {
+    let owner = pending.navigation.owner().clone();
+    let live_sessions = conn
+        .target_fetch_subresource_interception_snapshot_for_owner(&owner)?
+        .matching_auth_required_pause_sessions(None, &pending.navigation.requested_url);
+    while let Some(next) = pending.pop_next_auth_required_pause() {
+        let Some(handler) = live_sessions.iter().find(|handler| {
+            handler.session_id == next.session_id && handler.owner_kind == next.owner_kind
+        }) else {
+            continue;
+        };
+        pending.owner_session_id = next.session_id.clone();
+        pending.action_session_id = next.session_id.clone();
+        pending.owner_kind = next.owner_kind;
+        pending.fetch_request_id = next.request_id.clone();
+        if conn.register_pending_fetch_auth_navigation_for_owner(
+            &owner,
+            next.request_id,
+            pending.clone(),
+        ) {
+            return Some(pending_fetch_auth_navigation_required_event(
+                next.session_id.as_deref(),
+                pending,
+                &handler.blocked_intercepts,
+            ));
+        }
         return None;
     }
-    Some(pending_fetch_auth_navigation_required_event(
-        next_pause.session_id.as_deref(),
-        &pending,
-        &next_pause.blocked_intercepts,
-    ))
+    None
 }
 
 pub(super) fn next_chained_subresource_auth_required_event(

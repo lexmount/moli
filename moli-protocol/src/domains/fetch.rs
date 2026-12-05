@@ -12,9 +12,7 @@ mod document_request;
 mod helpers;
 mod navigation;
 mod navigation_interception;
-pub(crate) use navigation_interception::{
-    prepare_navigation_request_pause, resume_navigation_request,
-};
+pub(crate) use navigation_interception::{PausedNavigation, prepare_navigation_request_pause};
 mod params;
 mod patterns;
 mod state;

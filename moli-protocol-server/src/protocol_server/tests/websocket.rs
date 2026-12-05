@@ -8,6 +8,7 @@ mod child_script_redirect_extra_info;
 mod child_script_service_worker;
 mod concurrent_frontends;
 mod dialog_sessions;
+mod fetch_pause_removal;
 mod inspector_json;
 mod navigation_debugger;
 mod prepared_document_actions;

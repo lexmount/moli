@@ -357,6 +357,8 @@ pub struct PausedDocumentTransfer {
     navigation: NavigationDispatchState,
     interception_session_id: Option<String>,
     interception_owner_kind: PendingSubresourceFetchOwnerKind,
+    // IO.read can restore a captured body after EOF, but the original body remains taken.
+    response_body_taken_as_stream: bool,
     state: PausedDocumentTransferState,
 }
 
@@ -422,6 +424,7 @@ pub(crate) struct PendingDocumentBodyRead {
     request_id: String,
     id: u64,
     body: PausedDocumentBody,
+    response_body_taken_as_stream: bool,
 }
 
 #[derive(Debug)]
@@ -638,6 +641,7 @@ impl PausedDocumentTransfers {
             request_id: request_id.to_owned(),
             id,
             body,
+            response_body_taken_as_stream: transfer.response_body_taken_as_stream,
         })
     }
 
@@ -760,7 +764,7 @@ impl PendingDocumentBodyRead {
         limit: usize,
     ) -> CompletedDocumentBodyRead<Option<Vec<u8>>> {
         let (body, result) = match self.body {
-            PausedDocumentBody::Pending(body) => {
+            PausedDocumentBody::Pending(body) if !self.response_body_taken_as_stream => {
                 match body.materialize_body_limited_async(limit).await {
                     Ok((bytes, body)) => {
                         (PausedDocumentBody::Pending(Box::new(body)), Ok(Some(bytes)))
@@ -849,6 +853,30 @@ impl PausedDocumentTransfer {
         &self.navigation
     }
 
+    pub(crate) fn navigation_parts_mut(
+        &mut self,
+    ) -> (
+        Option<&DocumentNavigationToken>,
+        &mut NavigationDispatchState,
+    ) {
+        (
+            self.document_navigation_token.as_ref(),
+            &mut self.navigation,
+        )
+    }
+
+    pub(crate) fn response_body_taken_as_stream(&self) -> bool {
+        self.response_body_taken_as_stream
+    }
+
+    pub(crate) fn can_resume_original_response(&self) -> bool {
+        !self.response_body_taken_as_stream
+            && matches!(
+                self.state,
+                PausedDocumentTransferState::Available(PausedDocumentBody::Pending(_))
+            )
+    }
+
     // The caller selects background ACK-before-EOF handling when available.
     // Otherwise the same owned preparation accepts captured or streaming bodies.
     #[allow(clippy::result_large_err)]
@@ -858,6 +886,9 @@ impl PausedDocumentTransfer {
         response_code: Option<u16>,
         response_headers: Vec<(String, Vec<u8>)>,
     ) -> Result<crate::domains::fetch::PreparedFetchNavigationResponse, Self> {
+        if self.response_body_taken_as_stream {
+            return Err(self);
+        }
         let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = self.state
         else {
             return Err(self);
@@ -1010,6 +1041,7 @@ impl PausedDocumentTransfer {
             navigation,
             interception_session_id,
             interception_owner_kind,
+            response_body_taken_as_stream: false,
             state: PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(
                 body,
             ))),
@@ -1043,6 +1075,9 @@ impl PausedDocumentTransfer {
         self,
         handle: String,
     ) -> Result<PendingFetchResponseOpenedBodyStream, Box<Self>> {
+        if self.response_body_taken_as_stream {
+            return Err(Box::new(self));
+        }
         let Self {
             reserved_service_worker_client,
             fetch_request_id,
@@ -1051,6 +1086,7 @@ impl PausedDocumentTransfer {
             document_navigation_token,
             navigation,
             state,
+            response_body_taken_as_stream,
         } = self;
         let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = state
         else {
@@ -1062,6 +1098,7 @@ impl PausedDocumentTransfer {
                 document_navigation_token,
                 navigation,
                 state,
+                response_body_taken_as_stream,
             }));
         };
         let (body, buffered_body) = match *body {
@@ -1106,6 +1143,7 @@ impl PausedDocumentTransfer {
                 document_navigation_token,
                 navigation,
                 state: PausedDocumentTransferState::Available(body),
+                response_body_taken_as_stream: true,
             },
         })
     }
@@ -1113,6 +1151,9 @@ impl PausedDocumentTransfer {
     pub(crate) fn into_pending_streaming_document_response_navigation(
         self,
     ) -> Result<PendingStreamingDocumentResponseNavigation, Box<Self>> {
+        if self.response_body_taken_as_stream {
+            return Err(Box::new(self));
+        }
         let Self {
             reserved_service_worker_client,
             fetch_request_id,
@@ -1121,6 +1162,7 @@ impl PausedDocumentTransfer {
             document_navigation_token,
             navigation,
             state,
+            response_body_taken_as_stream,
         } = self;
         let (document_navigation_token, body) = match (document_navigation_token, state) {
             (
@@ -1136,6 +1178,7 @@ impl PausedDocumentTransfer {
                     document_navigation_token,
                     navigation,
                     state,
+                    response_body_taken_as_stream,
                 }));
             }
         };

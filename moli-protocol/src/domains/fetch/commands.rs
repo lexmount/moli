@@ -971,6 +971,13 @@ fn start_devtools_fulfill_intercepted_request_command(
     if let Some(transfer) =
         conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
+        if transfer.response_body_taken_as_stream() && decoded_body.is_none() {
+            conn.register_pending_fetch_response_transfer_for_owner(owner, request_id, transfer);
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                -32602,
+                CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR,
+            ));
+        }
         return super::document_navigation::start_fulfill(
             conn,
             command_id,

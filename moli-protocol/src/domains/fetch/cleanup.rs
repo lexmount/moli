@@ -1,7 +1,7 @@
 use anyhow::Result;
 use moli_core::RendererDevToolsPageCommand;
 
-use super::{DrainedFetchRequests, navigation::NavigationTermination};
+use super::{DrainedFetchRequests, PausedNavigation, navigation::NavigationTermination};
 use crate::conn::{
     CdpConnection, CommandOwnerScope, PendingSubresourceFetchAuthRequest,
     PendingSubresourceFetchRequest, PendingSubresourceFetchResponseRequest, ProtocolStateHandle,
@@ -36,10 +36,7 @@ pub(crate) struct PreparedFetchCleanup {
     access: ProtocolStateHandle,
     policy: Option<Result<PendingPageCommand>>,
     navigations: Vec<NavigationCleanup>,
-    resumptions: Vec<(
-        crate::conn::PendingFetchNavigation,
-        Option<NavigationTermination>,
-    )>,
+    resumptions: Vec<(PausedNavigation, Option<NavigationTermination>)>,
     subresources: Vec<PreparedSubresourceCleanup>,
 }
 
@@ -166,88 +163,71 @@ impl PreparedFetchCleanup {
                 admit_subresource_cleanup(conn, owner, resource, &subresource_error)
             })
             .collect();
+        let mut navigations = Vec::new();
         let mut resumptions = Vec::new();
-        let resume_requests = resume_navigations && !policy.as_ref().is_some_and(Result::is_err);
-        let requests =
-            requests
-                .into_iter()
-                .filter_map(|mut pending| {
-                    if resume_requests && pending.document_navigation_token.is_some() {
-                        if matches!(reason, FetchCleanupReason::Detached)
-                            && pending.navigation.reply_to.as_ref().is_some_and(|reply| {
-                                reply.session_id.as_deref() == owner.session_id()
-                            })
-                        {
-                            pending.navigation.reply_to = None;
-                        }
-                        let termination = NavigationTermination::new(
-                            conn,
-                            pending.navigation.owner(),
-                            pending.document_navigation_token.as_ref(),
-                            &pending.navigation,
-                        );
-                        resumptions.push((pending, termination));
-                        None
-                    } else {
-                        Some(pending)
-                    }
-                })
-                .collect::<Vec<_>>();
-        let navigations = requests
+        let resume_documents = resume_navigations && !policy.as_ref().is_some_and(Result::is_err);
+        let paused_navigations = requests
             .into_iter()
-            .map(|pending| (pending.document_navigation_token, pending.navigation))
+            .map(|pending| PausedNavigation::Request(Box::new(pending)))
             .chain(
                 auths
                     .into_iter()
-                    .map(|pending| (pending.document_navigation_token, pending.navigation)),
+                    .map(|pending| PausedNavigation::Auth(Box::new(pending))),
             )
-            .chain(responses.into_iter().map(|pending| {
-                let (token, state, _) = pending.fail(anyhow::Error::new(reason));
-                (token, state)
-            }))
-            .map(|(token, state)| {
-                let termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
-                let command_id = state.reply_command_id();
-                let session = state.reply_session_id().map(str::to_owned);
-                let mut output = CommandOutputBuffer::default();
-                let pending = token.map(|token| {
-                    let failure = if preserve_document {
-                        network::materialize_navigation_failure_preserving_committed_document(
-                            conn,
-                            &state,
-                            reason.to_string(),
-                        )
-                    } else {
-                        network::materialize_navigation_load_result(
-                            conn,
-                            &state,
-                            Err(anyhow::Error::new(reason)),
-                        )
-                    };
-                    let network::MaterializedNavigationLoadOutcome::Failed(failure) = failure
-                    else {
-                        unreachable!("a failure cannot create a Document")
-                    };
-                    page::prepare_failed_navigation_cleanup(
+            .chain(
+                responses
+                    .into_iter()
+                    .map(|transfer| PausedNavigation::Response(Box::new(transfer))),
+            );
+        for mut pending in paused_navigations {
+            if resume_documents && let Some((token, state)) = pending.resumable_source() {
+                if matches!(reason, FetchCleanupReason::Detached)
+                    && state
+                        .reply_to
+                        .as_ref()
+                        .is_some_and(|reply| reply.session_id.as_deref() == owner.session_id())
+                {
+                    state.reply_to = None;
+                }
+                let termination = NavigationTermination::new_for_target(conn, Some(token), state);
+                resumptions.push((pending, termination));
+                continue;
+            }
+            let (token, state) = pending.into_navigation();
+            let termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
+            let command_id = state.reply_command_id();
+            let session = state.reply_session_id().map(str::to_owned);
+            let mut output = CommandOutputBuffer::default();
+            let pending = token.map(|token| {
+                let failure = if preserve_document {
+                    network::materialize_navigation_failure_preserving_committed_document(
                         conn,
-                        &mut output,
-                        token,
-                        state,
-                        failure,
+                        &state,
+                        reason.to_string(),
                     )
-                });
-                if pending.is_none() {
-                    output.push_error_after_messages(-32000, "Navigation aborted");
-                }
-                NavigationCleanup {
-                    plan: output
-                        .into_plan()
-                        .into_background_event_plan(command_id, session.as_deref()),
-                    pending,
-                    termination,
-                }
-            })
-            .collect();
+                } else {
+                    network::materialize_navigation_load_result(
+                        conn,
+                        &state,
+                        Err(anyhow::Error::new(reason)),
+                    )
+                };
+                let network::MaterializedNavigationLoadOutcome::Failed(failure) = failure else {
+                    unreachable!("a failure cannot create a Document")
+                };
+                page::prepare_failed_navigation_cleanup(conn, &mut output, token, state, failure)
+            });
+            if pending.is_none() {
+                output.push_error_after_messages(-32000, "Navigation aborted");
+            }
+            navigations.push(NavigationCleanup {
+                plan: output
+                    .into_plan()
+                    .into_background_event_plan(command_id, session.as_deref()),
+                pending,
+                termination,
+            });
+        }
         Self {
             access: conn.protocol_state_access(),
             policy,
@@ -337,8 +317,9 @@ impl PreparedFetchCleanup {
     ) -> FetchCleanupOutput {
         for (pending, mut termination) in self.resumptions {
             if output.error.is_none() {
-                match driver.with_state(move |state| state.resume_fetch_navigation_request(pending))
-                {
+                match driver.with_state(move |state| {
+                    state.resume_fetch_navigation_after_handler_removal(pending)
+                }) {
                     Ok(Some(plan)) => {
                         output.plan.extend(plan);
                         if let Some(termination) = termination.as_mut() {

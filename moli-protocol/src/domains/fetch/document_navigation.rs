@@ -659,19 +659,13 @@ pub(super) fn start_continue_response(
     )
 }
 
-pub(super) fn start_cancel_auth(
+pub(super) fn prepare_auth_challenge_response(
     conn: &mut CdpConnection,
-    command_id: Option<u64>,
-    owner: &CommandOwnerScope,
     pending: crate::conn::PendingFetchAuthNavigation,
-) -> FetchCommandTaskStep {
-    let access = conn.protocol_state_access();
-    let mut termination = NavigationTermination::new(
-        conn,
-        owner,
-        pending.document_navigation_token.as_ref(),
-        &pending.navigation,
-    );
+) -> (
+    PreparedFetchNavigationResponse,
+    Vec<crate::conn::BackgroundProtocolEvent>,
+) {
     let (pending, response) = super::auth::canceled_auth_response(pending);
     if response
         .observation_journal()
@@ -692,22 +686,11 @@ pub(super) fn start_cancel_auth(
             &head.headers,
             false,
         );
-        let Some(token) = pending.document_navigation_token else {
-            return finish_untracked_navigation(&pending.navigation, events);
-        };
-        return start(
-            command_id,
-            owner,
-            access,
-            token,
-            pending.navigation,
-            DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Result(Ok(
-                NavigationLoadOutcome::network_failure(
-                    "net::ERR_HTTP_RESPONSE_CODE_FAILURE".to_owned(),
-                ),
+        return (
+            PreparedFetchNavigationResponse::Result(Ok(NavigationLoadOutcome::network_failure(
+                "net::ERR_HTTP_RESPONSE_CODE_FAILURE".to_owned(),
             ))),
             events,
-            termination,
         );
     }
     if let Some(handler) = super::navigation::navigation_response_handler(
@@ -715,8 +698,6 @@ pub(super) fn start_cancel_auth(
         &pending,
         &response.response().final_url,
     ) {
-        let command_id = pending.navigation.reply_command_id();
-        let session_id = pending.navigation.reply_session_id().map(str::to_owned);
         let mut output = CommandOutputBuffer::default();
         super::navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
             conn,
@@ -725,26 +706,23 @@ pub(super) fn start_cancel_auth(
             handler,
             response,
         );
-        let mut out = FetchCommandOutput::default();
-        out.push_success();
-        out.extend_plan_as_background_events(output.into_plan(), command_id, session_id.as_deref());
-        if let Some(termination) = termination.as_mut() {
-            termination.disarm();
-        }
-        return FetchCommandTaskStep::Complete(out.into_output_plan());
+        return (
+            PreparedFetchNavigationResponse::Transferred(output.into_plan()),
+            Vec::new(),
+        );
     }
-    let Some(token) = pending.document_navigation_token else {
-        return finish_untracked_navigation(&pending.navigation, Vec::new());
+
+    let Some(token) = pending.document_navigation_token.as_ref() else {
+        return (PreparedFetchNavigationResponse::Superseded, Vec::new());
     };
-    // CancelAuth continues the original 401/407 response; it does not cancel
-    // the navigation or start another HTTP request.
+    // Default authentication without credentials uses the received challenge response.
     let (response, journal) = response.into_parts_with_observation_journal();
     let (head, body) = response.into_body();
     let body = body
         .try_into_materialized_bytes()
         .expect("an auth challenge owns its captured body");
     let response = conn.prepare_captured_navigation_response(
-        Some(&token),
+        Some(token),
         &pending.navigation,
         head,
         crate::conn::CapturedBody::from_bytes(body),
@@ -752,16 +730,47 @@ pub(super) fn start_cancel_auth(
         network::MainDocumentBodyProgressSource::default(),
         None,
     );
+    (
+        PreparedFetchNavigationResponse::Captured(response.map(Box::new)),
+        Vec::new(),
+    )
+}
+
+pub(super) fn start_cancel_auth(
+    conn: &mut CdpConnection,
+    command_id: Option<u64>,
+    owner: &CommandOwnerScope,
+    pending: crate::conn::PendingFetchAuthNavigation,
+) -> FetchCommandTaskStep {
+    let access = conn.protocol_state_access();
+    let token = pending.document_navigation_token.clone();
+    let state = pending.navigation.clone();
+    let mut termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
+    let (response, prefix) = prepare_auth_challenge_response(conn, pending);
+    if let PreparedFetchNavigationResponse::Transferred(plan) = response {
+        let mut out = FetchCommandOutput::default();
+        out.push_success();
+        out.extend_plan_as_background_events(
+            plan,
+            state.reply_command_id(),
+            state.reply_session_id(),
+        );
+        if let Some(termination) = termination.as_mut() {
+            termination.disarm();
+        }
+        return FetchCommandTaskStep::Complete(out.into_output_plan());
+    }
+    let Some(token) = token else {
+        return finish_untracked_navigation(&state, prefix);
+    };
     start(
         command_id,
         owner,
         access,
         token,
-        pending.navigation,
-        DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Captured(
-            response.map(Box::new),
-        )),
-        Vec::new(),
+        state,
+        DocumentNavigationResponse::Prepared(response),
+        prefix,
         termination,
     )
 }
