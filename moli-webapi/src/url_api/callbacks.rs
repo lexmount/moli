@@ -1,6 +1,5 @@
 use super::helpers::{
-    can_parse_url_input, constructor_url_href, require_url_receiver, resolve_url_constructor_input,
-    url_href_slot,
+    can_parse_url_input, constructor_url_href, resolve_url_constructor_input, url_href_slot,
 };
 use super::*;
 use crate::interfaces as web_api_interfaces;
@@ -86,9 +85,7 @@ pub(super) fn url_to_string_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_url_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if let Some(href) = url_href_slot(scope, this)
         && let Some(href) = v8_string(scope, &href)
     {
