@@ -213,6 +213,15 @@ impl DocumentRuntime {
                     self.run_script_start_request(scope, host_ptr, request);
                     continue;
                 }
+                TreeInsertionPostConnectionStep::ChildFrame(frame) => {
+                    // A later script can observe this frame before the regular
+                    // insertion followups initialize the rest of the subtree.
+                    if !subtree_script_requests.is_empty() {
+                        unsafe { &mut *host_ptr }
+                            .refresh_child_browsing_context_and_queue_ready_work(scope, frame);
+                    }
+                    continue;
+                }
                 TreeInsertionPostConnectionStep::SelectedContent { .. } => self
                     .dom_host
                     .selectedcontent_nearest_ancestor_select(handle),
@@ -356,7 +365,8 @@ impl DocumentRuntime {
                                 && previous_select != Some(select)
                                 && selected_option.is_some())
                     }),
-                TreeInsertionPostConnectionStep::Script(_) => None,
+                TreeInsertionPostConnectionStep::Script(_)
+                | TreeInsertionPostConnectionStep::ChildFrame(_) => None,
             };
             if let Some(select) = select {
                 self.queue_selectedcontent_update_microtask(scope, host_ptr, select);
