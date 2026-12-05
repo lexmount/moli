@@ -7,11 +7,7 @@ use super::{
     },
     registry_retarget::should_record_import_clone_registry_association,
 };
-use crate::{
-    document_runtime::DomHandle,
-    dom::native::{Element, Node},
-    native_bridge::PageScriptHost,
-};
+use crate::{document_runtime::DomHandle, dom::native::Node, native_bridge::PageScriptHost};
 
 pub(crate) fn registry_association_retargets_for_import_clone(
     host_ptr: *mut PageScriptHost,
