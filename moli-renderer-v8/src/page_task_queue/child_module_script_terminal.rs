@@ -3,7 +3,6 @@ use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 use crate::{
     frame_owner_model::{
         FrameDocumentModuleScriptTerminalBatchTask, FrameDocumentModuleScriptTerminalOutcome,
-        FrameDocumentTaskOwner, FrameRealmId,
     },
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
@@ -11,40 +10,7 @@ use crate::{
 
 use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskReadySignal};
 
-/// Stable Page namespace plus the exact child Document/realm that owns one
-/// module-map terminal fanout action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RendererPageChildModuleScriptTerminalOwner {
-    root_document: RendererDocumentToken,
-    document_owner: FrameDocumentTaskOwner,
-    realm_id: FrameRealmId,
-}
-
-impl RendererPageChildModuleScriptTerminalOwner {
-    pub(crate) const fn new(
-        root_document: RendererDocumentToken,
-        document_owner: FrameDocumentTaskOwner,
-        realm_id: FrameRealmId,
-    ) -> Self {
-        Self {
-            root_document,
-            document_owner,
-            realm_id,
-        }
-    }
-
-    pub(crate) const fn root_document(self) -> RendererDocumentToken {
-        self.root_document
-    }
-
-    pub(crate) const fn document_owner(self) -> FrameDocumentTaskOwner {
-        self.document_owner
-    }
-
-    pub(crate) const fn realm_id(self) -> FrameRealmId {
-        self.realm_id
-    }
-}
+pub(crate) use super::child_module_owner::RendererPageChildModuleOwner as RendererPageChildModuleScriptTerminalOwner;
 
 /// One module-map terminal fanout captured at its producing child realm.
 ///
