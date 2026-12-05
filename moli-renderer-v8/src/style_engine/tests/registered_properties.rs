@@ -11,18 +11,22 @@ fn register_custom_property(
     syntax: &str,
     initial_value: &str,
 ) {
-    engine
-        .register_css_custom_property_for_document(
-            document,
-            CssCustomPropertyRegistration {
-                name: name.to_owned(),
-                syntax: syntax.to_owned(),
-                inherits: false,
-                initial_value: Some(initial_value.to_owned()),
-            },
-            test_url(),
-        )
-        .expect("custom property registration should succeed");
+    assert!(
+        matches!(
+            engine.register_css_custom_property_for_document(
+                document,
+                CssCustomPropertyRegistration {
+                    name: name.to_owned(),
+                    syntax: syntax.to_owned(),
+                    inherits: false,
+                    initial_value: Some(initial_value.to_owned()),
+                },
+                test_url(),
+            ),
+            style::stylist::RegisterCustomPropertyResult::SuccessfullyRegistered
+        ),
+        "custom property registration should succeed"
+    );
 }
 
 fn registration(name: &str, syntax: &str, initial_value: &str) -> CssCustomPropertyRegistration {
@@ -132,13 +136,17 @@ fn registered_custom_properties_keep_their_registration_time_base_urls() {
         ("--first-image", "https://example.test/first/"),
         ("--second-image", "https://example.test/second/"),
     ] {
-        engine
-            .register_css_custom_property_for_document(
-                document,
-                registration(name, "<image>", "url(icon.svg)"),
-                url::Url::parse(base_url).unwrap(),
-            )
-            .expect("custom property registration should succeed");
+        assert!(
+            matches!(
+                engine.register_css_custom_property_for_document(
+                    document,
+                    registration(name, "<image>", "url(icon.svg)"),
+                    url::Url::parse(base_url).unwrap(),
+                ),
+                style::stylist::RegisterCustomPropertyResult::SuccessfullyRegistered
+            ),
+            "custom property registration should succeed"
+        );
     }
 
     assert_eq!(
@@ -193,20 +201,28 @@ fn custom_property_registry_is_scoped_to_document_world() {
     let detached_document = host.create_detached_html_document();
     let mut engine = MoliStyleEngine::new();
 
-    engine
-        .register_css_custom_property_for_document(
-            active_document,
-            registration("--active-only", "<length>", "1px"),
-            test_url(),
-        )
-        .expect("active document registration should succeed");
-    engine
-        .register_css_custom_property_for_document(
-            detached_document,
-            registration("--detached-only", "<color>", "red"),
-            test_url(),
-        )
-        .expect("detached document registration should succeed");
+    assert!(
+        matches!(
+            engine.register_css_custom_property_for_document(
+                active_document,
+                registration("--active-only", "<length>", "1px"),
+                test_url(),
+            ),
+            style::stylist::RegisterCustomPropertyResult::SuccessfullyRegistered
+        ),
+        "active document registration should succeed"
+    );
+    assert!(
+        matches!(
+            engine.register_css_custom_property_for_document(
+                detached_document,
+                registration("--detached-only", "<color>", "red"),
+                test_url(),
+            ),
+            style::stylist::RegisterCustomPropertyResult::SuccessfullyRegistered
+        ),
+        "detached document registration should succeed"
+    );
 
     assert!(
         engine

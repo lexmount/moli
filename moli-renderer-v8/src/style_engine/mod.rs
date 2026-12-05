@@ -89,8 +89,7 @@ pub(crate) use property_metadata::{
     computed_longhand_count, computed_longhand_name_at, computed_property_is_queryable,
 };
 pub(crate) use registered_properties::{
-    CssCustomPropertyRegistration, CssCustomPropertyRegistrationError,
-    CssCustomPropertyRegistrationRecord,
+    CssCustomPropertyRegistration, CssCustomPropertyRegistrationRecord,
 };
 pub(crate) use source::adopted::AdoptedStyleSheetInstallation;
 pub(crate) use source::inline::InlineStyleCspState;

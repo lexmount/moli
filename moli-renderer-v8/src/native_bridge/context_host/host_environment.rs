@@ -15,8 +15,7 @@ use crate::{
     },
     network::context::DocumentResourceLoader,
     style_engine::{
-        AdoptedStyleSheetInstallation, CssCustomPropertyRegistration,
-        CssCustomPropertyRegistrationError, FullStyleWorldSnapshot,
+        AdoptedStyleSheetInstallation, CssCustomPropertyRegistration, FullStyleWorldSnapshot,
         OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
         StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
         StyloStylesheetSource,
@@ -1491,28 +1490,21 @@ impl PageScriptHost {
         &mut self,
         document: DomHandle,
         registration: CssCustomPropertyRegistration,
-    ) -> Result<(), CssCustomPropertyRegistrationError> {
-        self.clear_layout_rect_cache();
+    ) -> style::stylist::RegisterCustomPropertyResult {
         let base_url = self.style_base_url_for_document(document);
         let result = self.style_engine.register_css_custom_property_for_document(
             document,
             registration,
             base_url,
         );
-        if result.is_ok() {
+        if matches!(
+            result,
+            style::stylist::RegisterCustomPropertyResult::SuccessfullyRegistered
+        ) {
+            self.clear_layout_rect_cache();
             self.note_realtime_layout_input_change();
         }
         result
-    }
-
-    pub(crate) fn validate_css_custom_property_registration_for_document(
-        &self,
-        document: DomHandle,
-        registration: &CssCustomPropertyRegistration,
-    ) -> style::stylist::RegisterCustomPropertyResult {
-        let base_url = self.style_base_url_for_document(document);
-        self.style_engine
-            .validate_css_custom_property_registration(registration, base_url)
     }
 
     fn style_base_url_for_document(&self, document: DomHandle) -> url::Url {

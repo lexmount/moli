@@ -3,7 +3,7 @@ use crate::{
     context_bootstrap::range::current_document_object,
     document_runtime::DomHandle,
     native_bridge::{callback_value_dom_handle, child_window_handle_from_marker_data},
-    style_engine::{CssCustomPropertyRegistration, CssCustomPropertyRegistrationError},
+    style_engine::CssCustomPropertyRegistration,
     util::{get_private_value, set_private_value},
     webidl,
 };
@@ -51,33 +51,9 @@ pub(super) fn css_register_property_callback<'s>(
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    match host
-        .validate_css_custom_property_registration_for_document(document_handle, &registration)
-    {
-        RegisterCustomPropertyResult::SuccessfullyRegistered => {}
-        RegisterCustomPropertyResult::AlreadyRegistered => {
-            webidl::throw_dom_exception(
-                scope,
-                "InvalidModificationError",
-                "CSS custom property is already registered.",
-            );
-            return;
-        }
-        error => {
-            throw_css_property_registration_error(scope, error);
-            return;
-        }
-    }
-
-    match host.register_css_custom_property_for_document(document_handle, registration) {
-        Ok(()) => {}
-        Err(CssCustomPropertyRegistrationError::AlreadyRegistered) => {
-            webidl::throw_dom_exception(
-                scope,
-                "InvalidModificationError",
-                "CSS custom property is already registered.",
-            );
-        }
+    let result = host.register_css_custom_property_for_document(document_handle, registration);
+    if !matches!(result, RegisterCustomPropertyResult::SuccessfullyRegistered) {
+        throw_css_property_registration_error(scope, result);
     }
 }
 

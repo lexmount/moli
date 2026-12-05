@@ -22,11 +22,6 @@ pub(crate) struct CssCustomPropertyRegistrationRecord {
     pub(crate) base_url: url::Url,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CssCustomPropertyRegistrationError {
-    AlreadyRegistered,
-}
-
 #[derive(Debug, Default)]
 pub(super) struct CssCustomPropertyRegistry {
     registrations: RefCell<IndexMap<String, CssCustomPropertyRegistrationRecord>>,
@@ -41,14 +36,10 @@ impl CssCustomPropertyRegistry {
         self.registrations.borrow_mut().clear();
     }
 
-    fn register(
-        &self,
-        registration: CssCustomPropertyRegistration,
-        base_url: url::Url,
-    ) -> Result<(), CssCustomPropertyRegistrationError> {
+    fn register(&self, registration: CssCustomPropertyRegistration, base_url: url::Url) -> bool {
         let mut registrations = self.registrations.borrow_mut();
         if registrations.contains_key(&registration.name) {
-            return Err(CssCustomPropertyRegistrationError::AlreadyRegistered);
+            return false;
         }
         registrations.insert(
             registration.name.clone(),
@@ -57,7 +48,7 @@ impl CssCustomPropertyRegistry {
                 base_url,
             },
         );
-        Ok(())
+        true
     }
 
     fn registration(&self, name: &str) -> Option<CssCustomPropertyRegistration> {
@@ -73,29 +64,31 @@ impl CssCustomPropertyRegistry {
 }
 
 impl MoliStyleEngine {
-    pub(crate) fn validate_css_custom_property_registration(
-        &self,
-        registration: &CssCustomPropertyRegistration,
-        base_url: url::Url,
-    ) -> RegisterCustomPropertyResult {
-        style::stylist::Stylist::validate_custom_property_registration(
-            &UrlExtraData::from(base_url),
-            &registration.name,
-            &registration.syntax,
-            registration.initial_value.as_deref(),
-        )
-    }
-
     pub(crate) fn register_css_custom_property_for_document(
         &mut self,
         document: crate::document_runtime::DomHandle,
         registration: CssCustomPropertyRegistration,
         base_url: url::Url,
-    ) -> Result<(), CssCustomPropertyRegistrationError> {
+    ) -> RegisterCustomPropertyResult {
+        let validation = style::stylist::Stylist::validate_custom_property_registration(
+            &UrlExtraData::from(base_url.clone()),
+            &registration.name,
+            &registration.syntax,
+            registration.initial_value.as_deref(),
+        );
+        if !matches!(
+            validation,
+            RegisterCustomPropertyResult::SuccessfullyRegistered
+        ) {
+            return validation;
+        }
         let world = self.world_for_document(document);
-        world
+        if !world
             .registered_custom_properties
-            .register(registration, base_url)?;
+            .register(registration, base_url)
+        {
+            return RegisterCustomPropertyResult::AlreadyRegistered;
+        }
         world.document_state.note_style_input_change();
         world.document_state.record_source_dirty_scope(
             StyleScopeId::Document(document),
@@ -103,7 +96,7 @@ impl MoliStyleEngine {
             std::iter::empty(),
             [document],
         );
-        Ok(())
+        RegisterCustomPropertyResult::SuccessfullyRegistered
     }
 
     pub(crate) fn registered_css_custom_property_registration_for_document(
