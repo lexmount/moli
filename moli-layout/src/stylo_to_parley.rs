@@ -25,7 +25,7 @@ use style::{
         },
         computed::{
             Length, OverflowWrap as StyloOverflowWrap, TextDecorationLine,
-            WordBreak as StyloWordBreak,
+            WordBreak as StyloWordBreak, Zoom,
         },
         generics::{length::GenericLengthPercentageOrAuto, text::GenericTextDecorationLength},
     },
@@ -40,6 +40,20 @@ use crate::{
 // weight is below the request, including the CSS 500 -> regular 400 match.
 // Keep this browser threshold independent of the library's default policy.
 const SYNTHETIC_BOLD_THRESHOLD: f32 = 600.0;
+const SYNTHETIC_EMBOLDEN_X_EM: f32 = 0.015_125;
+const SYNTHETIC_EMBOLDEN_Y_EM: f32 = 0.012_1;
+const MAX_SYNTHETIC_EMBOLDEN_PX: f32 = 0.3;
+
+pub(crate) fn synthetic_embolden(font_size: f32, enabled: bool) -> PaintPoint {
+    if !enabled {
+        return PaintPoint::ZERO;
+    }
+    let font_size = font_size.max(0.0);
+    PaintPoint::new(
+        (SYNTHETIC_EMBOLDEN_X_EM * font_size).min(MAX_SYNTHETIC_EMBOLDEN_PX),
+        (SYNTHETIC_EMBOLDEN_Y_EM * font_size).min(MAX_SYNTHETIC_EMBOLDEN_PX),
+    )
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TextDecorationBrush {
@@ -75,6 +89,8 @@ pub(crate) struct TextBrush {
     pub(crate) shadows: Arc<[TextShadowBrush]>,
     /// `-webkit-text-stroke` and its `paint-order` position.
     pub(crate) stroke: Option<PaintTextStroke>,
+    /// Indices of the fill and stroke paint servers used by an SVG text run.
+    pub(crate) svg_brushes: [Option<std::num::NonZeroU32>; 2],
 }
 
 impl Default for TextBrush {
@@ -86,31 +102,44 @@ impl Default for TextBrush {
             decoration: TextDecorationBrush::default(),
             shadows: Arc::from([]),
             stroke: None,
+            svg_brushes: [None; 2],
         }
     }
 }
 
 pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'static, TextBrush> {
+    text_style_in_units(computed, Zoom::ONE)
+}
+
+pub(crate) fn svg_text_style(computed: &ComputedValues) -> TextStyle<'static, 'static, TextBrush> {
+    text_style_in_units(computed, computed.effective_zoom)
+}
+
+fn text_style_in_units(
+    computed: &ComputedValues,
+    zoom: Zoom,
+) -> TextStyle<'static, 'static, TextBrush> {
     let font = computed.get_font();
     let inherited_text = computed.get_inherited_text();
-    let font_size = font.font_size.used_size.0.px();
+    let computed_font_size = font.font_size.used_size.0.px();
+    let font_size = zoom.unzoom(computed_font_size);
     let line_height = match font.line_height {
         style::values::computed::font::LineHeight::Normal => LineHeight::MetricsRelative(1.0),
         style::values::computed::font::LineHeight::Number(number) => {
             LineHeight::FontSizeRelative(number.0)
         }
         style::values::computed::font::LineHeight::Length(length) => {
-            LineHeight::Absolute(length.0.px())
+            LineHeight::Absolute(zoom.unzoom(length.0.px()))
         }
     };
     let letter_spacing = inherited_text
         .letter_spacing
         .0
-        .resolve(Length::new(font_size))
+        .resolve(Length::new(computed_font_size))
         .px();
     let word_spacing = inherited_text
         .word_spacing
-        .resolve(Length::new(font_size))
+        .resolve(Length::new(computed_font_size))
         .px();
 
     let families = font
@@ -146,14 +175,17 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
         StyloTextDecorationStyle::Wavy => PaintTextDecorationStyle::Wavy,
     };
     let decoration_thickness = match computed.clone_text_decoration_thickness() {
-        GenericTextDecorationLength::LengthPercentage(length) => {
-            Some(length.resolve(Length::new(font_size)).px().max(0.0))
-        }
+        GenericTextDecorationLength::LengthPercentage(length) => Some(
+            length
+                .resolve(Length::new(computed_font_size))
+                .px()
+                .max(0.0),
+        ),
         GenericTextDecorationLength::Auto | GenericTextDecorationLength::FromFont => None,
     };
     let underline_offset = match computed.clone_text_underline_offset() {
         GenericLengthPercentageOrAuto::LengthPercentage(length) => {
-            Some(length.resolve(Length::new(font_size)).px())
+            Some(length.resolve(Length::new(computed_font_size)).px())
         }
         GenericLengthPercentageOrAuto::Auto => None,
     };
@@ -203,8 +235,8 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
         font_features: FontFeatures::List(Cow::Owned(features)),
         locale: None,
         line_height,
-        word_spacing,
-        letter_spacing,
+        word_spacing: zoom.unzoom(word_spacing),
+        letter_spacing: zoom.unzoom(letter_spacing),
         text_wrap_mode: match inherited_text.text_wrap_mode {
             style::computed_values::text_wrap_mode::T::Wrap => TextWrapMode::Wrap,
             style::computed_values::text_wrap_mode::T::Nowrap => TextWrapMode::NoWrap,
@@ -227,6 +259,7 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
             decoration,
             shadows: shadows.into(),
             stroke: text_stroke(computed, &current_color),
+            svg_brushes: [None; 2],
         },
         has_underline: decoration.underline,
         underline_offset,
@@ -451,9 +484,5 @@ fn text_stroke(
         .map(|position| order.order_at(position))
         .find(|part| matches!(part, PaintOrder::Fill | PaintOrder::Stroke))
         == Some(PaintOrder::Stroke);
-    Some(PaintTextStroke {
-        width,
-        color,
-        paint_first,
-    })
+    Some(PaintTextStroke::css(width, color, paint_first))
 }

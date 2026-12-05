@@ -32,7 +32,7 @@ pub(super) fn validate(snapshot: &PaintSnapshot) -> Result<(), PdfError> {
                 filter,
                 ..
             } => (
-                shape(clip) && opacity.is_finite() && filter.is_none_or(valid_filter),
+                shape(clip) && opacity.is_finite() && filter.as_ref().is_none_or(valid_filter),
                 *transform,
             ),
             PaintFragment::PushClip {
@@ -151,7 +151,8 @@ fn glyphs(run: &PaintGlyphRun) -> bool {
         && run.glyphs.iter().all(|g| finite([g.x, g.y]))
         && run
             .stroke
-            .is_none_or(|s| s.width.is_finite() && s.width >= 0.0)
+            .as_ref()
+            .is_none_or(|s| s.width() >= 0.0 && s.outline().is_finite())
         && run.text.as_ref().is_none_or(|t| {
             t.clusters.len() == run.glyphs.len()
                 && t.clusters.iter().all(|r| t.text.get(r.clone()).is_some())
@@ -179,8 +180,8 @@ fn brush(b: &PaintBrush) -> bool {
         }
     }
 }
-fn valid_filter(f: PaintFilter) -> bool {
-    match f {
+fn valid_filter(f: &PaintFilter) -> bool {
+    match *f {
         PaintFilter::Blur(v)
         | PaintFilter::Brightness(v)
         | PaintFilter::Contrast(v)
@@ -190,10 +191,13 @@ fn valid_filter(f: PaintFilter) -> bool {
         | PaintFilter::Opacity(v)
         | PaintFilter::Saturate(v)
         | PaintFilter::Sepia(v) => v.is_finite(),
+        PaintFilter::LuminanceToAlpha { .. } => true,
+        PaintFilter::Offset(offset) => point(offset),
         PaintFilter::DropShadow {
             offset,
             blur_radius,
             ..
         } => point(offset) && blur_radius.is_finite(),
+        PaintFilter::SvgGraph(ref graph) => graph.maximum_outset().is_finite(),
     }
 }

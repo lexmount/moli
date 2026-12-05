@@ -887,6 +887,22 @@ impl ScriptVm {
                                 .then(|| observable_response.body_bytes());
                             crate::context_bootstrap::finish_font_face_url_load(scope, face, bytes);
                         }
+                        PendingSubresourceContinuation::SvgUse { load, .. } => {
+                            let svg = (200..300).contains(&response_status)
+                                && metadata.response_type.is_readable()
+                                && pending.request_origin.same_origin_url(&observable_response.final_url)
+                                && moli_web_mime::extract_response_mime_essence(&observable_response.headers)
+                                    .as_deref()
+                                    .is_some_and(moli_web_mime::is_svg_image_mime_essence);
+                            let bytes = parkable_image
+                                .as_ref()
+                                .filter(|encoded| svg && encoded.len() <= moli_image::MAX_ENCODED_SVG_BYTES)
+                                .and_then(|encoded| encoded.snapshot().ok());
+                            context_host.borrow_mut().finish_svg_use_load(
+                                &load,
+                                bytes.as_deref().map(|bytes| (&observable_response.final_url, bytes)),
+                            );
+                        }
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,
                             target,
@@ -1037,6 +1053,9 @@ impl ScriptVm {
                         PendingSubresourceContinuation::FontFace(face) => {
                             let face = v8::Local::new(scope, face);
                             crate::context_bootstrap::finish_font_face_url_load(scope, face, None);
+                        }
+                        PendingSubresourceContinuation::SvgUse { load, .. } => {
+                            context_host.borrow_mut().finish_svg_use_load(&load, None);
                         }
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,

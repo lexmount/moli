@@ -23,7 +23,7 @@ pub(crate) enum AvailableSpaceMargins {
     Excluded,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ReplacedContext {
     inherent_size: Size<f32>,
     attribute_size: Size<Option<f32>>,

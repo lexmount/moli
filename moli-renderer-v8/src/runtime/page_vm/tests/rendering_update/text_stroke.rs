@@ -62,7 +62,7 @@ document.body.innerHTML = '<div id=title>A</div>';
             fragment,
             moli_layout::PaintFragment::GlyphRun(run)
                 if run.color == moli_layout::PaintColor::BLACK
-                    && run.stroke.is_some_and(|stroke| stroke.width == 8.0
+                    && run.stroke.as_ref().is_some_and(|stroke| stroke.width() == 8.0
                         && stroke.color == moli_layout::PaintColor::BLACK)
         )));
         assert_eq!(

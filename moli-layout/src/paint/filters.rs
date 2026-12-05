@@ -10,15 +10,21 @@ use crate::{
     LayoutPoint, LayoutRect, PaintFilter, ResolvedLayoutStyle, style::absolute_paint_color,
 };
 
-pub(super) struct ProjectedFilters {
-    pub(super) effects: Vec<PaintFilter>,
+pub(crate) struct ProjectedFilters {
+    pub(crate) effects: Vec<PaintFilter>,
     pub(super) has_identity_effect: bool,
     pub(super) skipped_url: bool,
     pub(super) has_backdrop_filter: bool,
 }
 
-pub(super) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
-    let Some(computed) = style.stylo_computed_values() else {
+pub(crate) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
+    project_computed_filters(style.stylo_computed_values().map(std::ops::Deref::deref))
+}
+
+pub(crate) fn project_computed_filters(
+    computed: Option<&style::properties::ComputedValues>,
+) -> ProjectedFilters {
+    let Some(computed) = computed else {
         return ProjectedFilters {
             effects: Vec::new(),
             has_identity_effect: false,
@@ -57,7 +63,7 @@ pub(super) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
             })
         })
         .filter(|effect| {
-            let identity = is_identity_color_filter(*effect);
+            let identity = is_identity_color_filter(effect);
             has_identity_effect |= identity;
             !identity
         })
@@ -70,8 +76,8 @@ pub(super) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
     }
 }
 
-fn is_identity_color_filter(filter: PaintFilter) -> bool {
-    match filter {
+fn is_identity_color_filter(filter: &PaintFilter) -> bool {
+    match *filter {
         PaintFilter::Brightness(amount)
         | PaintFilter::Contrast(amount)
         | PaintFilter::Opacity(amount)
@@ -80,7 +86,11 @@ fn is_identity_color_filter(filter: PaintFilter) -> bool {
         | PaintFilter::HueRotate(amount)
         | PaintFilter::Invert(amount)
         | PaintFilter::Sepia(amount) => amount == 0.0,
-        PaintFilter::Blur(_) | PaintFilter::DropShadow { .. } => false,
+        PaintFilter::Blur(_)
+        | PaintFilter::DropShadow { .. }
+        | PaintFilter::Offset(_)
+        | PaintFilter::LuminanceToAlpha { .. }
+        | PaintFilter::SvgGraph(_) => false,
     }
 }
 
@@ -109,6 +119,16 @@ pub(super) fn expanded_filter_clip(rect: LayoutRect, effects: &[PaintFilter]) ->
                     expansion + offset.y.max(0.0),
                 )
             }
+            PaintFilter::Offset(offset) => (
+                -(-offset.x).max(0.0),
+                -(-offset.y).max(0.0),
+                offset.x.max(0.0),
+                offset.y.max(0.0),
+            ),
+            PaintFilter::SvgGraph(ref graph) => {
+                let outset = graph.maximum_outset();
+                (-outset, -outset, outset, outset)
+            }
             PaintFilter::Brightness(_)
             | PaintFilter::Contrast(_)
             | PaintFilter::Grayscale(_)
@@ -116,7 +136,8 @@ pub(super) fn expanded_filter_clip(rect: LayoutRect, effects: &[PaintFilter]) ->
             | PaintFilter::Invert(_)
             | PaintFilter::Opacity(_)
             | PaintFilter::Saturate(_)
-            | PaintFilter::Sepia(_) => (0.0, 0.0, 0.0, 0.0),
+            | PaintFilter::Sepia(_)
+            | PaintFilter::LuminanceToAlpha { .. } => (0.0, 0.0, 0.0, 0.0),
         };
         left = left.min(effect_left);
         top = top.min(effect_top);

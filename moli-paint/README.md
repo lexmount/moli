@@ -29,15 +29,14 @@ The dependency uses a fixed Git revision with only `raster-images` enabled;
 `simple-text` remains disabled because Parley already performs shaping. Krilla's
 own `pdf-writer` Git pin (`fdf0901`) is recorded in `Cargo.lock`. This revision
 requires Rust 1.92; the repository toolchain is 1.100.0. Krilla and the adapter now
-share `skrifa` 0.44 with Parley, Vello and usvg. The adapter uses `skrifa::raw`
+share `skrifa` 0.44 with Parley and Vello. The adapter uses `skrifa::raw`
 instead of declaring a separate `read-fonts` dependency. Moli's root
 `[patch.crates-io]` also aligns `subsetter` with `skrifa` 0.44 and `write-fonts`
 0.50, so subsetting shares `read-fonts` 0.41 and `font-types` 0.12 with the
 rendering stack. The patch pins our [subsetter dependency update](https://github.com/lexmount/subsetter/commit/8d3815245835af309559c3b4a872d6a0a54913a9)
 and can be removed when upstream publishes compatible fontations dependencies.
 The dependency update preserves the subsetting algorithm, variable fonts and
-CFF2 support. Krilla's `imagesize` 0.14 and `base64` 0.22
-also coexist with usvg's 0.15 and 0.23; their version requirements do not overlap.
+CFF2 support.
 
 Synthetic weight is expressed in local CSS pixels. The pinned AnyRender CPU
 adapter passes it to both fill and stroke; the Glifo patch converts it when
@@ -99,8 +98,6 @@ containing isolated layer. Shadow and clip-mask glyphs never add semantic copies
 When visible lettering comes only from `background-clip:text` with a transparent
 foreground, it is rasterized mask artwork and is not searchable in this version.
 
-`krilla-svg` was evaluated but not added: both its compatible release and the
-pinned upstream Git revision use usvg 0.47, while Moli owns usvg 0.48 trees.
 Basic SVG geometry reuses the existing AnyRender lowering; more complex SVGs
 use a bounded image fallback.
 

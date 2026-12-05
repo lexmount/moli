@@ -131,6 +131,7 @@ impl DocumentLayoutState {
                 self.latest_layout
                     .main
                     .services
+                    .get_mut()
                     .get_or_insert_with(Default::default),
             );
         }
@@ -145,6 +146,7 @@ impl DocumentLayoutState {
             .entry(document)
             .or_default()
             .services
+            .get_mut()
             .get_or_insert_with(Default::default);
         consume(fonts, services)
     }
@@ -154,7 +156,7 @@ impl DocumentLayoutState {
             if fonts.remove(&document).is_some()
                 && let Some(slot) = self.latest_layout.embedded.get_mut(&document)
             {
-                slot.services = None;
+                *slot.services.get_mut() = None;
             }
             if fonts.is_empty() {
                 self.embedded_web_fonts = None;
@@ -181,6 +183,7 @@ impl DocumentLayoutState {
                 self.latest_layout
                     .main
                     .services
+                    .get_mut()
                     .get_or_insert_with(Default::default),
                 &mut self.latest_layout.embedded,
             );
@@ -195,14 +198,17 @@ impl DocumentLayoutState {
             .entry(document)
             .or_default()
             .services
+            .get_mut()
             .take()
             .unwrap_or_default();
         let output = consume(&mut services, &mut self.latest_layout.embedded);
-        self.latest_layout
+        *self
+            .latest_layout
             .embedded
             .entry(document)
             .or_default()
-            .services = Some(services);
+            .services
+            .get_mut() = Some(services);
         output
     }
 
@@ -444,6 +450,7 @@ impl DocumentLayoutState {
                 self.latest_layout
                     .main
                     .services
+                    .get_mut()
                     .get_or_insert_with(Default::default),
             );
         }
@@ -461,7 +468,7 @@ impl DocumentLayoutState {
                 .latest_layout
                 .embedded
                 .get_mut(&document)
-                .and_then(|slot| slot.services.as_mut())
+                .and_then(|slot| slot.services.get_mut().as_mut())
         {
             return fonts.retain_active_slots(resources, services);
         }
@@ -537,6 +544,7 @@ impl DocumentLayoutState {
             self.latest_layout
                 .main
                 .services
+                .borrow()
                 .as_ref()
                 .map_or(0, DocumentLayoutServices::web_font_count),
         )

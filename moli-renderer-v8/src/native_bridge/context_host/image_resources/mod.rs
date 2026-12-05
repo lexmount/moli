@@ -18,7 +18,18 @@ pub(crate) use css::{
 };
 pub(crate) use preload::{ScannedImagePreloadAdmission, SharedScannedImagePreloadLoad};
 pub(super) use state::ImageResourceStore;
-pub(crate) use state::ReadyImageForLayout;
+
+#[derive(Clone, Copy)]
+pub(crate) enum CanvasImageSize {
+    Draw {
+        default_size: (u32, u32),
+    },
+    NaturalPixels,
+    Bitmap {
+        resize_width: Option<u32>,
+        resize_height: Option<u32>,
+    },
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ImageResourceRequestIdentity {
@@ -29,12 +40,13 @@ pub(super) struct ImageResourceRequestIdentity {
     pub(super) request_key: ImageRequestKey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ImageResponseDescriptor {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(super) decode_metadata: ImageDecodeMetadata,
     pub(super) readable_from_request_origin: bool,
+    pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +59,8 @@ impl ImageDecodeMetadata {
     pub(super) fn retained_byte_len(self, encoded_len: usize) -> Option<usize> {
         match self {
             Self::Raster(metadata) => Some(metadata.decoded_byte_len()),
-            Self::Svg(metadata) => metadata.retained_byte_estimate(encoded_len),
+            // Reserve a conservative amount before the decoded tree can be measured.
+            Self::Svg(_) => encoded_len.checked_mul(8),
         }
     }
 }
@@ -59,6 +72,7 @@ impl ImageResponseDescriptor {
             height: metadata.height,
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
             readable_from_request_origin: false,
+            svg_base_url: None,
         }
     }
 
@@ -69,7 +83,15 @@ impl ImageResponseDescriptor {
             height,
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
             readable_from_request_origin: false,
+            svg_base_url: None,
         })
+    }
+
+    pub(crate) fn with_response_url(mut self, url: &url::Url) -> Self {
+        if matches!(self.decode_metadata, ImageDecodeMetadata::Svg(_)) && !url.cannot_be_a_base() {
+            self.svg_base_url = Some(std::sync::Arc::new(url.clone()));
+        }
+        self
     }
 
     pub(crate) fn with_canvas_readback(
@@ -141,12 +163,20 @@ impl super::PageScriptHost {
             .layout_policy()
             .is_realtime()
             .then(|| self.image_resources.intrinsic_dimensions(element));
+        let svg_image = before.is_some()
+            && self
+                .dom_host()
+                .element(element)
+                .is_some_and(|element| element.is_svg_element("image"));
+        let ready = svg_image.then(|| self.image_resources.ready_for_layout(element));
         let result = update(self);
         if let Some(before) = before
-            && before != self.image_resources.intrinsic_dimensions(element)
+            && (before != self.image_resources.intrinsic_dimensions(element)
+                || ready
+                    .is_some_and(|ready| ready != self.image_resources.ready_for_layout(element)))
             && let Some(document) = self.dom_host().owner_document_handle(element)
         {
-            self.note_realtime_document_layout_input_change(document);
+            self.note_realtime_element_layout_input_change(document, element);
         }
         result
     }
@@ -231,7 +261,10 @@ impl super::PageScriptHost {
         self.image_resources.claim_scanned_preload(element)
     }
 
-    pub(crate) fn ready_image_for_layout(&self, element: DomHandle) -> Option<ReadyImageForLayout> {
+    pub(crate) fn ready_image_for_layout(
+        &self,
+        element: DomHandle,
+    ) -> Option<moli_layout::LayoutImageResource> {
         self.image_resources.ready_for_layout(element)
     }
 
@@ -322,7 +355,7 @@ impl super::PageScriptHost {
         if !self
             .image_resources
             .css
-            .mark_decode_queued(identity, descriptor)
+            .mark_decode_queued(identity, descriptor.clone())
         {
             return false;
         }
@@ -336,7 +369,7 @@ impl super::PageScriptHost {
                     runner,
                     self.image_resources.css.clone(),
                     identity.clone(),
-                    descriptor.decode_metadata,
+                    descriptor,
                     encoded,
                 )
             });
@@ -369,12 +402,14 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
-    pub(crate) fn canvas_image_for_draw(
+    pub(crate) fn canvas_image_pixels(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
+        size: CanvasImageSize,
     ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-        self.image_resources.canvas_image_for_draw(element, origin)
+        self.image_resources
+            .canvas_image_pixels(element, origin, size)
     }
 
     pub(crate) fn has_ready_image_request(&self, request_key: &ImageRequestKey) -> bool {
@@ -521,7 +556,7 @@ impl super::PageScriptHost {
         if decode_enabled {
             if !self
                 .image_resources
-                .mark_decode_queued(&identity, descriptor)
+                .mark_decode_queued(&identity, descriptor.clone())
             {
                 return ImageResponseCompletion::Ignored;
             }
@@ -535,7 +570,7 @@ impl super::PageScriptHost {
                         self.page_image_load_event_sender(),
                         identity.clone(),
                         pending.target(),
-                        descriptor.decode_metadata,
+                        descriptor,
                         encoded,
                     )
                 });

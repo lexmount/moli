@@ -23,6 +23,9 @@ use border::paint_border;
 use brush::{paint_fill, paint_stroke};
 pub(crate) use effects::{backend_filter, paint_box_shadow};
 use image::{paint_image, paint_svg_image};
+pub(crate) use image::{
+    positioned_svg_image, raster_brush, svg_image_snapshot, svg_scene_snapshot,
+};
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};
@@ -36,7 +39,7 @@ pub(crate) fn paint_fragment(
     scale: f64,
     output: Rect,
     input: Rect,
-) {
+) -> Result<(), crate::PaintError> {
     match fragment {
         PaintFragment::PushLayer {
             opacity,
@@ -47,12 +50,22 @@ pub(crate) fn paint_fragment(
             filter,
         } => {
             let clip = to_backend_shape(clip);
+            let blend = to_backend_blend_mode(*blend_mode, *composite);
+            let filter = filter.as_ref().and_then(backend_filter).map(Arc::new);
+            let opacity = sanitize_unit(*opacity);
+            // Preserve PushLayer isolation when Vello CPU would use only a clip.
+            // This guard is adapted from Blitz's destination mask compositing.
+            let opacity = if opacity == 1.0 && blend == BlendMode::default() && filter.is_none() {
+                1.0 - f32::EPSILON
+            } else {
+                opacity
+            };
             scene.push_layer(
-                to_backend_blend_mode(*blend_mode, *composite),
-                sanitize_unit(*opacity),
+                blend,
+                opacity,
                 device_transform(*transform, scale),
                 &clip,
-                filter.as_ref().and_then(backend_filter).map(Arc::new),
+                filter,
                 None,
             );
         }
@@ -107,11 +120,14 @@ pub(crate) fn paint_fragment(
         PaintFragment::TextShadow(shadow) => paint_text_shadow(scene, snapshot, shadow, scale),
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
         PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale),
-        PaintFragment::SvgImage(image) => paint_svg_image(scene, snapshot, image, scale),
+        PaintFragment::SvgImage(image) => {
+            paint_svg_image(scene, snapshot, image, scale, output, input)?
+        }
         PaintFragment::Tiles(tiles) => {
-            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)
+            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)?
         }
     }
+    Ok(())
 }
 
 pub(crate) fn to_backend_blend_mode(

@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
 
 use crate::{
@@ -7,7 +9,9 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct DocumentLayout {
-    pub(crate) services: Option<DocumentLayoutServices>,
+    // Lazy SVG paint can need shaping or embedded CSS layout while reading
+    // this same Document's published tree.
+    pub(crate) services: RefCell<Option<DocumentLayoutServices>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
     pub(crate) resource_revision: u64,
 }
@@ -26,10 +30,13 @@ impl PublishedDocumentLayout {
         frame: Option<DomHandle>,
         owner: Option<FrameDocumentTaskOwner>,
         tree: FrozenLayoutTree<DomHandle>,
-        work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+        mut work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
         revisions: Option<DocumentLayoutRevisions>,
     ) -> Self {
         let retention = tree.retention_metrics();
+        if let Some(work) = &mut work {
+            work.prune_inline_svg_layouts(&tree);
+        }
         Self {
             frame,
             owner,
@@ -50,16 +57,6 @@ impl PublishedDocumentLayout {
             return None;
         }
         self.work.take()
-    }
-
-    pub(crate) fn clear_inline_svg_geometry(&mut self) {
-        if self.tree.has_svg_viewports() {
-            self.tree.clear_inline_svg_geometry();
-            self.retention = self.tree.retention_metrics();
-        }
-        if let Some(work) = &mut self.work {
-            work.clear_inline_svg_images();
-        }
     }
 }
 

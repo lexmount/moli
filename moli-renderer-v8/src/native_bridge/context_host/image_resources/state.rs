@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use moli_layout::{LayoutImageContent, LayoutImageResource};
 use parking_lot::Mutex;
 
 use super::{
@@ -15,14 +16,6 @@ use super::{
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
 use crate::types::ImageRequestKey;
-
-#[derive(Clone)]
-pub(crate) struct ReadyImageForLayout {
-    pub(crate) intrinsic_width: f32,
-    pub(crate) intrinsic_height: f32,
-    pub(crate) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(crate) svg: Option<Arc<moli_image::SvgImage>>,
-}
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
@@ -49,8 +42,24 @@ enum ImageResourceState {
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
     pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(super) svg: Option<Arc<moli_image::SvgImage>>,
+    pub(super) svg: Option<Arc<moli_svg_dom::SvgImageDocument>>,
     pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
+}
+
+impl ReadyImageResource {
+    pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
+        let content = match (&self.pixels, &self.svg) {
+            (Some(pixels), _) => LayoutImageContent::Raster(pixels.clone()),
+            (None, Some(svg)) => LayoutImageContent::SvgSource(svg.clone()),
+            (None, None) => return None,
+        };
+        let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(self, density);
+        Some(LayoutImageResource {
+            intrinsic_width,
+            intrinsic_height,
+            content,
+        })
+    }
 }
 
 /// Weak exact-request index shared by HTML image slots and CSS image slots.
@@ -206,7 +215,7 @@ impl ImageResourceStore {
                 identity: current,
                 state: ImageResourceState::DecodeQueued(descriptor),
                 ..
-            }) if current == identity => *descriptor,
+            }) if current == identity => descriptor.clone(),
             _ => return false,
         };
         let (pixels, svg) = match ready.content {
@@ -255,7 +264,7 @@ impl ImageResourceStore {
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
         pixels: Option<Arc<moli_image::RgbaImage>>,
-        svg: Option<Arc<moli_image::SvgImage>>,
+        svg: Option<Arc<moli_svg_dom::SvgImageDocument>>,
         decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
@@ -291,47 +300,58 @@ impl ImageResourceStore {
         true
     }
 
-    pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<ReadyImageForLayout> {
+    pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        let (intrinsic_width, intrinsic_height) =
-            intrinsic_dimensions(resource, slot.identity.request_key.density());
-        Some(ReadyImageForLayout {
-            intrinsic_width,
-            intrinsic_height,
-            pixels: resource.pixels.clone(),
-            svg: resource.svg.clone(),
-        })
+        resource.for_layout(slot.identity.request_key.density())
     }
 
-    pub(super) fn canvas_image_for_draw(
+    pub(super) fn canvas_image_pixels(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
+        size: super::CanvasImageSize,
     ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
         let url = url::Url::parse(slot.identity.request_key.url()).ok()?;
-        let readable = resource.descriptor.readable_from_request_origin;
-        if url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
+        let local_data = url.scheme() == "data";
+        let readable = local_data || resource.descriptor.readable_from_request_origin;
+        if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
             return None;
         }
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let super::ImageDecodeMetadata::Raster(metadata) = resource.descriptor.decode_metadata
-        else {
-            return None;
+        let (pixels, presentation_size) = match resource.descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Raster(metadata) => {
+                let (width, height) = metadata.presentation_dimensions();
+                (
+                    resource.pixels.clone()?,
+                    (f64::from(width) / density, f64::from(height) / density),
+                )
+            }
+            super::ImageDecodeMetadata::Svg(metadata) => {
+                let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
+                let raster =
+                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
+                        .ok()?;
+                let scene = resource
+                    .svg
+                    .as_ref()?
+                    .layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
+                let image =
+                    moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
+                let pixels = Arc::new(
+                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
+                );
+                (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
+            }
         };
-        let (width, height) = metadata.presentation_dimensions();
-        Some((
-            resource.pixels.clone()?,
-            (f64::from(width) / density, f64::from(height) / density),
-            readable,
-        ))
+        Some((pixels, presentation_size, readable))
     }
 
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
@@ -401,11 +421,6 @@ impl ImageResourceStore {
         self.visual_generation.current()
     }
 
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
     pub(in crate::native_bridge::context_host) fn bump_visual_generation(&self) {
         self.visual_generation.bump();
     }
@@ -418,6 +433,45 @@ impl ImageResourceStore {
     #[cfg(all(test, feature = "devtools"))]
     pub(super) fn visual_generation_handle_for_test(&self) -> VisualResourceGeneration {
         self.visual_generation.clone()
+    }
+}
+
+fn svg_canvas_sizes(
+    metadata: moli_image::SvgImageMetadata,
+    size: super::CanvasImageSize,
+) -> Option<((f32, f32), (f32, f32))> {
+    let concrete = (metadata.concrete_width, metadata.concrete_height);
+    match size {
+        super::CanvasImageSize::Draw { default_size } => {
+            let size = metadata.concrete_size_for((default_size.0 as f32, default_size.1 as f32));
+            Some((size, size))
+        }
+        super::CanvasImageSize::NaturalPixels => Some((concrete, concrete)),
+        super::CanvasImageSize::Bitmap {
+            resize_width,
+            resize_height,
+        } => {
+            let width = resize_width.map(|width| width as f32);
+            let height = resize_height.map(|height| height as f32);
+            if let Some((natural_width, natural_height)) =
+                metadata.intrinsic_width.zip(metadata.intrinsic_height)
+            {
+                let size = match (width, height) {
+                    (Some(width), Some(height)) => (width, height),
+                    (Some(width), None) => (width, (width * natural_height / natural_width).ceil()),
+                    (None, Some(height)) => {
+                        ((height * natural_width / natural_height).ceil(), height)
+                    }
+                    (None, None) => concrete,
+                };
+                Some((concrete, size))
+            } else {
+                // Without both natural axes, the resize dimensions supply
+                // the SVG viewport as well as the bitmap size.
+                let size = width.zip(height)?;
+                Some((size, size))
+            }
+        }
     }
 }
 

@@ -54,6 +54,42 @@ fn rasterizes_into_existing_bgra_storage_with_straight_alpha() {
 }
 
 #[test]
+fn scene_output_checks_the_actual_raster_tile_region() {
+    use moli_layout::{PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let mut snapshot = snapshot(10_000, 10_000, 1.0);
+    let image = snapshot.add_image(Arc::new(
+        moli_image::RgbaImage::try_new(1, 1, vec![255; 4]).unwrap(),
+    ));
+    let axis = PaintTileAxis {
+        start: 0.0,
+        size: 1.0,
+        step: 1.0,
+        count: 10_000,
+    };
+    snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Image(image, PaintImageSampling::Nearest),
+        source_rect: PaintRect::new(0.0, 0.0, 1.0, 1.0),
+        grid: PaintTileGrid {
+            x: axis,
+            y: axis,
+            coverage: PaintRect::new(0.0, 0.0, 10_000.0, 10_000.0),
+            snap_tiles: true,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+    let mut scene = anyrender::Scene::new();
+    assert_eq!(
+        append_snapshot_to_scene(&mut scene, &snapshot),
+        Err(PaintError::TransientRasterBudgetExceeded {
+            required_bytes: 400_000_000,
+            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+        })
+    );
+    assert!(scene.commands.is_empty());
+}
+
+#[test]
 fn box_shadow_blur_matches_css_sigma_at_retina_scale() {
     let mut snapshot = snapshot(1200, 716, 2.0);
     snapshot.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
@@ -525,14 +561,20 @@ fn spaced_image_tiles_share_the_fractional_device_grid() {
     }
 }
 
+fn native_svg_scene(
+    source: &[u8],
+    width: f32,
+    height: f32,
+) -> Arc<moli_layout::svg::SvgPaintScene> {
+    moli_svg_dom::SvgImageDocument::parse(source, url::Url::parse("about:blank").unwrap())
+        .expect("fixture SVG should parse")
+        .layout(moli_layout::LayoutSize::new(width, height))
+        .expect("fixture SVG should lay out")
+}
+
 #[test]
 fn snapshot_svg_resource_rasterizes_at_its_resolved_destination_size() {
-    let svg = Arc::new(
-        moli_image::decode_svg_image(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1" viewBox="0 0 2 1"><rect width="1" height="1" fill="#ff0000"/><rect x="1" width="1" height="1" fill="#00ff00"/></svg>"##,
-        )
-        .expect("fixture SVG should parse"),
-    );
+    let svg = native_svg_scene(br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1" viewBox="0 0 2 1"><rect width="1" height="1" fill="#ff0000"/><rect x="1" width="1" height="1" fill="#00ff00"/></svg>"##, 20.0, 10.0);
     let mut snapshot = snapshot(20, 10, 1.0);
     let image = snapshot.add_svg_image(svg.clone());
     snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
@@ -550,12 +592,76 @@ fn snapshot_svg_resource_rasterizes_at_its_resolved_destination_size() {
 }
 
 #[test]
+fn repeated_device_aligned_svg_images_keep_the_same_pixels() {
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <linearGradient id="fill"><stop stop-color="red" stop-opacity=".2"/>
+            <stop offset="1" stop-color="blue" stop-opacity=".7"/></linearGradient>
+        <circle cx="10" cy="10" r="8.5" fill="url(#fill)"/>
+    </svg>"##;
+    let render = |reuse| {
+        let mut snapshot = snapshot(40, 20, 2.0);
+        let first = native_svg_scene(source, 20.0, 20.0);
+        for column in 0..2 {
+            let svg = if reuse || column == 0 {
+                first.clone()
+            } else {
+                native_svg_scene(source, 20.0, 20.0)
+            };
+            let image = snapshot.add_svg_image(svg);
+            snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+                image,
+                destination: PaintRect::new((column * 20) as f32, 0.0, 20.0, 20.0),
+                transform: PaintTransform2D::IDENTITY,
+            }));
+        }
+        raster_snapshot(&snapshot).unwrap()
+    };
+    let actual = render(true);
+    let expected = render(false);
+    assert!(actual.rgba == expected.rgba);
+}
+
+#[test]
+fn tiled_svg_image_applies_software_mask_before_repetition() {
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let svg = native_svg_scene(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+            <mask id="m"><rect width="8" height="8" fill="black"/><rect x="4" width="4" height="8" fill="white"/></mask>
+            <rect width="8" height="8" fill="red" mask="url(#m)"/>
+        </svg>"##,
+        8.0,
+        8.0,
+    );
+    let mut snapshot = snapshot(16, 8, 1.0);
+    let image = snapshot.add_svg_image(svg);
+    snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Svg(image, LayoutSize::new(8.0, 8.0)),
+        source_rect: PaintRect::new(0.0, 0.0, 8.0, 8.0),
+        grid: PaintTileGrid {
+            x: PaintTileAxis::new(0.0, 8.0, 8.0, 2),
+            y: PaintTileAxis::new(0.0, 8.0, 0.0, 1),
+            coverage: PaintRect::new(0.0, 0.0, 16.0, 8.0),
+            snap_tiles: false,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+    let rendered = raster_snapshot(&snapshot).unwrap();
+    for x in [2, 10] {
+        assert_eq!(pixel(&rendered, x, 3), [255, 255, 255, 255]);
+    }
+    for x in [6, 14] {
+        assert_eq!(pixel(&rendered, x, 3), [255, 0, 0, 255]);
+    }
+}
+
+#[test]
 fn transformed_svg_text_matches_equivalent_authored_coordinates() {
     let render = |content: &str| {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" font-family="DejaVu Sans" font-size="18">{content}</svg>"#
         );
-        let svg = Arc::new(moli_image::decode_svg_image(source.as_bytes()).unwrap());
+        let svg = native_svg_scene(source.as_bytes(), 100.0, 60.0);
         let mut snapshot = snapshot(100, 60, 1.0);
         let image = snapshot.add_svg_image(svg);
         snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
@@ -588,12 +694,7 @@ fn transformed_svg_text_matches_equivalent_authored_coordinates() {
 
 #[test]
 fn fractional_svg_image_rows_share_pixel_snapped_boundaries() {
-    let svg = Arc::new(
-        moli_image::decode_svg_image(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="#008000"/></svg>"##,
-        )
-        .expect("fixture SVG should parse"),
-    );
+    let svg = native_svg_scene(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="#008000"/></svg>"##, 96.0, 12.0);
     let mut snapshot = PaintSnapshot::new(
         PaintViewport::new(100, 101, 1.0),
         PaintColor::new(1.0, 0.0, 0.0, 1.0),
@@ -734,6 +835,7 @@ fn color_filter_layers_are_executed_by_the_one_shot_rgba_fallback() {
 #[test]
 fn transparent_raster_and_filter_readbacks_preserve_straight_alpha() {
     for filter in [None, Some(PaintFilter::Invert(1.0))] {
+        let filtered = filter.is_some();
         let mut snapshot = snapshot(2, 2, 1.0);
         snapshot.canvas_color = PaintColor::TRANSPARENT;
         snapshot.push_fragment(PaintFragment::PushLayer {
@@ -752,7 +854,7 @@ fn transparent_raster_and_filter_readbacks_preserve_straight_alpha() {
         let image = raster_snapshot(&snapshot).unwrap();
         assert_eq!(
             pixel(&image, 0, 0),
-            if filter.is_some() {
+            if filtered {
                 [0, 255, 255, 128]
             } else {
                 [255, 0, 0, 128]
@@ -980,11 +1082,7 @@ fn text_stroke_is_centered_on_the_outline_and_painted_over_the_fill() {
     assert!(is_black(pixel(&plain, 21, 30)));
 
     let image = raster_stroked_ahem_box(
-        Some(moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: RED,
-            paint_first: false,
-        }),
+        Some(moli_layout::PaintTextStroke::css(8.0, RED, false)),
         0.0,
     );
     // Outer half (4px) outside the outline.
@@ -997,14 +1095,8 @@ fn text_stroke_is_centered_on_the_outline_and_painted_over_the_fill() {
 
 #[test]
 fn paint_order_stroke_fill_paints_the_stroke_beneath_the_fill() {
-    let image = raster_stroked_ahem_box(
-        Some(moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: RED,
-            paint_first: true,
-        }),
-        0.0,
-    );
+    let image =
+        raster_stroked_ahem_box(Some(moli_layout::PaintTextStroke::css(8.0, RED, true)), 0.0);
     assert!(is_red(pixel(&image, 17, 30)), "{:?}", pixel(&image, 17, 30));
     // The fill covers the inner half of the stroke.
     assert!(
@@ -1026,11 +1118,7 @@ fn text_stroke_uses_miter_joins_and_bevels_above_limit_four() {
     run.font = snapshot.intern_font(&font);
     run.font_size = 100.0;
     run.color = PaintColor::TRANSPARENT;
-    run.stroke = Some(moli_layout::PaintTextStroke {
-        width: 10.0,
-        color: RED,
-        paint_first: false,
-    });
+    run.stroke = Some(moli_layout::PaintTextStroke::css(10.0, RED, false));
     run.glyphs = vec![
         moli_layout::PaintGlyph {
             id: 1,
@@ -1055,14 +1143,10 @@ fn text_stroke_uses_miter_joins_and_bevels_above_limit_four() {
 
 #[test]
 fn text_stroke_follows_synthetic_bold_outline_expansion() {
-    let stroke = Some(moli_layout::PaintTextStroke {
-        width: 2.0,
-        color: RED,
-        paint_first: true,
-    });
+    let stroke = Some(moli_layout::PaintTextStroke::css(2.0, RED, true));
     // Embolden is expressed in local CSS pixels, independent of the font's
     // UPEM: 2px moves the fill edge to x=18 and the stroke to 17..19.
-    let regular = raster_stroked_ahem_box(stroke, 0.0);
+    let regular = raster_stroked_ahem_box(stroke.clone(), 0.0);
     let bold = raster_stroked_ahem_box(stroke, 2.0);
     let bold_fill = raster_stroked_ahem_box(None, 2.0);
     assert_eq!(pixel(&regular, 17, 30), [255, 255, 255, 255]);
@@ -1099,11 +1183,8 @@ fn synthetic_bold_fill_and_stroke_share_css_pixel_geometry_across_upem_and_sizes
                     x: 40.0,
                     y: 100.0,
                 };
-                run.stroke = order.map(|paint_first| moli_layout::PaintTextStroke {
-                    width: 2.0,
-                    color: RED,
-                    paint_first,
-                });
+                run.stroke = order
+                    .map(|paint_first| moli_layout::PaintTextStroke::css(2.0, RED, paint_first));
                 actual.push_fragment(PaintFragment::GlyphRun(run));
 
                 // Ground truth is an ordinary rectangle expanded by 0.3px,
@@ -1173,21 +1254,9 @@ fn synthetic_bold_fill_and_stroke_share_css_pixel_geometry_across_upem_and_sizes
 fn transparent_or_zero_width_text_stroke_paints_nothing() {
     let plain = raster_stroked_ahem_box(None, 0.0);
     for stroke in [
-        moli_layout::PaintTextStroke {
-            width: 0.0,
-            color: RED,
-            paint_first: false,
-        },
-        moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: PaintColor::TRANSPARENT,
-            paint_first: false,
-        },
-        moli_layout::PaintTextStroke {
-            width: f32::NAN,
-            color: RED,
-            paint_first: false,
-        },
+        moli_layout::PaintTextStroke::css(0.0, RED, false),
+        moli_layout::PaintTextStroke::css(8.0, PaintColor::TRANSPARENT, false),
+        moli_layout::PaintTextStroke::css(f32::NAN, RED, false),
     ] {
         assert_eq!(raster_stroked_ahem_box(Some(stroke), 0.0), plain);
     }
@@ -1204,11 +1273,7 @@ fn html_text_shadow_uses_fill_ink_in_both_paint_orders() {
         let mut snapshot = snapshot(140, 60, 1.0);
         let run = ahem_run(
             &mut snapshot,
-            stroke.map(|paint_first| moli_layout::PaintTextStroke {
-                width: 8.0,
-                color: RED,
-                paint_first,
-            }),
+            stroke.map(|paint_first| moli_layout::PaintTextStroke::css(8.0, RED, paint_first)),
             0.0,
         );
         snapshot.push_fragment(PaintFragment::TextShadow(moli_layout::PaintTextShadow {

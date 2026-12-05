@@ -10,33 +10,43 @@
 //! Resource identities and balanced scopes shared by paint backends.
 
 use crate::PaintError;
-use moli_layout::{PaintFragment, PaintSnapshot};
+use moli_layout::{LayoutTransform2D, PaintFragment, PaintSnapshot, svg::SvgPaintScene};
+use std::{collections::HashMap, sync::Arc};
 
 /// Returns the maximum nested filter depth for raster surface byte accounting.
 pub(crate) fn validate_fragment_stream(snapshot: &PaintSnapshot) -> Result<usize, PaintError> {
+    validate_snapshot(snapshot, &mut HashMap::new())
+}
+
+fn validate_snapshot(
+    snapshot: &PaintSnapshot,
+    svg_filter_depths: &mut HashMap<*const SvgPaintScene, usize>,
+) -> Result<usize, PaintError> {
     let mut layers = Vec::new();
     let mut filter_depth = 0usize;
     let mut max_filter_depth = 0;
     for (fragment_index, fragment) in snapshot.fragments.iter().enumerate() {
         match fragment {
             PaintFragment::PushLayer { filter, .. } => {
-                let filtered = filter.is_some();
-                layers.push(filtered);
-                if filtered {
-                    filter_depth += 1;
-                    max_filter_depth = max_filter_depth.max(filter_depth);
-                }
+                let surfaces = match filter {
+                    Some(moli_layout::PaintFilter::SvgGraph(graph)) => {
+                        graph.raster_temporary_surfaces()
+                    }
+                    Some(_) => 1,
+                    None => 0,
+                };
+                layers.push(surfaces);
+                filter_depth += surfaces;
+                max_filter_depth = max_filter_depth.max(filter_depth);
             }
             PaintFragment::PushClip { .. } => {
-                layers.push(false);
+                layers.push(0);
             }
             PaintFragment::PopLayer => {
-                let Some(filtered) = layers.pop() else {
+                let Some(surfaces) = layers.pop() else {
                     return Err(PaintError::LayerStackUnderflow { fragment_index });
                 };
-                if filtered {
-                    filter_depth -= 1;
-                }
+                filter_depth -= surfaces;
             }
             PaintFragment::GlyphRun(run) if snapshot.font(run.font).is_none() => {
                 return Err(PaintError::MissingFontResource {
@@ -53,10 +63,27 @@ pub(crate) fn validate_fragment_stream(snapshot: &PaintSnapshot) -> Result<usize
                     index: image.image.index(),
                 });
             }
-            PaintFragment::SvgImage(image) if snapshot.svg_image(image.image).is_none() => {
-                return Err(PaintError::MissingSvgImageResource {
-                    index: image.image.index(),
-                });
+            PaintFragment::SvgImage(image) => {
+                let resource =
+                    snapshot
+                        .svg_image(image.image)
+                        .ok_or(PaintError::MissingSvgImageResource {
+                            index: image.image.index(),
+                        })?;
+                let key = Arc::as_ptr(&resource.image);
+                let image_depth = if let Some(depth) = svg_filter_depths.get(&key) {
+                    *depth
+                } else {
+                    let image = crate::scene::svg_scene_snapshot(
+                        snapshot,
+                        &resource.image,
+                        LayoutTransform2D::IDENTITY,
+                    );
+                    let depth = validate_snapshot(&image, svg_filter_depths)?;
+                    svg_filter_depths.insert(key, depth);
+                    depth
+                };
+                max_filter_depth = max_filter_depth.max(filter_depth + image_depth);
             }
             PaintFragment::Tiles(tiles) => match tiles.source {
                 moli_layout::PaintTileSource::Image(image, _)
@@ -82,8 +109,7 @@ pub(crate) fn validate_fragment_stream(snapshot: &PaintSnapshot) -> Result<usize
             | PaintFragment::TextDecoration(_)
             | PaintFragment::GlyphRun(_)
             | PaintFragment::TextShadow(_)
-            | PaintFragment::Image(_)
-            | PaintFragment::SvgImage(_) => {}
+            | PaintFragment::Image(_) => {}
         }
     }
     if !layers.is_empty() {

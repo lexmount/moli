@@ -66,6 +66,39 @@ impl ElementQueryIndex {
         }
     }
 
+    pub(super) fn forget_materialized(&mut self, handle: DomHandle, element: &Element) {
+        if let Some(index) = &mut self.qualified_names {
+            let name = element.qualified_name();
+            if index
+                .qualified_name_handles
+                .get_mut(&name)
+                .is_some_and(|handles| {
+                    handles.swap_remove(&handle);
+                    handles.is_empty()
+                })
+            {
+                index.qualified_name_handles.remove(&name);
+            }
+        }
+        if let Some(index) = &mut self.namespace_local_names
+            && let Some(names) = index
+                .handles_by_namespace_and_local_name
+                .get_mut(element.namespace())
+        {
+            if names.get_mut(element.local_name()).is_some_and(|handles| {
+                handles.swap_remove(&handle);
+                handles.is_empty()
+            }) {
+                names.remove(element.local_name());
+            }
+            if names.is_empty() {
+                index
+                    .handles_by_namespace_and_local_name
+                    .remove(element.namespace());
+            }
+        }
+    }
+
     pub(super) fn record_qualified_name(&mut self, handle: DomHandle, element: &Element) {
         if let Some(index) = self.qualified_names.as_mut() {
             Self::record_qualified_name_in(index, handle, element);

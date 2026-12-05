@@ -430,33 +430,44 @@ impl PageScriptHost {
         };
         let replaced_image =
             |source, kind| crate::layout_renderer::native_replaced_image(self, source, kind);
-        let inline_svg =
+        let solve_svg =
             |root,
              viewport,
              node,
              style: &moli_layout::ResolvedLayoutStyle,
              size,
-             _input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-                let collect_geometry = tree.pending_svg_viewport(node).is_some();
-                let (image, objects) = crate::layout_renderer::prepare_svg_paint(
-                    self,
-                    root,
-                    viewport,
-                    node,
-                    style,
-                    size,
-                    collect_geometry,
+             options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>| {
+                let document = self.layout_document_for_source(root)?;
+                let mut services = layouts.slot(document)?.services.borrow_mut();
+                self.with_inline_svg_font_declarations(
+                    document,
+                    services.get_or_insert_with(Default::default),
+                    |services| {
+                        crate::layout_renderer::solve_svg_layout(
+                            self, document, viewport, node, style, size, options, services,
+                        )
+                    },
                 )
-                .map_or_else(
-                    || (None, Vec::new()),
-                    |(image, objects)| (Some(image), objects),
-                );
+            };
+        let inline_svg =
+            |node, input: &std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>, size| {
+                let collect_geometry = tree.pending_svg_viewport(node).is_some();
+                let (image, objects) =
+                    crate::layout_renderer::project_svg_paint(input, size, collect_geometry)
+                        .map_or_else(
+                            || (None, Vec::new()),
+                            |(image, objects)| (Some(image), objects),
+                        );
                 if collect_geometry {
                     paint_geometry
                         .borrow_mut()
-                        .entry(root)
+                        .entry(tree.source_root())
                         .or_default()
-                        .push((node, objects));
+                        .push(moli_layout::InlineSvgGeometry {
+                            root: node,
+                            objects,
+                            input: Some(input.clone()),
+                        });
                 }
                 image
             };
@@ -466,6 +477,7 @@ impl PageScriptHost {
             cull_rect,
             &css_image,
             &replaced_image,
+            &solve_svg,
             &inline_svg,
             &mut |frame, capture, cull_rect| {
                 let Some(document) = self.child_browsing_context_document_handle(frame.source)
@@ -564,6 +576,25 @@ impl PageScriptHost {
             if document == self.document_handle() {
                 self.dom_host().track_layout_changes(None);
             }
+            self.document_layout_state
+                .borrow_mut()
+                .invalidate_document_resources(document, self.document_handle());
+            self.request_realtime_rendering_opportunity();
+        }
+    }
+
+    pub(super) fn note_realtime_element_layout_input_change(
+        &self,
+        document: DomHandle,
+        element: DomHandle,
+    ) {
+        if self.realtime_layout_state.is_some()
+            && (document == self.document_handle()
+                || self
+                    .child_browsing_context_host_for_document_handle(document)
+                    .is_some())
+        {
+            self.dom_host().note_tracked_resource_target(element);
             self.document_layout_state
                 .borrow_mut()
                 .invalidate_document_resources(document, self.document_handle());

@@ -15,9 +15,6 @@ const SELECTION_COLOR: PaintColor = PaintColor::new(180.0 / 255.0, 213.0 / 255.0
 // These expansion ratios and the 0.3 px cap follow Blitz's AnyRender text
 // painter at d788124a. Moli combines the matched face's synthesis metadata with
 // the computed CSS weight threshold and font-synthesis-weight permission.
-const SYNTHETIC_EMBOLDEN_X_EM: f32 = 0.015_125;
-const SYNTHETIC_EMBOLDEN_Y_EM: f32 = 0.012_1;
-const MAX_SYNTHETIC_EMBOLDEN_PX: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextPaintPhase {
@@ -238,15 +235,10 @@ impl TextRunPaint {
         let run = glyph_run.run();
         let font = snapshot.intern_font(&run.font().font);
         let synthesis = run.synthesis();
-        let glyph_embolden = if brush.synthetic_bold && synthesis.embolden_with_threshold(0.0) {
-            let font_size = run.font_size().max(0.0);
-            crate::PaintPoint::new(
-                (SYNTHETIC_EMBOLDEN_X_EM * font_size).min(MAX_SYNTHETIC_EMBOLDEN_PX),
-                (SYNTHETIC_EMBOLDEN_Y_EM * font_size).min(MAX_SYNTHETIC_EMBOLDEN_PX),
-            )
-        } else {
-            crate::PaintPoint::ZERO
-        };
+        let glyph_embolden = crate::stylo_to_parley::synthetic_embolden(
+            run.font_size(),
+            brush.synthetic_bold && synthesis.embolden_with_threshold(0.0),
+        );
         let owned_run = PaintGlyphRun {
             font,
             font_size: run.font_size(),
@@ -270,7 +262,7 @@ impl TextRunPaint {
             transform: self.transform,
             // Text clipping uses both fill and stroke as opaque ink,
             // even when the authored stroke color is transparent.
-            stroke: brush.stroke.map(|mut stroke| {
+            stroke: brush.stroke.clone().map(|mut stroke| {
                 if self.phase == TextPaintPhase::ClipMask {
                     stroke.color = PaintColor::BLACK;
                 }

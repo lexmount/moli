@@ -1,0 +1,285 @@
+use std::sync::Arc;
+
+use svgtypes::{AspectRatio, PathParser};
+
+use crate::{
+    SvgLength, SvgTransform, parse_length, parse_length_list, parse_number, parse_number_list,
+    parse_point_list, parse_transform_attribute, serialize_number,
+};
+
+pub const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+pub const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SvgAttributeName {
+    pub namespace: &'static str,
+    pub local_name: &'static str,
+}
+
+macro_rules! svg_properties {
+    ($( $property:ident => ($namespace:expr, $name:literal) ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub enum SvgPropertyId {
+            $($property),+
+        }
+
+        impl SvgPropertyId {
+            pub const fn name(self) -> SvgAttributeName {
+                match self {
+                    $(Self::$property => SvgAttributeName { namespace: $namespace, local_name: $name }),+
+                }
+            }
+        }
+    };
+}
+
+svg_properties! {
+    X => ("", "x"),
+    Y => ("", "y"),
+    Width => ("", "width"),
+    Height => ("", "height"),
+    Cx => ("", "cx"),
+    Cy => ("", "cy"),
+    R => ("", "r"),
+    Rx => ("", "rx"),
+    Ry => ("", "ry"),
+    X1 => ("", "x1"),
+    Y1 => ("", "y1"),
+    X2 => ("", "x2"),
+    Y2 => ("", "y2"),
+    Fx => ("", "fx"),
+    Fy => ("", "fy"),
+    Fr => ("", "fr"),
+    RefX => ("", "refX"),
+    RefY => ("", "refY"),
+    MarkerWidth => ("", "markerWidth"),
+    MarkerHeight => ("", "markerHeight"),
+    PathLength => ("", "pathLength"),
+    D => ("", "d"),
+    Points => ("", "points"),
+    ViewBox => ("", "viewBox"),
+    PreserveAspectRatio => ("", "preserveAspectRatio"),
+    Transform => ("", "transform"),
+    GradientTransform => ("", "gradientTransform"),
+    PatternTransform => ("", "patternTransform"),
+    Href => ("", "href"),
+    XlinkHref => (XLINK_NAMESPACE, "href"),
+    Dx => ("", "dx"),
+    Dy => ("", "dy"),
+    Rotate => ("", "rotate"),
+    TextLength => ("", "textLength"),
+    StartOffset => ("", "startOffset"),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SvgAttributeGrammar {
+    Length,
+    LengthList,
+    Number,
+    NumberList,
+    Points,
+    Path,
+    TransformList,
+    ViewBox,
+    PreserveAspectRatio,
+    UriReference,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SvgAnimationKind {
+    Interpolated,
+    Discrete,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SvgAttributeSpec {
+    pub property: SvgPropertyId,
+    pub grammar: SvgAttributeGrammar,
+    pub initial: Option<&'static str>,
+    pub animation: SvgAnimationKind,
+    pub presentation: Option<&'static str>,
+}
+
+impl SvgAttributeSpec {
+    pub const fn name(self) -> SvgAttributeName {
+        self.property.name()
+    }
+
+    pub fn parse(self, raw: Option<&str>) -> SvgAttributeState {
+        use SvgAttributeGrammar as Grammar;
+        let Some(raw) = raw else {
+            return SvgAttributeState::Missing;
+        };
+        let parsed = match self.grammar {
+            Grammar::Length => parse_length(raw).map(SvgValue::Length),
+            Grammar::LengthList => {
+                parse_length_list(raw).map(|values| SvgValue::LengthList(values.into()))
+            }
+            Grammar::Number => parse_number(raw).map(SvgValue::Number),
+            Grammar::NumberList => {
+                parse_number_list(raw).map(|values| SvgValue::NumberList(values.into()))
+            }
+            Grammar::Points => parse_point_list(raw).map(|values| SvgValue::Points(values.into())),
+            Grammar::Path => valid_path_data(raw).then(|| SvgValue::Path(Arc::from(raw))),
+            Grammar::TransformList => {
+                parse_transform_attribute(raw).map(|values| SvgValue::TransformList(values.into()))
+            }
+            Grammar::ViewBox => SvgViewBox::parse(raw).map(SvgValue::ViewBox),
+            Grammar::PreserveAspectRatio => raw.parse().ok().map(SvgValue::PreserveAspectRatio),
+            Grammar::UriReference => Some(SvgValue::UriReference(Arc::from(raw))),
+        };
+        parsed.map_or(SvgAttributeState::Invalid, SvgAttributeState::Valid)
+    }
+
+    pub fn serialize(self, value: &SvgValue) -> Result<String, SvgValueError> {
+        if self.grammar != value.grammar() {
+            return Err(SvgValueError::WrongGrammar);
+        }
+        use SvgValue::*;
+        let value = match value {
+            Length(length) if length.value.is_finite() => length.serialize(),
+            LengthList(values) if values.iter().all(|length| length.value.is_finite()) => values
+                .iter()
+                .map(|length| length.serialize())
+                .collect::<Vec<_>>()
+                .join(" "),
+            Number(value) if value.is_finite() => serialize_number(*value),
+            NumberList(values) if values.iter().all(|value| value.is_finite()) => values
+                .iter()
+                .copied()
+                .map(serialize_number)
+                .collect::<Vec<_>>()
+                .join(" "),
+            Points(points) if points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) => points
+                .iter()
+                .map(|(x, y)| format!("{x},{y}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            Path(path) if valid_path_data(path) => path.to_string(),
+            TransformList(values) => {
+                let serialized = values
+                    .iter()
+                    .copied()
+                    .map(SvgTransform::serialize)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if parse_transform_attribute(&serialized).is_none() {
+                    return Err(SvgValueError::InvalidValue);
+                }
+                serialized
+            }
+            // SVGRect fields can be written individually even when the
+            // resulting rectangle has an invalid size as a viewBox.
+            ViewBox(view_box) if view_box.0.iter().all(|value| value.is_finite()) => {
+                view_box.serialize()
+            }
+            PreserveAspectRatio(value) => serialize_aspect_ratio(*value),
+            UriReference(value) => value.to_string(),
+            _ => return Err(SvgValueError::InvalidValue),
+        };
+        Ok(value)
+    }
+}
+
+fn valid_path_data(raw: &str) -> bool {
+    PathParser::from(raw).all(|segment| segment.is_ok())
+}
+
+fn serialize_aspect_ratio(value: AspectRatio) -> String {
+    use svgtypes::Align::*;
+    let align = match value.align {
+        None => "none",
+        XMinYMin => "xMinYMin",
+        XMidYMin => "xMidYMin",
+        XMaxYMin => "xMaxYMin",
+        XMinYMid => "xMinYMid",
+        XMidYMid => "xMidYMid",
+        XMaxYMid => "xMaxYMid",
+        XMinYMax => "xMinYMax",
+        XMidYMax => "xMidYMax",
+        XMaxYMax => "xMaxYMax",
+    };
+    let prefix = if value.defer { "defer " } else { "" };
+    let mode = if value.slice { " slice" } else { " meet" };
+    format!("{prefix}{align}{mode}")
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgViewBox(pub [f32; 4]);
+
+impl SvgViewBox {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let values = parse_number_list(raw)?;
+        let [x, y, width, height] = values.as_slice() else {
+            return None;
+        };
+        if *width < 0.0 || *height < 0.0 {
+            return None;
+        }
+        let values = [*x, *y, *width, *height].map(|number| number as f32);
+        values
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(Self(values))
+    }
+
+    pub fn serialize(self) -> String {
+        self.0
+            .map(|value| {
+                if value == 0.0 {
+                    "0".into()
+                } else {
+                    value.to_string()
+                }
+            })
+            .join(" ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SvgValue {
+    Length(SvgLength),
+    LengthList(Arc<[SvgLength]>),
+    Number(f64),
+    NumberList(Arc<[f64]>),
+    Points(Arc<[(f64, f64)]>),
+    Path(Arc<str>),
+    TransformList(Arc<[SvgTransform]>),
+    ViewBox(SvgViewBox),
+    PreserveAspectRatio(AspectRatio),
+    UriReference(Arc<str>),
+}
+
+impl SvgValue {
+    pub const fn grammar(&self) -> SvgAttributeGrammar {
+        use SvgAttributeGrammar as Grammar;
+        match self {
+            Self::Length(_) => Grammar::Length,
+            Self::LengthList(_) => Grammar::LengthList,
+            Self::Number(_) => Grammar::Number,
+            Self::NumberList(_) => Grammar::NumberList,
+            Self::Points(_) => Grammar::Points,
+            Self::Path(_) => Grammar::Path,
+            Self::TransformList(_) => Grammar::TransformList,
+            Self::ViewBox(_) => Grammar::ViewBox,
+            Self::PreserveAspectRatio(_) => Grammar::PreserveAspectRatio,
+            Self::UriReference(_) => Grammar::UriReference,
+        }
+    }
+}
+
+/// State of an authored attribute before the binding's default or the CSS
+/// cascade is applied. Relative units remain unresolved at this boundary.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SvgAttributeState {
+    Missing,
+    Invalid,
+    Valid(SvgValue),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SvgValueError {
+    UnsupportedProperty,
+    WrongGrammar,
+    InvalidValue,
+}

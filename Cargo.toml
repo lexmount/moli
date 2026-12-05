@@ -66,6 +66,8 @@ members = [
     "moli-structured-clone",
     "moli-stylesheet-blocking",
     "moli-svg",
+    "moli-svg-dom",
+    "moli-svg2anyrender",
     "moli-system-fonts",
     "moli-system-locale",
     "moli-test-support",
@@ -113,6 +115,10 @@ members = [
 [workspace.package]
 license = "MIT OR Apache-2.0"
 
+[workspace.dependencies]
+anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005" }
+anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
+
 [patch.crates-io]
 # Share glyph preparation between CPU rendering and PDF ink measurement.
 glifo = { git = "https://github.com/ldm0/vello", rev = "1f3376b102ca9a0950221f3df09316c4ef1299ba" }
@@ -141,8 +147,6 @@ stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "5f19d69686a16e65
 stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "5f19d69686a16e6536b1895028818f4f5b53033e" }
 stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "5f19d69686a16e6536b1895028818f4f5b53033e" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
-# Preserve original SVG selector inputs and collect unclipped source geometry.
-usvg = { git = "https://github.com/lexmount/resvg", rev = "a137793a5749c27862b724eef60c4734526b14a0" }
 taffy = { git = "https://github.com/ldm0/taffy", rev = "0f486fc22fcaed67d006fd600084627241542aff" }
 
 [patch."https://github.com/DioxusLabs/taffy"]

@@ -1,4 +1,6 @@
-use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
+
+use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
 
 use crate::{
     document_runtime::DomHandle,
@@ -90,6 +92,7 @@ pub(crate) struct StyleObservation<'a> {
     primary_document: Option<Rc<StyleObservationInputs<'a>>>,
     additional_documents: Vec<Rc<StyleObservationInputs<'a>>>,
     flat_tree_membership: AncestorQueries<bool>,
+    svg_resource_instance_styles: HashMap<DomHandle, ServoArc<ComputedValues>>,
 }
 
 pub(super) struct StyleObservationInputs<'a> {
@@ -310,11 +313,23 @@ impl<'a> StyleObservation<'a> {
             primary_document: None,
             additional_documents: Vec::new(),
             flat_tree_membership: AncestorQueries::default(),
+            svg_resource_instance_styles: HashMap::new(),
         }
     }
 
     pub(crate) const fn runtime(&self) -> &'a PageScriptHost {
         self.runtime
+    }
+
+    pub(crate) fn for_layout_subtree(&self) -> Self {
+        let mut observation = Self::new_with_fixed_context(
+            self.runtime,
+            self.fixed_context,
+            self.tracks_persistent_world,
+            None,
+        );
+        observation.environment_override = self.environment_override;
+        observation
     }
 
     /// Prepare the retained document world before borrowing its Stylo state.
@@ -324,8 +339,17 @@ impl<'a> StyleObservation<'a> {
         document: DomHandle,
         resolve: impl FnOnce(&mut StyleResolutionPass<'_, '_>) -> R,
     ) -> R {
+        self.with_source_resolution_pass(document, document, resolve)
+    }
+
+    fn with_source_resolution_pass<R>(
+        &mut self,
+        document: DomHandle,
+        consumer_document: DomHandle,
+        resolve: impl FnOnce(&mut StyleResolutionPass<'_, '_>) -> R,
+    ) -> R {
         self.drain_invalidations(document);
-        let inputs = self.observation_inputs(Some(document), document);
+        let inputs = self.observation_inputs(Some(document), consumer_document);
         let tree_scope_versions = inputs.tree_scope_versions();
         #[cfg(debug_assertions)]
         let input_epochs = self.tracks_persistent_world.then(|| {
@@ -374,6 +398,35 @@ impl<'a> StyleObservation<'a> {
         self.flat_tree_membership.resolve(handle, |node| {
             computed_style_flat_tree_step(self.runtime, node)
         })
+    }
+
+    pub(crate) fn svg_computed_values(
+        &mut self,
+        handle: DomHandle,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let dom = self.runtime.dom_host();
+        let mut current = handle;
+        let mut pending = Vec::new();
+        let mut inherited = loop {
+            if let Some(style) = self.svg_resource_instance_styles.get(&current) {
+                break style.clone();
+            }
+            let Some((source_document, _)) = dom.svg_use_resource_source_for_node(current) else {
+                break self.read(current).computed_values()?;
+            };
+            let consumer_document = dom.owner_document_handle(current)?;
+            pending.push((current, source_document, consumer_document));
+            let parent = dom.parent_node(current)?;
+            current = dom.shadow_root_host(parent).unwrap_or(parent);
+        };
+        for (element, source, consumer) in pending.into_iter().rev() {
+            inherited = self.with_source_resolution_pass(source, consumer, |pass| {
+                pass.svg_resource_instance_style(element, &inherited)
+            })?;
+            self.svg_resource_instance_styles
+                .insert(element, inherited.clone());
+        }
+        Some(inherited)
     }
 
     pub(crate) fn read(&mut self, handle: DomHandle) -> ComputedStyleRead<'a> {

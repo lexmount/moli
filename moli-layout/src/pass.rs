@@ -70,7 +70,8 @@ where
     ) -> Result<Option<EmbeddedFrameSnapshot<N>>, LayoutError>;
 }
 
-struct NoEmbeddedFrames;
+/// Resolves a subtree in its owning Document without crossing frame boundaries.
+pub struct NoEmbeddedFrames;
 
 impl<N> EmbeddedFrameRenderer<N> for NoEmbeddedFrames
 where
@@ -345,12 +346,23 @@ enum NumericLayoutPlan<N> {
 /// A complete retained box update includes every changed native and style
 /// input since the world was last published. A subtree change requires
 /// rechecking its descendants even when the root's primary style is equal.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum LayoutSourceChange<N> {
     Node(N),
     ElementStyle(N),
     Subtree(N),
     Scroll(N),
+}
+
+impl<N: Copy> LayoutSourceChange<N> {
+    pub(crate) fn node(self) -> N {
+        match self {
+            Self::Node(node)
+            | Self::ElementStyle(node)
+            | Self::Subtree(node)
+            | Self::Scroll(node) => node,
+        }
+    }
 }
 
 /// Document-owned working tree with optional paint inputs for its publication.
@@ -386,6 +398,9 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
             && paint.retains_resources()
         {
             self.world.release_paint_storage();
+            for layout in self.world.inline_svg_layouts.get_mut().values_mut() {
+                layout.image = None;
+            }
         }
     }
 
@@ -413,6 +428,7 @@ where
 pub(crate) struct InlineSvgViewport {
     pub(crate) owner: crate::LayoutOutputBoxId,
     pub(crate) size: crate::LayoutSize,
+    pub(crate) clips_overflow: bool,
     pub(crate) prepared: bool,
 }
 
@@ -535,10 +551,36 @@ where
     let profile = moli_trace::cpu_profile_enabled();
     let reusable =
         retained.filter(|retained| request.retains_layout_world() && retained.can_reuse_layout());
-    let reused = if let Some(retained) = reusable {
+    let reused = if let Some(mut retained) = reusable {
         let viewport_changed = retained.viewport != request.viewport;
         // DOM damage does not describe media-query or viewport-unit changes.
         let changes = if viewport_changed { None } else { changes };
+        retained
+            .world
+            .invalidate_inline_svg_layouts(source, changes);
+        // An embedded CSS subtree can contain SVG references into the rest
+        // of the Document. The CSS builder only needs damage in its own tree.
+        let local_changes = changes
+            .filter(|_| !source.root_is_document_element())
+            .map(|changes| {
+                let root = source.root();
+                changes
+                    .iter()
+                    .copied()
+                    .filter(|change| {
+                        let node = change.node();
+                        retained.world.source_box(node).is_some()
+                            || retained.world.display_contents_mapping.contains_key(&node)
+                            || std::iter::successors(Some(node), |&node| source.flat_parent(node))
+                                .enumerate()
+                                .take_while(|(depth, _)| {
+                                    crate::error::check_layout_depth(*depth).is_ok()
+                                })
+                                .any(|(_, ancestor)| ancestor == root)
+                    })
+                    .collect::<Vec<_>>()
+            });
+        let changes = local_changes.as_deref().or(changes);
         let scope = changes
             .filter(|_| !request.requests_paint())
             .and_then(|changes| {
@@ -880,6 +922,16 @@ where
     let mut embedded_viewports = HashMap::new();
     let mut svg_viewports = HashMap::new();
     let mut frozen_inline_svg = None;
+    let layout_root = source.root();
+    world.inline_svg_layouts.borrow_mut().retain(|&id, input| {
+        world.boxes.get(id).is_some_and(|layout_box| {
+            layout_box
+                .element_semantics()
+                .and_then(|element| element.replaced)
+                == Some(crate::LayoutReplacedKind::Svg)
+                && svg_viewport_size(layout_box) == input.size
+        })
+    });
     for (index, (id, layout_box)) in world.boxes.keyed().enumerate() {
         let Some(kind) = layout_box
             .element_semantics()
@@ -900,12 +952,32 @@ where
                 entry.insert(InlineSvgViewport {
                     owner: crate::LayoutOutputBoxId::from_index(index),
                     size,
+                    clips_overflow: !layout_box.style.overflow_is_visible_along_both_axes(),
                     prepared: false,
                 });
-                if let Some(input) = svg
-                    .freeze
-                    .and_then(|freeze| freeze(source, &layout_box.style, size))
-                {
+                let mut layouts = world.inline_svg_layouts.borrow_mut();
+                let layout = match layouts.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry)
+                        if svg.freeze && svg.solve.is_some() =>
+                    {
+                        entry.insert(crate::world::InlineSvgLayout::new(size))
+                    }
+                    _ => continue,
+                };
+                let input = layout.resolve(request.retains_layout_world(), |options| {
+                    svg.solve.and_then(|solve| {
+                        solve(
+                            layout_root,
+                            request.viewport,
+                            source,
+                            &layout_box.style,
+                            size,
+                            options,
+                        )
+                    })
+                });
+                if let Some(input) = input {
                     frozen_inline_svg
                         .get_or_insert_with(|| Box::new(FrozenInlineSvgInputs::new()))
                         .insert(source, input);
@@ -952,7 +1024,7 @@ where
         request.retains_published_paint(),
         request.retains_layout_world(),
         frozen_inline_svg,
-        svg.paint,
+        svg,
         embedded_viewports,
         frames,
         overflow_projection,

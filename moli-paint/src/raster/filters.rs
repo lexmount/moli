@@ -20,6 +20,7 @@ pub(super) fn is_software_color_filter(filter: &PaintFilter) -> bool {
 pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> Rect {
     let (blur, x, y) = match *filter {
         PaintFilter::Blur(blur) => (blur, 0.0, 0.0),
+        PaintFilter::Offset(offset) => (0.0, finite_or_zero(offset.x), finite_or_zero(offset.y)),
         PaintFilter::DropShadow {
             offset,
             blur_radius,
@@ -60,9 +61,36 @@ pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter)
         }
         PaintFilter::Saturate(amount) => ColorMatrix::saturate(amount),
         PaintFilter::Sepia(amount) => ColorMatrix::sepia(amount),
-        PaintFilter::Blur(_) | PaintFilter::DropShadow { .. } => return,
+        PaintFilter::LuminanceToAlpha { linear_rgb } => {
+            apply_luminance_to_alpha(rgba, linear_rgb);
+            return;
+        }
+        PaintFilter::Blur(_)
+        | PaintFilter::DropShadow { .. }
+        | PaintFilter::Offset(_)
+        | PaintFilter::SvgGraph(_) => return,
     };
     apply_color_matrix(rgba, &matrix.0);
+}
+
+fn apply_luminance_to_alpha(rgba: &mut [u8], linear_rgb: bool) {
+    let light: [f32; 256] = std::array::from_fn(|channel| {
+        let value = channel as f32 / 255.0;
+        if !linear_rgb {
+            value
+        } else if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let [red, green, blue, alpha] = *pixel;
+        let luminance = 0.2126 * light[usize::from(red)]
+            + 0.7152 * light[usize::from(green)]
+            + 0.0722 * light[usize::from(blue)];
+        *pixel = [0, 0, 0, (luminance * f32::from(alpha)).round() as u8];
+    }
 }
 
 fn apply_color_matrix(rgba: &mut [u8], matrix: &[f32; 20]) {

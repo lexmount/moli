@@ -4,6 +4,7 @@ use std::{
     borrow::Borrow,
     fmt,
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 pub type DomHandle = NativeNodeId;
@@ -188,6 +189,7 @@ pub struct DomHost {
     pub(super) connected_shadow_roots_cache: RefCell<Option<CachedConnectedShadowRoots>>,
     pub(super) manual_slot_assignments: RefCell<HashMap<DomHandle, Vec<DomHandle>>>,
     pub(super) child_browsing_context_host_candidates: RefCell<Vec<DomHandle>>,
+    pub(super) svg_use_candidates: RefCell<Option<Box<IndexSet<DomHandle>>>>,
     pub(super) shadow_disabled_custom_element_definitions: RefCell<HashSet<String>>,
     pub(super) element_focus: Cell<super::focus::ElementFocus>,
     pub(super) hovered_elements: RefCell<IndexSet<DomHandle>>,
@@ -297,10 +299,54 @@ pub struct ConnectedShadowRootSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShadowRootKind {
+    Author,
+    SvgUse(Arc<SvgUseInstance>),
+}
+
+impl ShadowRootKind {
+    pub fn is_author(&self) -> bool {
+        matches!(self, Self::Author)
+    }
+}
+
+/// Node correspondence lives with the instance tree and its stylesheet source.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SvgUseInstance {
+    pub(super) source_document: DomHandle,
+    pub(super) source_root: DomHandle,
+    pub(super) source_by_instance: HashMap<DomHandle, DomHandle>,
+    pub(super) nested_uses: Vec<(DomHandle, DomHandle)>,
+}
+
+impl SvgUseInstance {
+    pub fn source_document(&self) -> DomHandle {
+        self.source_document
+    }
+
+    pub fn source_root(&self) -> DomHandle {
+        self.source_root
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.source_by_instance.len() + 1
+    }
+
+    pub fn nested_uses(&self) -> &[(DomHandle, DomHandle)] {
+        &self.nested_uses
+    }
+
+    pub fn source_for_node(&self, instance: DomHandle) -> Option<DomHandle> {
+        self.source_by_instance.get(&instance).copied()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShadowRootBindingSnapshot {
     pub host: DomHandle,
     pub root: DomHandle,
     pub init: ShadowRootInit,
+    pub kind: ShadowRootKind,
     pub declarative: bool,
     pub available_to_element_internals: bool,
 }
@@ -309,6 +355,7 @@ pub struct ShadowRootBindingSnapshot {
 pub(super) struct ShadowRootState {
     pub(super) handle: DomHandle,
     pub(super) init: ShadowRootInit,
+    pub(super) kind: ShadowRootKind,
     pub(super) declarative: bool,
     pub(super) available_to_element_internals: bool,
 }

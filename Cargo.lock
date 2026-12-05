@@ -257,17 +257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyrender_svg"
-version = "0.13.0"
-source = "git+https://github.com/ldm0/anyrender?rev=3ff99c18f3806c0064201f10a9cbc15336cfd005#3ff99c18f3806c0064201f10a9cbc15336cfd005"
-dependencies = [
- "anyrender",
- "kurbo",
- "peniko",
- "usvg",
-]
-
-[[package]]
 name = "anyrender_vello_cpu"
 version = "0.15.0"
 source = "git+https://github.com/ldm0/anyrender?rev=3ff99c18f3806c0064201f10a9cbc15336cfd005#3ff99c18f3806c0064201f10a9cbc15336cfd005"
@@ -5106,6 +5095,7 @@ dependencies = [
  "moli-html-input-temporal",
  "moli-html-input-type",
  "moli-html2md",
+ "moli-svg",
  "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "selectors",
@@ -5270,11 +5260,8 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libjpeg-turbo-rs",
- "moli-system-fonts",
  "png",
- "roxmltree 0.21.2",
  "thiserror 2.0.18",
- "usvg",
  "xmlparser",
 ]
 
@@ -5330,10 +5317,13 @@ name = "moli-layout"
 version = "0.1.0"
 dependencies = [
  "brotlic",
+ "cssparser",
  "euclid",
+ "icu_properties",
  "kurbo",
  "moli-css-parse",
  "moli-image",
+ "moli-svg",
  "moli-system-fonts",
  "moli-trace",
  "parley 0.11.0",
@@ -5448,19 +5438,20 @@ name = "moli-paint"
 version = "0.1.0"
 dependencies = [
  "anyrender",
- "anyrender_svg",
  "anyrender_vello_cpu",
  "glifo",
  "krilla",
  "lopdf",
  "moli-image",
  "moli-layout",
+ "moli-svg-dom",
  "moli-system-fonts",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
  "peniko",
  "skrifa",
+ "url",
 ]
 
 [[package]]
@@ -5483,6 +5474,7 @@ dependencies = [
  "moli-page-types",
  "moli-script",
  "moli-stylesheet-blocking",
+ "roxmltree 0.21.2",
  "url",
  "xml5ever",
  "xmlparser",
@@ -5713,6 +5705,7 @@ dependencies = [
  "moli-structured-clone",
  "moli-stylesheet-blocking",
  "moli-svg",
+ "moli-svg-dom",
  "moli-time",
  "moli-trace",
  "moli-url",
@@ -5791,6 +5784,7 @@ dependencies = [
  "indexmap",
  "moli-css-parse",
  "moli-dom",
+ "moli-svg",
  "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "precomputed-hash",
@@ -5893,6 +5887,42 @@ dependencies = [
  "kurbo",
  "moli-css-parse",
  "svgtypes",
+]
+
+[[package]]
+name = "moli-svg-dom"
+version = "0.1.0"
+dependencies = [
+ "euclid",
+ "moli-browser-profile",
+ "moli-css-parse",
+ "moli-dom",
+ "moli-image",
+ "moli-layout",
+ "moli-paint",
+ "moli-parser",
+ "moli-selector",
+ "moli-svg",
+ "moli-web-mime",
+ "parking_lot",
+ "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "stylo",
+ "thiserror 2.0.18",
+ "url",
+]
+
+[[package]]
+name = "moli-svg2anyrender"
+version = "0.1.0"
+dependencies = [
+ "anyrender",
+ "anyrender_vello_cpu",
+ "moli-layout",
+ "moli-paint",
+ "moli-svg-dom",
+ "peniko",
+ "thiserror 2.0.18",
+ "url",
 ]
 
 [[package]]
@@ -6239,8 +6269,10 @@ dependencies = [
  "moli-core",
  "moli-fetch",
  "moli-image",
+ "moli-layout",
+ "moli-paint",
+ "moli-svg-dom",
  "moli-web-mime",
- "resvg",
  "serde",
  "serde_json",
  "tempfile",
@@ -10330,11 +10362,11 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.48.1"
-source = "git+https://github.com/lexmount/resvg?rev=a137793a5749c27862b724eef60c4734526b14a0#a137793a5749c27862b724eef60c4734526b14a0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
  "base64 0.23.1",
  "data-url",
- "flate2",
  "fontdb",
  "harfrust",
  "imagesize 0.15.0",

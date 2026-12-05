@@ -359,11 +359,19 @@ pub enum PaintGradientHueDirection {
     Decreasing,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintGradientAlphaSpace {
+    #[default]
+    Premultiplied,
+    Straight,
+}
+
 /// Backend-neutral interpolation contract for one owned gradient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaintGradientInterpolation {
     pub color_space: PaintGradientColorSpace,
     pub hue_direction: PaintGradientHueDirection,
+    pub alpha_space: PaintGradientAlphaSpace,
 }
 
 /// One resolved gradient stop. Offsets are normalized to the gradient line.
@@ -495,11 +503,11 @@ pub enum PaintCompositeMode {
     Xor,
 }
 
-/// One CSS filter function after computed-value resolution.
+/// One resolved CSS filter function or an SVG filter's named operations.
 ///
 /// A CSS filter list is serialized as nested single-filter layers so the CPU
 /// backend never silently truncates AnyRender's filter graph to its first node.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PaintFilter {
     Blur(f32),
     Brightness(f32),
@@ -510,11 +518,16 @@ pub enum PaintFilter {
     Opacity(f32),
     Saturate(f32),
     Sepia(f32),
+    Offset(PaintPoint),
+    LuminanceToAlpha {
+        linear_rgb: bool,
+    },
     DropShadow {
         offset: PaintPoint,
         blur_radius: f32,
         color: PaintColor,
     },
+    SvgGraph(std::sync::Arc<crate::svg::SvgFilterGraph>),
 }
 
 /// One resolved CSS box shadow.
@@ -656,10 +669,10 @@ impl PaintSvgImageId {
     }
 }
 
-/// One parsed immutable SVG tree shared with the renderer resource owner.
+/// Native vector commands resolved for one SVG image viewport.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaintSvgImageResource {
-    pub image: std::sync::Arc<moli_image::SvgImage>,
+    pub image: std::sync::Arc<crate::svg::SvgPaintScene>,
 }
 
 /// One resolved SVG destination in local CSS pixels.
@@ -703,25 +716,78 @@ pub struct PaintGlyphRun {
     pub text: Option<PaintTextSemantics>,
     /// Maps the glyph positions from their layout coordinate space to viewport CSS pixels.
     pub transform: PaintTransform2D,
-    /// `-webkit-text-stroke` paint, if any.
+    /// Stroke paint, if any.
     pub stroke: Option<PaintTextStroke>,
 }
 
-/// `-webkit-text-stroke` paint for one glyph run.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Outline stroke paint for one glyph run.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintTextStroke {
-    /// Stroke width in CSS pixels, centered on the glyph outline.
-    pub width: f32,
-    /// Resolved `-webkit-text-stroke-color`.
+    geometry: TextStrokeGeometry,
     pub color: PaintColor,
     /// `paint-order` paints the stroke before (beneath) the fill.
     pub paint_first: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum TextStrokeGeometry {
+    Css(f32),
+    Svg(std::sync::Arc<kurbo::Stroke>),
 }
 
 impl PaintTextStroke {
     /// Ordinary HTML text uses miter joins with this fixed limit, matching
     /// Chromium's PaintFlags. Backends must not substitute their defaults.
     pub const MITER_LIMIT: f32 = 4.0;
+
+    pub fn css(width: f32, color: PaintColor, paint_first: bool) -> Self {
+        Self {
+            geometry: TextStrokeGeometry::Css(width),
+            color,
+            paint_first,
+        }
+    }
+
+    pub fn svg(outline: kurbo::Stroke, color: PaintColor, paint_first: bool) -> Self {
+        Self {
+            geometry: TextStrokeGeometry::Svg(std::sync::Arc::new(outline)),
+            color,
+            paint_first,
+        }
+    }
+
+    pub fn width(&self) -> f32 {
+        match &self.geometry {
+            TextStrokeGeometry::Css(width) => *width,
+            TextStrokeGeometry::Svg(stroke) => stroke.width as f32,
+        }
+    }
+
+    pub fn outline(&self) -> std::borrow::Cow<'_, kurbo::Stroke> {
+        use std::borrow::Cow;
+        match &self.geometry {
+            TextStrokeGeometry::Css(width) => Cow::Owned(
+                kurbo::Stroke::new(f64::from(*width))
+                    .with_join(kurbo::Join::Miter)
+                    .with_miter_limit(f64::from(Self::MITER_LIMIT)),
+            ),
+            TextStrokeGeometry::Svg(stroke) => Cow::Borrowed(stroke),
+        }
+    }
+
+    pub fn outline_outset(&self, embolden: f32) -> f32 {
+        let extent = match &self.geometry {
+            TextStrokeGeometry::Css(_) => Self::MITER_LIMIT,
+            TextStrokeGeometry::Svg(stroke) => {
+                if stroke.join == kurbo::Join::Miter {
+                    stroke.miter_limit.max(1.0) as f32
+                } else {
+                    1.0
+                }
+            }
+        };
+        (self.width().max(0.0) * 0.5 + embolden.max(0.0)) * extent
+    }
 
     /// Conservative ink expansion in local CSS pixels for a centered miter
     /// stroke, including the widening used to follow synthetic bold.
@@ -1106,10 +1172,10 @@ impl PaintSnapshot {
         self.images.get(id.index())
     }
 
-    /// Adds one renderer-owned immutable SVG tree without rasterizing it.
+    /// Adds a native SVG scene without rasterizing it.
     pub fn add_svg_image(
         &mut self,
-        image: std::sync::Arc<moli_image::SvgImage>,
+        image: std::sync::Arc<crate::svg::SvgPaintScene>,
     ) -> PaintSvgImageId {
         let id = PaintSvgImageId::from_index(self.svg_images.len());
         self.svg_images.push(PaintSvgImageResource { image });
@@ -1139,11 +1205,22 @@ impl PaintSnapshot {
         clip: PaintRect,
         local_to_surface: PaintTransform2D,
     ) {
-        if !clip.width.is_finite()
-            || !clip.height.is_finite()
-            || clip.width <= 0.0
-            || clip.height <= 0.0
-            || !local_to_surface.is_finite()
+        self.append_subtree_snapshot(child, Some(clip), local_to_surface);
+    }
+
+    pub(crate) fn append_subtree_snapshot(
+        &mut self,
+        child: PaintSnapshot,
+        clip: Option<PaintRect>,
+        local_to_surface: PaintTransform2D,
+    ) {
+        if !local_to_surface.is_finite()
+            || clip.is_some_and(|clip| {
+                !clip.width.is_finite()
+                    || !clip.height.is_finite()
+                    || clip.width <= 0.0
+                    || clip.height <= 0.0
+            })
         {
             return;
         }
@@ -1164,14 +1241,19 @@ impl PaintSnapshot {
             .map(|resource| self.add_svg_image(resource.image.clone()))
             .collect::<Vec<_>>();
 
-        self.push_fragment(PaintFragment::PushClip {
-            shape: PaintShape::Rect(clip),
-            transform: local_to_surface,
-        });
+        if let Some(clip) = clip {
+            self.push_fragment(PaintFragment::PushClip {
+                shape: PaintShape::Rect(clip),
+                transform: local_to_surface,
+            });
+        }
         if child.canvas_color.alpha > 0.0 {
+            let bounds = clip.unwrap_or_else(|| {
+                PaintRect::new(0.0, 0.0, child.surface.css_width, child.surface.css_height)
+            });
             self.push_fragment(PaintFragment::Fill {
                 fill_rule: crate::PaintFillRule::NonZero,
-                shape: PaintShape::Rect(clip),
+                shape: PaintShape::Rect(bounds),
                 brush: PaintBrush::Solid(child.canvas_color),
                 transform: local_to_surface,
             });
@@ -1209,7 +1291,9 @@ impl PaintSnapshot {
                 .map(|point| local_to_surface.map_point(point));
             self.links.push(link);
         }
-        self.push_fragment(PaintFragment::PopLayer);
+        if clip.is_some() {
+            self.push_fragment(PaintFragment::PopLayer);
+        }
         for diagnostic in child.diagnostics {
             if !self.diagnostics.contains(&diagnostic) {
                 self.push_diagnostic(diagnostic);

@@ -45,6 +45,12 @@ impl SubresourceFetchOptions {
         destination: ServiceWorkerRequestDestination::Image,
     };
 
+    pub(super) const SVG_USE: Self = Self {
+        request_mode: RequestMode::SameOrigin,
+        credentials_mode: RequestCredentialsMode::SameOrigin,
+        ..Self::CSS_IMAGE
+    };
+
     pub(super) const AUDIO: Self = Self {
         resource_type: SubresourceResourceType::Audio,
         request_resource_type: RequestResourceType::Media,

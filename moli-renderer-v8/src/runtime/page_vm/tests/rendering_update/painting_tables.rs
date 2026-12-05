@@ -170,7 +170,7 @@ document.body.innerHTML = '<div id=identity><div id=child></div></div><div id=mi
             .fragments
             .iter()
             .filter_map(|fragment| match fragment {
-                moli_layout::PaintFragment::PushLayer { filter, .. } => *filter,
+                moli_layout::PaintFragment::PushLayer { filter, .. } => filter.clone(),
                 _ => None,
             })
             .collect();
@@ -1602,27 +1602,12 @@ document.body.innerHTML = `
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(220, 190, 1.0))?
             .expect("inline SVG fixture must retain a layout root");
-        assert_eq!(first.svg_images.len(), 3);
         assert_eq!(
-            first
-                .fragments
-                .iter()
-                .filter(|fragment| matches!(fragment, moli_layout::PaintFragment::SvgImage(_)))
-                .count(),
-            3
+            page_vm.vm_mut().eval(
+                "[icon.getBoundingClientRect().width,icon.getBoundingClientRect().height].join('|')",
+            )?,
+            "16|16"
         );
-        first
-            .fragments
-            .iter()
-            .filter_map(|fragment| match fragment {
-                moli_layout::PaintFragment::SvgImage(image) => Some(image.destination),
-                _ => None,
-            })
-            .find(|destination| {
-                (destination.width - 16.0).abs() <= 0.01
-                    && (destination.height - 16.0).abs() <= 0.01
-            })
-            .expect("the Feishu-style 1em SVG must paint into a 16x16 destination");
         assert!(first.diagnostics.iter().all(|diagnostic| {
             diagnostic.code != "replaced-content-placeholder"
                 && diagnostic.code != "svg-resource-unsupported"
@@ -1633,9 +1618,7 @@ document.body.innerHTML = `
             let index = ((y * first_raster.width + x) * 4) as usize;
             &first_raster.rgba[index..index + 4]
         };
-        // The authored subtree has no serialized stylesheet. Red and green
-        // therefore prove that the root's resolved Stylo `color` reached
-        // usvg's inherited `currentColor` rather than falling back to black.
+        // The fills use the computed `color` inherited from each SVG root.
         assert_eq!(first_pixel(5, 5), [255, 0, 0, 255]);
         assert_eq!(first_pixel(30, 5), [255, 255, 255, 255]);
         assert_eq!(first_pixel(65, 5), [100, 106, 115, 255]);
@@ -1666,21 +1649,13 @@ document.body.innerHTML = `
             "32px",
             "fresh layout must sample the mutated style rather than the old CSSOM used size",
         );
-        assert_eq!(second.svg_images.len(), 3);
-        assert!(second.fragments.iter().any(|fragment| {
-            matches!(
-                fragment,
-                moli_layout::PaintFragment::SvgImage(image)
-                    if (image.destination.width - 32.0).abs() <= 0.01
-                        && (image.destination.height - 16.0).abs() <= 0.01
-            )
-        }));
-        assert!(first.svg_images.iter().all(|old| {
-            second
-                .svg_images
-                .iter()
-                .all(|fresh| !std::sync::Arc::ptr_eq(&old.image, &fresh.image))
-        }));
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "[icon.getBoundingClientRect().width,icon.getBoundingClientRect().height].join('|')",
+            )?,
+            "32|16"
+        );
+        assert_eq!(moli_paint::raster_snapshot(&first)?.rgba, first_raster.rgba);
 
         let second_raster = moli_paint::raster_snapshot(&second)?;
         let second_pixel = |x: u32, y: u32| {

@@ -1,6 +1,7 @@
 use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 
 use crate::{
+    document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
     native_bridge::WindowExecutionContextIdentity,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
@@ -70,6 +71,7 @@ pub(crate) enum RendererPageDomManipulationOwner {
     ElementToggle(RendererPageElementToggleEventOwner),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackOwner),
     ImageLoadEvent(RendererPageImageLoadEventOwner),
+    SvgUseEvent(RendererPageSvgUseEvent),
     PopupLoadEvent(RendererPagePopupLoadEventOwner),
     ConnectedStyleEvent(RendererPageStylesheetTaskOwner),
     TextTrackDefaultMode(RendererPageTextTrackDefaultModeOwner),
@@ -88,6 +90,7 @@ pub(crate) enum RendererPageDomManipulationTask {
     ElementToggle(RendererPageElementToggleEventTask),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackTask),
     ImageLoadEvent(RendererPageImageLoadEventTask),
+    SvgUseEvent(RendererPageSvgUseEvent),
     PopupLoadEvent(RendererPagePopupLoadEventTask),
     ConnectedStyleEvent(RendererPageConnectedStyleEventTask),
     TextTrackDefaultMode(RendererPageTextTrackDefaultModeTask),
@@ -120,6 +123,7 @@ impl RendererPageDomManipulationTask {
             Self::ImageLoadEvent(task) => {
                 RendererPageDomManipulationOwner::ImageLoadEvent(task.owner())
             }
+            Self::SvgUseEvent(task) => RendererPageDomManipulationOwner::SvgUseEvent(*task),
             Self::PopupLoadEvent(task) => {
                 RendererPageDomManipulationOwner::PopupLoadEvent(task.owner())
             }
@@ -141,6 +145,13 @@ impl RendererPageDomManipulationTask {
     fn is_cancelled(&self) -> bool {
         matches!(self, Self::ElementToggle(task) if task.is_cancelled())
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RendererPageSvgUseEvent {
+    pub(crate) root_document: RendererDocumentToken,
+    pub(crate) element: DomHandle,
+    pub(crate) sequence: u64,
 }
 
 /// A notification follows its Window realm across in-place document resets.
@@ -184,6 +195,7 @@ pub(crate) enum PageDomManipulationTurnAction {
     ElementToggle(super::PageElementToggleEventTurnAction),
     FileEntryFileCallback(super::PageFileEntryFileCallbackTurnAction),
     ImageLoadEvent(super::PageImageLoadEventTurnAction),
+    SvgUseEvent { dispatched: bool },
     PopupLoadEvent(super::PagePopupLoadEventTurnAction),
     ConnectedStyleEvent(PageConnectedStyleEventTurnAction),
     TextTrackDefaultMode(super::PageTextTrackDefaultModeTurnAction),
@@ -244,6 +256,21 @@ impl RendererPageDomManipulationSender {
 
     pub(crate) fn broadcast_channel_delivery(&self) -> RendererPageBroadcastChannelDeliverySender {
         RendererPageBroadcastChannelDeliverySender::new(self.route.clone(), self.root_document)
+    }
+
+    pub(crate) fn send_svg_use_event(
+        &self,
+        element: DomHandle,
+        sequence: u64,
+    ) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::SvgUseEvent(
+                RendererPageSvgUseEvent {
+                    root_document: self.root_document,
+                    element,
+                    sequence,
+                },
+            ))
     }
 
     pub(crate) fn send_promise_rejection(

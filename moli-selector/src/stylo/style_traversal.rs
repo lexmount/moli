@@ -205,10 +205,18 @@ impl StyloDomStyleAdapter {
     }
 
     pub fn new_with_author_styles_enabled(author_styles_enabled: bool) -> Self {
+        Self::with_lock_and_author_styles(SharedRwLock::new(), author_styles_enabled)
+    }
+
+    pub fn with_shared_lock(shared_lock: SharedRwLock) -> Self {
+        Self::with_lock_and_author_styles(shared_lock, true)
+    }
+
+    fn with_lock_and_author_styles(shared_lock: SharedRwLock, author_styles_enabled: bool) -> Self {
         Self {
             state: Box::new(StyleDomState {
                 host: Cell::new(std::ptr::null()),
-                shared_lock: SharedRwLock::new(),
+                shared_lock,
                 element_data: StyloElementDataStore {
                     author_styles_disabled: !author_styles_enabled,
                     ..StyloElementDataStore::default()
@@ -2146,9 +2154,13 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn style_attribute(&self) -> Option<ArcBorrow<'_, Locked<PropertyDeclarationBlock>>> {
+        let (document, element) = self
+            .host()
+            .svg_use_source_for_node(self.handle())
+            .unwrap_or((self.document(), self.handle()));
         self.style_state()
             .element_data
-            .borrow_inline_style_for_document(self.document(), self.handle())
+            .borrow_inline_style_for_document(document, element)
     }
 
     fn slotted_nodes(&self) -> &[Self::ConcreteNode] {
@@ -2329,15 +2341,26 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        self.host().shadow_root_handle(self.handle()).map(|handle| {
-            StyleShadowRoot(
-                self.style_state().node_data(handle, self.document()),
-                PhantomData,
-            )
-        })
+        self.host()
+            .author_shadow_root_handle(self.handle())
+            .map(|handle| {
+                StyleShadowRoot(
+                    self.style_state().node_data(handle, self.document()),
+                    PhantomData,
+                )
+            })
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
+        // External SVG instances collect document rules from their resource
+        // Stylist. SelectorsElement still sees the private instance topology.
+        if self
+            .host()
+            .svg_use_resource_source_for_node(self.handle())
+            .is_some()
+        {
+            return None;
+        }
         self.style_state()
             .containing_shadow_root(self.host(), self.handle())
             .map(|handle| {
@@ -2471,7 +2494,7 @@ impl SelectorsElement for StyleElement<'_> {
         let root = self
             .style_state()
             .containing_shadow_root(self.host(), self.handle())?;
-        let host = self.host().shadow_root_host(root)?;
+        let host = self.host().author_shadow_root_host(root)?;
         Self::from_handle(self.style_state(), host)
     }
 

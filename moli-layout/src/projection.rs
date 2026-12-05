@@ -26,7 +26,6 @@ use scroll::clamp_scroll_offset;
 pub(crate) use scroll::{ScrollProjection, ScrollTranslation};
 
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
@@ -86,7 +85,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     retain_published_paint: bool,
     retain_layout_world: bool,
     frozen_inline_svg: Option<Box<FrozenInlineSvgInputs<N>>>,
-    svg_image_lookup: Option<&crate::InlineSvgImageLookup<'_, N>>,
+    svg: crate::InlineSvgConsumers<'_, N>,
     mut embedded_viewports: HashMap<LayoutBoxId, (N, LayoutViewport)>,
     frames: &mut F,
     overflow_projection: Option<OverflowProjection>,
@@ -112,17 +111,20 @@ where
     let content_size = projection.document_content_size();
     let mut embedded_frames = HashMap::new();
     let mut embedded_frame_elapsed = std::time::Duration::ZERO;
-    let inline_svg_images = RefCell::new(HashMap::new());
     let mut paint_projection_metrics = crate::paint::PaintProjectionMetrics::default();
     let mut paint_snapshot = if let Some(request) = paint_capture {
         let capture = request.resolve(viewport, projection.viewport_scroll, content_size)?;
         let css_images = |url: &str| source.css_image_state(url);
-        let inline_svg = svg_image_lookup.map(|lookup| InlineSvgPaint {
-            root: source.root(),
-            frozen: frozen_inline_svg.as_deref(),
-            lookup,
-            images: &inline_svg_images,
-        });
+        let inline_svg = svg
+            .solve
+            .zip(svg.paint)
+            .map(|(solve, paint)| InlineSvgPaint {
+                root: source.root(),
+                frozen: frozen_inline_svg.as_deref(),
+                solve,
+                paint,
+                retain_world: retain_layout_world,
+            });
         let paint_projection =
             PaintProjection::from_layout_pass(&projection, &css_images, inline_svg);
         let mut paint_frame = |id, cull_rect| {
@@ -248,7 +250,7 @@ where
         Box::new(RetainedPaintData {
             paint_metadata: std::mem::take(&mut projection.paint_metadata),
             diagnostics: projection.diagnostics.clone(),
-            inline_svg_images: retain_screen_paint.then_some(inline_svg_images),
+            retains_resources: retain_screen_paint,
         })
     });
     let mut tree = projection.into_frozen_tree(
@@ -281,7 +283,7 @@ where
         }
         let paint = if retain_screen_paint {
             // Replaced images with live inputs are sampled during paint.
-            // Inline SVG scenes belong to the paint resource cache.
+            // Inline SVG scenes belong to the boxes that measured their viewports.
             for layout_box in world.boxes.values_mut() {
                 if layout_box.has_live_replaced_image() {
                     layout_box.replaced_image = None;
@@ -315,24 +317,76 @@ where
 pub(crate) struct RetainedPaintData {
     diagnostics: Vec<PaintDiagnostic>,
     paint_metadata: PaintMetadata,
-    inline_svg_images: Option<RefCell<HashMap<LayoutBoxId, Option<crate::LayoutImageResource>>>>,
+    retains_resources: bool,
 }
 
 impl RetainedPaintData {
     pub(crate) fn retains_resources(&self) -> bool {
-        self.inline_svg_images.is_some()
+        self.retains_resources
     }
 }
 
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
-    pub fn clear_inline_svg_images(&mut self) {
-        if let Some(images) = self
-            .paint
-            .as_mut()
-            .and_then(|paint| paint.inline_svg_images.as_mut())
-        {
-            images.get_mut().clear();
+    pub fn clear_inline_svg_layouts(&mut self) {
+        self.world.inline_svg_layouts.get_mut().clear();
+    }
+
+    /// Resolve a deferred SVG query through the same measured box used by paint.
+    pub fn resolve_inline_svg_input(
+        &self,
+        root: N,
+        solve: impl FnOnce(
+            &crate::ResolvedLayoutStyle,
+            crate::LayoutSize,
+            crate::InlineSvgSolveOptions<'_, N>,
+        ) -> Option<std::sync::Arc<crate::InlineSvgInput<N>>>,
+    ) -> Option<std::sync::Arc<crate::InlineSvgInput<N>>> {
+        let id = self.world.source_box(root)?;
+        let layout_box = &self.world.boxes[id];
+        let size = crate::pass::svg_viewport_size(layout_box);
+        self.world
+            .inline_svg_layouts
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| crate::world::InlineSvgLayout::new(size))
+            .resolve(self.reusable_layout, |options| {
+                solve(&layout_box.style, size, options)
+            })
+    }
+
+    pub fn bind_inline_svg_layout(
+        &mut self,
+        root: N,
+        input: Option<&std::sync::Arc<crate::InlineSvgInput<N>>>,
+    ) {
+        let Some(id) = self.world.source_box(root) else {
+            return;
+        };
+        let Some(input) = input else {
+            self.world.inline_svg_layouts.get_mut().remove(&id);
+            return;
+        };
+        let size = crate::pass::svg_viewport_size(&self.world.boxes[id]);
+        let layout = self
+            .world
+            .inline_svg_layouts
+            .get_mut()
+            .entry(id)
+            .or_insert_with(|| crate::world::InlineSvgLayout::new(size));
+        if layout.input.is_none() {
+            layout.input = Some(input.clone());
+            layout.image = None;
         }
+    }
+
+    pub fn prune_inline_svg_layouts(&mut self, publication: &FrozenLayoutTree<N>) {
+        self.world.inline_svg_layouts.get_mut().retain(|&id, _| {
+            self.world
+                .boxes
+                .get(id)
+                .and_then(|item| item.source())
+                .is_some_and(|source| publication.inline_svg_input(source).is_some())
+        });
     }
 
     /// Apply canonical REPAINT damage while retaining the published geometry.
@@ -377,7 +431,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let diagnostics = include_paint.then(|| projection.diagnostics.clone());
             let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
             tree.svg_viewports.clone_from(&old.svg_viewports);
-            tree.clear_inline_svg_geometry();
+            for (&source, viewport) in &mut tree.svg_viewports {
+                viewport.prepared = false;
+                if let Some(id) = world.source_box(source) {
+                    viewport.clips_overflow =
+                        !world.boxes[id].style.overflow_is_visible_along_both_axes();
+                }
+            }
+            tree.frozen_inline_svg.clone_from(&old.frozen_inline_svg);
             tree.refresh_scroll_projection(scroll_offset).ok()?;
             Some((tree, diagnostics, metadata))
         })?;
@@ -528,6 +589,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         cull_rect: Option<LayoutRect>,
         css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
         live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
+        svg_input_lookup: &crate::InlineSvgInputLookup<'_, N>,
         svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
         paint_embedded_frame: &mut dyn FnMut(
             &crate::FrozenEmbeddedFrame<N>,
@@ -562,7 +624,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             |_, _| {},
         )?;
         let document_images = |url: &str| css_images(tree.source_root(), url);
-        let capture_svg_images = RefCell::default();
         let projection = PaintProjection::from_publication(
             world,
             paint,
@@ -574,11 +635,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             InlineSvgPaint {
                 root: tree.source_root(),
                 frozen: tree.frozen_inline_svg.as_deref(),
-                lookup: svg_image_lookup,
-                images: paint
-                    .inline_svg_images
-                    .as_ref()
-                    .unwrap_or(&capture_svg_images),
+                solve: svg_input_lookup,
+                paint: svg_image_lookup,
+                retain_world: self.reusable_layout,
             },
         );
 

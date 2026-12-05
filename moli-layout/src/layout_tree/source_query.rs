@@ -414,6 +414,22 @@ where
             .map_or_else(Vec::new, |output| self.client_rects_for_output(&output))
     }
 
+    pub(crate) fn client_rects_for_sources<'a>(
+        &'a self,
+        sources: &'a [N],
+    ) -> impl Iterator<Item = (N, LayoutQuad)> + 'a {
+        let mut outputs = sources.iter().map(|&source| (source, None)).collect();
+        self.source_outputs(&mut outputs);
+        sources.iter().flat_map(move |&source| {
+            outputs
+                .get(&source)
+                .and_then(Option::as_ref)
+                .map_or_else(Vec::new, |output| self.client_rects_for_output(output))
+                .into_iter()
+                .map(move |quad| (source, quad))
+        })
+    }
+
     pub(super) fn client_rects_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
         output
             .fragments
@@ -1031,12 +1047,13 @@ mod tests {
         )
     }
 
-    fn add_frozen_svg(tree: &mut FrozenLayoutTree<u8>, source: u8, style_bytes: usize) {
+    fn add_frozen_svg(tree: &mut FrozenLayoutTree<u8>, source: u8, scene_bytes: usize) {
         tree.svg_viewports.insert(
             source,
             crate::pass::InlineSvgViewport {
                 owner: LayoutOutputBoxId::from_index(0),
                 size: crate::LayoutSize::new(100.0, 100.0),
+                clips_overflow: false,
                 prepared: false,
             },
         );
@@ -1044,12 +1061,22 @@ mod tests {
             .get_or_insert_with(|| Box::new(crate::layout_tree::FrozenInlineSvgInputs::new()))
             .insert(
                 source,
-                crate::InlineSvgInput {
-                    xml: "<svg/>".into(),
+                std::sync::Arc::new(crate::InlineSvgInput {
                     elements: vec![source, source + 1],
-                    styles: Vec::new(),
-                    style_bytes,
-                },
+                    embedded: Vec::new(),
+                    hit_targets: Box::default(),
+                    dom_metrics: Box::default(),
+                    reference_dependencies: Vec::new(),
+                    reused_node_count: 0,
+                    scene: crate::svg::SvgSceneInput {
+                        transform: crate::LayoutTransform2D::IDENTITY,
+                        clips_overflow: false,
+                        root_mask: None,
+                        children: Vec::with_capacity(
+                            scene_bytes / size_of::<crate::svg::SvgSceneNode>(),
+                        ),
+                    },
+                }),
             );
     }
 
@@ -1058,7 +1085,7 @@ mod tests {
         let mut tree = inline_fragment_tree();
         let limit = crate::layout_tree::MAX_RETAINED_LAYOUT_TREE_BYTES;
         let base = tree.retention_metrics().estimated_geometry_bytes;
-        // Account for a large SVG stylesheet without allocating it in the test.
+        // Exercise the retained capacity of a typed SVG scene.
         add_frozen_svg(&mut tree, 1, limit - base - 4096);
         add_frozen_svg(&mut tree, 3, 0);
         tree.validate_retention_budget().unwrap();
@@ -1097,7 +1124,7 @@ mod tests {
     fn oversized_frozen_svg_inputs_fall_back_to_eager_geometry() {
         let mut tree = inline_fragment_tree();
         add_frozen_svg(&mut tree, 1, 0);
-        tree.validate_retention_budget_with_svg_fallback(|_, _, _| panic!("inputs fit"))
+        tree.validate_retention_budget_with_svg_fallback(|_| panic!("inputs fit"))
             .unwrap();
         assert!(tree.pending_frozen_svg_input(2).is_some());
 
@@ -1111,9 +1138,9 @@ mod tests {
             Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
         ));
         let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
-        tree.validate_retention_budget_with_svg_fallback(|root, input, size| {
+        tree.validate_retention_budget_with_svg_fallback(|input| {
+            let root = input.elements[0];
             assert_eq!(input.elements, [root, root + 1]);
-            assert_eq!(size, crate::LayoutSize::new(100.0, 100.0));
             vec![(root + 1, quad)]
         })
         .unwrap();

@@ -1,23 +1,36 @@
+mod attributes;
 mod conditional;
+mod descriptor;
 mod geometry;
 mod helpers;
 mod length;
+mod markers;
 mod matrix;
 mod path;
 mod transform;
 
+pub use attributes::{
+    SVG_NAMESPACE, SvgAnimationKind, SvgAttributeGrammar, SvgAttributeName, SvgAttributeSpec,
+    SvgAttributeState, SvgPropertyId, SvgValue, SvgValueError, SvgViewBox, XLINK_NAMESPACE,
+};
 pub use conditional::{required_extension_tokens, system_language_tokens};
+pub use descriptor::{
+    SvgCapabilities, SvgElementDescriptor, SvgElementKind, svg_descriptor, svg_descriptor_by_name,
+};
 pub use geometry::{
     SvgFillRule, SvgGeometryBox, SvgGeometryElement, SvgGeometryPoint, SvgGeometrySegment,
     bounding_box_for_element, bounding_box_for_segments, bounding_box_for_transformed_element,
-    is_point_in_fill, is_point_in_fill_with_rule, point_at_length, segments_for_element,
+    geometry_path, is_point_in_fill, is_point_in_fill_with_rule, path_contains, point_at_length,
+    segments_for_element,
 };
 pub use length::{
     SvgLength, SvgLengthUnit, parse_length, parse_length_list, parse_number, parse_number_list,
     parse_point_list,
 };
+pub use markers::{SvgMarkerVertex, SvgMarkerVertexKind, marker_vertices};
 pub use matrix::{SvgMatrixComponents, serialize_number};
-pub use path::parse_path_data;
+pub use path::{SvgPath, SvgPathCommand, parse_path_data, svg_path_from_commands};
+pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
 pub use transform::{
     SvgTransform, SvgTransformKind, consolidate_transform_matrices, parse_transform_attribute,
     serialize_transform_list,
@@ -52,7 +65,7 @@ mod tests {
     }
 
     fn path_segments(raw: &str) -> Vec<SvgGeometrySegment> {
-        segments_for_element(SvgGeometryElement::Path { d: raw.to_owned() })
+        segments_for_element(SvgGeometryElement::from_path_data(raw))
     }
 
     #[test]
@@ -96,9 +109,7 @@ mod tests {
     }
 
     fn polyline_segments(raw: &str) -> Vec<SvgGeometrySegment> {
-        segments_for_element(SvgGeometryElement::Polyline {
-            points: raw.to_owned(),
-        })
+        segments_for_element(SvgGeometryElement::from_poly_points(raw, false))
     }
 
     #[test]
@@ -180,7 +191,7 @@ mod tests {
                 cy: 9.0,
                 r: 0.0,
             },
-            SvgGeometryElement::Path { d: String::new() },
+            SvgGeometryElement::from_path_data(""),
         ] {
             assert!(segments_for_element(element).is_empty());
         }
@@ -362,18 +373,14 @@ mod tests {
 
     #[test]
     fn element_bounding_box_preserves_move_to_only_geometry() {
-        let path = SvgGeometryElement::Path {
-            d: "M 40 20".to_owned(),
-        };
+        let path = SvgGeometryElement::from_path_data("M 40 20");
         let bbox = bounding_box_for_element(&path).unwrap();
         assert_close(bbox.x, 40.0);
         assert_close(bbox.y, 20.0);
         assert_close(bbox.width, 0.0);
         assert_close(bbox.height, 0.0);
 
-        let polyline = SvgGeometryElement::Polyline {
-            points: "10,20".to_owned(),
-        };
+        let polyline = SvgGeometryElement::from_poly_points("10,20", false);
         let bbox = bounding_box_for_element(&polyline).unwrap();
         assert_close(bbox.x, 10.0);
         assert_close(bbox.y, 20.0);
@@ -383,9 +390,7 @@ mod tests {
 
     #[test]
     fn transformed_element_bounding_box_uses_kurbo_path_geometry() {
-        let path = SvgGeometryElement::Path {
-            d: "M 0 0 L 10 20".to_owned(),
-        };
+        let path = SvgGeometryElement::from_path_data("M 0 0 L 10 20");
         let bbox =
             bounding_box_for_transformed_element(&path, SvgMatrixComponents::translate(30.0, 40.0))
                 .unwrap();
@@ -502,35 +507,27 @@ mod tests {
         assert!(is_point_in_fill(&circle, SvgGeometryPoint::new(5.0, 6.0)));
         assert!(!is_point_in_fill(&circle, SvgGeometryPoint::new(20.0, 6.0)));
 
-        let polygon = SvgGeometryElement::Polygon {
-            points: "0 0 10 0 10 10 0 10".to_owned(),
-        };
+        let polygon = SvgGeometryElement::from_poly_points("0 0 10 0 10 10 0 10", true);
         assert!(is_point_in_fill(&polygon, SvgGeometryPoint::new(4.0, 4.0)));
         assert!(!is_point_in_fill(
             &polygon,
             SvgGeometryPoint::new(12.0, 4.0)
         ));
 
-        let path = SvgGeometryElement::Path {
-            d: "M 0 0 L 10 0 L 10 10 Z".to_owned(),
-        };
+        let path = SvgGeometryElement::from_path_data("M 0 0 L 10 0 L 10 10 Z");
         assert!(is_point_in_fill(&path, SvgGeometryPoint::new(8.0, 2.0)));
         assert!(!is_point_in_fill(&path, SvgGeometryPoint::new(2.0, 8.0)));
     }
 
     #[test]
     fn fill_containment_uses_nonzero_winding_and_closes_each_subpath() {
-        let same_direction_rings = SvgGeometryElement::Path {
-            d: "M0 0H10V10H0Z M2 2H8V8H2Z".to_owned(),
-        };
+        let same_direction_rings = SvgGeometryElement::from_path_data("M0 0H10V10H0Z M2 2H8V8H2Z");
         assert!(is_point_in_fill(
             &same_direction_rings,
             SvgGeometryPoint::new(5.0, 5.0)
         ));
 
-        let open_subpaths = SvgGeometryElement::Path {
-            d: "M0 0L10 0L10 10 M20 0L30 0L30 10".to_owned(),
-        };
+        let open_subpaths = SvgGeometryElement::from_path_data("M0 0L10 0L10 10 M20 0L30 0L30 10");
         assert!(is_point_in_fill(
             &open_subpaths,
             SvgGeometryPoint::new(8.0, 2.0)
@@ -562,9 +559,7 @@ mod tests {
 
     #[test]
     fn evenodd_fill_excludes_nested_interiors_but_includes_boundaries() {
-        let rings = SvgGeometryElement::Path {
-            d: "M0 0H10V10H0Z M2 2H8V8H2Z".to_owned(),
-        };
+        let rings = SvgGeometryElement::from_path_data("M0 0H10V10H0Z M2 2H8V8H2Z");
         let center = SvgGeometryPoint::new(5.0, 5.0);
         assert!(is_point_in_fill(&rings, center));
         assert!(!is_point_in_fill_with_rule(

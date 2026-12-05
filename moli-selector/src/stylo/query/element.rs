@@ -324,7 +324,7 @@ impl<'a> TElement for QueryElement<'a> {
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
         self.host
-            .shadow_root_handle(self.handle)
+            .author_shadow_root_handle(self.handle)
             .map(|handle| QueryShadowRoot {
                 host: self.host,
                 handle,
@@ -457,7 +457,7 @@ impl SelectorsElement for QueryElement<'_> {
 
     fn containing_shadow_host(&self) -> Option<Self> {
         let root = self.host.containing_shadow_root(self.handle)?;
-        let host = self.host.shadow_root_host(root)?;
+        let host = self.host.author_shadow_root_host(root)?;
         Some(QueryElement {
             host: self.host,
             handle: host,

@@ -112,8 +112,12 @@ impl PageScriptHost {
         else {
             return;
         };
-        let image_handles = (0..self.dom_host().dom().nodes().len())
-            .map(DomHandle::new)
+        self.queue_document_svg_use_loads(scope, snapshot.document_handle);
+        let image_handles = self
+            .dom_host()
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .filter(|handle| {
                 self.dom_host().owner_document_handle(*handle) == Some(snapshot.document_handle)
                     && self
@@ -121,6 +125,7 @@ impl PageScriptHost {
                         .node(*handle)
                         .and_then(crate::dom::native::Node::as_element)
                         .is_some_and(|element| element.is_image_resource_element())
+                    && !self.dom_host().is_svg_use_instance_member(*handle)
             })
             .collect::<Vec<_>>();
         let host_ptr = self as *mut PageScriptHost;
@@ -150,12 +155,16 @@ impl PageScriptHost {
         else {
             return;
         };
-        let handles = (0..self.dom_host().dom().nodes().len())
-            .map(DomHandle::new)
+        let handles = self
+            .dom_host()
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .filter(|handle| {
                 self.dom_host().is_connected(*handle)
                     && self.dom_host().owner_document_handle(*handle)
                         == Some(snapshot.document_handle)
+                    && !self.dom_host().is_svg_use_instance_member(*handle)
             })
             .collect::<Vec<_>>();
         let host_ptr = self as *mut PageScriptHost;

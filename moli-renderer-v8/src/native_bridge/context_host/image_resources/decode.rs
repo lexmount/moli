@@ -4,7 +4,7 @@ use moli_parkable_image::ParkableImage;
 use parking_lot::Mutex;
 
 use super::{
-    ImageDecodeMetadata, ImageResourceRequestIdentity,
+    ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
     budget::*,
     css::{CssImageResourceRequestIdentity, CssImageResourceStore},
 };
@@ -56,7 +56,7 @@ pub(super) struct ReadyDecodedImage {
 
 pub(super) enum DecodedImageContent {
     Raster(Arc<moli_image::RgbaImage>),
-    Svg(Arc<moli_image::SvgImage>),
+    Svg(Arc<moli_svg_dom::SvgImageDocument>),
 }
 
 pub(super) enum ImageDecodeResult {
@@ -87,12 +87,12 @@ impl ImageDecodeCoordinator {
         sender: RendererPageImageLoadEventSender,
         identity: ImageResourceRequestIdentity,
         target: WindowDocumentTaskTarget,
-        metadata: ImageDecodeMetadata,
+        descriptor: ImageResponseDescriptor,
         encoded: ParkableImage,
     ) -> Result<(), ImageDecodeQueueError> {
         let coordinator = self.clone();
         let task_id = RendererPageImageLoadEventTaskId::new(identity.element, identity.sequence);
-        self.submit_job(runner, metadata, encoded, move |result, job_permit| {
+        self.submit_job(runner, descriptor, encoded, move |result, job_permit| {
             let completion = ImageDecodeCompletion {
                 identity,
                 target,
@@ -120,12 +120,12 @@ impl ImageDecodeCoordinator {
         runner: RendererResourceTaskRunner,
         store: CssImageResourceStore,
         identity: CssImageResourceRequestIdentity,
-        metadata: ImageDecodeMetadata,
+        descriptor: ImageResponseDescriptor,
         encoded: ParkableImage,
     ) -> Result<(), ImageDecodeQueueError> {
         self.submit_job(
             runner,
-            metadata,
+            descriptor,
             encoded,
             move |result, _job_permit| match result {
                 ImageDecodeResult::Ready(ready) => {
@@ -153,11 +153,11 @@ impl ImageDecodeCoordinator {
     pub(super) fn submit_preload(
         &self,
         runner: RendererResourceTaskRunner,
-        metadata: ImageDecodeMetadata,
+        descriptor: ImageResponseDescriptor,
         encoded: ParkableImage,
         complete: impl FnOnce(ImageDecodeResult) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
-        self.submit_job(runner, metadata, encoded, move |result, _job_permit| {
+        self.submit_job(runner, descriptor, encoded, move |result, _job_permit| {
             complete(result);
         })
     }
@@ -165,7 +165,7 @@ impl ImageDecodeCoordinator {
     fn submit_job(
         &self,
         runner: RendererResourceTaskRunner,
-        metadata: ImageDecodeMetadata,
+        descriptor: ImageResponseDescriptor,
         encoded: ParkableImage,
         complete: impl FnOnce(ImageDecodeResult, ImageDecodeJobPermit) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
@@ -192,11 +192,12 @@ impl ImageDecodeCoordinator {
             };
             let budget = coordinator.inner.budget.clone();
             let decoded = tokio::task::spawn_blocking(move || {
+                let metadata = descriptor.decode_metadata;
                 let result = (|| {
                     let retained_bytes = metadata
                         .retained_byte_len(encoded_len)
                         .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
-                    let decoded_bytes_permit =
+                    let mut decoded_bytes_permit =
                         budget.reserve_decoded(retained_bytes).map_err(|error| {
                             format!("decoded image budget rejected the resource: {error:?}")
                         })?;
@@ -207,10 +208,25 @@ impl ImageDecodeCoordinator {
                                     .map_err(|error| error.to_string())?;
                             DecodedImageContent::Raster(Arc::new(decoded.image))
                         }
-                        ImageDecodeMetadata::Svg(metadata) => {
-                            let decoded =
-                                moli_image::decode_svg_image_with_metadata(&snapshot, metadata)
-                                    .map_err(|error| error.to_string())?;
+                        ImageDecodeMetadata::Svg(_) => {
+                            let base =
+                                descriptor
+                                    .svg_base_url
+                                    .as_deref()
+                                    .cloned()
+                                    .unwrap_or_else(|| {
+                                        url::Url::parse("about:blank")
+                                            .expect("valid inert SVG base URL")
+                                    });
+                            let decoded = moli_svg_dom::SvgImageDocument::parse(&snapshot, base)
+                                .map_err(|error| error.to_string())?;
+                            decoded_bytes_permit
+                                .grow_to(decoded.retained_byte_estimate(encoded_len))
+                                .map_err(|error| {
+                                    format!(
+                                        "decoded SVG image budget rejected the resource: {error:?}"
+                                    )
+                                })?;
                             DecodedImageContent::Svg(Arc::new(decoded))
                         }
                     };
@@ -304,7 +320,7 @@ mod tests {
         coordinator
             .submit_preload(
                 runner,
-                ImageDecodeMetadata::Raster(metadata),
+                ImageResponseDescriptor::raster(metadata),
                 encoded.clone(),
                 move |result| {
                     let _ = complete_tx.send(result);

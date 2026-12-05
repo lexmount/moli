@@ -242,7 +242,7 @@ Moli est un noyau de navigateur autonome — pas une surcouche posée sur Chromi
 - `rusty_v8` / V8 — exécution JavaScript
 - Servo/Stylo — sélecteurs, cascade et styles calculés
 - Taffy + Parley — mise en page des boîtes et du texte
-- AnyRender/Vello CPU, `usvg` et l'écosystème d'images Rust — rendu logiciel
+- AnyRender/Vello CPU et l'écosystème d'images Rust — rendu logiciel
 
 Le document et les styles n'ont qu'une seule source de vérité : le DOM natif, intégré à Stylo. Chaque véritable rafraîchissement crée un arbre de travail temporaire, produit et consomme au besoin un nouvel instantané de rendu, fige la géométrie finale des boîtes et des fragments dans un `FrozenLayoutTree` compact, puis élimine l'arbre de travail, les références de style, les caches de mise en page, les diagnostics et l'état de rendu. Les jetons de screencast contiennent des métadonnées de génération, jamais des données de mise en page ou de rendu. Les associations aux sources et les candidats au hit-testing sont dérivés de l'arbre figé au moment des requêtes. Il n'y a ici ni arbre de mise en page maintenu de façon incrémentale, ni graphe de dommages, ni liste d'affichage persistante, ni compositeur GPU, ni fenêtre persistante.
 

@@ -1,14 +1,23 @@
 mod container_feedback;
 mod inline_svg;
+mod inline_svg_html;
+pub(crate) use inline_svg::PageSvgLayoutSource;
 mod screen_styles;
-#[cfg(test)]
-pub(crate) use inline_svg::parse_count as svg_parse_count;
-#[cfg(feature = "devtools")]
-pub(crate) use inline_svg::prepare_svg_paint;
+#[cfg(feature = "ace-protocol")]
+pub(crate) use inline_svg::prepare_svg_geometry;
 pub(crate) use inline_svg::{
-    SvgGeometry, decode_geometry as decode_frozen_svg_geometry, pending_svg_geometry,
-    prepare_svg_geometry,
+    SvgGeometry, pending_svg_geometry, prepare_svg_geometry_for_layout,
+    project_geometry as project_frozen_svg_geometry,
 };
+#[cfg(test)]
+pub(crate) use inline_svg::{
+    dom_query_solve_count as svg_dom_query_solve_count, scene_count as svg_scene_count,
+    solve_count as svg_solve_count,
+};
+#[cfg(feature = "devtools")]
+pub(crate) use inline_svg::{project_paint as project_svg_paint, solve_svg_layout};
+#[cfg(test)]
+pub(crate) use inline_svg_html::reused_css_sources as reused_foreign_object_css_sources;
 pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
@@ -94,11 +103,11 @@ impl LayoutPassFeedback<'_> {
             && total.box_count <= moli_layout::MAX_RETAINED_LAYOUT_BOXES
             && total.fragment_count <= moli_layout::MAX_RETAINED_LAYOUT_FRAGMENTS
         {
-            tree.materialize_frozen_svg_geometry(&mut inline_svg::decode_geometry);
+            tree.materialize_frozen_svg_geometry(&mut inline_svg::project_geometry);
             for member in self.embedded.values_mut() {
                 member
                     .tree
-                    .materialize_frozen_svg_geometry(&mut inline_svg::decode_geometry);
+                    .materialize_frozen_svg_geometry(&mut inline_svg::project_geometry);
                 member.retention = member.tree.retention_metrics();
             }
             total = metrics(tree, &self.embedded);
@@ -290,52 +299,17 @@ fn build_document_layout_pass<'host>(
                 container_feedback.reserve_rebuild(measured.box_count())?;
                 measured = measured.remeasure(services, &mut prepare)?;
             }
-            let freeze_input = |node, style: &moli_layout::ResolvedLayoutStyle, size| {
-                source.svg_input(node, style, size)
-            };
-            let paint_geometry = RefCell::new(Vec::new());
-            let publishes_geometry = freeze_svg_inputs || collect_screen_styles;
-            let svg_image =
-                |_,
-                 _,
-                 node,
-                 style: &moli_layout::ResolvedLayoutStyle,
-                 size,
-                 input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-                    let decode =
-                        |input| inline_svg::decode_paint(node, input, size, publishes_geometry);
-                    let decoded = if let Some(input) = input {
-                        decode(input)
-                    } else {
-                        source
-                            .svg_input(node, style, size)
-                            .as_ref()
-                            .and_then(decode)
-                    };
-                    let (image, objects) = decoded.map_or_else(
-                        || (None, Vec::new()),
-                        |(image, objects)| (Some(image), objects),
-                    );
-                    // A screen geometry query can reuse the scene parsed for paint.
-                    if publishes_geometry {
-                        paint_geometry.borrow_mut().push((node, objects));
-                    }
-                    image
-                };
-            let mut pass = finish_measured_layout_pass(
+            finish_layout_with_svg_sources(
                 measured,
                 &source,
+                services,
                 &mut FrameRenderer {
                     feedback,
                     render_frame,
                 },
-                moli_layout::InlineSvgConsumers {
-                    freeze: freeze_svg_inputs.then_some(&freeze_input),
-                    paint: Some(&svg_image),
-                },
-            )?;
-            pass.record_painted_svg_geometry(paint_geometry.into_inner());
-            Ok(pass)
+                freeze_svg_inputs,
+                freeze_svg_inputs || collect_screen_styles,
+            )
         };
         if services.has_stylesheet_web_fonts() {
             let resources = runtime
@@ -393,6 +367,58 @@ fn build_document_layout_pass<'host>(
         );
     }
     result
+}
+
+fn finish_layout_with_svg_sources(
+    measured: moli_layout::MeasuredLayoutPass<DomHandle>,
+    source: &source_view::NativeLayoutSourceView<'_>,
+    services: &mut DocumentLayoutServices,
+    frames: &mut impl EmbeddedFrameRenderer<DomHandle>,
+    freeze_svg_inputs: bool,
+    publishes_geometry: bool,
+) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
+    let svg_text_services = RefCell::new(services);
+    let solve = |_,
+                 _,
+                 node,
+                 style: &moli_layout::ResolvedLayoutStyle,
+                 size,
+                 options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>| {
+        source
+            .svg_input(node, style, size, &svg_text_services, options)
+            .map(std::sync::Arc::new)
+    };
+    let paint_geometry = RefCell::new(Vec::new());
+    let svg_image = |node, input: &std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>, size| {
+        let decoded = inline_svg::project_paint(input, size, publishes_geometry);
+        let (image, objects) = decoded.map_or_else(
+            || (None, Vec::new()),
+            |(image, objects)| (Some(image), objects),
+        );
+        // A screen geometry query can reuse the scene projected for paint.
+        if publishes_geometry {
+            paint_geometry
+                .borrow_mut()
+                .push(moli_layout::InlineSvgGeometry {
+                    root: node,
+                    objects,
+                    input: Some(input.clone()),
+                });
+        }
+        image
+    };
+    let mut pass = finish_measured_layout_pass(
+        measured,
+        source,
+        frames,
+        moli_layout::InlineSvgConsumers {
+            solve: Some(&solve),
+            freeze: freeze_svg_inputs,
+            paint: Some(&svg_image),
+        },
+    )?;
+    pass.record_painted_svg_geometry(paint_geometry.into_inner())?;
+    Ok(pass)
 }
 
 struct FrameRenderer<'a, 'host, F> {
@@ -509,6 +535,7 @@ fn build_page_document_layout<'host>(
                 .entry(document)
                 .or_default()
                 .services
+                .get_mut()
                 .take()
                 .unwrap_or_default();
             let result = build_page_document_layout(
@@ -525,10 +552,11 @@ fn build_page_document_layout<'host>(
                 freeze_svg_inputs,
                 retained,
             );
-            embedded_document_services
+            *embedded_document_services
                 .entry(document)
                 .or_default()
-                .services = Some(services);
+                .services
+                .get_mut() = Some(services);
             let (tree, snapshot, work) = result?.into_embedded_snapshot();
             feedback.embedded.insert(
                 document,

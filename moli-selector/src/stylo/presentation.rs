@@ -5,7 +5,7 @@
 // cascade, inheritance, and relative-length resolver own the result instead
 // of teaching layout about authored attribute strings.
 
-use cssparser::serialize_string;
+use moli_svg::SvgCapabilities;
 use selectors::{Element as SelectorsElement, sink::Push};
 use style::{
     applicable_declarations::ApplicableDeclarationBlock,
@@ -18,8 +18,14 @@ use style::{
     servo_arc::Arc,
     stylesheets::{CssRuleType, Origin, UrlExtraData, layer_rule::LayerOrder},
     values::{
-        generics::NonNegative,
-        specified::{LengthPercentage, NoCalcLength, NoCalcPercentage, font::FontSize},
+        generics::{
+            NonNegative,
+            transform::{GenericTransform, Matrix},
+        },
+        specified::{
+            LengthPercentage, NoCalcLength, NoCalcPercentage, Number, SVGPathData, font::FontSize,
+            svg::DProperty, transform::TransformOperation,
+        },
     },
 };
 use style_traits::{ParsingMode, ToCss};
@@ -187,10 +193,12 @@ impl QueryElement<'_> {
                 append_root_svg_size_declarations(element, &mut block);
             }
 
-            let base_url = self
-                .host()
-                .owner_document_handle(self.handle())
-                .and_then(|document| self.host().document_base_url_for_handle(document));
+            let host = self.host();
+            let base_url = host
+                .svg_use_source_for_node(self.handle())
+                .map(|(document, _)| document)
+                .or_else(|| host.owner_document_handle(self.handle()))
+                .and_then(|document| host.document_base_url_for_handle(document));
             if let Some(base_url) = base_url {
                 append_svg_style_presentation_declarations(
                     element,
@@ -662,24 +670,24 @@ fn append_svg_style_presentation_declarations(
         else {
             continue;
         };
+        if property_name == "d" {
+            // SVG attributes retain the complete commands preceding a syntax
+            // error. The CSS `d: path()` parser rejects the entire declaration.
+            let (path, _) = SVGPathData::parse_bytes(attribute.value().as_bytes());
+            block.push(
+                PropertyDeclaration::D(DProperty::Path(path)),
+                Importance::Normal,
+            );
+            continue;
+        }
         let Ok(property) = PropertyId::parse_enabled_for_all_content(property_name) else {
             continue;
-        };
-        let mut svg_path_value = String::new();
-        let value = if property_name == "d" {
-            svg_path_value.push_str("path(");
-            serialize_string(attribute.value(), &mut svg_path_value)
-                .expect("serializing an SVG path into a String cannot fail");
-            svg_path_value.push(')');
-            svg_path_value.as_str()
-        } else {
-            attribute.value()
         };
         let mut declarations = SourcePropertyDeclaration::default();
         if parse_one_declaration_into(
             &mut declarations,
             property,
-            value,
+            attribute.value(),
             Origin::Author,
             url_data,
             None,
@@ -690,6 +698,25 @@ fn append_svg_style_presentation_declarations(
         .is_ok()
         {
             block.extend(declarations.drain(), Importance::Normal);
+        } else if property_name == "transform"
+            && let Some(list) = moli_svg::parse_transform_attribute(attribute.value())
+            && let Some(matrix) =
+                moli_svg::consolidate_transform_matrices(list.into_iter().map(|item| item.matrix))
+        {
+            // SVG also accepts transform lists that the CSS grammar does not,
+            // including rotate(angle, cx, cy) and whitespace-separated arguments.
+            let [a, b, c, d, e, f] = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+                .map(|value| value as f32);
+            if [a, b, c, d, e, f].into_iter().all(f32::is_finite) {
+                let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(Number::new);
+                let transform = GenericTransform(
+                    vec![TransformOperation::Matrix(Matrix { a, b, c, d, e, f })].into(),
+                );
+                block.push(
+                    PropertyDeclaration::Transform(transform),
+                    Importance::Normal,
+                );
+            }
         }
     }
 }
@@ -698,15 +725,11 @@ fn svg_presentation_property_name<'a>(
     element: &Element,
     attribute_name: &'a str,
 ) -> Option<&'a str> {
+    let descriptor = element.svg_descriptor()?;
     // The timing `fill` attribute on SVG animation elements must not be
     // reinterpreted as the CSS fill presentation hint. Other presentation
     // attributes remain eligible even though they do not affect rendering.
-    if attribute_name == "fill"
-        && matches!(
-            element.local_name(),
-            "animate" | "animateMotion" | "animateTransform" | "set"
-        )
-    {
+    if attribute_name == "fill" && descriptor.capabilities.contains(SvgCapabilities::ANIMATION) {
         return None;
     }
 
@@ -714,48 +737,7 @@ fn svg_presentation_property_name<'a>(
         return Some(attribute_name);
     }
 
-    let local_name = element.local_name();
-    let applies = match attribute_name {
-        "cx" | "cy" => matches!(local_name, "circle" | "ellipse"),
-        "r" => local_name == "circle",
-        "rx" | "ry" => matches!(local_name, "ellipse" | "rect"),
-        "x" | "y" | "width" | "height" => {
-            matches!(local_name, "foreignObject" | "image" | "rect" | "use")
-        }
-        "d" => local_name == "path",
-        "transform" => is_svg_graphics_element(local_name),
-        "patternTransform" => local_name == "pattern",
-        "gradientTransform" => matches!(local_name, "linearGradient" | "radialGradient"),
-        _ => false,
-    };
-    applies.then_some(match attribute_name {
-        "patternTransform" | "gradientTransform" => "transform",
-        _ => attribute_name,
-    })
-}
-
-fn is_svg_graphics_element(local_name: &str) -> bool {
-    matches!(
-        local_name,
-        "a" | "circle"
-            | "defs"
-            | "ellipse"
-            | "foreignObject"
-            | "g"
-            | "image"
-            | "line"
-            | "path"
-            | "polygon"
-            | "polyline"
-            | "rect"
-            | "svg"
-            | "symbol"
-            | "switch"
-            | "text"
-            | "textPath"
-            | "tspan"
-            | "use"
-    )
+    descriptor.attribute_named("", attribute_name)?.presentation
 }
 
 fn append_html_table_cell_padding_declarations(

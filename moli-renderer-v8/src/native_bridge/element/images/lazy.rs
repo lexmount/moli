@@ -61,8 +61,11 @@ pub(super) fn revealed_lazy_image_handles(
     document: DomHandle,
     output: &FrozenLayoutTree<DomHandle>,
 ) -> Vec<DomHandle> {
-    (0..runtime.dom_host().dom().nodes().len())
-        .map(DomHandle::new)
+    runtime
+        .dom_host()
+        .dom()
+        .nodes()
+        .map(Node::id)
         .filter(|handle| is_unadmitted_lazy_image(runtime, document, *handle))
         .filter(|handle| image_is_near_live_viewport(runtime, document, output, *handle))
         .collect()
@@ -93,6 +96,7 @@ fn is_unadmitted_lazy_image(
             && node
                 .as_element()
                 .is_some_and(|element| !element.image_load_dispatched())
+            && !runtime.dom_host().is_svg_use_instance_member(handle)
             && runtime.pending_image_load_event(handle).is_none()
     })
 }

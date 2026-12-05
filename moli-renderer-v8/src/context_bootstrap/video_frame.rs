@@ -969,7 +969,11 @@ fn snapshot_image<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
     v8::tc_scope!(let tc, scope);
-    let pixels = super::canvas::image_source_pixels(tc, object);
+    let pixels = super::canvas::image_source_pixels(
+        tc,
+        object,
+        crate::native_bridge::CanvasImageSize::NaturalPixels,
+    );
     if pixels.is_none() {
         if !tc.has_caught() {
             webidl::throw_dom_exception(tc, "InvalidStateError", "The source has no image data.");

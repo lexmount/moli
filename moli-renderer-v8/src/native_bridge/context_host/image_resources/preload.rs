@@ -329,7 +329,7 @@ impl SharedScannedImagePreloadLoad {
         let completion_state_for_decode = completion_state.clone();
         let result = self.inner.decode.submit_preload(
             runner,
-            descriptor.decode_metadata,
+            descriptor.clone(),
             encoded,
             move |decode_result| {
                 let Some((network_result, encoded, retained_body_permit)) =
@@ -625,14 +625,10 @@ mod tests {
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");
         assert_eq!((ready.intrinsic_width, ready.intrinsic_height), (1.0, 1.0));
-        assert_eq!(
-            ready
-                .pixels
-                .expect("decoded raster pixels")
-                .as_ref()
-                .as_ref(),
-            &[1, 2, 3, 255]
-        );
+        let moli_layout::LayoutImageContent::Raster(pixels) = ready.content else {
+            panic!("preload decoded raster");
+        };
+        assert_eq!(pixels.as_ref().as_ref(), &[1, 2, 3, 255]);
     }
 
     #[test]

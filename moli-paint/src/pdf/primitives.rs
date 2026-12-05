@@ -46,6 +46,29 @@ pub(super) fn unit(value: f32) -> NormalizedF32 {
     })
     .unwrap()
 }
+pub(super) fn stroke_from_fill(fill: Fill, style: &peniko::kurbo::Stroke) -> Stroke {
+    Stroke {
+        paint: fill.paint,
+        opacity: fill.opacity,
+        width: style.width as f32,
+        miter_limit: style.miter_limit as f32,
+        line_cap: match style.start_cap {
+            peniko::kurbo::Cap::Butt => krilla::paint::LineCap::Butt,
+            peniko::kurbo::Cap::Round => krilla::paint::LineCap::Round,
+            peniko::kurbo::Cap::Square => krilla::paint::LineCap::Square,
+        },
+        line_join: match style.join {
+            peniko::kurbo::Join::Bevel => krilla::paint::LineJoin::Bevel,
+            peniko::kurbo::Join::Round => krilla::paint::LineJoin::Round,
+            peniko::kurbo::Join::Miter => krilla::paint::LineJoin::Miter,
+        },
+        dash: (!style.dash_pattern.is_empty()).then(|| krilla::paint::StrokeDash {
+            array: style.dash_pattern.iter().map(|v| *v as f32).collect(),
+            offset: style.dash_offset as f32,
+        }),
+    }
+}
+
 pub(super) fn fill(color: PaintColor) -> Fill {
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Fill {
@@ -282,7 +305,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
                         1.0,
                         output,
                         output,
-                    );
+                    )?;
                     if supported(&scene) {
                         self.commands(scene)?;
                     } else {
@@ -447,28 +470,8 @@ impl<'a, 's> PdfPainter<'a, 's> {
                         brush(&cmd.brush, cmd.brush_transform, peniko::Fill::NonZero).unwrap();
                     self.surface.push_transform(&transform(cmd.transform));
                     self.surface.set_fill(None);
-                    self.surface.set_stroke(Some(Stroke {
-                        paint: fill.paint,
-                        opacity: fill.opacity,
-                        width: cmd.style.width as f32,
-                        miter_limit: cmd.style.miter_limit as f32,
-                        line_cap: match cmd.style.start_cap {
-                            peniko::kurbo::Cap::Butt => krilla::paint::LineCap::Butt,
-                            peniko::kurbo::Cap::Round => krilla::paint::LineCap::Round,
-                            peniko::kurbo::Cap::Square => krilla::paint::LineCap::Square,
-                        },
-                        line_join: match cmd.style.join {
-                            peniko::kurbo::Join::Bevel => krilla::paint::LineJoin::Bevel,
-                            peniko::kurbo::Join::Round => krilla::paint::LineJoin::Round,
-                            peniko::kurbo::Join::Miter => krilla::paint::LineJoin::Miter,
-                        },
-                        dash: (!cmd.style.dash_pattern.is_empty()).then(|| {
-                            krilla::paint::StrokeDash {
-                                array: cmd.style.dash_pattern.iter().map(|v| *v as f32).collect(),
-                                offset: cmd.style.dash_offset as f32,
-                            }
-                        }),
-                    }));
+                    self.surface
+                        .set_stroke(Some(stroke_from_fill(fill, &cmd.style)));
                     if let Some(shape) = path(&cmd.shape) {
                         self.surface.draw_path(&shape);
                     }
@@ -546,7 +549,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
         };
         let translation = Affine::translate((-bounds.x0, -bounds.y0));
         for fragment in &mut snapshot.fragments {
-            translate_fragment(fragment, translation);
+            crate::geometry::translate_fragment(fragment, translation);
         }
         let image = crate::raster_snapshot(&snapshot)?;
         if image
@@ -670,26 +673,6 @@ fn fragment_bounds(
         crate::geometry::to_backend_transform(matrix).transform_rect_bbox(bounds),
     ))
 }
-fn translate_fragment(fragment: &mut PaintFragment, translation: Affine) {
-    let matrix = match fragment {
-        PaintFragment::PushLayer { transform, .. }
-        | PaintFragment::PushClip { transform, .. }
-        | PaintFragment::Fill { transform, .. }
-        | PaintFragment::Border { transform, .. } => transform,
-        PaintFragment::Stroke(stroke) => &mut stroke.transform,
-        PaintFragment::BoxShadow(shadow) => &mut shadow.transform,
-        PaintFragment::TextDecoration(decoration) => &mut decoration.transform,
-        PaintFragment::TextShadow(shadow) => &mut shadow.run.transform,
-        PaintFragment::GlyphRun(run) => &mut run.transform,
-        PaintFragment::Image(image) => &mut image.transform,
-        PaintFragment::SvgImage(image) => &mut image.transform,
-        PaintFragment::Tiles(tiles) => &mut tiles.transform,
-        PaintFragment::PopLayer => return,
-    };
-    *matrix = PaintTransform2D::new(
-        (translation * crate::geometry::to_backend_transform(*matrix)).as_coeffs(),
-    );
-}
 
 /// For curved/rotated clips a bounding-box intersection is not sufficient to
 /// decide whether text exists in the visible result. Probe only the candidate
@@ -739,7 +722,7 @@ pub(super) fn visible_cluster_bounds(
         .extend(clips.iter().map(|_| PaintFragment::PopLayer));
     let translation = Affine::translate((-bounds.x0, -bounds.y0));
     for fragment in &mut probe.fragments {
-        translate_fragment(fragment, translation);
+        crate::geometry::translate_fragment(fragment, translation);
     }
     let pixels = crate::raster_snapshot(&probe)?;
     let mut covered: Option<Rect> = None;
@@ -892,11 +875,13 @@ fn filter_padding(fragments: &[PaintFragment]) -> f64 {
             };
             let radius = match filter {
                 moli_layout::PaintFilter::Blur(radius) => radius * 3.0,
+                moli_layout::PaintFilter::Offset(offset) => offset.x.abs().max(offset.y.abs()),
                 moli_layout::PaintFilter::DropShadow {
                     offset,
                     blur_radius,
                     ..
                 } => blur_radius * 3.0 + offset.x.abs().max(offset.y.abs()),
+                // SVG graphs rasterize their requested input regions themselves.
                 _ => 0.0,
             };
             let [a, b, c, d, _, _] = transform.coefficients;
@@ -911,6 +896,21 @@ fn effect_bounds(
 ) -> Result<Option<Rect>, PdfError> {
     let mut bounds: Option<Rect> = None;
     for fragment in fragments {
+        if let PaintFragment::PushLayer {
+            filter: Some(moli_layout::PaintFilter::SvgGraph(graph)),
+            transform,
+            ..
+        } = fragment
+        {
+            let region = super::rect(graph.region());
+            let output = super::rect(graph.nodes().last().unwrap().region).intersect(region);
+            if output.width() > 0.0 && output.height() > 0.0 {
+                let output =
+                    crate::geometry::to_backend_transform(*transform).transform_rect_bbox(output);
+                bounds = Some(bounds.map_or(output, |bounds| bounds.union(output)));
+            }
+            continue;
+        }
         if matches!(
             fragment,
             PaintFragment::PushLayer { .. }

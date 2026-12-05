@@ -291,7 +291,7 @@ Moli는 Chromium 래퍼가 아닌 독립형 브라우저 커널입니다. Rust�
 - `rusty_v8` / V8 — JavaScript 실행
 - Servo/Stylo — 선택자, 캐스케이드, 계산된 스타일
 - Taffy + Parley — 상자 및 텍스트 레이아웃
-- AnyRender/Vello CPU, `usvg`, Rust 이미지 생태계 — 소프트웨어 렌더링
+- AnyRender/Vello CPU, Rust 이미지 생태계 — 소프트웨어 렌더링
 
 문서와 스타일의 단일 진실 공급원은 네이티브 DOM과 Stylo 통합입니다. 실제 새로고침은
 이 공급원에서 임시 작업 트리를 새로 빌드하고, 필요하면 새 페인트 스냅샷 하나를 생성해

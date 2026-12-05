@@ -242,7 +242,7 @@ Moli es un motor de navegador independiente, no un wrapper de Chromium. Está co
 - `rusty_v8` / V8 — ejecución de JavaScript
 - Servo/Stylo — selectores, cascada y estilos calculados
 - Taffy + Parley — layout de cajas y de texto
-- AnyRender/Vello CPU, `usvg` y el ecosistema de imágenes de Rust — renderizado por software
+- AnyRender/Vello CPU y el ecosistema de imágenes de Rust — renderizado por software
 
 El documento y los estilos tienen una única fuente de verdad: la integración del DOM nativo con Stylo. Cada actualización real crea un árbol de trabajo temporal, genera y consume bajo demanda una nueva instantánea de pintado, congela la geometría final de cajas y fragmentos en un `FrozenLayoutTree` compacto, y después descarta el árbol de trabajo, las referencias de estilo, las cachés de layout, los diagnósticos y el estado de pintado. Los tokens de screencast contienen metadatos de generación, nunca datos de layout o pintado. Los índices de origen y los candidatos de hit-test se derivan del árbol congelado en el momento de la consulta. No hay ningún árbol de layout mantenido de forma incremental, ni damage graph, ni display list retenida, ni compositor de GPU, ni ventana persistente.
 

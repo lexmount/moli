@@ -1,6 +1,6 @@
 use moli_layout::{
-    LayoutAnonymousStyleContext, LayoutDisplay, LayoutError, LayoutStyleResolver, LayoutViewport,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
+    LayoutAnonymousStyleContext, LayoutDisplay, LayoutError, LayoutSize, LayoutStyleResolver,
+    LayoutViewport, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
 };
 use std::time::Instant;
 use style::{
@@ -21,6 +21,7 @@ pub(super) struct NativeLayoutStyleResolver<'a, 'world, 'dom> {
     runtime: &'a PageScriptHost,
     pass: &'a mut StyleResolutionPass<'world, 'dom>,
     scripting_enabled: bool,
+    svg_embedded_root: Option<(DomHandle, LayoutSize)>,
     screen_style_coverage: Option<&'a mut ScreenStyleCoverage>,
     profile: Option<NativeLayoutStyleResolverProfile>,
 }
@@ -46,11 +47,21 @@ pub(super) fn with_layout_styles<R>(
     document: DomHandle,
     viewport: LayoutViewport,
     environment_override: Option<StyloStyleEnvironment>,
-    mut screen_style_coverage: Option<&mut ScreenStyleCoverage>,
+    screen_style_coverage: Option<&mut ScreenStyleCoverage>,
     prepare: impl FnOnce(&mut NativeLayoutStyleResolver<'_, '_, '_>) -> R,
 ) -> R {
     let mut observation =
         layout_style_read_scope(runtime, document, viewport, environment_override);
+    with_layout_style_observation(&mut observation, document, screen_style_coverage, prepare)
+}
+
+pub(super) fn with_layout_style_observation<R>(
+    observation: &mut StyleObservation<'_>,
+    document: DomHandle,
+    mut screen_style_coverage: Option<&mut ScreenStyleCoverage>,
+    prepare: impl FnOnce(&mut NativeLayoutStyleResolver<'_, '_, '_>) -> R,
+) -> R {
+    let runtime = observation.runtime();
     observation.with_resolution_pass(document, |pass| {
         if let Some(coverage) = screen_style_coverage.as_deref_mut() {
             *coverage = pass.screen_style_coverage();
@@ -59,6 +70,7 @@ pub(super) fn with_layout_styles<R>(
             runtime,
             pass,
             scripting_enabled: runtime.document_scripting_enabled(document),
+            svg_embedded_root: None,
             screen_style_coverage,
             profile: moli_trace::cpu_profile_enabled()
                 .then(NativeLayoutStyleResolverProfile::default),
@@ -70,6 +82,10 @@ pub(super) fn with_layout_styles<R>(
 }
 
 impl NativeLayoutStyleResolver<'_, '_, '_> {
+    pub(super) fn set_svg_embedded_root(&mut self, root: DomHandle, size: LayoutSize) {
+        self.svg_embedded_root = Some((root, size));
+    }
+
     fn trace_profile(&self, document: DomHandle) {
         let Some(profile) = self.profile.as_ref() else {
             return;
@@ -136,8 +152,8 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         // accumulate damage even when the published box already matches.
         self.pass.element_styles(node).is_some_and(|styles| {
             let (primary, before, after) = styles.into_element_computed_values();
-            before.is_none()
-                && after.is_none()
+            let embedded_root = self.svg_embedded_root.is_some_and(|(root, _)| root == node);
+            (embedded_root || (before.is_none() && after.is_none()))
                 && previous
                     .stylo_computed_values()
                     .is_some_and(|previous| same_layout_style(previous, &primary))
@@ -162,6 +178,14 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             return Ok(None);
         };
         let (computed, before, after) = style.into_element_computed_values();
+        if let Some((root, size)) = self.svg_embedded_root
+            && node == root
+        {
+            let style = ResolvedLayoutStyle::from_stylo(computed);
+            return Ok(Some(ResolvedLayoutElementStyles::from_primary(
+                ResolvedLayoutStyle::svg_embedded_containing_block(&style, size),
+            )));
+        }
         let eager_pseudo_count = u64::from(before.is_some()) + u64::from(after.is_some());
         if let Some(profile) = self.profile.as_mut() {
             profile.primary_count = profile.primary_count.saturating_add(1);

@@ -121,7 +121,7 @@ pub(super) fn prepare_style_world_update(
                     runtime.dom_host().owner_document_handle(*root) == key.source_document()
                         && runtime
                             .dom_host()
-                            .shadow_root_host(*root)
+                            .author_shadow_root_host(*root)
                             .is_some_and(|host| runtime.dom_host().is_connected(host))
                 })
                 .map(|root| (root, shadow_stylesheet_sources(runtime, root, context)))
@@ -220,7 +220,12 @@ fn connected_shadow_roots(host: &DomHost, document: DomHandle) -> Vec<DomHandle>
     let mut roots = host
         .snapshot_connected_shadow_roots()
         .into_iter()
-        .filter(|root| host.owner_document_handle(*root) == Some(document))
+        // Stylo matches the surrounding author rules against local SVG use
+        // instances. A private instance root owns no shadow stylesheet set.
+        .filter(|root| {
+            host.owner_document_handle(*root) == Some(document)
+                && host.author_shadow_root_host(*root).is_some()
+        })
         .collect::<Vec<_>>();
     roots.sort_by_key(|root| root.index());
     roots
@@ -262,9 +267,9 @@ fn document_stylesheet_sources(
     };
     #[cfg(test)]
     runtime.note_style_world_document_scope_materialization_for_test();
-    for style_handle in
-        active_stylesheet_handles(runtime, document, context.read_document.is_some())
-    {
+    let include_detached = context.read_document.is_some()
+        || runtime.dom_host().is_svg_use_resource_document(document);
+    for style_handle in active_stylesheet_handles(runtime, document, include_detached) {
         sources.push(stylesheet_source(runtime, style_handle));
     }
     sources.extend(
@@ -406,12 +411,22 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
             ))
             .with_owner_media_text(&media);
     }
-    if element.is_inline_style_element()
-        && let Some(source) = runtime.owner_style_sheet_source(handle)
-    {
-        return source
-            .with_source_id(StyleSourceId::owner_style_sheet(runtime.dom_host(), handle))
-            .with_owner_media_text(&media);
+    if element.is_inline_style_element() {
+        let dom = runtime.dom_host();
+        let source = if dom
+            .owner_document_handle(handle)
+            .is_some_and(|document| dom.is_svg_use_resource_document(document))
+        {
+            dom.text_content(handle)
+                .map(|css| StyloStylesheetSource::new(css, style_base_url(runtime, handle)))
+        } else {
+            runtime.owner_style_sheet_source(handle)
+        };
+        if let Some(source) = source {
+            return source
+                .with_source_id(StyleSourceId::owner_style_sheet(dom, handle))
+                .with_owner_media_text(&media);
+        }
     }
     StyloStylesheetSource::new(String::new(), style_base_url(runtime, handle))
         .with_owner_media_text(&media)

@@ -1102,13 +1102,13 @@ impl TextPaintOutsets {
 
 fn text_style_paint_outsets(style: &parley::layout::Style<TextBrush>) -> Option<TextPaintOutsets> {
     let mut outsets = TextPaintOutsets::default();
-    if let Some(stroke) = style.brush.stroke {
-        if !stroke.width.is_finite() {
+    if let Some(stroke) = &style.brush.stroke {
+        if !stroke.width().is_finite() {
             return None;
         }
         // Include the outer half of the stroke and its possible miter joins.
         // Transparent strokes still contribute to background-clip:text masks.
-        let outset = crate::PaintTextStroke::ink_outset(stroke.width, 0.0);
+        let outset = stroke.outline_outset(0.0);
         if !outset.is_finite() {
             return None;
         }
