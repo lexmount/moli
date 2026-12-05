@@ -798,6 +798,56 @@ async fn inline_svg_text_resolves_position_lists_per_character() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_aligns_whitespace_spacing_and_rotated_glyphs() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-text-compat.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        let host = vm.context_host_weak_for_test().upgrade().expect("page owns font services");
+        host.borrow().register_layout_test_font("Ahem", include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf",
+        )).to_vec());
+        assert_eq!(vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="160" height="118" style="display:block" font-family="Ahem" font-size="10">
+                <text x="5" y="17" style="white-space:pre"><tspan id="before">X</tspan>
+<tspan id="after">X</tspan></text>
+                <text x="4" y="37">X<tspan id="spaced" textLength="26">XX</tspan><tspan id="following">X</tspan></text>
+                <text x="24" y="66" textLength="20" lengthAdjust="spacingAndGlyphs" rotate="30" fill="red">X</text>
+                <g transform="translate(104 0) scale(2 1) translate(-104 0)">
+                    <text x="104" y="66" rotate="30" fill="red">X</text>
+                </g>
+                <text x="4" y="95" textLength="104">X<tspan textLength="26"><tspan id="nestedFirst">X</tspan><tspan id="nestedLast">X</tspan></tspan><tspan id="nestedFollowing">X</tspan></text>
+                <text x="4" y="113" textLength="104" lengthAdjust="spacingAndGlyphs">X<tspan textLength="26"><tspan id="nestedStretched">X</tspan>X</tspan><tspan id="stretchedFollowing">X</tspan></text>
+            </svg>`;
+            const box = id => document.getElementById(id).getBBox();
+            JSON.stringify([box('before').y === box('after').y, box('after').x - box('before').x,
+                box('spaced').width, box('following').x,
+                box('nestedFirst').x, box('nestedLast').x, box('nestedFollowing').x,
+                box('nestedStretched').x, box('nestedStretched').width, box('stretchedFollowing').width]);
+        "##)?, "[true,20,26,46,40,82,98,24,10,20]");
+
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 118, 1.0))?
+            .expect("SVG text must be painted");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let (pixels, _) = raster.rgba.as_chunks::<4>();
+        let (rows, _) = pixels.as_chunks::<160>();
+        let mut red_pixels = 0;
+        for row in &rows[46..82] {
+            let (left, right) = row.split_at(80);
+            for (a, b) in left.iter().zip(right) {
+                assert!(a.iter().zip(b).all(|(&x, &y)| x.abs_diff(y) <= 2), "{a:?} vs {b:?}");
+                red_pixels += usize::from(*a == [255, 0, 0, 255]);
+            }
+        }
+        assert!(red_pixels > 60);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG text bounds and ink should follow the resolved positions");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_dom_geometry_uses_instances_and_shaped_text() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
