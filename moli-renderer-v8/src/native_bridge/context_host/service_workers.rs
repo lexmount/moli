@@ -848,6 +848,7 @@ impl PageScriptHost {
         &mut self,
         registration_id: ServiceWorkerRegistrationId,
         scope_url: Url,
+        registration_storage_key: &str,
         request_context: &ServiceWorkerWindowRequestContext,
         request_client: crate::network::ResourceRequestClient,
         register_request_id: ServiceWorkerRegistrationRequestId,
@@ -868,15 +869,16 @@ impl PageScriptHost {
             network_partition_key: None,
         };
         let document_url = request_context.document_url().clone();
-        let storage_key = request_context.serialized_storage_key();
-        let storage_key_top_level_site = Some(request_context.storage_key_top_level_site());
+        let storage_key_top_level_site =
+            moli_storage_key::deserialize_serialized_storage_key(registration_storage_key)
+                .map(|storage_key| storage_key.top_level_site().to_owned());
         self.browser_context_runtime
             .service_worker_runtime()
             .start_update_registration_with_storage_key(
                 registration_id,
                 scope_url,
                 document_url,
-                storage_key,
+                registration_storage_key.to_owned(),
                 request_client,
                 network_policy,
                 self.browser_context_runtime(),
@@ -1094,13 +1096,16 @@ impl PageScriptHost {
     pub(crate) fn service_worker_objects_for_subscription(
         &self,
         window: &Arc<WindowIdentity>,
+        registration_id: ServiceWorkerRegistrationId,
         storage_key: &str,
     ) -> Option<Rc<ServiceWorkerWindowObjects>> {
         let environment = self
             .service_worker_window_environments
             .get(window.as_ref())?;
         (Arc::ptr_eq(&environment.subscription.window, window)
-            && environment.objects.storage_key() == Some(storage_key))
+            && environment
+                .objects
+                .accepts_registration_change(registration_id, storage_key))
         .then(|| environment.objects.clone())
     }
 
@@ -1182,8 +1187,8 @@ impl PageScriptHost {
         );
         if let Some(state) = state.as_ref() {
             return self.unregister_service_worker_scope(
-                request_context,
                 state.scope_url(),
+                request_context.serialized_storage_key(),
                 request_id,
                 document_owner,
                 completion_tx,
@@ -1194,8 +1199,8 @@ impl PageScriptHost {
 
     pub(crate) fn unregister_service_worker_scope(
         &mut self,
-        request_context: &ServiceWorkerWindowRequestContext,
         scope_url: &Url,
+        storage_key: String,
         request_id: ServiceWorkerUnregisterRequestId,
         document_owner: WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
@@ -1203,7 +1208,7 @@ impl PageScriptHost {
         self.browser_context_runtime
             .unregister_service_worker_scope(
                 scope_url,
-                request_context.serialized_storage_key(),
+                storage_key,
                 request_id,
                 document_owner,
                 completion_tx,
@@ -1969,16 +1974,26 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
         request_context: &ServiceWorkerWindowRequestContext,
-        container: v8::Local<'_, v8::Object>,
+        result_dispatch_scope: OwnerDispatchScope,
+        result_container: v8::Local<'_, v8::Object>,
         client_url: Option<&Url>,
-    ) {
-        let client_id = self.ensure_service_worker_client_for_request_context(request_context);
+    ) -> bool {
+        let Some(result_owner) =
+            self.service_worker_window_owner_for_dispatch_scope(result_dispatch_scope)
+        else {
+            return false;
+        };
+        let result_window = result_owner.window_document_owner().window_identity();
+        let Some(environment) = self.service_worker_window_environments.get(&result_window) else {
+            return false;
+        };
+        let observer = environment.subscription.clone();
         let (request_id, document_owner, completion_tx) = self
             .register_pending_service_worker_registration(
                 scope,
                 resolver,
-                request_context.owner(),
-                container,
+                result_owner,
+                result_container,
             );
         let storage_key = request_context.serialized_storage_key();
         self.browser_context_runtime
@@ -1987,11 +2002,12 @@ impl PageScriptHost {
                 request_context.document_url(),
                 &storage_key,
                 client_url,
-                client_id,
+                &observer,
                 request_id,
                 document_owner,
                 completion_tx,
             );
+        true
     }
 
     pub(crate) fn service_worker_controller_for_fetch(

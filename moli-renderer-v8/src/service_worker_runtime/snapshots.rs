@@ -4,6 +4,7 @@ use super::{
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     matching::service_worker_scope_matches_url,
     registration::{ServiceWorkerNavigationPreloadState, ServiceWorkerUpdateViaCache},
+    version::ServiceWorkerVersionLifecycleState,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,14 +55,14 @@ impl ServiceWorkerControlState {
 pub(crate) struct ServiceWorkerVersionSnapshot {
     version_id: ServiceWorkerVersionId,
     script_url: Url,
-    state: &'static str,
+    state: ServiceWorkerVersionLifecycleState,
 }
 
 impl ServiceWorkerVersionSnapshot {
     pub(crate) fn new(
         version_id: ServiceWorkerVersionId,
         script_url: Url,
-        state: &'static str,
+        state: ServiceWorkerVersionLifecycleState,
     ) -> Self {
         Self {
             version_id,
@@ -79,6 +80,10 @@ impl ServiceWorkerVersionSnapshot {
     }
 
     pub(crate) fn state(&self) -> &'static str {
+        self.state.as_str()
+    }
+
+    pub(crate) fn lifecycle_state(&self) -> ServiceWorkerVersionLifecycleState {
         self.state
     }
 }
@@ -87,6 +92,7 @@ impl ServiceWorkerVersionSnapshot {
 pub(crate) struct ServiceWorkerRegistrationSnapshot {
     registration_id: ServiceWorkerRegistrationId,
     scope_url: Url,
+    storage_key: String,
     update_via_cache: ServiceWorkerUpdateViaCache,
     navigation_preload_state: ServiceWorkerNavigationPreloadState,
     installing: Option<ServiceWorkerVersionSnapshot>,
@@ -98,6 +104,7 @@ impl ServiceWorkerRegistrationSnapshot {
     pub(super) fn new(
         registration_id: ServiceWorkerRegistrationId,
         scope_url: Url,
+        storage_key: String,
         update_via_cache: ServiceWorkerUpdateViaCache,
         navigation_preload_state: ServiceWorkerNavigationPreloadState,
         installing: Option<ServiceWorkerVersionSnapshot>,
@@ -107,6 +114,7 @@ impl ServiceWorkerRegistrationSnapshot {
         Self {
             registration_id,
             scope_url,
+            storage_key,
             update_via_cache,
             navigation_preload_state,
             installing,
@@ -117,9 +125,12 @@ impl ServiceWorkerRegistrationSnapshot {
 
     #[cfg(test)]
     pub(crate) fn active_for_binding_test(scope_url: Url, script_url: Url) -> Self {
+        let storage_key =
+            super::jobs::ServiceWorkerRegistrationKey::first_party_storage_key_for_url(&scope_url);
         Self::new(
             ServiceWorkerRegistrationId(1),
             scope_url,
+            storage_key,
             ServiceWorkerUpdateViaCache::Imports,
             ServiceWorkerNavigationPreloadState::default(),
             None,
@@ -127,7 +138,7 @@ impl ServiceWorkerRegistrationSnapshot {
             Some(ServiceWorkerVersionSnapshot::new(
                 ServiceWorkerVersionId(1),
                 script_url,
-                "activated",
+                ServiceWorkerVersionLifecycleState::Activated,
             )),
         )
     }
@@ -138,6 +149,10 @@ impl ServiceWorkerRegistrationSnapshot {
 
     pub(crate) fn scope_url(&self) -> &Url {
         &self.scope_url
+    }
+
+    pub(crate) fn storage_key(&self) -> &str {
+        &self.storage_key
     }
 
     pub(crate) fn update_via_cache(&self) -> ServiceWorkerUpdateViaCache {

@@ -20,7 +20,11 @@ impl ScriptVm {
         let Some(objects) = self
             ._context_host
             .borrow()
-            .service_worker_objects_for_subscription(&window, &notification.storage_key)
+            .service_worker_objects_for_subscription(
+                &window,
+                notification.change.registration_id,
+                &notification.storage_key,
+            )
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };

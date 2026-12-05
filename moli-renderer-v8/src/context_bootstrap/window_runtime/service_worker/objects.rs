@@ -14,7 +14,7 @@ use std::{
 use crate::{
     service_worker_runtime::{
         ServiceWorkerRegistrationId, ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionId,
-        ServiceWorkerVersionSnapshot,
+        ServiceWorkerVersionLifecycleState, ServiceWorkerVersionSnapshot,
     },
     util::{get_private_value, set_private_value},
 };
@@ -32,6 +32,7 @@ pub(crate) struct WindowObjects {
 }
 
 pub(super) struct Registration {
+    pub(super) storage_key: String,
     pub(super) attributes: RefCell<RegistrationAttributes>,
     pub(super) views: Views,
 }
@@ -47,18 +48,20 @@ pub(super) struct RegistrationAttributes {
 pub(crate) struct PublishedWorker {
     version_id: Option<ServiceWorkerVersionId>,
     script_url: String,
-    state: Mutex<&'static str>,
+    initial_state: ServiceWorkerVersionLifecycleState,
+    state: Mutex<ServiceWorkerVersionLifecycleState>,
 }
 
 impl PublishedWorker {
     fn new(
         version_id: Option<ServiceWorkerVersionId>,
         script_url: &str,
-        state: &'static str,
+        state: ServiceWorkerVersionLifecycleState,
     ) -> Self {
         Self {
             version_id,
             script_url: script_url.to_owned(),
+            initial_state: state,
             state: Mutex::new(state),
         }
     }
@@ -71,12 +74,20 @@ impl PublishedWorker {
         &self.script_url
     }
 
-    pub(super) fn state(&self) -> &'static str {
+    pub(super) fn state(&self) -> ServiceWorkerVersionLifecycleState {
         *self.state.lock()
     }
 
-    pub(super) fn set_state(&self, state: &'static str) {
-        *self.state.lock() = state;
+    pub(super) fn advance_state(&self, state: ServiceWorkerVersionLifecycleState) {
+        let mut current = self.state.lock();
+        *current = (*current).max(state);
+    }
+
+    pub(super) fn observes_state_change(&self, state: ServiceWorkerVersionLifecycleState) -> bool {
+        // A navigation can first expose a controller while older lifecycle
+        // tasks for its retained Window are still queued. Those transitions
+        // precede the creation of this object and have no statechange to deliver.
+        state > self.initial_state && self.state() == state
     }
 }
 
@@ -91,7 +102,7 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn standalone(script_url: &str, state: &'static str) -> Self {
+    pub(super) fn standalone(script_url: &str, state: ServiceWorkerVersionLifecycleState) -> Self {
         Self {
             record: Arc::new(PublishedWorker::new(None, script_url, state)),
             views: Rc::new(Views::default()),
@@ -116,13 +127,27 @@ impl WindowObjects {
             self.initialize_worker(
                 version.version_id(),
                 version.script_url().as_str(),
-                version.state(),
+                version.lifecycle_state(),
             )
         });
     }
 
     pub(super) fn registration(&self, id: ServiceWorkerRegistrationId) -> Option<Rc<Registration>> {
         self.registrations.borrow().get(&id).cloned()
+    }
+
+    pub(crate) fn accepts_registration_change(
+        &self,
+        id: ServiceWorkerRegistrationId,
+        storage_key: &str,
+    ) -> bool {
+        // A borrowed lookup can expose a registration from the receiver's
+        // partition here. Its ordered result establishes that association.
+        if let Some(registration) = self.registrations.borrow().get(&id) {
+            registration.storage_key == storage_key
+        } else {
+            self.storage_key() == Some(storage_key)
+        }
     }
 
     pub(super) fn initialize_registration(
@@ -134,6 +159,7 @@ impl WindowObjects {
             .entry(snapshot.registration_id())
             .or_insert_with(|| {
                 Rc::new(Registration {
+                    storage_key: snapshot.storage_key().to_owned(),
                     attributes: RefCell::new(self.registration_attributes(snapshot)),
                     views: Views::default(),
                 })
@@ -149,7 +175,7 @@ impl WindowObjects {
             self.initialize_worker(
                 version.version_id(),
                 version.script_url().as_str(),
-                version.state(),
+                version.lifecycle_state(),
             )
         };
         RegistrationAttributes {
@@ -188,7 +214,7 @@ impl WindowObjects {
         &self,
         version_id: ServiceWorkerVersionId,
         script_url: &str,
-        state: &'static str,
+        state: ServiceWorkerVersionLifecycleState,
     ) -> Rc<Worker> {
         if let Some(worker) = self.worker(version_id) {
             return worker;

@@ -64,17 +64,13 @@ impl ServiceWorkerRuntimeState {
         let before = self.registration_attributes(registration_id);
         let mut change = RegistrationLifecycleChange::default();
         let result = edit(self, &mut change);
-        let worker_states = change
-            .worker_states
-            .into_iter()
-            .map(|(id, state)| (id, state.as_str()))
-            .collect::<Vec<_>>();
+        let worker_states = change.worker_states;
         let mut events = Vec::new();
         if change.install_started.is_some() {
             events.push(ServiceWorkerLifecycleClientEvent::UpdateFound);
         }
-        events.extend(worker_states.iter().map(|&(version_id, _)| {
-            ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id }
+        events.extend(worker_states.iter().map(|&(version_id, state)| {
+            ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id, state }
         }));
 
         let attributes_changed =
@@ -143,7 +139,7 @@ impl ServiceWorkerRuntimeState {
         registration_id: ServiceWorkerRegistrationId,
         attributes_changed: bool,
         cleared: bool,
-        worker_states: &[(ServiceWorkerVersionId, &'static str)],
+        worker_states: &[(ServiceWorkerVersionId, ServiceWorkerVersionLifecycleState)],
         events: &[ServiceWorkerLifecycleClientEvent],
     ) {
         let Some(registration) = self.registrations.get(&registration_id) else {

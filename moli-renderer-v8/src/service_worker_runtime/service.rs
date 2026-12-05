@@ -193,7 +193,7 @@ fn service_worker_version_snapshot(
     Some(ServiceWorkerVersionSnapshot::new(
         version.id,
         version.script_url.clone(),
-        version.lifecycle_state.as_str(),
+        version.lifecycle_state,
     ))
 }
 
@@ -247,6 +247,7 @@ fn service_worker_registration_snapshot(
     ServiceWorkerRegistrationSnapshot::new(
         registration.id,
         registration.scope_url.clone(),
+        registration.storage_key.clone(),
         registration.update_via_cache,
         registration.navigation_preload_state.clone(),
         service_worker_version_snapshot(published_installing_version(state, registration)),

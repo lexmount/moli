@@ -923,8 +923,16 @@ impl ServiceWorkerRuntimeState {
         else {
             return;
         };
+        self.observe_registration_for_window(registration_id, &window);
+    }
+
+    pub(super) fn observe_registration_for_window(
+        &mut self,
+        registration_id: ServiceWorkerRegistrationId,
+        window: &Arc<ServiceWorkerWindowSubscription>,
+    ) {
         if self.registrations.contains_key(&registration_id) {
-            let subscription = Arc::downgrade(&window);
+            let subscription = Arc::downgrade(window);
             let subscriptions = self
                 .lifecycle_subscriptions
                 .entry(registration_id)
@@ -974,7 +982,7 @@ impl ServiceWorkerClientEndpoint {
         target: Option<ServiceWorkerWindowClientTarget>,
         source_version_id: ServiceWorkerVersionId,
         source_script_url: Url,
-        source_state: &'static str,
+        source_state: ServiceWorkerVersionLifecycleState,
         payload: crate::structured_clone::V8StructuredClonePayload,
     ) -> bool {
         match self {

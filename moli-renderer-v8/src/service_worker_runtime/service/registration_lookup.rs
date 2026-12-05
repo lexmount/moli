@@ -1,7 +1,10 @@
 use crate::service_worker_request_ids::{
     ServiceWorkerReadyRequestId, ServiceWorkerRegistrationRequestId,
 };
-use crate::types::{ServiceWorkerRegistrationCompletion, ServiceWorkerRegistrationResult};
+use crate::types::{
+    ServiceWorkerRegistrationCompletion, ServiceWorkerRegistrationResult,
+    ServiceWorkerWindowSubscription,
+};
 use crate::window_document_identity::WindowDocumentOwner;
 
 use super::*;
@@ -136,7 +139,7 @@ impl ServiceWorkerRuntimeService {
         document_url: &Url,
         storage_key: &str,
         client_url: Option<&Url>,
-        client_id: ServiceWorkerClientId,
+        observer: &Arc<ServiceWorkerWindowSubscription>,
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
@@ -161,7 +164,7 @@ impl ServiceWorkerRuntimeService {
             )
         };
         for snapshot in matching.iter().chain(&all) {
-            state.observe_registration_for_window_client(snapshot.registration_id(), client_id);
+            state.observe_registration_for_window(snapshot.registration_id(), observer);
         }
         let result = if client_url.is_some() {
             ServiceWorkerRegistrationResult::Matching(matching)

@@ -10,7 +10,8 @@ use crate::service_worker_runtime::{
     ServiceWorkerClientUrlError, ServiceWorkerNavigationPreloadState,
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerRegistrationError,
     ServiceWorkerRegistrationId, ServiceWorkerRegistrationSnapshot,
-    resolve_service_worker_script_url, service_worker_scope_url,
+    ServiceWorkerVersionLifecycleState, resolve_service_worker_script_url,
+    service_worker_scope_url,
 };
 use crate::types::ServiceWorkerRegistrationResult;
 use crate::util::{get_private_object, get_private_value, set_private_value};
@@ -543,7 +544,7 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
     }
     for &(version_id, state) in &change.worker_states {
         if let Some(worker) = objects.worker(version_id) {
-            worker.record.set_state(state);
+            worker.record.advance_state(state);
         }
     }
 
@@ -569,14 +570,17 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
                     "updatefound",
                     false,
                 ),
-                ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id } => {
+                ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id, state } => {
                     let Some(worker) = objects.worker(*version_id) else {
                         continue;
                     };
+                    if !worker.record.observes_state_change(*state) {
+                        continue;
+                    }
                     (
                         worker.views.in_realm(scope, context),
                         "statechange",
-                        worker.record.state() == "redundant",
+                        *state == ServiceWorkerVersionLifecycleState::Redundant,
                     )
                 }
             };
@@ -643,7 +647,7 @@ pub(crate) fn publish_service_worker_client_message_source(
     scope: &mut v8::PinScope<'_, '_>,
     owner: OwnerDispatchScope,
     message: &crate::types::ServiceWorkerClientMessageCompletion,
-    source_state: &'static str,
+    source_state: ServiceWorkerVersionLifecycleState,
 ) -> Option<std::sync::Arc<PublishedServiceWorker>> {
     let container = service_worker_container_for_owner(scope, owner)?;
     Some(
@@ -948,8 +952,8 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_get_registration_ca
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let owner = service_worker_container_owner_scope(scope, args.this());
-    let Some(request_context) = host.service_worker_window_request_context(owner) else {
+    let Some(request_context) = service_worker_lookup_request_context(scope, host, args.this())
+    else {
         let _ = resolver.resolve(scope, v8::undefined(scope).into());
         rv.set(promise.into());
         return;
@@ -978,13 +982,16 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_get_registration_ca
                 return;
             }
         };
-    host.queue_service_worker_registration_lookup(
+    if !queue_service_worker_lookup(
         scope,
+        host_ptr,
+        args.this(),
         resolver,
         &request_context,
-        args.this(),
         Some(&client_url),
-    );
+    ) {
+        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    }
     rv.set(promise.into());
 }
 
@@ -997,26 +1004,79 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_get_registrations_c
         return;
     };
     let promise = resolver.get_promise(scope);
-    let owner = service_worker_container_owner_scope(scope, args.this());
     let queued = context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
         let host = unsafe { &mut *host_ptr };
-        let Some(request_context) = host.service_worker_window_request_context(owner) else {
+        let Some(request_context) = service_worker_lookup_request_context(scope, host, args.this())
+        else {
             return false;
         };
-        host.queue_service_worker_registration_lookup(
+        queue_service_worker_lookup(
             scope,
+            host_ptr,
+            args.this(),
             resolver,
             &request_context,
-            args.this(),
             None,
-        );
-        true
+        )
     });
     if !queued {
         let registrations = v8::Array::new(scope, 0);
         let _ = resolver.resolve(scope, registrations.into());
     }
     rv.set(promise.into());
+}
+
+fn service_worker_lookup_request_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host: &mut crate::native_bridge::PageScriptHost,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<crate::native_bridge::ServiceWorkerWindowRequestContext> {
+    let owner = service_worker_container_owner_scope(scope, receiver);
+    let context = receiver.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    // Validate the receiver before looking up its client. A replaced iframe
+    // can reuse its dispatch scope with a different Window and storage key.
+    host.current_runtime_window_execution_context_identity_for_dispatch_scope(scope, owner)?;
+    host.service_worker_window_request_context(owner)
+}
+
+fn queue_service_worker_lookup<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut crate::native_bridge::PageScriptHost,
+    receiver: v8::Local<'s, v8::Object>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    request_context: &crate::native_bridge::ServiceWorkerWindowRequestContext,
+    client_url: Option<&url::Url>,
+) -> bool {
+    // The receiver supplies the lookup settings; the Promise's realm owns the
+    // result and observes its registration. Lightweight popups share a concrete
+    // V8 context with the opener and keep their own native containers.
+    let context = scope.get_current_context();
+    let container = if receiver.get_creation_context(scope) == Some(context) {
+        receiver
+    } else {
+        let host = unsafe { &*host_ptr };
+        if !host
+            .window_execution_context_identity_for_access_check(context)
+            .is_some_and(|realm| host.window_execution_context_identity_is_current(realm))
+        {
+            return false;
+        }
+        let Some(container) = service_worker_container_for_client(scope, context.global(scope))
+        else {
+            return false;
+        };
+        container
+    };
+    let result_owner = service_worker_container_owner_scope(scope, container);
+    unsafe { &mut *host_ptr }.queue_service_worker_registration_lookup(
+        scope,
+        resolver,
+        request_context,
+        result_owner,
+        container,
+        client_url,
+    )
 }
 
 pub(in crate::context_bootstrap) fn navigator_service_worker_controller_getter_callback<'s>(
@@ -1043,10 +1103,13 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_controller_getter_c
         ensure_container_objects(scope, container).initialize_worker(
             version_id,
             state.script_url().as_str(),
-            "activated",
+            ServiceWorkerVersionLifecycleState::Activated,
         )
     } else {
-        Rc::new(Worker::standalone(state.script_url().as_str(), "activated"))
+        Rc::new(Worker::standalone(
+            state.script_url().as_str(),
+            ServiceWorkerVersionLifecycleState::Activated,
+        ))
     };
     rv.set(service_worker_view(scope, container, worker).into());
 }
@@ -1098,8 +1161,10 @@ fn navigator_service_worker_update_callback<'s>(
     let promise = resolver.get_promise(scope);
     rv.set(promise.into());
 
-    let Some(registration_id) = service_worker_registration_id_from_object(scope, args.this())
-    else {
+    let (Some(registration_id), Some(Binding::Registration(registration))) = (
+        service_worker_registration_id_from_object(scope, args.this()),
+        objects::binding(scope, args.this()),
+    ) else {
         reject_service_worker_promise_with_type_error(
             scope,
             resolver,
@@ -1158,6 +1223,7 @@ fn navigator_service_worker_update_callback<'s>(
     host.update_service_worker_registration(
         registration_id,
         scope_url,
+        &registration.storage_key,
         &request_context,
         request_client,
         request_id,
@@ -1190,20 +1256,22 @@ fn navigator_service_worker_unregister_callback<'s>(
     };
     let (request_id, document_owner, completion_tx) =
         host.register_pending_service_worker_unregister(scope, resolver, request_context.owner());
-    let start = match scope_url.as_ref() {
-        Some(scope_url) => host.unregister_service_worker_scope(
+    let start = match (scope_url.as_ref(), objects::binding(scope, args.this())) {
+        (Some(scope_url), Some(Binding::Registration(registration))) => host
+            .unregister_service_worker_scope(
+                scope_url,
+                registration.storage_key.clone(),
+                request_id,
+                document_owner,
+                completion_tx.clone(),
+            ),
+        (None, _) => host.unregister_service_worker_control(
             &request_context,
-            scope_url,
             request_id,
             document_owner,
             completion_tx.clone(),
         ),
-        None => host.unregister_service_worker_control(
-            &request_context,
-            request_id,
-            document_owner,
-            completion_tx.clone(),
-        ),
+        _ => crate::service_worker_runtime::ServiceWorkerUnregisterStart::Completed(false),
     };
     if let crate::service_worker_runtime::ServiceWorkerUnregisterStart::Completed(removed) = start {
         // A synchronous runtime clear may already have queued lifecycle
@@ -2339,7 +2407,7 @@ fn service_worker_state_getter_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     if let Some(Binding::Worker(worker)) = objects::binding(scope, args.this()) {
-        rv.set(v8str(scope, worker.record.state()).into());
+        rv.set(v8str(scope, worker.record.state().as_str()).into());
     }
 }
 
@@ -2364,7 +2432,7 @@ fn service_worker_view<'s>(
     }
     let owner = service_worker_container_owner_scope(scope, container);
     service_worker_worker_set_owner_scope(scope, worker, owner);
-    if record.record.state() != "redundant" {
+    if record.record.state() != ServiceWorkerVersionLifecycleState::Redundant {
         retain_service_worker_view(scope, container, worker);
     }
     record

@@ -32,7 +32,8 @@ fn publish_client_message(
     page.service_worker_task_sender_for_root_for_test(root)
         .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
             message,
-            source_state: "activated",
+            source_state:
+                crate::service_worker_runtime::ServiceWorkerVersionLifecycleState::Activated,
         })
         .expect("message source publication should enter the internal task source");
     let task = page

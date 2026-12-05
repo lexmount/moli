@@ -89,6 +89,7 @@ pub(crate) use service::{
 pub(crate) use snapshots::{
     ServiceWorkerControlState, ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionSnapshot,
 };
+pub(crate) use version::ServiceWorkerVersionLifecycleState;
 
 pub(crate) use registration_urls::{
     ServiceWorkerClientUrlError, resolve_service_worker_script_url, service_worker_client_url,
