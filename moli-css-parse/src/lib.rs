@@ -23,8 +23,8 @@ mod util;
 mod value;
 
 pub use color::{
-    css_system_color_srgb, parse_absolute_css_color, parse_css_color_scheme_flags,
-    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
+    ColorWellSpace, css_system_color_srgb, parse_absolute_css_color, parse_css_color_scheme_flags,
+    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes, serialize_color_well_value,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
