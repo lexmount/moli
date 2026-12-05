@@ -461,8 +461,27 @@ impl ScriptVm {
             })?;
         self.document_runtime
             .mark_native_module_evaluating(root_entry);
-        let promise = self
-            .renderer_document_isolate
+        let promise =
+            self.evaluate_compiled_native_module_in_context(context_ptr, &root_module, owner)?;
+        if promise.is_none()
+            && self.current_main_document_task_owner() == Some(document_owner_before_evaluation)
+        {
+            self.document_runtime
+                .mark_native_module_evaluated(root_entry);
+        }
+        Ok(NativeModuleEvaluationResult {
+            module: root_module,
+            promise,
+        })
+    }
+
+    pub(super) fn evaluate_compiled_native_module_in_context(
+        &mut self,
+        context_ptr: *const v8::Global<v8::Context>,
+        root_module: &v8::Global<v8::Module>,
+        owner: NativeModuleEvaluationOwner,
+    ) -> std::result::Result<Option<v8::Global<v8::Promise>>, ModuleLoadError> {
+        self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
                 let scope = pin!(v8::HandleScope::new(isolate));
                 let scope = &mut scope.init();
@@ -471,7 +490,7 @@ impl ScriptVm {
                 let try_catch = pin!(v8::TryCatch::new(scope));
                 let mut scope = try_catch.init();
 
-                let root_module = v8::Local::new(&scope, &root_module);
+                let root_module = v8::Local::new(&scope, root_module);
                 let Some(value) = crate::script_execution::evaluate_module(&mut scope, root_module)
                 else {
                     let error = scope
@@ -546,18 +565,6 @@ impl ScriptVm {
                 }
                 Ok(Ok(None))
             })
-            .map_err(|error| {
-                ModuleLoadError::new(ModuleLoadStage::Evaluate, error.to_string())
-            })??;
-        if promise.is_none()
-            && self.current_main_document_task_owner() == Some(document_owner_before_evaluation)
-        {
-            self.document_runtime
-                .mark_native_module_evaluated(root_entry);
-        }
-        Ok(NativeModuleEvaluationResult {
-            module: root_module,
-            promise,
-        })
+            .map_err(|error| ModuleLoadError::new(ModuleLoadStage::Evaluate, error.to_string()))?
     }
 }
