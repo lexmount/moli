@@ -306,6 +306,30 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
     );
 }
 #[test]
+fn keyframe_effect_updates_running_animation_membership_after_retargeting() {
+    let mut vm = new_storage_test_vm("https://effect-target.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const first = document.createElement('div');
+    const second = document.createElement('div');
+    const effect = new KeyframeEffect(first, [], 10000);
+    const animation = new Animation(effect);
+    animation.play();
+    const before = effect.target === first && first.getAnimations()[0] === animation;
+    effect.target = null;
+    const cleared = effect.target === null && first.getAnimations().length === 0;
+    effect.target = second;
+    return before && cleared && effect.target === second && second.getAnimations()[0] === animation;
+})()
+"#,
+        )
+        .expect("an effect can be retargeted while running");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn keyframe_effect_applies_background_image_against_document_base_url() {
     let mut vm = new_parsed_test_vm(
         "https://animations.test/page.html",
