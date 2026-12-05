@@ -14,7 +14,7 @@ use super::{
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
-use crate::types::ImageRequestKey;
+use crate::types::{ImageFetchKey, ImageRequestKey};
 
 #[derive(Clone)]
 pub(crate) struct ReadyImageForLayout {
@@ -27,6 +27,9 @@ pub(crate) struct ReadyImageForLayout {
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
     ready_by_request: ReadyImageResourceIndex,
+    // HTML response acceptance belongs to the requesting document. Density is
+    // stored on the presentation slot, independently of the accepted bytes.
+    accepted_by_document: HashMap<DomHandle, HashMap<ImageFetchKey, Weak<ReadyImageResource>>>,
     pub(super) css: CssImageResourceStore,
     pub(super) scanned: ScannedImagePreloadStore,
     pub(super) decode: ImageDecodeCoordinator,
@@ -136,13 +139,14 @@ impl ImageResourceStore {
                 visual_generation.clone(),
             ),
             ready_by_request,
+            accepted_by_document: HashMap::new(),
             decode,
             visual_generation,
         }
     }
 
     pub(super) fn begin(&mut self, identity: ImageResourceRequestIdentity) {
-        let ready = self.ready_by_request.get(&identity.request_key);
+        let ready = self.ready_for_request(&identity);
         self.slots.insert(
             identity.element,
             ImageResourceSlot {
@@ -152,6 +156,17 @@ impl ImageResourceStore {
             },
         );
         self.visual_generation.bump();
+    }
+
+    fn ready_for_request(
+        &self,
+        identity: &ImageResourceRequestIdentity,
+    ) -> Option<Arc<ReadyImageResource>> {
+        self.accepted_by_document
+            .get(&identity.document_handle)
+            .and_then(|document| document.get(identity.request_key.fetch_key()))
+            .and_then(Weak::upgrade)
+            .or_else(|| self.ready_by_request.get(&identity.request_key))
     }
 
     pub(super) fn identity(&self, element: DomHandle) -> Option<&ImageResourceRequestIdentity> {
@@ -226,7 +241,7 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
     ) -> bool {
-        let Some(resource) = self.ready_by_request.get(&identity.request_key) else {
+        let Some(resource) = self.ready_for_request(identity) else {
             return false;
         };
         let Some(slot) = self.slots.get_mut(&identity.element) else {
@@ -272,6 +287,13 @@ impl ImageResourceStore {
         });
         self.ready_by_request
             .insert(identity.request_key.clone(), &resource);
+        self.accepted_by_document
+            .entry(identity.document_handle)
+            .or_default()
+            .insert(
+                identity.request_key.fetch_key().clone(),
+                Arc::downgrade(&resource),
+            );
         slot.state = ImageResourceState::Ready(resource);
         slot.scanned_preload = None;
         self.visual_generation.bump();
@@ -373,6 +395,7 @@ impl ImageResourceStore {
 
     pub(super) fn retire_document(&mut self, document: DomHandle) -> usize {
         let before = self.slots.len();
+        self.accepted_by_document.remove(&document);
         self.slots
             .retain(|_, slot| slot.identity.document_handle != document);
         self.prune_dead_ready_requests();
@@ -385,6 +408,10 @@ impl ImageResourceStore {
 
     fn prune_dead_ready_requests(&mut self) {
         self.ready_by_request.prune_dead();
+        self.accepted_by_document.retain(|_, entries| {
+            entries.retain(|_, resource| resource.strong_count() > 0);
+            !entries.is_empty()
+        });
     }
 
     #[cfg(feature = "devtools")]
@@ -435,6 +462,51 @@ pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_reuses_accepted_images_at_other_selected_densities() {
+        use crate::frame_owner_model::{
+            DocumentId, FrameDocumentTaskOwner, FrameSchedulerLaneId, LocalWindowId,
+        };
+        use crate::native_bridge::ImageLoadEventId;
+        use crate::types::ImageRequestCorsMode;
+
+        let mut store = ImageResourceStore::default();
+        let identity = |document, element, mode, density| ImageResourceRequestIdentity {
+            document_handle: DomHandle::new(document),
+            document_owner: FrameDocumentTaskOwner::new(
+                FrameSchedulerLaneId(1),
+                LocalWindowId(2),
+                DocumentId(document as u64),
+            ),
+            element: DomHandle::new(element),
+            sequence: ImageLoadEventId::new(1),
+            request_key: ImageRequestKey::with_density(
+                "https://example.test/retina.png".to_owned(),
+                mode,
+                density,
+            ),
+        };
+        let first = identity(1, 10, ImageRequestCorsMode::NoCors, 1.0);
+        store.begin(first.clone());
+        let descriptor = ImageResponseDescriptor::raster(moli_image::RasterImageMetadata {
+            format: moli_image::RasterImageFormat::Png,
+            width: 20,
+            height: 10,
+        });
+        assert!(store.complete_metadata(&first, descriptor));
+        let next = identity(1, 11, ImageRequestCorsMode::NoCors, 2.0);
+        store.begin(next.clone());
+        assert_eq!(store.natural_dimensions(first.element), Some((20, 10)));
+        assert_eq!(store.natural_dimensions(next.element), Some((10, 5)));
+        for other in [
+            identity(2, 12, ImageRequestCorsMode::NoCors, 2.0),
+            identity(1, 13, ImageRequestCorsMode::Anonymous, 2.0),
+        ] {
+            store.begin(other.clone());
+            assert!(!store.is_ready(other.element));
+        }
+    }
 
     #[test]
     fn svg_layout_dimensions_preserve_fractional_concrete_size() {
