@@ -128,18 +128,12 @@ impl NativeDom {
             return;
         };
         let (href, target) = self.first_base_element_attributes(document_node_id);
-        let base_element_url = href.and_then(|href| {
-            let href = trim_html_spaces(&href);
-            if href.is_empty() {
-                return None;
-            }
-            Some(
-                fallback_base_url
-                    .join(href)
-                    .ok()
-                    .filter(|url| !matches!(url.scheme(), "data" | "javascript"))
-                    .unwrap_or_else(|| fallback_base_url.clone()),
-            )
+        let base_element_url = href.map(|href| {
+            fallback_base_url
+                .join(trim_html_spaces(&href))
+                .ok()
+                .filter(|url| !matches!(url.scheme(), "data" | "javascript"))
+                .unwrap_or_else(|| fallback_base_url.clone())
         });
         if let Some(document) = self
             .node_mut(document_node_id)
