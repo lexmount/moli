@@ -1,8 +1,8 @@
 use super::super::*;
 use crate::native_bridge::document::{
-    detached_character_data_value, detached_child_node_objects, detached_element_local_name,
-    detached_element_namespace_uri, detached_element_prefix, detached_is_node,
-    detached_native_handle_for_runtime, detached_node_type,
+    AttrReference, detached_character_data_value, detached_child_node_objects,
+    detached_element_local_name, detached_element_namespace_uri, detached_element_prefix,
+    detached_is_node, detached_native_handle_for_runtime, detached_node_type,
     read_detached_native_attribute_snapshot,
 };
 use crate::util::context_host_ptr_from_global_bridge;
@@ -79,6 +79,28 @@ pub(super) struct XPathSnapshot<'s> {
     pub(super) snapshot: Snapshot,
     pub(super) root_id: SnapshotNodeId,
     pub(super) original_nodes: Vec<Option<v8::Local<'s, v8::Object>>>,
+}
+
+impl<'s> XPathSnapshot<'s> {
+    pub(super) fn from_detached_attribute(
+        scope: &mut v8::PinScope<'s, '_>,
+        attr: AttrReference<'s>,
+    ) -> Self {
+        let prefix = attr.prefix(scope);
+        let value = attr.value(scope);
+        let mut builder = SnapshotBuilder::new();
+        let root_id = builder.append_detached_attribute(
+            attr.local_name,
+            value.as_str_lossy(),
+            prefix,
+            attr.namespace,
+        );
+        Self {
+            snapshot: builder.finish(root_id),
+            root_id,
+            original_nodes: vec![Some(attr.object)],
+        }
+    }
 }
 
 fn detached_xpath_element_attribute_names<'s>(

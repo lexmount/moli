@@ -21,7 +21,7 @@ use crate::dom::native::{Attribute as DomAttribute, DomHost, Node as DomNode, No
 use super::XPathEvaluationError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-enum LiveXPathNodeKind {
+pub(super) enum LiveXPathNodeKind {
     Node(DomHandle),
     Attribute { owner: DomHandle, index: usize },
 }
@@ -92,16 +92,24 @@ pub(super) fn evaluate_live_xpath(
                 XPathEvaluationError::InvalidExpression
             }
         })?;
-    evaluate_live_parsed_xpath(dom, &expression, context, XPATH_ANY_TYPE)
+    evaluate_live_parsed_xpath(
+        dom,
+        &expression,
+        LiveXPathNodeKind::Node(context),
+        XPATH_ANY_TYPE,
+    )
 }
 
 pub(super) fn evaluate_live_parsed_xpath(
     dom: &DomHost,
     expression: &moli_xpath::Expression,
-    context: DomHandle,
+    context: LiveXPathNodeKind,
     requested_result_type: u32,
 ) -> Result<LiveXPathValue, XPathEvaluationError> {
-    let context = LiveXPathNode::new(dom, context);
+    let context = LiveXPathNode {
+        dom: NonNull::from(dom),
+        kind: context,
+    };
     let value = evaluate_parsed_xpath::<LiveXPathDom>(expression, context)
         .map_err(|_| XPathEvaluationError::InvalidExpression)?;
     let value = match requested_result_type {
@@ -161,13 +169,6 @@ fn live_xpath_value(value: Value<LiveXPathNode>) -> LiveXPathValue {
 }
 
 impl LiveXPathNode {
-    fn new(dom: &DomHost, handle: DomHandle) -> Self {
-        Self {
-            dom: NonNull::from(dom),
-            kind: LiveXPathNodeKind::Node(handle),
-        }
-    }
-
     fn attribute(dom: NonNull<DomHost>, owner: DomHandle, index: usize) -> Self {
         Self {
             dom,
