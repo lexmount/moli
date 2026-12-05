@@ -117,35 +117,8 @@ pub(in crate::native_bridge::document) fn named_node_map_remove_named_item_metho
     let Some(parsed) = webidl::parse_args::<NamedNodeMapNameArgs>(scope, &args) else {
         return;
     };
-    let Some(attr) = attribute_node_for_name(scope, element, &parsed.name) else {
-        throw_dom_exception(scope, "NotFoundError", 8, "The attribute was not found.");
-        return;
-    };
-    if attr.is_null_or_undefined() {
-        throw_dom_exception(scope, "NotFoundError", 8, "The attribute was not found.");
-        return;
-    }
-    if let Some((runtime_ptr, _)) = detached_native_element_runtime_and_handle(scope, element) {
-        let mut handled = false;
-        crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            if let Some(value) = detached_native_remove_attribute_node(scope, element, attr) {
-                rv.set(value);
-                handled = true;
-            }
-        });
-        if handled {
-            return;
-        }
-    }
-    if let Some(value) = detached_native_remove_attribute_node(scope, element, attr) {
-        rv.set(value);
-        return;
-    }
-    let Some(value) = live_remove_attribute_node(scope, element, attr) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value);
+    let attr = attribute_node_for_name(scope, element, &parsed.name);
+    remove_named_node_map_attribute(scope, element, attr, rv);
 }
 
 pub(in crate::native_bridge::document) fn named_node_map_get_named_item_ns_method_callback<'s>(
@@ -190,15 +163,20 @@ pub(in crate::native_bridge::document) fn named_node_map_remove_named_item_ns_me
         .namespace
         .as_deref()
         .filter(|namespace| !namespace.is_empty());
-    let Some(attr) = attribute_node_for_namespace(scope, element, namespace, &parsed.local_name)
-    else {
+    let attr = attribute_node_for_namespace(scope, element, namespace, &parsed.local_name);
+    remove_named_node_map_attribute(scope, element, attr, rv);
+}
+
+fn remove_named_node_map_attribute<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    attr: Option<v8::Local<'s, v8::Value>>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(attr) = attr.filter(|attr| !attr.is_null_or_undefined()) else {
         throw_dom_exception(scope, "NotFoundError", 8, "The attribute was not found.");
         return;
     };
-    if attr.is_null_or_undefined() {
-        throw_dom_exception(scope, "NotFoundError", 8, "The attribute was not found.");
-        return;
-    }
     if let Some((runtime_ptr, _)) = detached_native_element_runtime_and_handle(scope, element) {
         let mut handled = false;
         crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
