@@ -10,71 +10,37 @@ pub fn resource_mime_essence_for_url(url: &str, path: &str) -> Option<String> {
 }
 
 pub fn resource_mime_essence_for_path(path: &str) -> Option<&'static str> {
-    let path = path.to_ascii_lowercase();
-    if path.ends_with(".bmp") {
-        Some("image/bmp")
-    } else if path.ends_with(".css") {
-        Some("text/css")
-    } else if path.ends_with(".gif") {
-        Some("image/gif")
-    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
-        Some("image/jpeg")
-    } else if path.ends_with(".png") {
-        Some("image/png")
-    } else if path.ends_with(".txt") {
-        Some("text/plain")
-    } else if path.ends_with(".html") || path.ends_with(".htm") {
-        Some("text/html")
-    } else if path.ends_with(".svg") {
-        Some("image/svg+xml")
-    } else if path.ends_with(".xhtml") {
-        Some("application/xhtml+xml")
-    } else if path.ends_with(".xml") {
-        Some("application/xml")
-    } else if path.ends_with(".mp3") {
-        Some("audio/mpeg")
-    } else if path.ends_with(".wav") {
-        Some("audio/wave")
-    } else if path.ends_with(".mp4") {
-        Some("video/mp4")
-    } else if path.ends_with(".webm") {
-        Some("video/webm")
-    } else if path.ends_with(".otf") {
-        Some("font/otf")
-    } else if path.ends_with(".ttf") {
-        Some("font/ttf")
-    } else if path.ends_with(".woff") {
-        Some("font/woff")
-    } else if path.ends_with(".woff2") {
-        Some("font/woff2")
-    } else {
-        None
-    }
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    known_extension_mime_essence(&extension).or(match extension.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wave"),
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "otf" => Some("font/otf"),
+        "ttf" => Some("font/ttf"),
+        "woff" => Some("font/woff"),
+        "woff2" => Some("font/woff2"),
+        _ => None,
+    })
 }
 
 pub fn known_url_path_mime_essence(path: &str) -> Option<&'static str> {
-    let path = path.to_ascii_lowercase();
-    if path.ends_with(".bmp") {
-        Some("image/bmp")
-    } else if path.ends_with(".css") {
-        Some("text/css")
-    } else if path.ends_with(".gif") {
-        Some("image/gif")
-    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
-        Some("image/jpeg")
-    } else if path.ends_with(".png") {
-        Some("image/png")
-    } else if path.ends_with(".txt") {
-        Some("text/plain")
-    } else if path.ends_with(".html") || path.ends_with(".htm") {
-        Some("text/html")
-    } else if path.ends_with(".svg") {
-        Some("image/svg+xml")
-    } else if path.ends_with(".xhtml") {
-        Some("application/xhtml+xml")
-    } else if path.ends_with(".xml") {
-        Some("application/xml")
-    } else {
-        None
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    known_extension_mime_essence(&extension)
+}
+
+fn known_extension_mime_essence(extension: &str) -> Option<&'static str> {
+    match extension {
+        "bmp" => Some("image/bmp"),
+        "css" => Some("text/css"),
+        "gif" => Some("image/gif"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "txt" => Some("text/plain"),
+        "html" | "htm" => Some("text/html"),
+        "svg" => Some("image/svg+xml"),
+        "xhtml" => Some("application/xhtml+xml"),
+        "xml" => Some("application/xml"),
+        _ => None,
     }
 }
