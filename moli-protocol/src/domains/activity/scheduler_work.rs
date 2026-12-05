@@ -90,12 +90,23 @@ enum ProtocolWorkExecution {
 }
 
 /// Frozen protocol output with exact whole-batch projection dependencies.
-#[derive(Debug)]
 pub struct RendererFencedProtocolOutput {
     pub events: Vec<BackgroundProtocolEvent>,
     pub predecessors: Vec<RendererOutputFence>,
     target_id: Option<String>,
     before_target_retirement: bool,
+    pub(crate) on_delivery: Option<Box<dyn FnOnce()>>,
+}
+
+impl fmt::Debug for RendererFencedProtocolOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RendererFencedProtocolOutput")
+            .field("events", &self.events)
+            .field("predecessors", &self.predecessors)
+            .field("target_id", &self.target_id)
+            .field("has_delivery_receipt", &self.on_delivery.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 enum ProtocolSchedulerWorkPayload {
@@ -205,6 +216,7 @@ impl ProtocolSchedulerWork {
                 predecessors,
                 target_id,
                 before_target_retirement: false,
+                on_delivery: None,
             },
         )
     }
@@ -221,6 +233,7 @@ impl ProtocolSchedulerWork {
                 predecessors,
                 target_id: None,
                 before_target_retirement: true,
+                on_delivery: None,
             },
         )
     }
@@ -239,10 +252,18 @@ impl ProtocolSchedulerWork {
         }
     }
 
-    pub fn retirement_cleanup_renderer_delivery_predecessors(&self) -> &[RendererOutputFence] {
+    pub(crate) fn acknowledge_delivery(mut self, on_delivery: Box<dyn FnOnce()>) -> Self {
+        let ProtocolSchedulerWorkPayload::RendererFencedOutput(output) = &mut self.payload else {
+            unreachable!("delivery receipts belong to frozen protocol output");
+        };
+        output.on_delivery = Some(on_delivery);
+        self
+    }
+
+    pub fn renderer_delivery_fences(&self) -> &[RendererOutputFence] {
         match &self.payload {
             ProtocolSchedulerWorkPayload::RendererFencedOutput(output)
-                if output.before_target_retirement =>
+                if output.before_target_retirement || output.on_delivery.is_some() =>
             {
                 &output.predecessors
             }

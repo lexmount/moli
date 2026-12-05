@@ -1129,6 +1129,7 @@ impl CdpScheduler {
             .expect("live protocol actor state")
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_runtime_listener_for_target(&mut self, target_id: &str) -> bool {
         let admitted = self
             .state
@@ -2818,6 +2819,48 @@ fn devtools_document_lifecycle_wait_error(
             DevToolsErrorKind::Internal,
             format!("Navigation {milestone_name} wait was cancelled"),
         )),
+    }
+}
+
+impl CdpScheduler {
+    pub(crate) fn publish_bidi_runtime_listener(
+        &mut self,
+        target_id: Option<&str>,
+    ) -> Option<moli_protocol::conn::EventSourceInstallation> {
+        let receipt = self
+            .state
+            .with_state(|state| state.publish_bidi_runtime_listener(target_id))
+            .expect("live protocol actor state");
+        self.apply_protocol_state_events();
+        receipt
+    }
+
+    pub(crate) fn publish_bidi_root_network_listener(
+        &mut self,
+    ) -> moli_protocol::conn::EventSourceInstallation {
+        let receipt = self
+            .state
+            .with_state(|state| state.publish_bidi_root_network_listener())
+            .expect("live protocol actor state");
+        self.apply_protocol_state_events();
+        receipt
+    }
+
+    pub(crate) fn bidi_realm_inventory_owner(
+        &self,
+    ) -> impl Fn(
+        moli_protocol::automation::AutomationContext,
+    ) -> Option<
+        tokio::sync::oneshot::Receiver<
+            Vec<moli_protocol::automation::RuntimeExecutionContextEvent>,
+        >,
+    > + use<> {
+        let owner = self.state.handle();
+        move |context| {
+            owner
+                .with_state(|state| state.publish_bidi_realm_inventory(context))
+                .ok()
+        }
     }
 }
 

@@ -117,8 +117,8 @@ pub(crate) use state_access::PreparedProtocolCommand;
 #[cfg(feature = "ace-protocol")]
 pub use state_access::ace_page_task;
 pub use state_access::{
-    BackgroundPreparedNavigationCommit, ProtocolOwnerClosed, ProtocolStateHandle,
-    ProtocolStateOwner, ProtocolWorkflowState,
+    BackgroundPreparedNavigationCommit, EventSourceInstallation, ProtocolOwnerClosed,
+    ProtocolStateHandle, ProtocolStateOwner, ProtocolWorkflowState,
 };
 pub(crate) use state_access::{PreparedDocumentCommitState, ProtocolWorkflowDriver};
 mod target;
