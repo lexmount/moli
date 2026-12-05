@@ -451,6 +451,9 @@ fn svg_canvas_sizes(
             resize_width,
             resize_height,
         } => {
+            if metadata.intrinsic_width == Some(0.0) || metadata.intrinsic_height == Some(0.0) {
+                return None;
+            }
             let width = resize_width.map(|width| width as f32);
             let height = resize_height.map(|height| height as f32);
             if let Some((natural_width, natural_height)) =
@@ -499,6 +502,27 @@ pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svg_bitmap_resize_distinguishes_zero_from_missing_natural_dimensions() {
+        use super::super::CanvasImageSize;
+
+        let resize = CanvasImageSize::Bitmap {
+            resize_width: Some(20),
+            resize_height: Some(30),
+        };
+        let sizes = |width, height| {
+            let metadata = moli_image::svg_image_metadata_from_root_attributes(
+                width,
+                height,
+                Some("0 0 16 16"),
+            );
+            svg_canvas_sizes(metadata, resize)
+        };
+        assert_eq!(sizes(None, None), Some(((20.0, 30.0), (20.0, 30.0))));
+        assert_eq!(sizes(Some("0"), None), None);
+        assert_eq!(sizes(None, Some("0")), None);
+    }
 
     #[test]
     fn svg_layout_dimensions_preserve_fractional_concrete_size() {

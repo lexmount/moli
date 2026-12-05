@@ -650,6 +650,57 @@ async fn realtime_foreign_object_reuses_clean_css_layout_after_mutation() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn foreign_object_cssom_and_programmatic_scroll_use_the_embedded_boxes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Realtime, LayoutPolicy::Lazy] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader, Vec::new(), Url::parse("https://example.com/foreign-object-scroll.html")?,
+            );
+            page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+                inner_width: 120, inner_height: 100, device_pixel_ratio: 1.0, ..Default::default()
+            }))?;
+            let vm = page.vm_mut();
+            vm.set_layout_policy(policy);
+            vm.eval(r#"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `<svg width="120" height="100" style="display:block">
+                  <foreignObject id="foreign" x="10" y="10" width="100" height="90">
+                    <div id="scroller" style="width:80px;height:40px;overflow:hidden">
+                      <div id="first" style="height:20px;background:red"></div>
+                      <div id="rest" style="height:80px;background:blue;position:relative">
+                        <div id="end" style="position:absolute;top:66px;width:4px;height:10px"></div>
+                      </div>
+                    </div>
+                    <div id="scaled" style="width:20px;height:8px;padding:2px;border:1px solid;transform:scaleX(2)"></div>
+                  </foreignObject>
+                </svg>`;
+                const byId = id => document.getElementById(id);
+                const [scroller, rest, scaled] = ['scroller', 'rest', 'scaled'].map(byId);
+                const hit = () => document.elementFromPoint(15, 15)?.id;
+            "#)?;
+            assert_eq!(vm.eval(r#"JSON.stringify([scroller.offsetWidth, scroller.clientWidth,
+                scroller.scrollHeight, scroller.getBoundingClientRect().width, scroller.offsetParent?.id,
+                scaled.offsetWidth, scaled.clientWidth, scaled.clientLeft, scaled.getBoundingClientRect().width])"#)?,
+                r#"[80,80,100,80,"foreign",26,24,1,52]"#, "{policy:?}");
+            assert_eq!(vm.eval("hit()")?, "first");
+            assert_eq!(vm.eval("scroller.scrollTo(0, 5); scroller.scrollBy(0, 5); scroller.scrollTop")?, "10");
+            assert_eq!(vm.eval("scroller.scrollTop = 500; scroller.scrollTop")?, "60");
+            assert_eq!(vm.eval("byId('end').scrollIntoView({block:'end'}); scroller.scrollTop")?, "56");
+            assert_eq!(vm.eval("scroller.scrollTop = 20; scroller.scrollTop")?, "20");
+            if policy == LayoutPolicy::Realtime {
+                assert_eq!(vm.eval("JSON.stringify([rest.getBoundingClientRect().y, hit()])")?, r#"[10,"rest"]"#);
+            }
+            let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 100, 1.0))?.unwrap();
+            let raster = moli_paint::raster_snapshot(&snapshot)?;
+            let pixel = ((15 * raster.width) as usize + 15) * 4;
+            assert_eq!(raster.rgba[pixel..pixel+4], [0, 0, 255, 255], "{policy:?}");
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("the embedded HTML box supplies dimensions, scrolling, and paint");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_text_hits_follow_positioned_cells_and_span_pointer_events() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

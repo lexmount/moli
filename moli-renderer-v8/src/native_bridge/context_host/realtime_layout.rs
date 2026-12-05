@@ -612,14 +612,22 @@ impl PageScriptHost {
         }
     }
 
-    /// Scrolling changes the projection and lifecycle demand, but leaves the
-    /// dimensions that were computed by the last layout pass intact.
+    /// Ordinary scrolling refreshes the projection. Embedded CSS scroll
+    /// offsets are also inputs to the SVG's retained paint snapshot.
     pub(crate) fn note_realtime_scroll_change(&self, target: Option<DomHandle>) {
         if let Some(state) = &self.realtime_layout_state {
             if let Some(target) = target {
-                self.dom_host().note_tracked_scroll_target(target);
-                if let Some(document) = self.layout_document_for_source(target) {
-                    state.dirty_scroll_documents.borrow_mut().insert(document);
+                let document = self.layout_document_for_source(target);
+                let embedded = document.is_some_and(|document| {
+                    self.with_latest_layout_tree_for_document(document, |tree| {
+                        tree.contains_embedded_svg_css_source(target)
+                    }) == Some(true)
+                });
+                if embedded {
+                    self.dom_host().note_embedded_layout_scroll_change(target);
+                } else {
+                    self.dom_host().note_tracked_scroll_target(target);
+                    state.dirty_scroll_documents.borrow_mut().extend(document);
                 }
             }
             self.invalidate_layout_projection();

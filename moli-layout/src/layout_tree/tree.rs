@@ -298,9 +298,7 @@ where
         let input = frozen.input(root)?;
         input.dom_metrics(index).or_else(|| {
             input
-                .embedded
-                .iter()
-                .find(|embedded| embedded.descendants.contains(&index))?
+                .embedded_layout_for_slot(index)?
                 .tree
                 .svg_dom_metrics(source)
         })
@@ -309,37 +307,57 @@ where
     /// The used CSS viewport of an outer SVG and its placement in this
     /// publication. Embedded CSS layouts contribute their local transforms.
     pub fn svg_viewport_coordinates(&self, source: N) -> Option<(LayoutSize, LayoutTransform2D)> {
-        if let Some(coordinates) = self.local_svg_viewport_coordinates(source) {
-            return Some(coordinates);
+        if let Some((size, space)) = self.local_svg_viewport_space(source) {
+            return Some((size, space.local_to_viewport));
         }
-        let frozen = self.frozen_inline_svg.as_ref()?;
-        let &(root, index) = frozen.owners.get(&source)?;
-        let subtree = frozen
-            .input(root)?
-            .embedded
-            .iter()
-            .find(|subtree| subtree.descendants.contains(&index))?;
+        let (root, subtree) = self.embedded_svg_css_layout(source)?;
         let (size, local) = subtree.tree.svg_viewport_coordinates(source)?;
-        let (_, outer) = self.local_svg_viewport_coordinates(root)?;
-        let transform = outer
-            .concatenate(subtree.to_svg_viewport)
-            .concatenate(local);
-        Some((size, transform))
+        let outer = self
+            .embedded_svg_css_space(root, subtree)?
+            .local_to_viewport;
+        Some((size, outer.concatenate(local)))
     }
 
-    fn local_svg_viewport_coordinates(&self, source: N) -> Option<(LayoutSize, LayoutTransform2D)> {
+    /// Whether a published CSS subtree inside SVG owns this source.
+    pub fn contains_embedded_svg_css_source(&self, source: N) -> bool {
+        self.embedded_svg_css_layout(source).is_some()
+    }
+
+    pub(super) fn embedded_svg_css_layout(
+        &self,
+        source: N,
+    ) -> Option<(N, &crate::InlineSvgEmbeddedLayout<N>)> {
+        let frozen = self.frozen_inline_svg.as_ref()?;
+        let &(root, index) = frozen.owners.get(&source)?;
+        Some((root, frozen.input(root)?.embedded_layout_for_slot(index)?))
+    }
+
+    pub(super) fn embedded_svg_css_space(
+        &self,
+        root: N,
+        subtree: &crate::InlineSvgEmbeddedLayout<N>,
+    ) -> Option<FrozenCoordinateSpace> {
+        let (_, mut space) = self.local_svg_viewport_space(root)?;
+        space.local_to_viewport = space.local_to_viewport.concatenate(subtree.to_svg_viewport);
+        space.local_to_viewport_ignoring_css_transforms = space
+            .local_to_viewport_ignoring_css_transforms
+            .concatenate(subtree.to_svg_viewport);
+        Some(space)
+    }
+
+    fn local_svg_viewport_space(&self, source: N) -> Option<(LayoutSize, FrozenCoordinateSpace)> {
         let viewport = self.svg_viewports.get(&source)?;
         let geometry = self.box_geometry(viewport.owner)?;
-        let space = self.coordinate_space(geometry.coordinate_space)?;
+        let mut space = self.coordinate_space(geometry.coordinate_space)?;
         let content = geometry.content_box;
         let zoom = f64::from(geometry.effective_zoom);
-        Some((
-            viewport.size,
-            space
-                .local_to_viewport
-                .concatenate(LayoutTransform2D::translation(content.x, content.y))
-                .concatenate(LayoutTransform2D::scale(zoom, zoom)),
-        ))
+        let placement = LayoutTransform2D::translation(content.x, content.y)
+            .concatenate(LayoutTransform2D::scale(zoom, zoom));
+        space.local_to_viewport = space.local_to_viewport.concatenate(placement);
+        space.local_to_viewport_ignoring_css_transforms = space
+            .local_to_viewport_ignoring_css_transforms
+            .concatenate(placement);
+        Some((viewport.size, space))
     }
 
     /// Locate a scene by the descendant identity from the sampled DOM.
