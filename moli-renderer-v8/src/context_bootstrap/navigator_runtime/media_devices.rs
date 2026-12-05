@@ -1,6 +1,6 @@
 use super::super::window_runtime::navigator_media_devices_get_user_media_callback;
 use super::super::*;
-use crate::util::{get_private_value, throw_type_error};
+use crate::util::get_private_value;
 use crate::web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
@@ -52,13 +52,6 @@ pub(super) fn install_media_devices_template_bindings<'s>(
     }
 }
 
-fn receiver_is_media_devices<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::MediaDevices::is_instance(scope, receiver)
-}
-
 fn enumerate_devices_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -68,12 +61,6 @@ fn enumerate_devices_callback<'s>(
         return;
     };
     rv.set(resolver.get_promise(scope).into());
-    if !receiver_is_media_devices(scope, args.this()) {
-        let message = v8str(scope, "Illegal invocation");
-        let error = v8::Exception::type_error(scope, message);
-        let _ = resolver.reject(scope, error);
-        return;
-    }
 
     // Enumeration waits while its associated document is not fully active.
     // In particular, retaining a MediaDevices object must not make a discarded
@@ -104,10 +91,6 @@ fn ondevicechange_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !receiver_is_media_devices(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let value = get_private_value(scope, args.this(), MEDIA_DEVICES_ONDEVICECHANGE_SLOT)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
@@ -118,10 +101,6 @@ fn ondevicechange_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !receiver_is_media_devices(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     simple_object_event_set_handler(
         scope,
         args.this(),
