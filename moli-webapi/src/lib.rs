@@ -82,6 +82,7 @@ pub mod performance;
 pub mod picture_in_picture;
 pub mod push_values;
 pub mod queuing_strategy;
+mod readonly_indexed_list;
 pub mod resize_observer_entry;
 pub mod rtc;
 pub mod scroll_options;
