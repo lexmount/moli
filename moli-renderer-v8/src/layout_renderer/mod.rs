@@ -1,16 +1,8 @@
 mod container_feedback;
 mod inline_svg;
-mod inline_svg_clip;
-mod inline_svg_filter;
-mod inline_svg_gradient;
 mod inline_svg_html;
-mod inline_svg_image;
-mod inline_svg_marker;
-mod inline_svg_mask;
-mod inline_svg_pattern;
-mod inline_svg_text;
-pub(crate) use inline_svg_image::svg_image_positioning_rect;
-pub(crate) use inline_svg_text::prepare_svg_text_geometry;
+pub(crate) use inline_svg::prepare_svg_text_geometry;
+pub(crate) use moli_svg_layout::svg_image_positioning_rect;
 mod screen_styles;
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::prepare_svg_paint;

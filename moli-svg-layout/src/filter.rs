@@ -5,21 +5,18 @@ use moli_layout::{
 };
 use moli_svg::{SvgAttributeState, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue};
 
-use super::inline_svg_gradient::{computed_svg_color, svg_fragment_target};
-use crate::{
-    document_runtime::DomHandle,
-    dom::native::{Element, SvgElementRef},
-    native_bridge::element::StyleObservation,
-};
+use super::gradient::{computed_svg_color, svg_fragment_target};
+use crate::SvgLayoutSource;
+use moli_dom::native::{Element, NativeNodeId, SvgElementRef};
 
 pub(super) fn svg_filter(
-    reads: &mut StyleObservation<'_>,
-    consumer: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    consumer: NativeNodeId,
     raw: &str,
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
 ) -> Option<SvgFilter> {
-    let dom = reads.runtime().dom_host();
+    let dom = reads.dom_host();
     let mut parser = Parser::new(raw);
     let reference = parser.expect_url().ok()?;
     if !parser.is_exhausted() {
@@ -89,8 +86,8 @@ pub(super) fn svg_filter(
 }
 
 fn svg_filter_primitive(
-    reads: &mut StyleObservation<'_>,
-    primitive_handle: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    primitive_handle: NativeNodeId,
     primitive: &Element,
 ) -> Option<PaintFilter> {
     Some(match primitive.local_name() {

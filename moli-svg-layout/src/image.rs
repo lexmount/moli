@@ -14,17 +14,18 @@ use style::{
     properties::ComputedValues,
 };
 
-use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
+use crate::SvgLayoutSource;
+use moli_dom::native::NativeNodeId;
 
 pub(super) fn svg_image_node(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    handle: NativeNodeId,
     style: &ComputedValues,
     viewport: SvgViewport,
     element_index: usize,
 ) -> Option<SvgSceneNode> {
-    let source = runtime.dom_host().svg_element(handle)?;
-    let image = runtime.ready_image_for_layout(handle)?;
+    let source = reads.dom_host().svg_element(handle)?;
+    let image = reads.image(handle)?;
     let rect = svg_image_positioning_rect(
         style,
         viewport,
@@ -115,7 +116,7 @@ pub(super) fn svg_image_node(
     })
 }
 
-pub(crate) fn svg_image_positioning_rect(
+pub fn svg_image_positioning_rect(
     style: &ComputedValues,
     viewport: SvgViewport,
     natural_width: f32,

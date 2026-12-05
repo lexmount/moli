@@ -1,0 +1,22 @@
+[package]
+name = "moli-svg-layout"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+cssparser = "0.38"
+kurbo = "=0.13.1"
+moli-browser-profile = { path = "../moli-browser-profile" }
+moli-css-parse = { path = "../moli-css-parse" }
+moli-dom = { path = "../moli-dom" }
+moli-image = { path = "../moli-image" }
+moli-layout = { path = "../moli-layout" }
+moli-svg = { path = "../moli-svg" }
+percent-encoding = "2.3"
+smallvec = "1.15.1"
+stylo = "0.22"
+url = "2.5.7"
+
+[lints]
+workspace = true

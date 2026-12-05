@@ -1,12 +1,8 @@
 use moli_layout::{
     LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutTransform2D,
-    svg::{
-        SvgUsedLength, SvgViewport, resolve_absolute_svg_length, resolve_svg_geometry_length,
-        resolve_svg_length, resolve_svg_transform,
-    },
+    svg::{SvgViewport, resolve_svg_transform},
 };
-use moli_svg::{SvgAttributeState, SvgElementKind, SvgLengthUnit, SvgPropertyId, SvgValue};
-use style::properties::ComputedValues;
+use moli_svg::{SvgAttributeState, SvgElementKind, SvgPropertyId, SvgValue};
 
 use crate::{
     document_runtime::DomHandle,
@@ -14,106 +10,16 @@ use crate::{
     native_bridge::{PageScriptHost, element::ComputedStyleRead},
 };
 
-pub(crate) fn svg_viewport_mapping(
-    element: SvgElementRef<'_>,
-    viewport: SvgViewport,
-) -> Option<(SvgViewport, LayoutTransform2D)> {
-    let Some(SvgAttributeState::Valid(SvgValue::ViewBox(view_box))) =
-        element.base_value(SvgPropertyId::ViewBox)
-    else {
-        return Some((viewport, LayoutTransform2D::IDENTITY));
-    };
-    let aspect_ratio = match element.base_value(SvgPropertyId::PreserveAspectRatio) {
-        Some(SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value))) => value,
-        _ => Default::default(),
-    };
-    Some((
-        SvgViewport::from_view_box(view_box)?,
-        viewport.view_box_transform(view_box, aspect_ratio)?,
-    ))
-}
+use moli_svg_layout::svg_viewport_mapping;
 
 pub(crate) fn svg_nested_viewport(
     runtime: &PageScriptHost,
     element: SvgElementRef<'_>,
     parent: SvgViewport,
 ) -> Option<(SvgViewport, LayoutTransform2D, LayoutRect)> {
-    // Nested SVG establishes its viewport from the SVG lengths. CSS box
-    // sizing applies to the outermost SVG and can differ from these values.
-    let length = |property: SvgPropertyId, fallback| {
-        let Some(SvgAttributeState::Valid(SvgValue::Length(length))) = element.base_value(property)
-        else {
-            return fallback;
-        };
-        resolve_absolute_svg_length(length.value, length.unit)
-            .or_else(|| {
-                let context = if length.unit == SvgLengthUnit::Percentage {
-                    Default::default()
-                } else {
-                    super::builders::svg_length_numeric_context(
-                        runtime,
-                        element.handle(),
-                        length.unit,
-                        true,
-                    )
-                };
-                resolve_svg_length(
-                    length.value,
-                    length.unit,
-                    parent.percentage_basis(property.name().local_name),
-                    context,
-                )
-            })
-            .unwrap_or(fallback)
-    };
-    let x = length(SvgPropertyId::X, 0.0);
-    let y = length(SvgPropertyId::Y, 0.0);
-    let width = length(SvgPropertyId::Width, parent.width);
-    let height = length(SvgPropertyId::Height, parent.height);
-    if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
-        return None;
-    }
-    let (viewport, view_box) = svg_viewport_mapping(element, SvgViewport::new(width, height))?;
-    let offset = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
-    let clip = LayoutRect::new(x as f32, y as f32, width as f32, height as f32);
-    Some((viewport, offset.concatenate(view_box), clip))
-}
-
-pub(crate) fn svg_use_viewport(
-    style: &ComputedValues,
-    target: SvgElementRef<'_>,
-    parent: SvgViewport,
-) -> Option<(SvgViewport, LayoutTransform2D, Option<LayoutRect>)> {
-    let length = |property, fallback| match resolve_svg_geometry_length(style, parent, property) {
-        Some(SvgUsedLength::Length(value)) => value,
-        _ => fallback,
-    };
-    let x = length(SvgPropertyId::X, 0.0);
-    let y = length(SvgPropertyId::Y, 0.0);
-    let offset = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
-    if !matches!(
-        target.descriptor().kind,
-        SvgElementKind::Svg | SvgElementKind::Symbol
-    ) {
-        return offset.is_finite().then_some((parent, offset, None));
-    }
-    let width = length(SvgPropertyId::Width, parent.width);
-    let height = length(SvgPropertyId::Height, parent.height);
-    if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
-        return None;
-    }
-    let (viewport, mapping) = svg_viewport_mapping(target, SvgViewport::new(width, height))?;
-    let clip = LayoutRect::new(x as f32, y as f32, width as f32, height as f32);
-    Some((viewport, offset.concatenate(mapping), Some(clip)))
-}
-
-pub(crate) fn svg_use_instance_for_native_layout(
-    runtime: &PageScriptHost,
-    element: DomHandle,
-) -> Option<(DomHandle, DomHandle)> {
-    let dom = runtime.dom_host();
-    let (root, _) = dom.svg_use_instance(element)?;
-    Some((root, dom.first_child(root)?))
+    moli_svg_layout::svg_nested_viewport(element, parent, |unit| {
+        super::builders::svg_length_numeric_context(runtime, element.handle(), unit, true)
+    })
 }
 
 pub(super) fn used_svg_viewport(
@@ -241,7 +147,8 @@ fn graphics_transform_in_space(
                     height: f64::from(rect.height),
                 });
             }
-            let geometry = super::svg_geometry_for_viewport(runtime, node, Some(&style), viewport)?;
+            let geometry =
+                super::builders::svg_geometry_for_viewport(runtime, node, Some(&style), viewport)?;
             moli_svg::bounding_box_for_element(&geometry)
         })?;
         if element.descriptor().kind == SvgElementKind::Svg {

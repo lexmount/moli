@@ -6,15 +6,14 @@ use moli_layout::{
     LayoutViewport, NoEmbeddedFrames, PaintCaptureRequest, PaintColor,
     svg::{SvgEmbeddedContent, SvgSceneNode, SvgViewport, svg_positioning_rect},
 };
+use moli_svg_layout::clips_svg_overflow;
 use style::properties::ComputedValues;
 
 use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
 
 use super::{
-    finish_layout_with_svg_sources,
-    inline_svg::{clips_svg_overflow, project_geometry},
-    source_view::NativeLayoutSourceView,
-    style_resolver::with_layout_style_observation,
+    finish_layout_with_svg_sources, inline_svg::project_geometry,
+    source_view::NativeLayoutSourceView, style_resolver::with_layout_style_observation,
 };
 
 pub(super) fn layout_svg_foreign_object(

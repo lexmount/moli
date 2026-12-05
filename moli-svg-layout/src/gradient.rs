@@ -17,19 +17,17 @@ use style::{
     },
 };
 
-use crate::{
-    document_runtime::DomHandle, dom::native::DomHost, native_bridge::element::StyleObservation,
-};
+use crate::SvgLayoutSource;
+use moli_dom::native::{DomHost, NativeNodeId};
 
 pub(super) fn gradient_brush(
-    reads: &mut StyleObservation<'_>,
-    target: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    target: NativeNodeId,
     viewport: SvgViewport,
     geometry: &SvgGeometryElement,
     opacity: f32,
 ) -> Option<PaintBrush> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let kind = dom.svg_element(target)?.descriptor().kind;
     if !matches!(
         kind,
@@ -106,11 +104,11 @@ pub(super) fn gradient_brush(
     };
 
     let font_size = f64::from(gradient_style.clone_font_size().computed_size().px());
-    let layout_viewport = runtime.style_viewport();
+    let (viewport_width_px, viewport_height_px) = reads.css_viewport();
     let context = moli_css_parse::CssNumericContext {
         font_size_px: Some(font_size),
-        viewport_width_px: layout_viewport.width,
-        viewport_height_px: layout_viewport.height,
+        viewport_width_px,
+        viewport_height_px,
         ..Default::default()
     };
     let length = |property: SvgPropertyId, default: f64| {
@@ -224,9 +222,9 @@ fn finite_point(x: f64, y: f64) -> Option<LayoutPoint> {
 
 pub(super) fn svg_paint_server_chain(
     dom: &DomHost,
-    start: DomHandle,
+    start: NativeNodeId,
     supports: impl Fn(SvgElementKind) -> bool,
-) -> Option<Vec<DomHandle>> {
+) -> Option<Vec<NativeNodeId>> {
     let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut current = start;
@@ -249,7 +247,11 @@ pub(super) fn svg_paint_server_chain(
     }
 }
 
-pub(super) fn svg_href_target(dom: &DomHost, element: DomHandle, href: &str) -> Option<DomHandle> {
+pub(super) fn svg_href_target(
+    dom: &DomHost,
+    element: NativeNodeId,
+    href: &str,
+) -> Option<NativeNodeId> {
     let owner = dom
         .svg_use_source_for_node(element)
         .map(|(document, _)| document)
@@ -266,11 +268,11 @@ pub(super) fn svg_href_target(dom: &DomHost, element: DomHandle, href: &str) -> 
 }
 
 fn gradient_stops(
-    reads: &mut StyleObservation<'_>,
-    chain: &[DomHandle],
+    reads: &dyn SvgLayoutSource<'_>,
+    chain: &[NativeNodeId],
     opacity: f32,
 ) -> Option<Vec<PaintGradientStop>> {
-    let dom = reads.runtime().dom_host();
+    let dom = reads.dom_host();
     let mut stops = Vec::new();
     for &source in chain {
         let mut last = 0.0f32;
@@ -322,15 +324,14 @@ pub(super) fn computed_svg_color(
 }
 
 pub(super) fn computed_svg_url_target(
-    reads: &mut StyleObservation<'_>,
-    element: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    element: NativeNodeId,
     style: &ComputedValues,
     reference: &style::values::computed::url::ComputedUrl,
     property: style::properties::LonghandId,
-) -> Option<DomHandle> {
+) -> Option<NativeNodeId> {
     let url = reference.url()?;
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     if let Some(target) = svg_fragment_target(dom, element, url) {
         return Some(target);
     }
@@ -339,7 +340,7 @@ pub(super) fn computed_svg_url_target(
     // is linked from a different URL. Follow inheritance into the consumer
     // when an SVG instance gets its paint from the host <use>.
     let declaration_target = |node| svg_href_target(dom, node, &format!("#{fragment}"));
-    if let Some(local) = runtime.specified_svg_url_is_local(style, property, url) {
+    if let Some(local) = reads.specified_svg_url_is_local(style, property, url) {
         return local.then(|| declaration_target(element)).flatten();
     }
     let parent = |node| {
@@ -352,7 +353,7 @@ pub(super) fn computed_svg_url_target(
     let mut node = element;
     while let Some(ancestor) = parent(node) {
         let style = reads.svg_computed_values(ancestor)?;
-        if let Some(local) = runtime.specified_svg_url_is_local(&style, property, url) {
+        if let Some(local) = reads.specified_svg_url_is_local(&style, property, url) {
             return local.then(|| declaration_target(ancestor)).flatten();
         }
         node = ancestor;
@@ -362,9 +363,9 @@ pub(super) fn computed_svg_url_target(
 
 pub(super) fn svg_fragment_target(
     dom: &DomHost,
-    element: DomHandle,
+    element: NativeNodeId,
     url: &url::Url,
-) -> Option<DomHandle> {
+) -> Option<NativeNodeId> {
     let fragment = percent_encoding::percent_decode_str(url.fragment()?)
         .decode_utf8()
         .ok()?;

@@ -15,17 +15,15 @@ use style::{
 };
 
 use super::{
-    inline_svg::{has_mask, svg_filter_attribute},
-    inline_svg_filter::svg_effect_region,
-    inline_svg_gradient::computed_svg_url_target,
+    filter::svg_effect_region,
+    gradient::computed_svg_url_target,
+    scene::{has_mask, svg_filter_attribute},
 };
-use crate::{
-    context_bootstrap::svg_runtime::svg_geometry_for_viewport, document_runtime::DomHandle,
-    native_bridge::element::StyleObservation,
-};
+use crate::{SvgLayoutSource, svg_geometry_for_viewport};
+use moli_dom::native::NativeNodeId;
 
 pub(super) struct MaskLayout {
-    pub source: DomHandle,
+    pub source: NativeNodeId,
     pub region: LayoutRect,
     pub viewport: SvgViewport,
     pub transform: LayoutTransform2D,
@@ -33,15 +31,14 @@ pub(super) struct MaskLayout {
 }
 
 pub(super) fn svg_mask_layout(
-    reads: &mut StyleObservation<'_>,
-    element: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    element: NativeNodeId,
     reference: &ComputedUrl,
     mode: mask_mode::single_value::T,
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
 ) -> Option<MaskLayout> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let computed = reads.svg_computed_values(element)?;
     let mask = computed_svg_url_target(
         reads,
@@ -68,7 +65,7 @@ pub(super) fn svg_mask_layout(
     let mask_style = reads.svg_computed_values(mask)?;
     if mask_style.clone_opacity() != 1.0
         || !mask_style.clone_filter().0.is_empty()
-        || svg_filter_attribute(runtime, mask, &mask_style).is_some()
+        || svg_filter_attribute(reads, mask, &mask_style).is_some()
         || has_mask(&mask_style)
         || !matches!(mask_style.clone_clip_path(), ClipPath::None)
     {
@@ -81,7 +78,7 @@ pub(super) fn svg_mask_layout(
             let mode = mask_style.clone_mask_type();
             mode == mask_type::T::Luminance
                 && (tag.attribute_ns("", "mask-type") != Some("alpha")
-                    || runtime.computed_style_overrides_presentation_attribute(
+                    || reads.computed_style_overrides_presentation_attribute(
                         &mask_style,
                         LonghandId::MaskType,
                     ))
@@ -99,11 +96,10 @@ pub(super) fn svg_mask_layout(
 }
 
 pub(super) fn simple_svg_mask(
-    reads: &mut StyleObservation<'_>,
+    reads: &dyn SvgLayoutSource<'_>,
     layout: &MaskLayout,
 ) -> Option<SvgMask> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let mut children = dom.child_handles(layout.source).filter(|&node| {
         dom.element(node)
             .is_some_and(|tag| !tag.is_svg_element("title") && !tag.is_svg_element("desc"))
@@ -116,7 +112,7 @@ pub(super) fn simple_svg_mask(
     if !matches!(style.clone_stroke().kind, SVGPaintKind::None)
         || !matches!(style.clone_clip_path(), ClipPath::None)
         || !style.clone_filter().0.is_empty()
-        || svg_filter_attribute(runtime, child, &style).is_some()
+        || svg_filter_attribute(reads, child, &style).is_some()
         || has_mask(&style)
     {
         return None;
@@ -150,7 +146,12 @@ pub(super) fn simple_svg_mask(
                 _ => return None,
             }
         };
-    let geometry = svg_geometry_for_viewport(runtime, child, Some(&style), layout.viewport)?;
+    let geometry = svg_geometry_for_viewport(
+        dom.svg_element(child)?,
+        Some(&style),
+        layout.viewport,
+        |unit| reads.length_context(child, unit),
+    )?;
     let transform = resolve_svg_transform(&style, layout.viewport, || {
         moli_svg::bounding_box_for_element(&geometry)
     })?;

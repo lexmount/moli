@@ -5715,6 +5715,7 @@ dependencies = [
  "moli-structured-clone",
  "moli-stylesheet-blocking",
  "moli-svg",
+ "moli-svg-layout",
  "moli-time",
  "moli-trace",
  "moli-url",
@@ -5896,6 +5897,24 @@ dependencies = [
  "kurbo",
  "moli-css-parse",
  "svgtypes",
+]
+
+[[package]]
+name = "moli-svg-layout"
+version = "0.1.0"
+dependencies = [
+ "cssparser",
+ "kurbo",
+ "moli-browser-profile",
+ "moli-css-parse",
+ "moli-dom",
+ "moli-image",
+ "moli-layout",
+ "moli-svg",
+ "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "smallvec",
+ "stylo",
+ "url",
 ]
 
 [[package]]
