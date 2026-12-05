@@ -81,14 +81,18 @@ pub(crate) fn extract_wpt_html_static_references(source: &str) -> Vec<String> {
 }
 
 pub(crate) fn extract_wpt_js_worker_constructor_references(source: &str) -> Vec<String> {
-    extract_wpt_js_constructor_references(source, b"Worker")
+    extract_wpt_js_constructor_references(source, b"Worker", true)
 }
 
 pub(crate) fn extract_wpt_js_shared_worker_constructor_references(source: &str) -> Vec<String> {
-    extract_wpt_js_constructor_references(source, b"SharedWorker")
+    extract_wpt_js_constructor_references(source, b"SharedWorker", true)
 }
 
-fn extract_wpt_js_constructor_references(source: &str, constructor: &[u8]) -> Vec<String> {
+fn extract_wpt_js_constructor_references(
+    source: &str,
+    constructor: &[u8],
+    allow_unquoted: bool,
+) -> Vec<String> {
     let mut references = Vec::new();
     let bytes = source.as_bytes();
     let mut index = 0;
@@ -140,7 +144,7 @@ fn extract_wpt_js_constructor_references(source: &str, constructor: &[u8]) -> Ve
                 };
                 (reference, cursor + 1 + end)
             }
-            Some(byte) if byte.is_ascii_alphanumeric() => {
+            Some(byte) if allow_unquoted && byte.is_ascii_alphanumeric() => {
                 let Some((reference, end)) = read_static_unquoted_resource_argument(bytes, cursor)
                 else {
                     index += 1;
@@ -208,63 +212,7 @@ pub(crate) fn extract_wpt_js_import_scripts_references(source: &str) -> Vec<Stri
 }
 
 pub(crate) fn extract_wpt_js_new_url_references(source: &str) -> Vec<String> {
-    let mut references = Vec::new();
-    let bytes = source.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if starts_with_at(bytes, index, b"//") {
-            index = skip_line_comment(bytes, index + 2);
-            continue;
-        }
-        if starts_with_at(bytes, index, b"/*") {
-            index = skip_block_comment(bytes, index + 2);
-            continue;
-        }
-        if matches!(bytes[index], b'\'' | b'"' | b'`') {
-            index = skip_js_string_like(bytes, index);
-            continue;
-        }
-        if !is_identifier_boundary_before(bytes, index) || !starts_with_at(bytes, index, b"new") {
-            index += 1;
-            continue;
-        }
-
-        let mut cursor = index + 3;
-        if !is_identifier_boundary_after(bytes, cursor) {
-            index += 1;
-            continue;
-        }
-        cursor = skip_ascii_whitespace(bytes, cursor);
-        if !starts_with_at(bytes, cursor, b"URL") {
-            index += 1;
-            continue;
-        }
-        cursor += 3;
-        if !is_identifier_boundary_after(bytes, cursor) {
-            index += 1;
-            continue;
-        }
-        cursor = skip_ascii_whitespace(bytes, cursor);
-        if bytes.get(cursor) != Some(&b'(') {
-            index += 1;
-            continue;
-        }
-        cursor = skip_ascii_whitespace(bytes, cursor + 1);
-        let Some((&quote @ (b'\'' | b'"'), rest)) = bytes[cursor..].split_first() else {
-            index += 1;
-            continue;
-        };
-        let Some((reference, end)) = read_js_quoted_string(rest, quote) else {
-            index += 1;
-            continue;
-        };
-        let delimiter = skip_ascii_whitespace(bytes, cursor + 1 + end);
-        if matches!(bytes.get(delimiter), Some(b',' | b')')) && !reference.trim().is_empty() {
-            references.push(reference);
-        }
-        index = cursor + 1 + end;
-    }
-    references
+    extract_wpt_js_constructor_references(source, b"URL", false)
 }
 
 fn read_import_scripts_static_arguments(bytes: &[u8], mut index: usize) -> (Vec<String>, usize) {
