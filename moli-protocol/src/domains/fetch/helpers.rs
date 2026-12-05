@@ -3,7 +3,7 @@ use crate::automation::{
     DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkAuthChallengeEvent,
     NetworkRequestEvent,
 };
-use crate::conn::{BackgroundProtocolEvent, CdpConnection, build_event};
+use crate::conn::{BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, build_event};
 use crate::conn::{
     FetchAuthChallenge, NavigationDispatchState, PendingFetchAuthNavigation,
     PendingFetchNavigation, PendingSubresourceFetchAuthRequest,
@@ -445,12 +445,12 @@ pub(crate) fn extract_auth_challenge(headers: &[(String, Vec<u8>)]) -> Option<Fe
 
 pub(crate) fn populate_auth_challenge_origin(
     conn: &CdpConnection,
-    session_id: Option<&str>,
+    owner: &CommandOwnerScope,
     request_url: &Url,
     challenge: &mut FetchAuthChallenge,
 ) {
     let origin_url = if challenge.source == "Proxy" {
-        conn.http_proxy_for_session_owner_owned(session_id)
+        conn.http_proxy_for_owner_owned(owner)
             .and_then(|proxy| Url::parse(&proxy).ok())
             .or_else(|| Some(request_url.clone()))
     } else {

@@ -405,7 +405,7 @@ pub(crate) fn materialize_navigation_load_result(
             let document_policy = FailedNavigationDocumentPolicy::for_navigation_error(&error);
             tracing::debug!(
                 error = ?error,
-                session_id = state.owner.session_id(),
+                session_id = state.initiating_session_id(),
                 "navigation load failed"
             );
             let error_text = match error.downcast_ref::<NavigationRequestBlocked>() {
@@ -447,7 +447,7 @@ fn materialize_no_content_navigation_progress(
         conn,
         state,
         completed_body_main_document_network_request_id(
-            main_document_network_observed(conn, state.session_id.as_deref()),
+            main_document_network_observed(conn, &state.owner),
             state.request_id.clone(),
         ),
     );
@@ -500,15 +500,14 @@ fn completed_document_body_progress_queue(
     state: &NavigationDispatchState,
     final_url: &Url,
 ) -> MainDocumentProgressQueueHandle {
-    let owner_session_id = state.session_id.as_deref();
-    let session_ids = main_document_network_event_session_ids(conn, owner_session_id);
-    let network_observed = main_document_network_observed(conn, owner_session_id);
+    let session_ids = conn.network_event_session_ids_for_owner(&state.owner);
+    let network_observed = main_document_network_observed(conn, &state.owner);
     let (body, body_progress_source) = transfer.into_parts();
     let encoded_data_length = match body {
         CompletedDocumentProgressBody::Captured { body, synthetic } => {
             let encoded_data_length = body.len();
-            let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-                owner_session_id,
+            let collector_ids = conn.network_data_collector_ids_for_owner_body(
+                &state.owner,
                 crate::automation::DevToolsNetworkDataType::Response,
                 encoded_data_length,
             );
@@ -528,7 +527,7 @@ fn completed_document_body_progress_queue(
                 );
             }
             let _ = conn
-                .runtime_session_owner_slot_mut(owner_session_id)
+                .runtime_session_owner_slot_mut_for_owner(&state.owner)
                 .and_then(|runtime_slot| {
                     record_main_document_response_body_for_network(
                         runtime_slot,
@@ -567,7 +566,7 @@ fn completed_download_body_progress_queue(
     state: &NavigationDispatchState,
     final_url: &Url,
 ) -> MainDocumentProgressQueueHandle {
-    let network_observed = main_document_network_observed(conn, state.session_id.as_deref());
+    let network_observed = main_document_network_observed(conn, &state.owner);
     let encoded_data_length = progress.len();
     let context = CompletedMainDocumentProgressContext::for_navigation(
         conn,
@@ -917,7 +916,7 @@ impl MainDocumentBodyProgressSource {
                     conn,
                     state,
                     completed_body_main_document_network_request_id(
-                        main_document_network_observed(conn, state.session_id.as_deref()),
+                        main_document_network_observed(conn, &state.owner),
                         state.request_id.clone(),
                     ),
                 );
@@ -941,7 +940,6 @@ impl MainDocumentBodyProgressSource {
                 owner: state.owner.clone(),
                 frame_id: state.frame_id.clone(),
                 loader_id: state.loader_id.clone(),
-                session_id: state.session_id.clone(),
                 request_id: state.request_id.clone(),
                 final_url,
                 response_headers,
@@ -1034,7 +1032,6 @@ pub(super) struct StreamingMainDocumentProgress {
     owner: CommandOwnerScope,
     frame_id: String,
     loader_id: String,
-    session_id: Option<String>,
     request_id: Option<String>,
     final_url: Url,
     response_headers: Vec<(String, Vec<u8>)>,
@@ -1056,7 +1053,7 @@ impl StreamingMainDocumentProgress {
         let encoded_data_length = body.len();
         record_completed_main_document_response_body(
             conn,
-            self.session_id.as_deref(),
+            &self.owner,
             self.request_id.as_deref(),
             self.synthetic,
             &body,
@@ -1335,8 +1332,7 @@ pub(crate) fn emit_fetch_navigation_initial_request_for_pause_background_events(
     state: &NavigationDispatchState,
     cookie_access_report: Option<&StoredCookieQueryReport>,
 ) -> bool {
-    let mut session_ids =
-        main_document_network_event_session_ids(conn, state.session_id.as_deref());
+    let mut session_ids = conn.network_event_session_ids_for_owner(&state.owner);
     if session_ids.is_empty() {
         session_ids.push(state.session_id.clone());
     }
@@ -1398,14 +1394,14 @@ pub(crate) fn emit_completed_fetch_navigation_hop_background_events(
     redirect: &RedirectInfo,
     observations: &NetworkObservationJournal,
 ) {
-    if !main_document_network_observed(conn, state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return;
     }
     let Some(request_id) = state.request_id.clone() else {
         return;
     };
     let target = MainDocumentProgressEventTarget {
-        session_ids: main_document_network_event_session_ids(conn, state.session_id.as_deref()),
+        session_ids: conn.network_event_session_ids_for_owner(&state.owner),
         request_id,
         loader_id: state.loader_id.clone(),
         frame_id: state.frame_id.clone(),
@@ -1595,7 +1591,7 @@ pub(crate) fn start_observed_main_document_navigation_progress_background_events
     state: &NavigationDispatchState,
     cookie_access_report: Option<&StoredCookieQueryReport>,
 ) -> MainDocumentBodyProgressSource {
-    let session_ids = main_document_network_event_session_ids(conn, state.session_id.as_deref());
+    let session_ids = conn.network_event_session_ids_for_owner(&state.owner);
     record_pending_main_document_response_body(conn, state, &session_ids);
     record_main_document_request_body(conn, state);
     if let Some(sender) = conn.background_event_sender()
@@ -1635,12 +1631,12 @@ pub(crate) fn fetch_navigation_network_progress(
     initial_request_cookie_report: Option<&StoredCookieQueryReport>,
     response_stage: bool,
 ) -> MainDocumentBodyProgressSource {
-    if !main_document_network_observed(conn, state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return MainDocumentBodyProgressSource::default();
     }
     let live_source = MainDocumentLiveNetworkProgressSource::from_navigation_dispatch_state(
         conn.background_event_sender(),
-        main_document_network_event_session_ids(conn, state.session_id.as_deref()),
+        conn.network_event_session_ids_for_owner(&state.owner),
         state,
         initial_request_cookie_report,
     );
@@ -1659,14 +1655,13 @@ fn observed_navigation_failure_event(
     state: &NavigationDispatchState,
     error_text: &str,
 ) -> Option<MainDocumentNavigationProgressEvent> {
-    if !conn.has_network_event_listeners_for_session_owner(state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return None;
     }
     let request_id = state.request_id.clone()?;
     Some(MainDocumentNavigationProgressEvent::LoadingFailed {
         target: MainDocumentProgressEventTarget {
-            session_ids: conn
-                .network_event_session_ids_for_session_owner(state.session_id.as_deref()),
+            session_ids: conn.network_event_session_ids_for_owner(&state.owner),
             request_id,
             loader_id: state.loader_id.clone(),
             frame_id: state.frame_id.clone(),
@@ -1680,14 +1675,13 @@ fn observed_navigation_finished_event(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
 ) -> Option<MainDocumentNavigationProgressEvent> {
-    if !conn.has_network_event_listeners_for_session_owner(state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return None;
     }
     let request_id = state.request_id.clone()?;
     Some(MainDocumentNavigationProgressEvent::LoadingFinished {
         target: MainDocumentProgressEventTarget {
-            session_ids: conn
-                .network_event_session_ids_for_session_owner(state.session_id.as_deref()),
+            session_ids: conn.network_event_session_ids_for_owner(&state.owner),
             request_id,
             loader_id: state.loader_id.clone(),
             frame_id: state.frame_id.clone(),
@@ -1695,13 +1689,6 @@ fn observed_navigation_finished_event(
         },
         encoded_data_length: 0,
     })
-}
-
-fn main_document_network_event_session_ids(
-    conn: &CdpConnection,
-    trigger_session_id: Option<&str>,
-) -> Vec<Option<String>> {
-    conn.network_event_session_ids_for_session_owner(trigger_session_id)
 }
 
 struct CompletedMainDocumentProgressContext {
@@ -1725,7 +1712,7 @@ impl CompletedMainDocumentProgressContext {
         request_id: Option<String>,
     ) -> Self {
         let mut context = Self::new(
-            main_document_network_event_session_ids(conn, state.session_id.as_deref()),
+            conn.network_event_session_ids_for_owner(&state.owner),
             request_id,
             state.request_announced,
             state.requested_url.clone(),
@@ -2214,21 +2201,21 @@ fn record_pending_main_document_response_body(
     state: &NavigationDispatchState,
     session_ids: &[Option<String>],
 ) {
-    if !main_document_network_observed(conn, state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return;
     }
     let Some(request_id) = state.request_id.clone() else {
         return;
     };
-    let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-        state.session_id.as_deref(),
+    let collector_ids = conn.network_data_collector_ids_for_owner_body(
+        &state.owner,
         crate::automation::DevToolsNetworkDataType::Response,
         0,
     );
     let collection_was_gated = conn.network_data_collection_is_gated_for_body(
         crate::automation::DevToolsNetworkDataType::Response,
     );
-    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(state.session_id.as_deref()) {
+    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut_for_owner(&state.owner) {
         runtime_slot.record_pending_response_body_with_collector_scope(
             request_id,
             session_ids.iter().cloned(),
@@ -2242,7 +2229,7 @@ pub(crate) fn record_main_document_request_body(
     conn: &mut CdpConnection,
     state: &NavigationDispatchState,
 ) {
-    if !main_document_network_observed(conn, state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return;
     }
     let Some(request_id) = state.request_id.clone() else {
@@ -2251,10 +2238,10 @@ pub(crate) fn record_main_document_request_body(
     let Some(transport_bytes) = state.clone_request_body_bytes() else {
         return;
     };
-    let session_ids = main_document_network_event_session_ids(conn, state.session_id.as_deref());
+    let session_ids = conn.network_event_session_ids_for_owner(&state.owner);
     let data_type = crate::automation::DevToolsNetworkDataType::Request;
-    let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-        state.session_id.as_deref(),
+    let collector_ids = conn.network_data_collector_ids_for_owner_body(
+        &state.owner,
         data_type,
         transport_bytes.len(),
     );
@@ -2268,7 +2255,7 @@ pub(crate) fn record_main_document_request_body(
         collector_ids.iter().cloned(),
         collection_was_gated,
     );
-    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(state.session_id.as_deref()) {
+    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut_for_owner(&state.owner) {
         // CDP getRequestPostData uses the text projection that request events
         // and Fetch interception expose, which omits multipart file contents.
         // Never surface raw transport bytes through the CDP captured store.
@@ -2291,22 +2278,22 @@ pub(crate) fn record_failed_main_document_response_body(
     state: &NavigationDispatchState,
     error_text: String,
 ) {
-    if !main_document_network_observed(conn, state.session_id.as_deref()) {
+    if !main_document_network_observed(conn, &state.owner) {
         return;
     }
     let Some(request_id) = state.request_id.clone() else {
         return;
     };
-    let session_ids = main_document_network_event_session_ids(conn, state.session_id.as_deref());
-    let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-        state.session_id.as_deref(),
+    let session_ids = conn.network_event_session_ids_for_owner(&state.owner);
+    let collector_ids = conn.network_data_collector_ids_for_owner_body(
+        &state.owner,
         crate::automation::DevToolsNetworkDataType::Response,
         0,
     );
     let collection_was_gated = conn.network_data_collection_is_gated_for_body(
         crate::automation::DevToolsNetworkDataType::Response,
     );
-    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(state.session_id.as_deref()) {
+    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut_for_owner(&state.owner) {
         runtime_slot.record_failed_response_body_with_collector_scope(
             request_id,
             error_text,
@@ -2319,15 +2306,15 @@ pub(crate) fn record_failed_main_document_response_body(
 
 pub(crate) fn record_completed_main_document_response_body(
     conn: &mut CdpConnection,
-    session_id: Option<&str>,
+    owner: &CommandOwnerScope,
     request_id: Option<&str>,
     synthetic: bool,
     response_body: &CapturedBody,
 ) {
-    let network_enabled = main_document_network_observed(conn, session_id);
-    let session_ids = main_document_network_event_session_ids(conn, session_id);
-    let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-        session_id,
+    let network_enabled = main_document_network_observed(conn, owner);
+    let session_ids = conn.network_event_session_ids_for_owner(owner);
+    let collector_ids = conn.network_data_collector_ids_for_owner_body(
+        owner,
         crate::automation::DevToolsNetworkDataType::Response,
         response_body.len(),
     );
@@ -2346,7 +2333,7 @@ pub(crate) fn record_completed_main_document_response_body(
             collection_was_gated,
         );
     }
-    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(session_id) {
+    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut_for_owner(owner) {
         let _ = record_main_document_response_body_for_network(
             runtime_slot,
             network_enabled,
@@ -2360,6 +2347,7 @@ pub(crate) fn record_completed_main_document_response_body(
     }
 }
 
-fn main_document_network_observed(conn: &CdpConnection, session_id: Option<&str>) -> bool {
-    conn.has_network_event_listeners_for_session_owner(session_id)
+fn main_document_network_observed(conn: &CdpConnection, owner: &CommandOwnerScope) -> bool {
+    conn.runtime_session_owner_slot_for_owner(owner)
+        .is_some_and(TargetRuntimeSlot::has_network_event_listeners)
 }

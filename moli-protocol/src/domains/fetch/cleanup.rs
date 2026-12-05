@@ -173,26 +173,15 @@ impl PreparedFetchCleanup {
             .filter_map(|mut pending| {
                 if resume_requests && pending.document_navigation_token.is_some() {
                     if matches!(reason, FetchCleanupReason::Detached)
-                        && pending.navigation.owner == *owner
-                        && let Some((browser_context_id, Some(target_id))) =
-                            conn.target_owner_identity_for_owner(owner)
+                        && pending.navigation.initiating_session_id() == owner.session_id()
                     {
-                        // The request belongs to the target after its initiating
-                        // DevTools session leaves. That session no longer needs
-                        // a Page.navigate reply, but other listeners still do.
                         pending.navigation.session_id = conn
                             .page_event_session_ids_for_owner(owner)
                             .into_iter()
                             .flatten()
                             .find(|session| Some(session.as_str()) != owner.session_id());
                         pending.navigation.navigate_id = None;
-                        pending.navigation.owner = CommandOwnerScope::for_route(
-                            crate::conn::CdpSessionRoute::PageTarget {
-                                browser_context_id,
-                                target_id,
-                                session_key: moli_page_types::DevToolsSessionKey::Primary,
-                            },
-                        );
+                        pending.navigation.initiating_session_id = None;
                     }
                     let termination = NavigationTermination::new(
                         conn,
@@ -222,7 +211,7 @@ impl PreparedFetchCleanup {
             .map(|(token, state)| {
                 let termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
                 let command_id = state.navigate_id;
-                let session = state.owner.session_id().map(str::to_owned);
+                let session = state.initiating_session_id().map(str::to_owned);
                 let mut output = CommandOutputBuffer::default();
                 let pending = token.map(|token| {
                     let failure = if preserve_document {

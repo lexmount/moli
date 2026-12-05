@@ -6,7 +6,7 @@ use anyhow::Result;
 use super::*;
 use crate::conn::{
     BackgroundPreparedNavigationCommit, CommandWorkflowContext, InstalledNavigationPage,
-    NoDocumentLoaded, ProtocolWorkflowDriver, SessionDisposalWait,
+    NoDocumentLoaded, ProtocolWorkflowDriver,
 };
 use crate::domains::{
     command_output::CommandOutputPlan,
@@ -84,7 +84,7 @@ impl NavigationCommandOutput {
     ) -> CommandOutputPlan {
         match self {
             Self::Background => {
-                plan.into_background_event_plan(state.navigate_id, state.owner.session_id())
+                plan.into_background_event_plan(state.navigate_id, state.initiating_session_id())
             }
             Self::Command => plan,
             Self::Composite if plan.command_status().is_some_and(|status| status.is_err()) => plan,
@@ -120,7 +120,6 @@ impl NavigationCommandOutput {
 pub(crate) struct PreparedNavigationProtocolCompletion {
     token: DocumentNavigationToken,
     state: NavigationDispatchState,
-    binding: Option<SessionDisposalWait>,
     loaded: Option<PreparedLoadedNavigation>,
     failed_page: Option<moli_core::page::Page>,
     output_mode: NavigationCommandOutput,
@@ -156,16 +155,11 @@ impl PreparedNavigationProtocolCompletion {
             transaction,
             navigation,
         } = completion;
-        let binding = state
-            .owner
-            .session_id()
-            .and_then(|id| conn.session_binding_lifetime(id));
         let mut output = CommandOutputBuffer::default();
         output.extend_background_events_after_messages(prefix);
         let mut result = Self {
             token,
             state,
-            binding,
             loaded: None,
             failed_page: None,
             output_mode,
@@ -385,7 +379,6 @@ impl PreparedNavigationProtocolCompletion {
             }
             let owner = self.state.owner.clone();
             let token = self.token.clone();
-            let binding = self.binding.clone();
             let renderer_attachment = loaded.renderer_attachment;
             let main_commit = loaded.main_commit;
             let url = loaded.publication.committed_url();
@@ -393,7 +386,6 @@ impl PreparedNavigationProtocolCompletion {
                 state.prepare_navigation_commit_preloads(
                     owner,
                     token,
-                    binding,
                     renderer_attachment,
                     main_commit,
                     url,
@@ -414,18 +406,13 @@ impl PreparedNavigationProtocolCompletion {
         }
         let owner = self.state.owner.clone();
         let token = self.token.clone();
-        let binding = self.binding.clone();
-        let renderer = context.with_state(driver, move |state, _| {
-            state.prepare_navigation_protocol_finish(owner, token, binding)
+        let finish = context.with_state(driver, move |state, _| {
+            state.prepare_navigation_protocol_finish(owner, token)
         })?;
-        let events = match renderer {
-            Some(renderer) => renderer.wait_using(driver).await?,
-            None => Vec::new(),
-        };
+        let events = finish.wait_using(driver).await?;
         Ok(CompletedNavigationProtocolCompletion {
             token: self.token.clone(),
             state: self.state.clone(),
-            binding: self.binding.clone(),
             publication,
             attachment,
             finish_events: events,
@@ -438,7 +425,6 @@ impl PreparedNavigationProtocolCompletion {
 pub(crate) struct CompletedNavigationProtocolCompletion {
     token: DocumentNavigationToken,
     state: NavigationDispatchState,
-    binding: Option<SessionDisposalWait>,
     publication: Option<LoadedNavigationPublication>,
     attachment: Option<moli_core::page::RendererAgentAttachmentId>,
     finish_events: Vec<crate::conn::BackgroundProtocolEvent>,
@@ -453,14 +439,9 @@ impl CompletedNavigationProtocolCompletion {
         _context: &mut CommandDispatchContext,
     ) -> CommandOutputPlan {
         let mut output = self.prefix_output.unwrap_or_default();
-        let current = self
-            .binding
-            .as_ref()
-            .is_none_or(|binding| !binding.is_closed());
         if let Some(publication) = self.publication {
-            if current
-                && self.attachment
-                    == conn.current_renderer_agent_attachment_id_for_owner(&self.state.owner)
+            if self.attachment
+                == conn.current_renderer_agent_attachment_id_for_owner(&self.state.owner)
                 && conn
                     .runtime_session_owner_slot_for_owner(&self.state.owner)
                     .is_some_and(|slot| slot.accepts_document_body_completion_event(&self.token))
@@ -471,19 +452,17 @@ impl CompletedNavigationProtocolCompletion {
             }
         }
         output.extend_background_events_after_messages(self.finish_events);
-        if current {
-            let ((), events) = conn.with_initial_navigation_url_change(&self.state.owner, |conn| {
-                conn.abandon_unbound_prepared_document_navigation_for_owner(
-                    &self.state.owner,
-                    &self.token,
-                );
-                conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-                    &self.state.owner,
-                    &self.state.loader_id,
-                );
-            });
-            output.extend_background_events_after_messages(events.into_background_events());
-        }
+        let ((), events) = conn.with_initial_navigation_url_change(&self.state.owner, |conn| {
+            conn.abandon_unbound_prepared_document_navigation_for_owner(
+                &self.state.owner,
+                &self.token,
+            );
+            conn.clear_pending_document_navigation_for_owner_if_loader_matches(
+                &self.state.owner,
+                &self.state.loader_id,
+            );
+        });
+        output.extend_background_events_after_messages(events.into_background_events());
         self.output_mode.project(&self.state, output.into_plan())
     }
 }

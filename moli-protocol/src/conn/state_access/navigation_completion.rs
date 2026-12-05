@@ -4,7 +4,7 @@ use super::ProtocolWorkflowState;
 use crate::conn::{
     BackgroundPreparedNavigationCommit, CommandDispatchContext, CommandOwnerScope,
     CommandWorkflowContext, DocumentNavigationToken, PreparedRendererNavigationFinish,
-    SessionDisposalWait, TargetPageResidenceIdentity,
+    TargetPageResidenceIdentity,
 };
 use crate::domains::{
     command_output::CommandOutputPlan,
@@ -64,7 +64,6 @@ impl ProtocolWorkflowState<'_> {
         self,
         owner: CommandOwnerScope,
         token: DocumentNavigationToken,
-        binding: Option<SessionDisposalWait>,
         attachment: RendererAgentAttachmentId,
         main_commit: Arc<RendererMainDocumentCommit>,
         url: Url,
@@ -78,19 +77,26 @@ impl ProtocolWorkflowState<'_> {
                 .response_flush()
                 .defer_until_response_settled(move || continuation.release());
         }
-        if binding.as_ref().is_some_and(SessionDisposalWait::is_closed)
-            || !conn.accepts_pending_document_navigation_for_owner(&owner, &token)
+        if !conn.accepts_pending_document_navigation_for_owner(&owner, &token)
             || conn.current_renderer_agent_attachment_id_for_owner(&owner) != Some(attachment)
         {
             return Vec::new();
         }
         let _ = conn.commit_loaded_navigation_document_state_for_owner(&owner, &main_commit, &url);
-        if conn
-            .target_runtime_configuration_for_owner(&owner)
-            .is_some_and(|state| state.runtime_frontend_enabled)
-        {
-            let _ = conn
-                .set_renderer_runtime_agent_owns_page_console_api_events_for_owner(&owner, true);
+        for session_id in conn.page_event_session_ids_for_owner(&owner) {
+            let session_owner = session_id
+                .as_deref()
+                .map(CommandOwnerScope::for_session)
+                .unwrap_or_else(|| owner.clone());
+            if conn
+                .target_runtime_configuration_for_owner(&session_owner)
+                .is_some_and(|state| state.runtime_frontend_enabled)
+            {
+                let _ = conn.set_renderer_runtime_agent_owns_page_console_api_events_for_owner(
+                    &session_owner,
+                    true,
+                );
+            }
         }
         conn.commit_document_navigation_for_owner_if_matches(&owner, &token);
         if !conn.target_owner_has_bidi_channel_preload_script_for_owner(&owner) {
@@ -113,15 +119,9 @@ impl ProtocolWorkflowState<'_> {
         self,
         owner: CommandOwnerScope,
         token: DocumentNavigationToken,
-        binding: Option<SessionDisposalWait>,
-    ) -> Option<PreparedRendererNavigationFinish> {
-        binding
-            .as_ref()
-            .is_none_or(|binding| !binding.is_closed())
-            .then(|| {
-                self.connection
-                    .prepare_renderer_navigation_finish(&owner, &token)
-            })
+    ) -> PreparedRendererNavigationFinish {
+        self.connection
+            .prepare_renderer_navigation_finish(&owner, &token)
     }
 
     pub(crate) fn publish_prepared_navigation_protocol_completion(

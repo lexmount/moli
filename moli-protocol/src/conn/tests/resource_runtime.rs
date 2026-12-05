@@ -109,6 +109,7 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
         redirect_chain: Vec::new(),
         redirect_headers: None,
         navigate_id: Some(1),
+        initiating_session_id: owner.session_id().map(str::to_owned),
         owner,
         result_projection: NavigationResultProjection::Cdp(json!({
             "frameId": "TID-target",

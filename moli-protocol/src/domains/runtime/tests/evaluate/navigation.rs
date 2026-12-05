@@ -674,6 +674,7 @@ async fn page_navigate_network_failure_commits_error_document() {
             redirect_chain: Vec::new(),
             redirect_headers: None,
             navigate_id: None,
+            initiating_session_id: Some("SID-1".to_owned()),
             owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
             result_projection: crate::conn::NavigationResultProjection::Cdp(json!({})),
             frame_id: "TID-1".to_owned(),

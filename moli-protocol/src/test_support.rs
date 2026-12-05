@@ -314,12 +314,6 @@ pub fn retired_location_navigation_work_for_target(
     target_id: String,
     source_document: RendererDocumentLifecycleIdentity,
 ) -> ProtocolSchedulerWork {
-    let owner =
-        crate::conn::CommandOwnerScope::for_route(crate::conn::CdpSessionRoute::PageTarget {
-            browser_context_id: browser_context_id.clone(),
-            target_id: target_id.clone(),
-            session_key: moli_page_types::DevToolsSessionKey::Primary,
-        });
     let page_owner = crate::conn::TargetPageResidenceIdentity::new(
         browser_context_id,
         Some(target_id),
@@ -328,7 +322,6 @@ pub fn retired_location_navigation_work_for_target(
     ProtocolSchedulerWork::top_level_navigation_owner_action(
         crate::ProtocolWorkPublishSequence::new(publish_sequence),
         crate::conn::TopLevelNavigationOwnerAction::from_prepared(
-            owner,
             page_owner,
             moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation::new(
                 source_document,

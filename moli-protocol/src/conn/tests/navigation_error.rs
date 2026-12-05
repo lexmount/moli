@@ -566,6 +566,7 @@ pub(super) fn navigation_fixture() -> (
         redirect_chain: Vec::new(),
         redirect_headers: None,
         navigate_id: Some(1),
+        initiating_session_id: Some("SID-1".to_owned()),
         owner: CommandOwnerScope::for_session("SID-1"),
         result_projection: NavigationResultProjection::Cdp(json!({
             "frameId": "TID-1", "loaderId": "LID-test",
@@ -912,6 +913,7 @@ async fn background_claims_are_target_owned_in_inactive_browser_contexts() {
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(other));
     let other_navigation = NavigationDispatchState {
         web_mcp_invocation: None,
+        initiating_session_id: Some("SID-other".into()),
         owner: CommandOwnerScope::for_session("SID-other"),
         frame_id: other_token.target_id.clone(),
         session_id: Some("SID-other".into()),

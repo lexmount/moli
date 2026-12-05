@@ -141,7 +141,7 @@ impl fmt::Debug for ProtocolSchedulerWork {
             }
             ProtocolSchedulerWorkPayload::TopLevelNavigationOwnerAction(action) => {
                 debug
-                    .field("session_id", &action.session_id())
+                    .field("target_id", &action.target_id())
                     .field("source_document", &action.source_document())
                     .field("url", &action.url());
             }

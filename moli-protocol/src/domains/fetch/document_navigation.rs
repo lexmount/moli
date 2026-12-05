@@ -119,7 +119,7 @@ async fn finish(
                     DocumentNavigationOutcome::Transferred(plan) => {
                         context.retain_output(plan.into_background_event_plan(
                             completed.state.navigate_id,
-                            completed.state.owner.session_id(),
+                            completed.state.initiating_session_id(),
                         ));
                     }
                     DocumentNavigationOutcome::Superseded => {
@@ -338,7 +338,7 @@ pub(super) fn finish_untracked_navigation(
     output.extend_plan_as_background_events(
         source.into_plan(),
         state.navigate_id,
-        state.owner.session_id(),
+        state.initiating_session_id(),
     );
     FetchCommandTaskStep::Complete(output.into_output_plan())
 }
@@ -430,7 +430,7 @@ pub(super) fn start_request(
             out.extend_plan_as_background_events(
                 output.into_plan(),
                 state.navigate_id,
-                state.owner.session_id(),
+                state.initiating_session_id(),
             );
             if let Some(termination) = termination.as_mut() {
                 termination.disarm();
@@ -523,7 +523,7 @@ pub(super) fn start_fulfill(
                     output.extend_plan_as_background_events(
                         *plan,
                         navigation.navigate_id,
-                        navigation.owner.session_id(),
+                        navigation.initiating_session_id(),
                     );
                     return FetchCommandTaskStep::Complete(output.into_output_plan());
                 }
@@ -672,7 +672,10 @@ pub(super) fn start_cancel_auth(
         &response.response().final_url,
     ) {
         let command_id = pending.navigation.navigate_id;
-        let session_id = pending.navigation.owner.session_id().map(str::to_owned);
+        let session_id = pending
+            .navigation
+            .initiating_session_id()
+            .map(str::to_owned);
         let mut output = CommandOutputBuffer::default();
         super::navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
             conn,

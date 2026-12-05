@@ -2609,6 +2609,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 redirect_headers: None,
                 navigate_id: Some(1),
+                initiating_session_id: owner_session_id.map(str::to_owned),
                 owner: owner_session_id
                     .map(crate::conn::CommandOwnerScope::for_session)
                     .unwrap_or_else(|| {

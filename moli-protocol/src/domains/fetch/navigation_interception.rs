@@ -14,6 +14,7 @@ type NavigationHopIds = HashMap<Option<String>, (String, Option<String>)>;
 pub(super) fn navigation_hop_ids(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
+    default_session_id: Option<&str>,
     snapshot: &TargetFetchSubresourceInterceptionSnapshot,
     network_id: &str,
     first_id: &str,
@@ -21,7 +22,7 @@ pub(super) fn navigation_hop_ids(
 ) -> Option<NavigationHopIds> {
     let mut ids = HashMap::new();
     for (index, session_id) in snapshot
-        .fetch_session_ids(owner.session_id())
+        .fetch_session_ids(default_session_id)
         .into_iter()
         .enumerate()
     {
@@ -50,6 +51,7 @@ pub(crate) fn prepare_navigation_request_pause(
     pending: &mut PendingFetchNavigation,
 ) -> bool {
     let owner = &pending.navigation.owner;
+    let default_session_id = pending.navigation.initiating_session_id();
     let Some(snapshot) = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)
     else {
         return false;
@@ -58,6 +60,7 @@ pub(crate) fn prepare_navigation_request_pause(
     let Some(ids) = navigation_hop_ids(
         conn,
         owner,
+        default_session_id,
         &snapshot,
         &pending.navigation.loader_id,
         &pending.fetch_request_id,
@@ -72,7 +75,7 @@ pub(crate) fn prepare_navigation_request_pause(
     );
     let mut stages = Vec::new();
     for stage in snapshot.matching_request_stage_pause_sessions(
-        owner.session_id(),
+        default_session_id,
         DevToolsNetworkResourceType::Document,
         &pending.navigation.requested_url,
     ) {
@@ -113,7 +116,7 @@ pub(super) fn advance_navigation_request_stage(
 ) -> bool {
     let active_sessions = conn
         .target_fetch_subresource_interception_snapshot_for_owner(&pending.navigation.owner)
-        .map(|snapshot| snapshot.fetch_session_ids(pending.navigation.owner.session_id()))
+        .map(|snapshot| snapshot.fetch_session_ids(pending.navigation.initiating_session_id()))
         .unwrap_or_default();
     pending.remaining_request_stages.retain(|stage| {
         stage.owner_kind != PendingSubresourceFetchOwnerKind::Fetch

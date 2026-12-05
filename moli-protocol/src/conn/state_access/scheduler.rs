@@ -50,7 +50,6 @@ impl ProtocolWorkflowState<'_> {
         );
         let start = conn.scheduler_state.protocol_work_publication_mark();
         conn.publish_prepared_top_level_navigation_owner_action(
-            &owner,
             page,
             moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation::new(
                 document,

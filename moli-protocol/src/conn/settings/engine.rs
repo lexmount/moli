@@ -1,5 +1,5 @@
 use super::*;
-use crate::conn::{EmulatedGeolocationOverrideState, EmulatedNetworkConditions};
+use crate::conn::{CommandOwnerScope, EmulatedGeolocationOverrideState, EmulatedNetworkConditions};
 
 impl CdpConnection {
     pub(crate) fn apply_active_engine_fetch_overrides(&mut self) {
@@ -142,11 +142,8 @@ impl CdpConnection {
             .or(self.base_http_proxy.as_deref())
     }
 
-    pub(crate) fn http_proxy_for_session_owner_owned(
-        &self,
-        session_id: Option<&str>,
-    ) -> Option<String> {
-        self.navigation_load_inputs_for_session_owner(session_id)
+    pub(crate) fn http_proxy_for_owner_owned(&self, owner: &CommandOwnerScope) -> Option<String> {
+        self.navigation_load_inputs_for_owner(owner)
             .http_proxy_override
             .or_else(|| self.base_http_proxy.clone())
     }

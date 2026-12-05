@@ -337,7 +337,7 @@ pub(crate) fn prepare_subresource_continue_action(
             let mut pending_auth = pending_auth_request(&in_flight.pending, &auth_info);
             fetch::populate_auth_challenge_origin(
                 conn,
-                session_id,
+                command_owner,
                 &pending_auth.url,
                 &mut pending_auth.challenge,
             );

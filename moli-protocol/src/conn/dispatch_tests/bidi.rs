@@ -213,6 +213,7 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
                     navigate_id: None,
+                    initiating_session_id: Some("SID-background".to_owned()),
                     owner: CommandOwnerScope::for_session("SID-background"),
                     result_projection: NavigationResultProjection::WebDriverBidi(json!({})),
                     frame_id: "TID-background".to_owned(),

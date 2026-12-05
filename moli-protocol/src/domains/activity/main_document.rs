@@ -237,7 +237,7 @@ impl MainDocumentNavigationActivity {
         }
         if !reached_domcontentloaded {
             tracing::debug!(
-                session_id = self.state.owner.session_id(),
+                session_id = self.state.initiating_session_id(),
                 "renderer page creation reached commit without DOMContentLoaded or termination"
             );
         }
@@ -296,12 +296,10 @@ impl MainDocumentNavigationActivity {
             Err(error) => {
                 let mut output = CommandOutputBuffer::default();
                 self.emit_navigation_error_into_buffer(&mut output, &format!("{error:#}"));
-                out.extend_background_events(
-                    output.into_plan().into_background_events(
-                        self.state.navigate_id,
-                        self.state.owner.session_id(),
-                    ),
-                );
+                out.extend_background_events(output.into_plan().into_background_events(
+                    self.state.navigate_id,
+                    self.state.initiating_session_id(),
+                ));
                 None
             }
         }
@@ -412,7 +410,7 @@ impl MainDocumentNavigationActivity {
     pub(crate) fn navigation_error_messages_for_test(&mut self, message: &str) -> Vec<Value> {
         let state = self.state();
         let navigate_id = state.navigate_id;
-        let navigate_session_id = state.owner.session_id().map(str::to_owned);
+        let navigate_session_id = state.initiating_session_id().map(str::to_owned);
         let mut background_events = Vec::new();
         let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
             &mut background_events,
@@ -689,6 +687,7 @@ mod tests {
             redirect_chain: Vec::new(),
             redirect_headers: None,
             navigate_id: Some(77),
+            initiating_session_id: Some("SID-nav".to_owned()),
             owner: CommandOwnerScope::for_session("SID-nav"),
             result_projection: NavigationResultProjection::Cdp(
                 json!({ "frameId": "FRAME-1", "loaderId": "LID-1" }),
@@ -870,7 +869,10 @@ mod tests {
             .enable_primary_network_events();
         conn.install_browser_context_fixture_for_test(browser_context);
 
-        let state = navigation_state();
+        let state = NavigationDispatchState {
+            owner: CommandOwnerScope::capture(&conn, None),
+            ..navigation_state()
+        };
         let final_url = Url::parse("https://example.test/download").unwrap();
         let materialized = materialize_navigation_load_result(
             &mut conn,
@@ -913,7 +915,10 @@ mod tests {
             .enable_primary_network_events();
         conn.install_browser_context_fixture_for_test(browser_context);
 
-        let state = navigation_state();
+        let state = NavigationDispatchState {
+            owner: CommandOwnerScope::capture(&conn, None),
+            ..navigation_state()
+        };
         let MaterializedNavigationLoadOutcome::Failed(failure) =
             materialize_navigation_load_result(&mut conn, &state, navigation)
         else {
@@ -1188,7 +1193,7 @@ mod tests {
         let mut out = Vec::new();
         output
             .into_plan()
-            .emit_into(&mut out, state.navigate_id, state.owner.session_id());
+            .emit_into(&mut out, state.navigate_id, state.initiating_session_id());
         let dcl_index = out
             .iter()
             .position(|message| message["method"] == json!("Page.domContentEventFired"))
