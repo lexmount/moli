@@ -3659,7 +3659,7 @@ async fn prepare_captured_document_response_with_engine_async(
     let response_status = head.status;
     let response_headers = head.headers;
     let redirected = head.redirected;
-    let redirect_chain = head.redirect_chain.into_iter().map(Into::into).collect();
+    let redirect_chain = head.redirect_chain;
     let (body_tx, body_rx) = mpsc::channel(EXTERNAL_RAW_BODY_CHANNEL_CAPACITY);
     let (completion_tx, completion_rx) = oneshot::channel();
     let raw_body = moli_core::runtime::ExternalRawDocumentBodyStream::new(body_rx, completion_rx)

@@ -10,10 +10,10 @@ impl PageScriptHost {
         bootstrap: &ChildBrowsingContextBootstrap,
         initiator: ChildDocumentNavigationInitiator,
     ) -> bool {
-        if matches!(
-            initiator,
-            ChildDocumentNavigationInitiator::HistoryTraversal
-        ) {
+        // Srcdoc navigates to about:srcdoc. Its base URL resolves relative links.
+        if initiator == ChildDocumentNavigationInitiator::HistoryTraversal
+            || matches!(bootstrap, ChildBrowsingContextBootstrap::Srcdoc { .. })
+        {
             return false;
         }
         let Some(url) = Self::child_browsing_context_bootstrap_url(bootstrap) else {

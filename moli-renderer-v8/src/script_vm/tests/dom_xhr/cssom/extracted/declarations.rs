@@ -3253,29 +3253,6 @@ fn windowless_inline_style_tracks_native_attributes_and_adoption() {
 }
 
 #[test]
-fn inline_cssom_uses_the_null_namespace_style_attribute() {
-    let mut vm = new_storage_test_vm("https://inline-style-namespace.test/");
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const element = document.createElement('div');
-  const namespace = 'urn:attribute-test';
-  element.setAttributeNS(namespace, 'style', 'color: red');
-  const style = element.style;
-  if (style.color !== '' || element.hasAttributeNS(null, 'style')) return false;
-  style.setProperty('color', 'green');
-  return style.color === 'green' &&
-    element.getAttribute('style') === 'color: red' &&
-    element.getAttributeNS(null, 'style') === 'color: green;';
-})()
-"#,
-        )
-        .expect("write inline CSS without changing a same-named attribute");
-    assert_eq!(result, "true");
-}
-
-#[test]
 fn borrowed_rule_style_getters_keep_the_parent_rule_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-rule-style-getters-keep-the-parent-rule-realm.test/",

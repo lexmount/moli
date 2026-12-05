@@ -545,10 +545,16 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
         )
         .await;
     let (provenance, response_url) = match completed.source {
-        crate::network::ResourceResponseSource::Network => (StylesheetResponseProvenance::Network, None),
-        crate::network::ResourceResponseSource::ServiceWorker { filter, response_url } => {
-            (StylesheetResponseProvenance::ServiceWorker { filter }, response_url)
+        crate::network::ResourceResponseSource::Network => {
+            (StylesheetResponseProvenance::Network, None)
         }
+        crate::network::ResourceResponseSource::ServiceWorker {
+            filter,
+            response_url,
+        } => (
+            StylesheetResponseProvenance::ServiceWorker { filter },
+            response_url,
+        ),
     };
     match completed.response {
         Ok(response) => terminal_from_response(response.into(), provenance)

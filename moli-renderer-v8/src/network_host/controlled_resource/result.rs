@@ -173,7 +173,8 @@ pub(crate) fn start_buffered_xhr(
                 info.network_request_handle = None;
                 let worker = service_worker.expect("matched the controlled ordinary route");
                 super::ControlledResourceLoad {
-                    response_policy: super::ResourceResponsePolicy::Xhr,
+                    policy_context: Default::default(),
+                    observe_request: false,
                     redirect_owner: None,
                     blob_url_entry: super::super::CapturedBlobUrl::capture(&request.url),
                     worker_service_worker: None,

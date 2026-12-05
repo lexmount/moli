@@ -162,8 +162,7 @@ pub enum CacheStorageOperation {
     DeleteEntries(CacheStorageCache, StorageBucketCacheQuery),
     BeginWrite(
         CacheStorageCache,
-        String,
-        StorageBucketCachedRequest,
+        Box<CacheStorageRequest>,
         FetchResponseHead,
     ),
     Append(CacheStorageWrite, Vec<u8>),
@@ -258,7 +257,8 @@ impl CacheStorageClient {
                     finish(result);
                 });
             }
-            CacheStorageOperation::BeginWrite(cache, url, request, head) => {
+            CacheStorageOperation::BeginWrite(cache, request, head) => {
+                let CacheStorageRequest { url, request } = *request;
                 let store = Arc::downgrade(&self.store);
                 self.store.cache_write_gate.admit(move |permit| {
                     let Some(store) = store.upgrade() else {
@@ -1135,6 +1135,7 @@ mod tests {
         let url = "https://gc.test/entry";
         let request = StorageBucketCachedRequest::default();
         let head = FetchResponseHead {
+            body_is_null: false,
             metadata: Default::default(),
             status: 200,
             status_text: "OK".into(),
@@ -1225,6 +1226,7 @@ mod tests {
                 "https://bucket-gc.test/entry",
                 super::super::StorageBucketCachedResponse {
                     head: FetchResponseHead {
+                        body_is_null: false,
                         metadata: Default::default(),
                         status: 200,
                         status_text: "OK".into(),

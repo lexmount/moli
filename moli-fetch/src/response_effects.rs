@@ -7,8 +7,8 @@ use moli_cookie_jar::{
 use url::Url;
 
 use crate::{
-    client_hints::{ClientHintResponseAction, ClientHintResponsePolicy, has_updated_accept_ch},
     clear_site_data::ClearSiteData,
+    client_hints::{ClientHintResponseAction, ClientHintResponsePolicy, has_updated_accept_ch},
 };
 
 /// Distinguishes a new intercepted response from an update to a received response.
@@ -78,7 +78,8 @@ pub(crate) fn apply_http_response_effects(
     let cookie_set_reports = match cookie_context {
         Some(context) => {
             let clear = ClearSiteData::from_network_response(response_url, headers);
-            let reports = apply_cookie_effects(cookie_store, response_url, headers, context, clear.cookies)?;
+            let reports =
+                apply_cookie_effects(cookie_store, response_url, headers, context, clear.cookies)?;
             if let Some(handler) = clear_site_data_handler {
                 handler.clear_for_response(clear, response_url, context);
             }

@@ -145,15 +145,6 @@ impl ScriptVm {
             .take_main_document_completion_check(owner)
     }
 
-    pub(crate) fn current_main_document_load_waits_for_resources(
-        &self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> bool {
-        self._context_host
-            .borrow()
-            .current_main_document_load_waits_for_resources(owner)
-    }
-
     pub(crate) fn current_main_document_load_completion_state(
         &self,
         owner: FrameDocumentTaskOwner,

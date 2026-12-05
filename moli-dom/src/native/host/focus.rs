@@ -112,10 +112,9 @@ impl DomHost {
     fn set_focus(&self, focus: ElementFocus) {
         let previous = self.element_focus.replace(focus);
         if previous != focus {
-            self.record_mutation(
-                MutationScope::QueryState,
-                [previous.anchor(), focus.anchor()].into_iter().flatten(),
-            );
+            // Focus changes selector state. Style damage determines whether
+            // the affected boxes need new geometry.
+            self.record_mutation(MutationScope::QueryState, []);
         }
     }
 

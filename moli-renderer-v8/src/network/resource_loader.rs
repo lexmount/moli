@@ -4,10 +4,7 @@
 use anyhow::{Result, anyhow};
 use moli_fetch::{FetchCancelHandle, Request, RequestMode, Response};
 
-use super::{
-    ResourceRequestClient,
-    loads::{ResourceLoadDisposition, ResourceLoadLease},
-};
+use super::{ResourceRequestClient, loads::ResourceLoadLease};
 use crate::types::{
     PendingSubresourceFetchInfo, SubresourceRequestInitiatorType, SubresourceResourceType,
 };
@@ -36,7 +33,6 @@ impl ResourceResponseSource {
             Self::ServiceWorker { filter, .. } => filter.as_ref(),
         }
     }
-
 }
 
 #[derive(Clone)]
@@ -48,6 +44,35 @@ pub(crate) struct ResourceServiceWorkerContext {
 }
 
 impl ResourceRequestClient {
+    pub(crate) fn admit_document_resource_load(
+        &self,
+        request: &Request,
+        resource_type: SubresourceResourceType,
+        request_initiator_type: SubresourceRequestInitiatorType,
+        resource_load: Option<ResourceLoadLease>,
+    ) -> Result<Option<ResourceLoadLease>> {
+        // A transferred load can start polling after document.open() has
+        // dropped its old Document authority. The admitted lease remains valid.
+        if resource_load
+            .as_ref()
+            .is_some_and(|load| load.network_request_handle().is_some())
+        {
+            return Ok(resource_load);
+        }
+        match self.document_resource_authority()? {
+            Some(authority) => authority
+                .begin_resource_load(
+                    self,
+                    request,
+                    resource_type,
+                    request_initiator_type,
+                    resource_load,
+                )
+                .map(Some),
+            None => Ok(resource_load),
+        }
+    }
+
     pub(crate) fn fetch_resource_text_callback_with_load<F>(
         &self,
         request: Request,
@@ -59,16 +84,12 @@ impl ResourceRequestClient {
     where
         F: FnOnce(Result<Response>) + Send + 'static,
     {
-        if resource_load.network_request_handle().is_none()
-            && let Some(authority) = self.document_resource_loader()?
-        {
-            authority.begin_resource_load(
-                &request,
-                resource_type,
-                request_initiator_type,
-                Some(resource_load.clone()),
-            )?;
-        }
+        self.admit_document_resource_load(
+            &request,
+            resource_type,
+            request_initiator_type,
+            Some(resource_load.clone()),
+        )?;
         let client = self.clone();
         resource_load.task_runner().spawn(async move {
             let outcome = client
@@ -110,9 +131,15 @@ impl ResourceRequestClient {
         service_worker: Option<ResourceServiceWorkerContext>,
     ) -> ResourceLoadOutcome {
         self.fetch_resource_text_with_service_worker_and_cancel(
-            request, resource_type, request_initiator_type, resource_load,
-            service_worker, FetchCancelHandle::new(), false,
-        ).await
+            request,
+            resource_type,
+            request_initiator_type,
+            resource_load,
+            service_worker,
+            FetchCancelHandle::new(),
+            false,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -126,38 +153,20 @@ impl ResourceRequestClient {
         cancel: FetchCancelHandle,
         reuse_in_document: bool,
     ) -> ResourceLoadOutcome {
-        let load = if resource_load
-            .as_ref()
-            .is_some_and(|load| load.network_request_handle().is_some())
-        {
-            // Admission captured the request's owner and output. A transferred
-            // Window load may start polling after document.open() has already
-            // dropped that Document authority; the live lease remains valid.
-            resource_load
-        } else {
-            let admission = self
-                .document_resource_loader()
-                .and_then(|authority| match authority {
-                    Some(authority) => authority
-                        .begin_resource_load(
-                            &request,
-                            resource_type,
-                            request_initiator_type,
-                            resource_load,
-                        )
-                        .map(Some),
-                    None => Ok(resource_load),
-                });
-            match admission {
-                Ok(load) => load,
-                Err(error) => {
-                    return ResourceLoadOutcome {
-                        response: Err(error),
-                        source: ResourceResponseSource::Network,
-                        native_timing: None,
-                        reused_in_document: false,
-                    };
-                }
+        let load = match self.admit_document_resource_load(
+            &request,
+            resource_type,
+            request_initiator_type,
+            resource_load,
+        ) {
+            Ok(load) => load,
+            Err(error) => {
+                return ResourceLoadOutcome {
+                    response: Err(error),
+                    source: ResourceResponseSource::Network,
+                    native_timing: None,
+                    reused_in_document: false,
+                };
             }
         };
         let interception = load
@@ -272,8 +281,11 @@ impl ResourceRequestClient {
                     .browser_context_runtime
                     .service_worker_runtime_if_initialized()
             {
-                controlled = controlled
-                    .with_service_worker_from_request(Some(runtime), Some(context.client_id), context.destination);
+                controlled = controlled.with_service_worker_from_request(
+                    Some(runtime),
+                    Some(context.client_id),
+                    context.destination,
+                );
             }
             let (mut outcome, body) = controlled.run_document_resource().await;
             outcome.native_timing = Some(cancel.response_timing());
@@ -291,7 +303,7 @@ impl ResourceRequestClient {
                 resource_type,
             );
             let response = if let Some(load) = resource_load.as_ref() {
-                    load.attach_cancel_handle(cancel.clone());
+                load.attach_cancel_handle(cancel.clone());
                 tokio::select! {
                     response = fetch => response,
                     () = cancel.cancelled() => Err(anyhow!("net::ERR_ABORTED")),
@@ -337,9 +349,11 @@ impl ResourceRequestClient {
                 load.attach_cancel_handle(cancel.clone());
             }
             let result = if resource_type == SubresourceResourceType::Stylesheet {
-                self.fetch_document_resource_text_stream(request, cancel.clone()).await
+                self.fetch_document_resource_text_stream(request, cancel.clone())
+                    .await
             } else {
-                self.fetch_browser_resource_text(request, Some(cancel.clone())).await
+                self.fetch_browser_resource_text(request, Some(cancel.clone()))
+                    .await
             };
             let (response, reused_in_document) = match result {
                 Ok((response, reused)) => (Ok(response), reused),
@@ -368,7 +382,10 @@ impl ResourceRequestClient {
                     self.fetch_cacheable_script_text_stream_with_load(request, load, cancel.clone())
                         .await
                 }
-                None => self.fetch_cacheable_script_text_stream_with_cancel(request, cancel.clone()).await,
+                None => {
+                    self.fetch_cacheable_script_text_stream_with_cancel(request, cancel.clone())
+                        .await
+                }
             };
             response.and_then(|response| {
                 if let Some(origin) = cors_origin {
@@ -386,7 +403,9 @@ impl ResourceRequestClient {
             if let Some(load) = resource_load {
                 load.attach_cancel_handle(cancel.clone());
             }
-            self.fetch_browser_resource_text(request, Some(cancel.clone())).await.map(|(response, _)| response)
+            self.fetch_browser_resource_text(request, Some(cancel.clone()))
+                .await
+                .map(|(response, _)| response)
         };
         (
             ResourceLoadOutcome {
@@ -397,38 +416,5 @@ impl ResourceRequestClient {
             },
             None,
         )
-    }
-}
-
-impl super::context::DocumentResourceLoader {
-    /// Request admission fixes identity and output independently of Fetch policy.
-    /// It may run before the resource task is first polled.
-    pub(crate) fn begin_resource_load(
-        &self,
-        request: &Request,
-        resource_type: SubresourceResourceType,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        resource_load: Option<ResourceLoadLease>,
-    ) -> Result<ResourceLoadLease> {
-        let load = resource_load
-            .or_else(|| {
-                self.register_load(
-                    resource_type.into(),
-                    ResourceLoadDisposition::Ordinary,
-                    None,
-                )
-            })
-            .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
-        let (_, frame_id) = self.interception_context();
-        load.begin_network_request(
-            self.network_output(),
-            frame_id,
-            self.fetch_context().document_url().clone(),
-            request,
-            resource_type,
-            request_initiator_type,
-        )
-        .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
-        Ok(load)
     }
 }

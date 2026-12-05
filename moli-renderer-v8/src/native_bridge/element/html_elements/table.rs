@@ -1,6 +1,5 @@
 use crate::custom_elements;
 use crate::dom::native::Node;
-use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::util::throw_type_error;
 use crate::webidl;

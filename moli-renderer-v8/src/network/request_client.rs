@@ -523,19 +523,17 @@ impl ResourceRequestClient {
         matches!(self.context, RequestClientContext::Document(_))
     }
 
-    pub(crate) fn document_resource_loader(
+    pub(super) fn document_resource_authority(
         &self,
-    ) -> Result<Option<super::context::DocumentResourceLoader>> {
+    ) -> Result<Option<Arc<DocumentResourceLoaderAuthority>>> {
         let RequestClientContext::Document(authority) = &self.context else {
             return Ok(None);
         };
         let authority = authority
             .upgrade()
             .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
-        let loader =
-            super::context::DocumentResourceLoader::from_authority(self.clone(), authority);
-        ensure!(loader.accepts_ordinary_loads(), "net::ERR_ABORTED");
-        Ok(Some(loader))
+        ensure!(authority.accepts_ordinary_loads(), "net::ERR_ABORTED");
+        Ok(Some(authority))
     }
 
     pub(crate) fn has_document_file_access(&self) -> bool {

@@ -36,7 +36,7 @@ impl ScriptVm {
         host.common.animation_clock.enter_script_time(now)
     }
 
-    pub(super) fn prepare_main_document_event<'event>(
+    pub(super) fn prepare_main_document_event(
         &self,
         target: EventTargetHandle,
         original_target: EventTargetHandle,

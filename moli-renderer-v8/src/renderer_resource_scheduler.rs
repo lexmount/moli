@@ -176,7 +176,7 @@ impl RendererResourceScheduler {
         target: MainRuntimeModuleGraphFetchTarget,
         script: crate::planning::PreparedScript,
         request: NativeModuleGraphFetchRequest,
-        service_worker: crate::dynamic_script_owner::DynamicScriptServiceWorkerContext,
+        service_worker: crate::network::ResourceServiceWorkerContext,
     ) {
         let schedule = MainModuleFetchSchedule::Runtime(target);
         let csp_context = request.csp_context().cloned();

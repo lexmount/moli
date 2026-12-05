@@ -41,7 +41,8 @@ impl PageVm {
         }
 
         if let Some(entry) = completion.take_performance_entry() {
-            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+            self.vm_mut()
+                .record_child_module_performance_entry(completion.target(), entry);
         }
         let _followup = self
             .vm_mut()
@@ -67,7 +68,8 @@ impl PageVm {
         }
 
         if let Some(entry) = completion.take_performance_entry() {
-            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+            self.vm_mut()
+                .record_child_module_performance_entry(completion.target(), entry);
         }
         let _followup = self
             .vm_mut()
@@ -96,7 +98,8 @@ impl PageVm {
             .fetch_context()
             .and_then(|context| context.take_performance_entry())
         {
-            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+            self.vm_mut()
+                .record_child_module_performance_entry(completion.target(), entry);
         }
         let _followup = self
             .vm_mut()
@@ -125,7 +128,8 @@ impl PageVm {
             .fetch_context()
             .and_then(|context| context.take_performance_entry())
         {
-            self.vm_mut().record_child_module_performance_entry(completion.target(), entry);
+            self.vm_mut()
+                .record_child_module_performance_entry(completion.target(), entry);
         }
         let _followup = self
             .vm_mut()

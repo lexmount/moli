@@ -314,9 +314,9 @@ impl Element {
     }
 
     fn style_attribute_index(&self) -> Option<usize> {
-        self.attributes
-            .iter()
-            .position(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
+        self.attributes.iter().position(|attribute| {
+            attribute.namespace().is_empty() && attribute.local_name() == "style"
+        })
     }
 
     /// Content attributes are identified by their exact local name in the
@@ -1599,7 +1599,6 @@ impl Element {
         presence_changed: bool,
         previous_input_type: InputType,
         source: AttributeMutationSource,
-        presence_changed: bool,
     ) {
         if !attribute_namespace.is_empty()
             || (attribute_name == "selected" && self.is_html_option() && !presence_changed)
@@ -1790,7 +1789,6 @@ impl Element {
                 false,
                 previous_input_type,
                 source,
-                false,
             );
             return true;
         }
@@ -1808,7 +1806,6 @@ impl Element {
             true,
             previous_input_type,
             source,
-            true,
         );
         true
     }
@@ -1854,7 +1851,6 @@ impl Element {
                 false,
                 previous_input_type,
                 AttributeMutationSource::Script,
-                false,
             );
             return true;
         }
@@ -1878,7 +1874,6 @@ impl Element {
             true,
             previous_input_type,
             AttributeMutationSource::Script,
-            true,
         );
         true
     }
@@ -1956,7 +1951,6 @@ impl Element {
                 false,
                 previous_input_type,
                 AttributeMutationSource::Script,
-                false,
             );
             return true;
         }
@@ -1979,7 +1973,6 @@ impl Element {
             true,
             previous_input_type,
             AttributeMutationSource::Script,
-            true,
         );
         true
     }
@@ -2006,7 +1999,6 @@ impl Element {
             true,
             previous_input_type,
             AttributeMutationSource::Script,
-            true,
         );
     }
 
