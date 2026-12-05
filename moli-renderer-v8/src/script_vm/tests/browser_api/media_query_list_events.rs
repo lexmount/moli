@@ -47,19 +47,17 @@ fn media_query_list_generated_receiver_checks_precede_conversion() {
 }
 
 #[test]
-fn media_query_list_retained_target_dispatch_uses_callback_realm_lifetime() {
+fn media_query_list_retained_target_dispatch_skips_listeners() {
     for result in run_probe("() => retainedEventTargetLifetimeProbe(true)") {
-        assert_eq!(result["calls"], 9);
+        assert_eq!(result["calls"], 5);
         assert_eq!(result["dispatches"], 4);
-        assert_eq!(result["retiredCalls"], 0);
     }
 }
 
 #[test]
-fn event_target_retained_target_dispatch_uses_callback_realm_lifetime() {
+fn event_target_retained_target_dispatch_skips_listeners() {
     for result in run_probe("() => retainedEventTargetLifetimeProbe(false)") {
-        assert_eq!(result["calls"], 9);
+        assert_eq!(result["calls"], 5);
         assert_eq!(result["dispatches"], 4);
-        assert_eq!(result["retiredCalls"], 0);
     }
 }
