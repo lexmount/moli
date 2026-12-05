@@ -6,13 +6,14 @@ use std::{
 };
 
 use moli_layout::{
-    DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, LayoutImageContent,
+    DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, InlineSvgReuse, LayoutImageContent,
     LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle,
     svg::{
         SvgViewport,
         solver::{
             SvgBoundsKind, SvgForeignObjectLayout, SvgLayoutSource, SvgReference, SvgTextGeometry,
-            SvgUseInstance, collect_svg_input, prepare_svg_text_geometry, svg_element_bounds,
+            SvgUseInstance, collect_svg_input_reusing, prepare_svg_text_geometry,
+            svg_element_bounds,
         },
     },
 };
@@ -34,7 +35,8 @@ use crate::{
 pub(crate) struct PageSvgLayoutSource<'a, 'host> {
     runtime: &'host PageScriptHost,
     reads: &'a RefCell<StyleObservation<'host>>,
-    depends_on_document: Cell<bool>,
+    reference_targets: RefCell<HashSet<DomHandle>>,
+    has_unresolved_reference: Cell<bool>,
 }
 
 impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
@@ -45,7 +47,8 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         Self {
             runtime,
             reads,
-            depends_on_document: Cell::new(false),
+            reference_targets: RefCell::default(),
+            has_unresolved_reference: Cell::new(false),
         }
     }
 
@@ -54,6 +57,8 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         handle: DomHandle,
         viewport: SvgViewport,
     ) -> Option<SvgTextGeometry> {
+        #[cfg(test)]
+        DOM_QUERY_SOLVE_COUNT.with(|count| count.set(count.get() + 1));
         let document = self.dom_host().owner_document_handle(handle)?;
         self.runtime
             .with_inline_svg_text_services(document, |services| {
@@ -65,6 +70,10 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         self.runtime.dom_host()
     }
 
+    pub(crate) fn retained_metrics(&self, node: DomHandle) -> Option<moli_layout::SvgDomMetrics> {
+        self.runtime.retained_svg_dom_metrics(node)
+    }
+
     pub(crate) fn element_bounds(
         &self,
         handle: DomHandle,
@@ -72,6 +81,8 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         viewport: SvgViewport,
         kind: SvgBoundsKind,
     ) -> Option<moli_svg::SvgGeometryBox> {
+        #[cfg(test)]
+        DOM_QUERY_SOLVE_COUNT.with(|count| count.set(count.get() + 1));
         let document = self.dom_host().owner_document_handle(handle)?;
         self.runtime
             .with_inline_svg_text_services(document, |services| {
@@ -115,11 +126,6 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
     }
 
     fn svg_computed_values(&self, element: DomHandle) -> Option<ServoArc<ComputedValues>> {
-        if self.runtime.dom_host().element(element).is_some_and(|tag| {
-            matches!(tag.local_name(), "use" | "text" | "image" | "foreignObject")
-        }) {
-            self.depends_on_document.set(true);
-        }
         self.reads.borrow_mut().svg_computed_values(element)
     }
 
@@ -142,8 +148,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
         element: DomHandle,
         reference: SvgReference<'_>,
     ) -> Option<DomHandle> {
-        self.depends_on_document.set(true);
-        native_svg_reference_target(
+        let target = native_svg_reference_target(
             self.dom_host(),
             element,
             reference,
@@ -152,11 +157,27 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
                 self.runtime
                     .specified_svg_url_is_local(style, property, url)
             },
-        )
+        );
+        if let Some(target) = target {
+            let source = self
+                .dom_host()
+                .svg_use_source_for_node(target)
+                .map_or(target, |(_, source)| source);
+            self.reference_targets.borrow_mut().insert(source);
+        } else {
+            self.has_unresolved_reference.set(true);
+        }
+        target
     }
 
     fn use_instance(&self, element: DomHandle) -> Option<SvgUseInstance<DomHandle>> {
-        self.depends_on_document.set(true);
+        if let Some((_, instance)) = self.dom_host().svg_use_instance(element) {
+            self.reference_targets
+                .borrow_mut()
+                .insert(instance.source_root());
+        } else {
+            self.has_unresolved_reference.set(true);
+        }
         native_svg_use_instance(self.dom_host(), element)
     }
 
@@ -165,7 +186,6 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
     }
 
     fn languages(&self, element: DomHandle) -> Cow<'_, [String]> {
-        self.depends_on_document.set(true);
         self.runtime
             .owner_dispatch_scope_for_node(element)
             .and_then(|scope| {
@@ -248,6 +268,14 @@ thread_local! { static SCENE_COUNT: std::cell::Cell<usize> = const { std::cell::
 thread_local! { static SOLVE_COUNT: Cell<usize> = const { Cell::new(0) }; }
 
 #[cfg(test)]
+thread_local! { static DOM_QUERY_SOLVE_COUNT: Cell<usize> = const { Cell::new(0) }; }
+
+#[cfg(test)]
+pub(crate) fn dom_query_solve_count() -> usize {
+    DOM_QUERY_SOLVE_COUNT.with(Cell::get)
+}
+
+#[cfg(test)]
 pub(crate) fn scene_count() -> usize {
     SCENE_COUNT.with(std::cell::Cell::get)
 }
@@ -309,7 +337,15 @@ pub(crate) fn prepare_svg_geometry(
                 let input = computed
                     .and_then(|computed| {
                         let style = ResolvedLayoutStyle::from_stylo(computed);
-                        collect_input(runtime, node, &style, size, &reads, text_services.as_ref())
+                        collect_input(
+                            runtime,
+                            node,
+                            &style,
+                            size,
+                            &reads,
+                            text_services.as_ref(),
+                            None,
+                        )
                     })
                     .map(Arc::new);
                 InlineSvgGeometry {
@@ -329,18 +365,29 @@ pub(super) fn collect_input<'host>(
     viewport: LayoutSize,
     reads: &RefCell<StyleObservation<'host>>,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
+    reuse: Option<InlineSvgReuse<'_, DomHandle>>,
 ) -> Option<InlineSvgInput<DomHandle>> {
     #[cfg(test)]
     SOLVE_COUNT.with(|count| count.set(count.get() + 1));
     let source = PageSvgLayoutSource::new(runtime, reads);
-    let mut input = collect_svg_input(
+    let mut input = collect_svg_input_reusing(
         &source,
         root,
         root_style.stylo_computed_values()?,
         viewport,
         text_services,
+        reuse,
     )?;
-    input.depends_on_document = source.depends_on_document.get();
+    let mut targets = source.reference_targets.into_inner();
+    let mut unresolved = source.has_unresolved_reference.get();
+    if input.reused_node_count > 0
+        && let Some(reuse) = reuse
+    {
+        targets.extend(reuse.previous.reference_targets.iter().copied());
+        unresolved |= reuse.previous.has_unresolved_reference;
+    }
+    input.reference_targets = targets.into_iter().collect();
+    input.has_unresolved_reference = unresolved;
     Some(input)
 }
 
@@ -376,6 +423,7 @@ pub(crate) fn solve_svg_layout(
     node: DomHandle,
     style: &ResolvedLayoutStyle,
     viewport: LayoutSize,
+    reuse: Option<InlineSvgReuse<'_, DomHandle>>,
 ) -> Option<Arc<InlineSvgInput<DomHandle>>> {
     let document = runtime.layout_document_for_source(source_root)?;
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
@@ -393,6 +441,7 @@ pub(crate) fn solve_svg_layout(
             viewport,
             &reads,
             text_services.as_ref(),
+            reuse,
         )
         .map(Arc::new)
     })

@@ -22,7 +22,7 @@ pub use geometry::{
 pub use image::svg_image_positioning_rect;
 pub use scene::{
     SvgBoundsKind, clips_svg_overflow, collect_svg_image_scene, collect_svg_input,
-    svg_element_bounds,
+    collect_svg_input_reusing, svg_element_bounds,
 };
 pub use source::{SvgForeignObjectLayout, SvgLayoutSource, SvgReference, SvgUseInstance};
 pub use text::{SvgTextGeometry, prepare_svg_text_geometry, svg_text_character_count};

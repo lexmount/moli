@@ -60,6 +60,7 @@ impl SvgGeometryBox {
     }
 }
 
+#[derive(Clone)]
 pub enum SvgGeometryElement {
     Circle {
         cx: f64,

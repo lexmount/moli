@@ -97,14 +97,22 @@ pub(super) struct ShapedSvgText<N> {
     pub layout: Arc<SvgTextLayout>,
     pub ranges: Vec<(N, Range<usize>)>,
     pub paint_servers: Vec<SvgTextPaintServer<N>>,
+    pub metrics_complete: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum SvgTextIntent {
     Paint,
+    InlinePaint,
     Geometry,
     Clip,
     Characters,
+}
+
+impl SvgTextIntent {
+    fn paints(self) -> bool {
+        matches!(self, Self::Paint | Self::InlinePaint)
+    }
 }
 
 pub(super) struct SvgTextPaintServer<N> {
@@ -151,7 +159,8 @@ pub(super) fn shape_inline_svg_text<S: SvgLayoutSource>(
         first.x.unwrap_or_default() + first.dx.unwrap_or_default(),
         first.y.unwrap_or_default() + first.dy.unwrap_or_default(),
     );
-    let collect_positions = reposition
+    let collect_positions = matches!(intent, SvgTextIntent::InlinePaint)
+        || reposition
         || rotate
         || !input.paint_servers.is_empty()
         || !input.ranges.is_empty()
@@ -183,6 +192,7 @@ pub(super) fn shape_inline_svg_text<S: SvgLayoutSource>(
         layout: Arc::new(layout),
         ranges: input.ranges,
         paint_servers: input.paint_servers,
+        metrics_complete: !input.skipped_path,
     })
 }
 
@@ -206,6 +216,7 @@ fn collect_svg_text<'a, S: SvgLayoutSource>(
         paths: Vec::new(),
         lengths: Vec::new(),
         paint_servers: Vec::new(),
+        skipped_path: false,
     };
     input.collect(
         reads,
@@ -354,6 +365,7 @@ struct SvgTextInput<'dom, N> {
     paths: Vec<SvgTextPathSpan>,
     lengths: Vec<SvgTextLengthSpan>,
     paint_servers: Vec<SvgTextPaintServer<N>>,
+    skipped_path: bool,
 }
 
 struct SvgTextContent {
@@ -387,8 +399,7 @@ impl<'dom, N: Copy + Eq> SvgTextInput<'dom, N> {
         if depth != 0 {
             context.opacity *= style.clone_opacity();
         }
-        if matches!(intent, SvgTextIntent::Paint) && !style.clone_text_decoration_line().is_empty()
-        {
+        if intent.paints() && !style.clone_text_decoration_line().is_empty() {
             context.decoration = Some(style.clone());
         }
         if let Some(SvgAttributeState::Valid(SvgValue::NumberList(degrees))) =
@@ -397,7 +408,7 @@ impl<'dom, N: Copy + Eq> SvgTextInput<'dom, N> {
         {
             context.rotation = Some((start, degrees));
         }
-        let uses_paint = matches!(intent, SvgTextIntent::Paint);
+        let uses_paint = intent.paints();
         let first_server = self.paint_servers.len();
         if uses_paint {
             for (slot, (paint, property)) in [
@@ -462,9 +473,9 @@ impl<'dom, N: Copy + Eq> SvgTextInput<'dom, N> {
                         _ => svg_text_path(reads, child, &child_style, viewport),
                     };
                     // A missing path skips paint, while the text remains addressable.
-                    if path.is_none()
-                        && matches!(intent, SvgTextIntent::Paint | SvgTextIntent::Clip)
+                    if path.is_none() && (intent.paints() || matches!(intent, SvgTextIntent::Clip))
                     {
+                        self.skipped_path = true;
                         continue;
                     }
                     let start = self.source.len();

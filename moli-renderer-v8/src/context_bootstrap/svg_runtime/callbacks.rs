@@ -3763,6 +3763,12 @@ pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
             .ok()
             .and_then(|(runtime, handle)| {
                 let runtime = unsafe { &*runtime };
+                if let Some(advance) = runtime
+                    .retained_svg_dom_metrics(handle)
+                    .and_then(|metrics| metrics.text_advance)
+                {
+                    return Some(f64::from(advance));
+                }
                 let reads = RefCell::new(StyleObservation::new(runtime));
                 let source = PageSvgLayoutSource::new(runtime, &reads);
                 let viewport = svg_geometry_viewport(runtime, &source, handle);

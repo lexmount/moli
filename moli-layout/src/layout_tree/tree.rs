@@ -160,9 +160,10 @@ pub enum ScrollProjectionRefresh {
 }
 
 /// Inputs retained by a frozen snapshot until a descendant requests geometry.
+#[derive(Clone)]
 pub(crate) struct FrozenInlineSvgInputs<N> {
     inputs: HashMap<N, Arc<crate::InlineSvgInput<N>>>,
-    owners: HashMap<N, N>,
+    owners: HashMap<N, (N, usize)>,
     payload: LayoutTreeRetentionMetrics,
 }
 
@@ -176,13 +177,9 @@ impl<N: Copy + Debug + Eq + Hash> FrozenInlineSvgInputs<N> {
     }
 
     pub(crate) fn insert(&mut self, root: N, input: Arc<crate::InlineSvgInput<N>>) {
-        for element in input.elements.iter().copied().skip(1) {
-            self.owners.insert(element, root);
+        for (index, element) in input.elements.iter().copied().enumerate().skip(1) {
+            self.owners.insert(element, (root, index));
         }
-        self.insert_input(root, input);
-    }
-
-    pub(crate) fn insert_input(&mut self, root: N, input: Arc<crate::InlineSvgInput<N>>) {
         self.payload = self.payload.combined(input.retention_metrics());
         let previous = self.inputs.insert(root, input);
         debug_assert!(
@@ -199,7 +196,11 @@ impl<N: Copy + Debug + Eq + Hash> FrozenInlineSvgInputs<N> {
         if let Some(input) = self.inputs.remove(&root) {
             self.payload = self.payload.without(input.retention_metrics());
             for element in input.elements.iter().copied().skip(1) {
-                if self.owners.get(&element) == Some(&root) {
+                if self
+                    .owners
+                    .get(&element)
+                    .is_some_and(|&(owner, _)| owner == root)
+                {
                     self.owners.remove(&element);
                 }
             }
@@ -214,7 +215,7 @@ impl<N: Copy + Debug + Eq + Hash> FrozenInlineSvgInputs<N> {
         let owners = self
             .owners
             .capacity()
-            .saturating_mul(std::mem::size_of::<(N, N)>());
+            .saturating_mul(std::mem::size_of::<(N, (N, usize))>());
         self.payload.combined(LayoutTreeRetentionMetrics {
             estimated_geometry_bytes: size_of::<Self>()
                 .saturating_add(keys)
@@ -288,13 +289,30 @@ where
         self.frozen_inline_svg.as_ref()?.input(root)
     }
 
+    pub fn svg_dom_metrics(&self, source: N) -> Option<crate::SvgDomMetrics> {
+        let frozen = self.frozen_inline_svg.as_ref()?;
+        if let Some(input) = frozen.input(source) {
+            return input.dom_metrics(0);
+        }
+        let &(root, index) = frozen.owners.get(&source)?;
+        let input = frozen.input(root)?;
+        input.dom_metrics(index).or_else(|| {
+            input
+                .embedded
+                .iter()
+                .find(|embedded| embedded.descendants.contains(&index))?
+                .tree
+                .svg_dom_metrics(source)
+        })
+    }
+
     /// Locate a scene by the descendant identity from the sampled DOM.
     pub fn pending_frozen_svg_input(
         &self,
         element: N,
     ) -> Option<(N, &Arc<crate::InlineSvgInput<N>>)> {
         let frozen = self.frozen_inline_svg.as_ref()?;
-        let root = *frozen.owners.get(&element)?;
+        let &(root, _) = frozen.owners.get(&element)?;
         self.pending_svg_viewport(root)?;
         Some((root, frozen.input(root)?))
     }
@@ -372,7 +390,8 @@ where
                 continue;
             }
             let capacity = frozen.inputs.capacity();
-            frozen.insert_input(root, input);
+            let owner_capacity = frozen.owners.capacity();
+            frozen.insert(root, input);
             let updated = metrics.without(before).combined(frozen.retention_metrics());
             if updated.validate().is_err() {
                 frozen.remove(root);
@@ -380,6 +399,7 @@ where
                     self.frozen_inline_svg = None;
                 } else {
                     frozen.inputs.shrink_to(capacity);
+                    frozen.owners.shrink_to(owner_capacity);
                     *metrics = metrics.without(before).combined(frozen.retention_metrics());
                 }
             } else {
@@ -534,17 +554,6 @@ where
                     object.place_in_box(geometry);
                     object
                 }));
-        }
-    }
-
-    /// Invalidate sampled SVG content after a style-only publication update.
-    pub fn clear_inline_svg_geometry(&mut self) {
-        if !self.svg_viewports.is_empty() {
-            self.object_geometry.clear();
-            self.frozen_inline_svg = None;
-            for svg in self.svg_viewports.values_mut() {
-                svg.prepared = false;
-            }
         }
     }
 

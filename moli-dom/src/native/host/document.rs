@@ -271,6 +271,10 @@ impl DomHost {
         self.note_tracked_target(target, LayoutInputChange::InlineStyle);
     }
 
+    pub fn note_tracked_resource_target(&self, target: DomHandle) {
+        self.note_tracked_target(target, LayoutInputChange::Native);
+    }
+
     fn note_tracked_target(&self, target: DomHandle, change: LayoutInputChange) {
         if let Some(document) = self.layout_document_for_mutation_target(target) {
             self.record_tracked_layout_target(document, target, change);

@@ -485,6 +485,108 @@ async fn realtime_inline_svg_layout_context_reuses_unrelated_boxes_and_scenes() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_consumers() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/retained-svg-metrics.html")?,
+        );
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 360, inner_height: 180, device_pixel_ratio: 1.0, ..Default::default()
+        }))?;
+        let vm = page_vm.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r##"
+            document.body.style.cssText = "margin:0";
+            document.body.innerHTML = `<div id="html">before</div>
+                <svg width="0" height="0"><defs>
+                  <linearGradient id="shared"><stop id="start" stop-color="red"/><stop id="end" offset="1" stop-color="red"/></linearGradient>
+                </defs></svg>
+                <svg id="a" width="100" height="45" style="position:absolute;left:0;top:40px">
+                  <g style="transform:scale(2);transform-origin:center;transform-box:fill-box">
+                    <path id="shape" d="M0 0H12V15H0Z"/>
+                  </g>
+                  <rect id="painted" x="30" y="0" width="60" height="15" fill="url(#shared)"/>
+                  <text id="label" x="25" y="36" font-size="16">SVG</text>
+                </svg>
+                <svg id="b" width="100" height="40" style="position:absolute;left:120px;top:40px">
+                  <rect id="second" width="90" height="30" fill="url(#shared)"/>
+                </svg>
+                <svg id="c" width="100" height="40" style="position:absolute;left:240px;top:40px">
+                  <rect id="unrelated" width="30" height="30" fill="green"/>
+                </svg>`;
+            const byId = id => document.getElementById(id);
+            const publish = () => ['shape', 'second', 'unrelated'].map(id => byId(id).getBoundingClientRect().width);
+            const metrics = () => JSON.stringify([byId('shape').getBBox().width,
+                byId('shape').getCTM().e, byId('label').getComputedTextLength() > 0]);
+        "##)?;
+        assert_eq!(vm.eval("JSON.stringify(publish())")?, "[24,90,30]");
+        let a = vm.retained_inline_svg_for_test("a").expect("first SVG result");
+        let b = vm.retained_inline_svg_for_test("b").expect("second SVG result");
+        let c = vm.retained_inline_svg_for_test("c").expect("third SVG result");
+        let solves = crate::layout_renderer::svg_solve_count();
+        let queried = crate::layout_renderer::svg_dom_query_solve_count();
+        assert_eq!(vm.eval("metrics()")?, "[12,-6,true]");
+        assert_eq!(crate::layout_renderer::svg_dom_query_solve_count(), queried);
+
+        vm.eval("byId('html').textContent = 'unrelated HTML change'; publish()")?;
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves);
+        assert!(std::sync::Arc::ptr_eq(&a, &vm.retained_inline_svg_for_test("a").unwrap()));
+
+        assert_eq!(vm.eval("byId('shape').setAttribute('d','M0 0H20V15H0Z'); metrics()")?, "[20,-10,true]");
+        let updated = vm.retained_inline_svg_for_test("a").expect("updated result");
+        assert_eq!(updated.reused_node_count, 2, "the gradient shape and shaped text");
+        assert_eq!(crate::layout_renderer::svg_dom_query_solve_count(), queried);
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves + 1);
+        assert!(std::sync::Arc::ptr_eq(&b, &vm.retained_inline_svg_for_test("b").unwrap()));
+
+        assert_eq!(
+            vm.eval("byId('start').setAttribute('stop-color','blue'); byId('end').setAttribute('stop-color','blue'); JSON.stringify(publish())")?,
+            "[40,90,30]",
+        );
+        let a = vm.retained_inline_svg_for_test("a").expect("first consumer refreshed");
+        assert!(!std::sync::Arc::ptr_eq(&a, &updated));
+        assert!(!std::sync::Arc::ptr_eq(&b, &vm.retained_inline_svg_for_test("b").unwrap()));
+        assert!(std::sync::Arc::ptr_eq(&c, &vm.retained_inline_svg_for_test("c").unwrap()));
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves + 3);
+
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(360, 180, 1.0))?.unwrap();
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        for (x, expected) in [(50, [0, 0, 255, 255]), (140, [0, 0, 255, 255]), (250, [0, 128, 0, 255])] {
+            let i = (47 * raster.width as usize + x) * 4;
+            assert_eq!(raster.rgba[i..i+4], expected);
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG queries and paint consume the refreshed retained result");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_hits_follow_positioned_cells_and_span_pointer_events() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-cell-hits.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r#"
+            document.body.style.cssText = "margin:0";
+            document.body.innerHTML = `<svg id="root" width="200" height="145">
+                <text id="letters" x="10 120" y="40" font-family="Arial" font-size="28">AB</text>
+                <text id="spans" y="82" font-family="Arial" font-size="28">
+                  <tspan id="one" x="10">A</tspan><tspan id="two" x="120" rotate="30">B</tspan>
+                </text>
+                <text id="blocked" x="10" y="122" font-family="Arial" font-size="28"><tspan pointer-events="none">A</tspan></text>
+            </svg>`;
+        "#)?;
+        assert_eq!(vm.eval(r#"JSON.stringify([[14,30],[80,30],[128,30],[14,73],[80,74],
+            [124,74],[138,85],[14,113]].map(([x,y])=>document.elementFromPoint(x,y)?.id))"#)?,
+            r#"["letters","root","letters","one","root","root","two","root"]"#);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG text cells provide event targets");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1656,6 +1758,7 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
         const INITIAL: &str = "[[10,20,10,10],[30,20,10,10],[10,80,10,10],[30,80,10,10]]";
         assert_eq!(page_vm.vm_mut().eval("readRects()")?, INITIAL);
         let passes = page_vm.vm().layout_pass_observability_for_test().1;
+        let solves = crate::layout_renderer::svg_solve_count();
         assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(page_vm.vm_mut().eval("readRects()")?, INITIAL);
         assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
@@ -1668,6 +1771,7 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
         );
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
         assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 4);
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves);
 
         assert_eq!(
             page_vm.vm_mut().eval("scrollTo(0,30);readRects()")?,
@@ -1675,6 +1779,7 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
         );
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
         assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 4);
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves);
         Ok::<_, anyhow::Error>(())
     })
     .await

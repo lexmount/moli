@@ -7,10 +7,13 @@ pub(crate) use inline_svg::{
     SvgGeometry, pending_svg_geometry, prepare_svg_geometry,
     project_geometry as project_frozen_svg_geometry,
 };
+#[cfg(test)]
+pub(crate) use inline_svg::{
+    dom_query_solve_count as svg_dom_query_solve_count, scene_count as svg_scene_count,
+    solve_count as svg_solve_count,
+};
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::{project_paint as project_svg_paint, solve_svg_layout};
-#[cfg(test)]
-pub(crate) use inline_svg::{scene_count as svg_scene_count, solve_count as svg_solve_count};
 pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
@@ -371,9 +374,14 @@ fn finish_layout_with_svg_sources(
     publishes_geometry: bool,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     let svg_text_services = RefCell::new(services);
-    let solve = |_, _, node, style: &moli_layout::ResolvedLayoutStyle, size| {
+    let solve = |_,
+                 _,
+                 node,
+                 style: &moli_layout::ResolvedLayoutStyle,
+                 size,
+                 reuse: Option<moli_layout::InlineSvgReuse<'_, DomHandle>>| {
         source
-            .svg_input(node, style, size, &svg_text_services)
+            .svg_input(node, style, size, &svg_text_services, reuse)
             .map(std::sync::Arc::new)
     };
     let paint_geometry = RefCell::new(Vec::new());
