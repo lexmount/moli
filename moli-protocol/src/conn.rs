@@ -4244,4 +4244,6 @@ pub struct PermissionOverride {
 #[cfg(test)]
 mod tests;
 
-pub(crate) use state::TargetFetchSubresourceInterceptionSnapshot;
+pub(crate) use state::{
+    TargetFetchResponseStageSession, TargetFetchSubresourceInterceptionSnapshot,
+};

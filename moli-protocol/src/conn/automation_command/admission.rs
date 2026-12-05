@@ -79,7 +79,9 @@ mod tests {
     use super::*;
     use crate::automation::{DevToolsGetRealmsCommand, FrontendProtocol};
 
-    fn fixture() -> (CdpConnection, Box<PendingAutomationCommandAdmission>) {
+    fn fixture(
+        automation_session_id: &str,
+    ) -> (CdpConnection, Box<PendingAutomationCommandAdmission>) {
         let mut conn = CdpConnection::default();
         let mut context = BrowserContext::new_with_page_for_test("BID-admission", "TID-admission");
         context.attach_active_session("SID-admission");
@@ -92,7 +94,7 @@ mod tests {
         let command = AutomationCommand::GetRealms(DevToolsGetRealmsCommand {
             context: AutomationContext {
                 protocol: FrontendProtocol::WebDriverBidi,
-                session_id: Some("SID-admission".into()),
+                session_id: Some(automation_session_id.into()),
                 target_id: Some("TID-admission".into()),
                 browser_context_id: Some("BID-admission".into()),
             },
@@ -120,7 +122,7 @@ mod tests {
 
     #[test]
     fn runtime_admission_keeps_its_owner_while_navigation_is_pending() {
-        let (mut conn, pending) = fixture();
+        let (mut conn, pending) = fixture("SID-admission");
         let original = pending.host.clone();
         let pending = conn
             .resume_automation_command_admission(pending)
@@ -133,7 +135,7 @@ mod tests {
 
     #[test]
     fn runtime_admission_rejects_a_recreated_target_with_the_same_ids() {
-        let (mut conn, pending) = fixture();
+        let (mut conn, pending) = fixture("SID-admission");
         let context = conn.browser_context.as_mut().unwrap();
         let old = context.take_page_target_for_close("TID-admission").unwrap();
         context.insert_page_target_host(PageTargetHost::with_url(
@@ -153,7 +155,7 @@ mod tests {
 
     #[test]
     fn runtime_admission_rejects_an_identically_rebound_session() {
-        let (mut conn, pending) = fixture();
+        let (mut conn, pending) = fixture("SID-admission");
         let route = conn.session_route(Some("SID-admission")).unwrap();
         conn.register_session_route_for_test("SID-admission", route);
         assert!(!pending.host.binding_is_current());
@@ -161,9 +163,31 @@ mod tests {
         assert!(conn.has_inflight_background_navigation_for_target("TID-admission"));
     }
 
+    #[tokio::test]
+    async fn target_scoped_runtime_admission_survives_cdp_detach() {
+        let (conn, pending) = fixture("bidi-admission");
+        let binding = conn.session_binding_lifetime("SID-admission").unwrap();
+        let mut ctx = crate::testing::TestContext::from_conn(conn);
+        ctx.process_async(serde_json::json!({
+            "id": 1,
+            "method": "Target.detachFromTarget",
+            "params": {"sessionId": "SID-admission"}
+        }))
+        .await;
+        ctx.expect_result(1, serde_json::json!({}), None);
+        assert!(binding.is_closed());
+        ctx.with_fixture(move |conn| {
+            assert!(conn.session_route(Some("SID-admission")).is_none());
+            assert!(
+                conn.resume_automation_command_admission(pending).is_err(),
+                "the BiDi operation should still be waiting for its target's document"
+            );
+        });
+    }
+
     #[test]
     fn runtime_admission_cannot_dispatch_into_a_closing_host() {
-        let (mut conn, pending) = fixture();
+        let (mut conn, pending) = fixture("SID-admission");
         conn.browser_context
             .as_mut()
             .unwrap()

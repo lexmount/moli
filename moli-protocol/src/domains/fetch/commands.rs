@@ -654,9 +654,11 @@ fn start_devtools_fail_intercepted_request_command(
         ));
     }
 
-    if let Some(transfer) =
-        conn.take_fetch_response_transfer_for_cancellation_for_owner(owner, &request_id)
-    {
+    if let Some(transfer) = conn.take_fetch_response_transfer_for_cancellation_for_owner(
+        owner,
+        action_session_id,
+        &request_id,
+    ) {
         if super::document_navigation::can_start_request(transfer.navigation_token()) {
             let (token, state, response) = transfer.fail(failure.into());
             return super::document_navigation::start_failure(
@@ -953,7 +955,7 @@ fn start_devtools_fulfill_intercepted_request_command(
     }
 
     if let Some(transfer) =
-        conn.take_available_fetch_response_transfer_for_owner(owner, &request_id)
+        conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
         return super::document_navigation::start_fulfill(
             conn,
@@ -1329,7 +1331,7 @@ fn start_devtools_continue_intercepted_response_command(
         command.context.session_id.as_ref(),
     );
     if let Some(transfer) =
-        conn.take_available_fetch_response_transfer_for_owner(owner, &request_id)
+        conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
         let _ = &command.response_phrase;
         let transfer_response_headers = response_headers.clone().unwrap_or_default();

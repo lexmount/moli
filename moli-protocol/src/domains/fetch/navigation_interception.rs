@@ -51,7 +51,6 @@ pub(crate) fn prepare_navigation_request_pause(
     pending: &mut PendingFetchNavigation,
 ) -> bool {
     let owner = &pending.navigation.owner;
-    let default_session_id = pending.navigation.initiating_session_id();
     let Some(snapshot) = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)
     else {
         return false;
@@ -60,7 +59,7 @@ pub(crate) fn prepare_navigation_request_pause(
     let Some(ids) = navigation_hop_ids(
         conn,
         owner,
-        default_session_id,
+        None,
         &snapshot,
         &pending.navigation.loader_id,
         &pending.fetch_request_id,
@@ -75,7 +74,7 @@ pub(crate) fn prepare_navigation_request_pause(
     );
     let mut stages = Vec::new();
     for stage in snapshot.matching_request_stage_pause_sessions(
-        default_session_id,
+        None,
         DevToolsNetworkResourceType::Document,
         &pending.navigation.requested_url,
     ) {
@@ -114,9 +113,10 @@ pub(super) fn advance_navigation_request_stage(
     conn: &CdpConnection,
     pending: &mut PendingFetchNavigation,
 ) -> bool {
+    let owner = &pending.navigation.owner;
     let active_sessions = conn
-        .target_fetch_subresource_interception_snapshot_for_owner(&pending.navigation.owner)
-        .map(|snapshot| snapshot.fetch_session_ids(pending.navigation.initiating_session_id()))
+        .target_fetch_subresource_interception_snapshot_for_owner(owner)
+        .map(|snapshot| snapshot.fetch_session_ids(None))
         .unwrap_or_default();
     pending.remaining_request_stages.retain(|stage| {
         stage.owner_kind != PendingSubresourceFetchOwnerKind::Fetch

@@ -38,7 +38,6 @@ fn test_navigation_dispatch_state(fetch_request_id: &str) -> NavigationDispatchS
             json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
         ),
         frame_id: "TID-1".to_owned(),
-        session_id: Some("SID-1".to_owned()),
         request_id: Some(format!("NETWORK-{fetch_request_id}")),
         loader_id: "LID-0000000001".to_owned(),
         request_announced: false,
