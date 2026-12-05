@@ -74,8 +74,27 @@ impl NativeDom {
             return None;
         }
 
+        self.nearest_ancestor_select(option_id, OptionNearestSelectTraversal::default())
+    }
+
+    pub(in crate::native) fn optgroup_nearest_ancestor_select(
+        &self,
+        group_id: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        if !self.is_html_element_named(group_id, "optgroup") {
+            return None;
+        }
         let mut traversal = OptionNearestSelectTraversal::default();
-        let mut current = self.parent_node(option_id);
+        let _ = traversal.visit_ancestor("http://www.w3.org/1999/xhtml", "optgroup");
+        self.nearest_ancestor_select(group_id, traversal)
+    }
+
+    fn nearest_ancestor_select(
+        &self,
+        start: NativeNodeId,
+        mut traversal: OptionNearestSelectTraversal,
+    ) -> Option<NativeNodeId> {
+        let mut current = self.parent_node(start);
         while let Some(parent) = current {
             let Some(element) = self.node(parent).and_then(Node::as_element) else {
                 current = self.parent_node(parent);

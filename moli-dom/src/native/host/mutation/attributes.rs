@@ -368,8 +368,16 @@ impl DomHost {
             .unwrap_or_default();
         let focus_before =
             self.focus_before_attribute_change(handle, namespace.as_deref(), &local_name);
+        let selection = self.implicit_selection_before_attribute_change(
+            handle,
+            namespace.as_deref(),
+            &local_name,
+            prior_value.is_some(),
+            true,
+        );
         let changed = self.dom.set_attribute(handle, name, value);
         if changed {
+            self.preserve_implicit_selection(selection);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
             if namespace.is_none() && prior_value.is_none() {
                 self.sync_select_state_after_option_selected_attribute(handle, &local_name);
@@ -458,6 +466,43 @@ impl DomHost {
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
     }
 
+    fn implicit_selection_before_attribute_change(
+        &self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        name: &str,
+        was_present: bool,
+        becomes_present: bool,
+    ) -> Option<(DomHandle, DomHandle)> {
+        if namespace.is_some_and(|namespace| !namespace.is_empty()) {
+            return None;
+        }
+        let select = match name {
+            "size" if self.is_html_element_named(handle, "select") => handle,
+            "disabled" if was_present != becomes_present => self
+                .option_nearest_ancestor_select(handle)
+                .or_else(|| self.dom.optgroup_nearest_ancestor_select(handle))?,
+            _ => return None,
+        };
+        let option = *self.select_selected_option_elements(select).first()?;
+        let option_element = self.node(option)?.as_element()?;
+        (!option_element.selected()).then_some((select, option))
+    }
+
+    fn preserve_implicit_selection(&mut self, previous: Option<(DomHandle, DomHandle)>) {
+        let Some((select, option)) = previous else {
+            return;
+        };
+        if self.select_selected_option_elements(select).first() != Some(&option)
+            && let Some(element) = self.node(option).and_then(Node::as_element)
+        {
+            // Materialize the old fallback when the new size or disabledness
+            // would otherwise pick a different option.
+            let dirty = element.selected_dirty();
+            let _ = self.set_selected_state_with_dirty(option, true, dirty);
+        }
+    }
+
     fn sync_select_state_after_option_selected_attribute(&mut self, handle: DomHandle, name: &str) {
         if !name.eq_ignore_ascii_case("selected") || !self.is_html_element_named(handle, "option") {
             return;
@@ -514,10 +559,18 @@ impl DomHost {
             .get_attribute_ns(handle, namespace, local_name)
             .map(Arc::from);
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
+        let selection = self.implicit_selection_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.is_some(),
+            true,
+        );
         let changed = self
             .dom
             .set_attribute_ns(handle, namespace, prefix, local_name, value);
         if changed {
+            self.preserve_implicit_selection(selection);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             // Namespace-aware calls can still target HTML id/name by local name.
             if local_name.eq_ignore_ascii_case("id") || local_name.eq_ignore_ascii_case("name") {
@@ -656,8 +709,16 @@ impl DomHost {
             })
             .unwrap_or_default();
         let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
+        let selection = self.implicit_selection_before_attribute_change(
+            handle,
+            namespace,
+            &local_name,
+            prior_value.is_some(),
+            false,
+        );
         let removed = self.dom.remove_attribute(handle, name);
         if removed {
+            self.preserve_implicit_selection(selection);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
             if name.eq_ignore_ascii_case("id") || name.eq_ignore_ascii_case("name") {
                 self.record_named_index_candidate(handle);
@@ -730,8 +791,16 @@ impl DomHost {
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
         }
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
+        let selection = self.implicit_selection_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.is_some(),
+            false,
+        );
         let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
         if removed {
+            self.preserve_implicit_selection(selection);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             if local_name.eq_ignore_ascii_case("id") || local_name.eq_ignore_ascii_case("name") {
                 self.record_named_index_candidate(handle);
@@ -797,6 +866,40 @@ impl DomHost {
 mod tests {
     use super::*;
     use crate::native::NativeDom;
+
+    #[test]
+    fn size_and_disabled_attribute_changes_preserve_implicit_option_selection() {
+        for target in ["select", "optgroup", "option"] {
+            let url = url::Url::parse("https://select-attributes.test/").unwrap();
+            let mut host = DomHost::from_dom(NativeDom::new_html(url));
+            let select = host.create_element("select");
+            let group = host.create_element("optgroup");
+            let first = host.create_element("option");
+            let second = host.create_element("option");
+            assert!(host.append_child(host.document_handle(), select));
+            assert!(host.append_child(select, group));
+            assert!(host.append_child(group, first));
+            assert!(host.append_child(select, second));
+            assert_eq!(host.select_selected_option_elements(select), [first]);
+            assert!(!host.node(first).unwrap().as_element().unwrap().selected());
+
+            match target {
+                "select" => assert!(host.set_attribute(select, "size", "2")),
+                "optgroup" => assert!(host.set_attribute(group, "disabled", "")),
+                "option" => assert!(host.set_attribute_ns(first, None, None, "disabled", "")),
+                _ => unreachable!(),
+            }
+            assert_eq!(host.select_selected_option_elements(select), [first]);
+            assert!(
+                !host
+                    .node(first)
+                    .unwrap()
+                    .as_element()
+                    .unwrap()
+                    .selected_dirty()
+            );
+        }
+    }
 
     #[test]
     fn changed_attribute_effects_use_the_actual_attribute_identity() {
