@@ -20,6 +20,7 @@ use super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use attribute::{normalized_option_text_content, split_class_names};
 use html5ever::{LocalName, Namespace, Prefix};
 use indexmap::IndexSet;
+use moli_css_parse::ColorWellSpace;
 use moli_html_input_type::InputValueMode;
 use rare_data::ElementRareData;
 use selectors::attr::CaseSensitivity;
@@ -825,6 +826,8 @@ impl Element {
             value,
             InputValueSanitizationContext {
                 multiple: self.has_attribute_ns("", "multiple"),
+                color_alpha: self.has_attribute_ns("", "alpha"),
+                color_space: ColorWellSpace::from_attribute(self.attribute_ns("", "colorspace")),
                 min: self.attribute("min"),
                 max: self.attribute("max"),
                 step: self.attribute("step"),
@@ -1569,8 +1572,15 @@ impl Element {
             .then(|| self.attribute("step").map(str::to_owned))
             .flatten();
         let input_type = self.input_type();
+        let is_color_input = is_html_input && input_type == InputType::Color;
         let input_context = InputValueSanitizationContext {
             multiple: is_html_input && self.has_attribute_ns("", "multiple"),
+            color_alpha: is_color_input && self.has_attribute_ns("", "alpha"),
+            color_space: ColorWellSpace::from_attribute(
+                is_color_input
+                    .then(|| self.attribute_ns("", "colorspace"))
+                    .flatten(),
+            ),
             min: input_min.as_deref(),
             max: input_max.as_deref(),
             step: input_step.as_deref(),
