@@ -95,7 +95,9 @@ async fn cli_svg_images_resolve_the_viewport_for_each_consumer() -> Result<()> {
                     <div style="width:80px;height:40px;background:url('/tile.svg') repeat-x;background-size:40px 40px"></div>
                     <svg width="20" height="20" style="display:none">
                         <image id="nested" href="/tile.svg" width="20" height="20"/>
-                    </svg>"#
+                    </svg>
+                    <img id="density" style="display:none" srcset="/tile.svg 2x">
+                    <img id="vector" style="display:none" srcset="/vector.svg 2x">"#
                 ))
             }),
         )
@@ -120,6 +122,18 @@ async fn cli_svg_images_resolve_the_viewport_for_each_consumer() -> Result<()> {
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
                     <style>rect{fill:red}@media(min-width:40px){rect{fill:lime}}</style>
                     <rect width="8" height="100%"/>
+                    </svg>"#,
+                )
+            }),
+        )
+        .route(
+            "/vector.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+                    <style>rect{fill:red}@media(max-width:80px){rect{fill:lime}}</style>
+                    <rect width="10" height="10"/>
                     </svg>"#,
                 )
             }),
@@ -155,6 +169,37 @@ async fn cli_svg_images_resolve_the_viewport_for_each_consumer() -> Result<()> {
     assert_eq!(
         samples,
         serde_json::json!([expected, expected, expected, expected])
+    );
+    let sizes = eval_external_svg_fixture(
+        &url,
+        r#"(async () => {
+            const canvas = new OffscreenCanvas(250, 180);
+            const ctx = canvas.getContext('2d');
+            const pixel = (x, y) => [...ctx.getImageData(x, y, 1, 1).data];
+            const density = document.querySelector('#density');
+            const vector = document.querySelector('#vector');
+            ctx.drawImage(density, 0, 0);
+            const densityEdge = [pixel(7, 0), pixel(8, 0)];
+            ctx.drawImage(vector, 0, 0);
+            const canvasEdge = [pixel(179, 20), pixel(180, 20)];
+            const resized = await createImageBitmap(vector, {resizeWidth: 80, resizeHeight: 40});
+            ctx.clearRect(0, 0, 250, 180);
+            ctx.drawImage(resized, 0, 0);
+            const bitmap = [resized.width, resized.height, pixel(19, 20), pixel(20, 20)];
+            const missingSize = await createImageBitmap(vector, {resizeWidth: 80})
+                .then(() => null, error => error.name);
+            return [[density.naturalWidth, vector.naturalWidth], densityEdge, canvasEdge, bitmap, missingSize];
+        })()"#,
+    )?;
+    assert_eq!(
+        sizes,
+        serde_json::json!([
+            [10, 150],
+            [[255, 0, 0, 255], [0, 0, 0, 0]],
+            [[255, 0, 0, 255], [0, 0, 0, 0]],
+            [80, 40, [0, 0, 0, 0], [0, 255, 0, 255]],
+            "InvalidStateError",
+        ]),
     );
     server.abort();
     Ok(())

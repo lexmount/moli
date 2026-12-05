@@ -308,10 +308,11 @@ impl ImageResourceStore {
         resource.for_layout(slot.identity.request_key.density())
     }
 
-    pub(super) fn canvas_image_for_draw(
+    pub(super) fn canvas_image_pixels(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
+        size: super::CanvasImageSize,
     ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
@@ -334,17 +335,20 @@ impl ImageResourceStore {
                 )
             }
             super::ImageDecodeMetadata::Svg(metadata) => {
-                let (width, height) = (resource.descriptor.width, resource.descriptor.height);
+                let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
+                let raster =
+                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
+                        .ok()?;
                 let scene = resource
                     .svg
                     .as_ref()?
-                    .layout(moli_layout::LayoutSize::new(width as f32, height as f32))?;
-                let image = moli_paint::raster_svg_scene(&scene, width, height).ok()?;
+                    .layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
+                let image =
+                    moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
                 let pixels = Arc::new(
                     moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
                 );
-                let (width, height) = metadata.density_corrected_natural_size(density);
-                (pixels, (f64::from(width), f64::from(height)))
+                (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
             }
         };
         Some((pixels, presentation_size, readable))
@@ -429,6 +433,45 @@ impl ImageResourceStore {
     #[cfg(all(test, feature = "devtools"))]
     pub(super) fn visual_generation_handle_for_test(&self) -> VisualResourceGeneration {
         self.visual_generation.clone()
+    }
+}
+
+fn svg_canvas_sizes(
+    metadata: moli_image::SvgImageMetadata,
+    size: super::CanvasImageSize,
+) -> Option<((f32, f32), (f32, f32))> {
+    let concrete = (metadata.concrete_width, metadata.concrete_height);
+    match size {
+        super::CanvasImageSize::Draw { default_size } => {
+            let size = metadata.concrete_size_for((default_size.0 as f32, default_size.1 as f32));
+            Some((size, size))
+        }
+        super::CanvasImageSize::NaturalPixels => Some((concrete, concrete)),
+        super::CanvasImageSize::Bitmap {
+            resize_width,
+            resize_height,
+        } => {
+            let width = resize_width.map(|width| width as f32);
+            let height = resize_height.map(|height| height as f32);
+            if let Some((natural_width, natural_height)) =
+                metadata.intrinsic_width.zip(metadata.intrinsic_height)
+            {
+                let size = match (width, height) {
+                    (Some(width), Some(height)) => (width, height),
+                    (Some(width), None) => (width, (width * natural_height / natural_width).ceil()),
+                    (None, Some(height)) => {
+                        ((height * natural_width / natural_height).ceil(), height)
+                    }
+                    (None, None) => concrete,
+                };
+                Some((concrete, size))
+            } else {
+                // Without both natural axes, the resize dimensions supply
+                // the SVG viewport as well as the bitmap size.
+                let size = width.zip(height)?;
+                Some((size, size))
+            }
+        }
     }
 }
 

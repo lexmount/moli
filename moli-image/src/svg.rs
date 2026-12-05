@@ -10,8 +10,7 @@
 /// before the image document is parsed.
 pub const MAX_ENCODED_SVG_BYTES: usize = 16 * 1024 * 1024;
 
-const DEFAULT_OBJECT_WIDTH: f32 = 300.0;
-const DEFAULT_OBJECT_HEIGHT: f32 = 150.0;
+const DEFAULT_OBJECT_SIZE: (f32, f32) = (300.0, 150.0);
 
 /// Natural SVG sizing data and its CSS default concrete object size.
 ///
@@ -38,6 +37,17 @@ impl SvgImageMetadata {
             self.intrinsic_width.map(scale),
             self.intrinsic_height.map(scale),
             self.intrinsic_ratio,
+            DEFAULT_OBJECT_SIZE,
+        )
+    }
+
+    /// Resolves missing natural axes against the consumer's default object size.
+    pub fn concrete_size_for(self, default_size: (f32, f32)) -> (f32, f32) {
+        concrete_object_size(
+            self.intrinsic_width,
+            self.intrinsic_height,
+            self.intrinsic_ratio,
+            default_size,
         )
     }
 
@@ -95,8 +105,12 @@ pub fn svg_image_metadata_from_root_attributes(
         .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
         .or(view_box_ratio)
         .filter(|ratio| ratio.is_finite() && *ratio > 0.0);
-    let (concrete_width, concrete_height) =
-        concrete_object_size(intrinsic_width, intrinsic_height, intrinsic_ratio);
+    let (concrete_width, concrete_height) = concrete_object_size(
+        intrinsic_width,
+        intrinsic_height,
+        intrinsic_ratio,
+        DEFAULT_OBJECT_SIZE,
+    );
     SvgImageMetadata {
         intrinsic_width,
         intrinsic_height,
@@ -106,22 +120,27 @@ pub fn svg_image_metadata_from_root_attributes(
     }
 }
 
-fn concrete_object_size(width: Option<f32>, height: Option<f32>, ratio: Option<f32>) -> (f32, f32) {
+fn concrete_object_size(
+    width: Option<f32>,
+    height: Option<f32>,
+    ratio: Option<f32>,
+    (default_width, default_height): (f32, f32),
+) -> (f32, f32) {
     match (width, height, ratio) {
         (Some(width), Some(height), _) => (width, height),
         (Some(width), None, Some(ratio)) => (width, width / ratio),
-        (Some(width), None, None) => (width, DEFAULT_OBJECT_HEIGHT),
+        (Some(width), None, None) => (width, default_height),
         (None, Some(height), Some(ratio)) => (height * ratio, height),
-        (None, Some(height), None) => (DEFAULT_OBJECT_WIDTH, height),
+        (None, Some(height), None) => (default_width, height),
         (None, None, Some(ratio)) => {
-            let width_at_default_height = DEFAULT_OBJECT_HEIGHT * ratio;
-            if width_at_default_height <= DEFAULT_OBJECT_WIDTH {
-                (width_at_default_height, DEFAULT_OBJECT_HEIGHT)
+            let width_at_default_height = default_height * ratio;
+            if width_at_default_height <= default_width {
+                (width_at_default_height, default_height)
             } else {
-                (DEFAULT_OBJECT_WIDTH, DEFAULT_OBJECT_WIDTH / ratio)
+                (default_width, default_width / ratio)
             }
         }
-        (None, None, None) => (DEFAULT_OBJECT_WIDTH, DEFAULT_OBJECT_HEIGHT),
+        (None, None, None) => (default_width, default_height),
     }
 }
 
