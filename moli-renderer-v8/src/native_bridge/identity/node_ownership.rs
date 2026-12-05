@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use moli_dom::native::DomSubtreeTransfer;
 
@@ -37,6 +40,7 @@ pub(in crate::native_bridge) fn resolve_object_node_ownership(
 #[derive(Debug)]
 pub(in crate::native_bridge) struct NodeOwnership {
     location: RefCell<NodeLocation>,
+    pub(in crate::native_bridge) click_in_progress: Cell<bool>,
 }
 
 #[derive(Debug)]
@@ -94,6 +98,7 @@ impl NodeOwnership {
                 owner: v8::Weak::new(scope, owner),
                 anchor: v8::Weak::new(scope, anchor),
             }),
+            click_in_progress: Cell::new(false),
         }
     }
 
