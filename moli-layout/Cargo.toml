@@ -34,3 +34,7 @@ parley = { version = "=0.11.0", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+moli-svg-layout = { path = "../moli-svg-layout" }
+url = "2.5.7"

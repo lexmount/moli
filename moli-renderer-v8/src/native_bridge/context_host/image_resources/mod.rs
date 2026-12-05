@@ -29,12 +29,13 @@ pub(super) struct ImageResourceRequestIdentity {
     pub(super) request_key: ImageRequestKey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ImageResponseDescriptor {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(super) decode_metadata: ImageDecodeMetadata,
     pub(super) readable_from_request_origin: bool,
+    pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +60,7 @@ impl ImageResponseDescriptor {
             height: metadata.height,
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
             readable_from_request_origin: false,
+            svg_base_url: None,
         }
     }
 
@@ -69,7 +71,15 @@ impl ImageResponseDescriptor {
             height,
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
             readable_from_request_origin: false,
+            svg_base_url: None,
         })
+    }
+
+    pub(crate) fn with_response_url(mut self, url: &url::Url) -> Self {
+        if matches!(self.decode_metadata, ImageDecodeMetadata::Svg(_)) && !url.cannot_be_a_base() {
+            self.svg_base_url = Some(std::sync::Arc::new(url.clone()));
+        }
+        self
     }
 
     pub(crate) fn with_canvas_readback(
@@ -322,7 +332,7 @@ impl super::PageScriptHost {
         if !self
             .image_resources
             .css
-            .mark_decode_queued(identity, descriptor)
+            .mark_decode_queued(identity, descriptor.clone())
         {
             return false;
         }
@@ -336,7 +346,7 @@ impl super::PageScriptHost {
                     runner,
                     self.image_resources.css.clone(),
                     identity.clone(),
-                    descriptor.decode_metadata,
+                    descriptor,
                     encoded,
                 )
             });
@@ -521,7 +531,7 @@ impl super::PageScriptHost {
         if decode_enabled {
             if !self
                 .image_resources
-                .mark_decode_queued(&identity, descriptor)
+                .mark_decode_queued(&identity, descriptor.clone())
             {
                 return ImageResponseCompletion::Ignored;
             }
@@ -535,7 +545,7 @@ impl super::PageScriptHost {
                         self.page_image_load_event_sender(),
                         identity.clone(),
                         pending.target(),
-                        descriptor.decode_metadata,
+                        descriptor,
                         encoded,
                     )
                 });

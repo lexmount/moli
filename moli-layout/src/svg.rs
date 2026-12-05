@@ -886,6 +886,18 @@ struct OpacityGroup {
     outer_bounds: Option<LayoutRect>,
 }
 
+/// Immutable SVG image input that can produce a scene for its actual viewport.
+pub trait SvgImageSource: std::fmt::Debug + Send + Sync {
+    fn metadata(&self) -> moli_image::SvgImageMetadata;
+    fn layout(&self, viewport: LayoutSize) -> Option<Arc<SvgPaintScene>>;
+}
+
+impl PartialEq for dyn SvgImageSource {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self, other)
+    }
+}
+
 impl SvgPaintScene {
     pub fn size(&self) -> LayoutSize {
         self.size

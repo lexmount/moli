@@ -556,7 +556,7 @@ pub struct LayoutImageResource {
     pub intrinsic_width: f32,
     pub intrinsic_height: f32,
     pub pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub svg: Option<Arc<moli_image::SvgImage>>,
+    pub svg: Option<Arc<dyn crate::svg::SvgImageSource>>,
     pub svg_scene: Option<Arc<crate::svg::SvgPaintScene>>,
 }
 

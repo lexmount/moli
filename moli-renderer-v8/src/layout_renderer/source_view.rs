@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    sync::Arc,
 };
 
 use moli_layout::{
@@ -91,7 +92,9 @@ pub(crate) fn native_replaced_image(
                 intrinsic_width: ready.intrinsic_width,
                 intrinsic_height: ready.intrinsic_height,
                 pixels: ready.pixels,
-                svg: ready.svg,
+                svg: ready
+                    .svg
+                    .map(|svg| -> Arc<dyn moli_layout::svg::SvgImageSource> { svg }),
                 svg_scene: None,
             })
         }

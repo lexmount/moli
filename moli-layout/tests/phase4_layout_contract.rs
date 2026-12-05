@@ -1410,8 +1410,9 @@ fn degenerate_css_ratio_falls_back_to_the_replaced_intrinsic_ratio() {
 #[test]
 fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
     let svg = Arc::new(
-        moli_image::decode_svg_image(
+        moli_svg_layout::SvgImageDocument::parse(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="green"/></svg>"##,
+            url::Url::parse("about:blank").unwrap(),
         )
         .expect("fixture SVG should parse"),
     );

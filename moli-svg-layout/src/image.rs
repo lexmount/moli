@@ -79,12 +79,17 @@ pub(super) fn svg_image_node(
     );
     if style.clone_visibility() == visibility::T::Visible {
         if let Some(svg) = image.svg {
-            let image = snapshot.add_svg_image(svg);
-            snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
-                image,
-                destination,
-                transform: LayoutTransform2D::IDENTITY,
-            }));
+            if let Some(scene) = svg.layout(moli_layout::LayoutSize::new(
+                destination.width,
+                destination.height,
+            )) {
+                let image = snapshot.add_svg_image(scene);
+                snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+                    image,
+                    destination,
+                    transform: LayoutTransform2D::IDENTITY,
+                }));
+            }
         } else if let Some(pixels) = image.pixels {
             let image = snapshot.add_image(pixels);
             let sampling = match style.clone_image_rendering() {

@@ -1747,7 +1747,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
-    let image = html_image_for_draw(scope, args.this(), source);
+    let image = image_element_for_draw(scope, args.this(), source);
     let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
@@ -1852,12 +1852,14 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     });
 }
 
-fn html_image_for_draw<'s>(
+fn image_element_for_draw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     source: v8::Local<'s, v8::Object>,
 ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-    if !web_api_interfaces::HTMLImageElement::is_instance(scope, source) {
+    if !web_api_interfaces::HTMLImageElement::is_instance(scope, source)
+        && !web_api_interfaces::SVGImageElement::is_instance(scope, source)
+    {
         return None;
     }
     let (host, handle) =

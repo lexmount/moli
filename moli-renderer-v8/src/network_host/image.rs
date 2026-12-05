@@ -438,6 +438,7 @@ pub(crate) fn image_response_descriptor_from_parkable(
 ) -> Option<crate::native_bridge::ImageResponseDescriptor> {
     let snapshot = encoded.snapshot().ok()?;
     image_response_descriptor_from_bytes(&response.headers, &snapshot)
+        .map(|descriptor| descriptor.with_response_url(&response.final_url))
 }
 
 fn image_response_descriptor_from_bytes(

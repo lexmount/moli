@@ -5,8 +5,9 @@ use std::ops::Range;
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use moli_layout::{
-    PaintImageSampling, PaintPixelGrid, PaintSnapshot, PaintTileAxis, PaintTileGrid,
-    PaintTileSource, PaintTiles,
+    LayoutSize, LayoutTransform2D, PaintColor, PaintFragment, PaintImageSampling, PaintPixelGrid,
+    PaintSnapshot, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles, PaintViewport,
+    svg::SvgPaintScene,
 };
 use peniko::kurbo::{Affine, Point, Rect, Shape};
 use peniko::{
@@ -16,7 +17,7 @@ use peniko::{
 
 use super::{
     brush::paint_fill,
-    image::{draw_svg, raster_brush},
+    image::{paint_svg_snapshot, raster_brush, svg_scene_snapshot},
 };
 use crate::geometry::{device_transform, to_backend_rect};
 
@@ -90,9 +91,59 @@ pub(super) fn paint_tiles(
     let local = inverse.transform_rect_bbox(visible).intersect(coverage);
     let columns = grid.x.visible_tiles(local.x0, local.x1);
     let rows = grid.y.visible_tiles(local.y0, local.y1);
-    // Keep vector output for ordinary patterns. Extremely dense grids can be
-    // filled from one rendered tile without retaining a command for each copy.
-    if columns.len().saturating_mul(rows.len()) > MAX_VECTOR_TILES {
+    let densely_repeated = columns.len().saturating_mul(rows.len()) > MAX_VECTOR_TILES;
+    let svg = match tiles.source {
+        PaintTileSource::Svg(id, viewport) => {
+            let Some(resource) = snapshot.svg_image(id) else {
+                return;
+            };
+            let image = svg_scene_snapshot(snapshot, &resource.image, LayoutTransform2D::IDENTITY);
+            let filtered = !image.svg_images.is_empty()
+                || image.fragments.iter().any(|fragment| {
+                    matches!(
+                        fragment,
+                        PaintFragment::PushLayer {
+                            filter: Some(_),
+                            ..
+                        }
+                    )
+                });
+            Some((&*resource.image, viewport, filtered))
+        }
+        _ => None,
+    };
+    // Sample one bounded SVG tile for filters and dense grids. The one-shot
+    // raster path runs software effects and samples cropped border slices too.
+    if let Some((svg, viewport, filtered)) = svg
+        && (densely_repeated || filtered)
+    {
+        let [a, b, c, d, _, _] = transform.as_coeffs();
+        let width = (grid.x.axis.size * a.hypot(b)).ceil().clamp(1.0, 1024.0) as u32;
+        let height = (grid.y.axis.size * c.hypot(d)).ceil().clamp(1.0, 1024.0) as u32;
+        let target = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        let placement = svg_tile_transform(svg, viewport, source_transform(source, target));
+        let mut tile = PaintSnapshot::new(
+            PaintViewport::new(width, height, 1.0),
+            PaintColor::TRANSPARENT,
+        );
+        svg.paint_image(&mut tile, placement);
+        let Ok(image) = crate::raster_snapshot(&tile) else {
+            return;
+        };
+        if let Some(texture) = Texture::new(
+            &image.rgba,
+            width,
+            height,
+            target,
+            PaintImageSampling::Linear,
+            false,
+        ) {
+            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse);
+        }
+        return;
+    }
+    // Ordinary brush and SVG tiles remain vector drawing commands.
+    if densely_repeated {
         let [a, b, c, d, _, _] = transform.as_coeffs();
         let width = (grid.x.axis.size * a.hypot(b)).ceil().clamp(1.0, 1024.0) as u32;
         let height = (grid.y.axis.size * c.hypot(d)).ceil().clamp(1.0, 1024.0) as u32;
@@ -155,6 +206,19 @@ fn source_transform(source: Rect, tile: Rect) -> Affine {
         * Affine::translate(-source.origin().to_vec2())
 }
 
+fn svg_tile_transform(
+    svg: &SvgPaintScene,
+    viewport: LayoutSize,
+    source_to_tile: Affine,
+) -> LayoutTransform2D {
+    let size = svg.size();
+    let svg_to_source = Affine::scale_non_uniform(
+        f64::from(viewport.width) / f64::from(size.width),
+        f64::from(viewport.height) / f64::from(size.height),
+    );
+    LayoutTransform2D::new((source_to_tile * svg_to_source).as_coeffs())
+}
+
 fn paint_vector_tile(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
@@ -180,13 +244,11 @@ fn paint_vector_tile(
             let Some(resource) = snapshot.svg_image(*id) else {
                 return;
             };
-            let size = resource.image.tree().size();
-            let svg_to_source = Affine::scale_non_uniform(
-                f64::from(viewport.width / size.width()),
-                f64::from(viewport.height / size.height()),
-            );
+            let placement = svg_tile_transform(&resource.image, *viewport, transform * mapping);
+            let image = svg_scene_snapshot(snapshot, &resource.image, placement);
             scene.push_clip_layer(transform, &clip);
-            draw_svg(scene, &resource.image, transform * mapping * svg_to_source);
+            let output = transform.transform_rect_bbox(clip);
+            paint_svg_snapshot(scene, &image, 1.0, output, output);
             scene.pop_layer();
         }
         PaintTileSource::Image(..) => unreachable!("raster grids are sampled directly"),
