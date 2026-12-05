@@ -1,6 +1,7 @@
 use super::super::selectedcontent::OptionOwnerSelection;
 use super::{
     adoption::TreeAdoptionPlan,
+    custom_element_lifecycle::DisabledFieldsetLegend,
     focus::TreeFocusRemovalPlan,
     live_ranges::LiveRangePreInsertPlan,
     node_iterators::NodeIteratorRemovalPlan,
@@ -38,6 +39,7 @@ pub(in crate::document_runtime::mutation_commands) struct TreeInsertionPlan<'a> 
     pub(super) parent: DomHandle,
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
+    pub(super) disabled_fieldset_legends: Vec<DisabledFieldsetLegend>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_removal: TreeFocusRemovalPlan,
     pub(super) live_range_plan: Option<LiveRangePreInsertPlan>,
@@ -143,10 +145,13 @@ impl DocumentRuntime {
             .filter(|handle| self.is_custom_element_lifecycle_connected(*handle))
             .collect();
         let focus_removal = self.tree_focus_removal_plan(host_ptr, insertion_roots);
+        let disabled_fieldset_legends =
+            self.disabled_fieldset_legends_before_insert(host_ptr, parent, insertion_roots);
         TreeInsertionPlan {
             parent,
             insertion_roots,
             lifecycle_connected_roots_before_insert,
+            disabled_fieldset_legends,
             adoption,
             focus_removal,
             live_range_plan,

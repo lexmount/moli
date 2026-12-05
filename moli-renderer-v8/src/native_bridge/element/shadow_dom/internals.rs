@@ -3,7 +3,7 @@ use crate::{
     context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_prototype,
     custom_elements,
     document_runtime::DomHandle,
-    dom::native::Node,
+    dom::native::{DomStringValue, Node},
     native_bridge::{
         PageScriptHost, collections,
         identity::{CollectionKind, LiveCollectionQueryKind},
@@ -11,7 +11,8 @@ use crate::{
     snapshot_form_data_value,
     util::{
         get_private_object, get_private_value, set_private_value, string_from_utf16_units_lossy,
-        throw_type_error, v8_string, v8_value_to_dom_string_u16, v8str,
+        throw_type_error, v8_string, v8_string_from_dom_string_value, v8_value_to_dom_string_u16,
+        v8str,
     },
     webidl_iterator::{
         SetlikeWebIdlIteratorKind, SetlikeWebIdlIteratorMethod, call_setlike_webidl_for_each,
@@ -19,7 +20,7 @@ use crate::{
     },
 };
 use dom::ElementState as StyloElementState;
-use moli_dom::forms::FormControlValidity;
+use moli_dom::forms::{FormControlValidity, normalize_textarea_dom_string_value};
 use moli_webapi::validity_state::{
     ValidityStateDeclaration, ValidityStateFlagsUpdateDeclaration,
     ValidityStateValidUpdateDeclaration,
@@ -1047,8 +1048,6 @@ fn element_internals_set_validity_callback<'s>(
     let Some((runtime_ptr, handle)) = ensure_form_associated_target(scope, args.this()) else {
         return;
     };
-    let old_state = unsafe { &*runtime_ptr }.retained_current_element_state(handle);
-    let validity = ensure_validity_object(scope, args.this());
     let flags = args.get(0).to_object(scope);
     let value_missing = validity_flag_enabled(scope, flags, "valueMissing");
     let type_mismatch = validity_flag_enabled(scope, flags, "typeMismatch");
@@ -1074,6 +1073,36 @@ fn element_internals_set_validity_callback<'s>(
     ]
     .into_iter()
     .any(|enabled| enabled);
+    let message = args.get(1);
+    let message = if message.is_undefined() {
+        DomStringValue::default()
+    } else {
+        let Some(units) = v8_value_to_dom_string_u16(scope, message, false) else {
+            return;
+        };
+        DomStringValue::from_utf16(units.as_slice())
+    };
+    if !valid && message.as_str_lossy().is_empty() {
+        throw_type_error(
+            scope,
+            "ElementInternals.setValidity requires a message for invalid state.",
+        );
+        return;
+    }
+    if !validate_set_validity_anchor(scope, runtime_ptr, handle, args.get(2)) {
+        return;
+    }
+    let message = if valid {
+        v8str(scope, "")
+    } else {
+        let normalized = normalize_textarea_dom_string_value(&message);
+        let Some(message) = v8_string_from_dom_string_value(scope, &normalized) else {
+            return;
+        };
+        message
+    };
+    let old_state = unsafe { &*runtime_ptr }.retained_current_element_state(handle);
+    let validity = ensure_validity_object(scope, args.this());
     let _ = ValidityStateFlagsUpdateDeclaration::new(
         value_missing,
         type_mismatch,
@@ -1087,30 +1116,12 @@ fn element_internals_set_validity_callback<'s>(
         custom_error,
     )
     .initialize(scope, validity);
-    if !valid && args.get(1).is_undefined() {
-        throw_type_error(
-            scope,
-            "ElementInternals.setValidity requires a message for invalid state.",
-        );
-        return;
-    }
-    if !validate_set_validity_anchor(scope, runtime_ptr, handle, args.get(2)) {
-        return;
-    }
     let _ = ValidityStateValidUpdateDeclaration::new(valid).initialize(scope, validity);
-    let message = if valid {
-        v8str(scope, "").into()
-    } else {
-        args.get(1)
-            .to_string(scope)
-            .map(Into::into)
-            .unwrap_or_else(|| v8str(scope, "").into())
-    };
     set_private_value(
         scope,
         args.this(),
         ELEMENT_INTERNALS_VALIDATION_MESSAGE_SLOT,
-        message,
+        message.into(),
     );
     unsafe { &mut *runtime_ptr }.note_element_state_style_activity_with_old_state(
         handle,
