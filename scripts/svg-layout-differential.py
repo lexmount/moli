@@ -105,13 +105,13 @@ SHARED_MUTATION = """(() => {
 RETAINED_DEFINITIONS = """<svg width="0" height="0"><defs id="earlier"></defs></svg>
 <svg width="0" height="0"><defs id="definitions"><linearGradient id="gradient">
     <stop stop-color="red"/><stop offset="1" stop-color="red"/>
-</linearGradient></defs></svg>
+</linearGradient><rect id="icon" width="32" height="24" fill="red"/></defs></svg>
 <svg width="32" height="24" style="position:absolute;left:0;top:0">
     <rect width="32" height="24" fill="url(#gradient) blue"/>
 </svg>
 <svg width="32" height="24" style="position:absolute;left:36px;top:0">
     <foreignObject width="32" height="24" overflow="hidden">
-        <div style="width:100%;height:100%;display:flex">
+        <div id="embedded-css" style="width:100%;height:100%;display:flex">
             <svg viewBox="0 0 32 24" preserveAspectRatio="none" style="flex:none;width:100%;height:100%">
                 <rect width="32" height="24" fill="url(#gradient) blue"/>
             </svg>
@@ -120,6 +120,9 @@ RETAINED_DEFINITIONS = """<svg width="0" height="0"><defs id="earlier"></defs></
 </svg>
 <svg width="32" height="24" style="position:absolute;left:72px;top:0">
     <rect width="32" height="24" fill="lime"/>
+</svg>
+<svg width="32" height="24" style="position:absolute;left:108px;top:0">
+    <use href="#icon"/>
 </svg>
 <div id="shadow-host"></div>
 <script>
@@ -375,16 +378,18 @@ async def retained_definition_pixels(client, session):
         event = await asyncio.wait_for(client.recv(), deadline - asyncio.get_running_loop().time())
         if is_frame(event):
             frame = event
-    points = {"direct": (8, 8), "embedded": (44, 8), "independent": (80, 8)}
+    points = {"direct": (8, 8), "embedded": (44, 8), "embedded edge": (60, 8),
+              "independent": (80, 8), "use instance": (116, 8)}
     params = frame["params"]
     result = {"first frame": pixels(base64.b64decode(params["data"]), points)}
     await command(client, "Page.screencastFrameAck", {"sessionId": params["sessionId"]}, session)
     for label, script in [
-        ("earlier duplicate ID", """earlier.innerHTML = '<linearGradient id="gradient"><stop stop-color="blue"/></linearGradient>'"""),
+        ("earlier duplicate ID", """earlier.innerHTML = '<linearGradient id="gradient"><stop stop-color="blue"/></linearGradient><rect id="icon" width="32" height="24" fill="blue"/>'"""),
         ("duplicate removed", "earlier.textContent = ''"),
         ("definition removed", "gradient.remove()"),
         ("definition restored", "definitions.append(gradient)"),
         ("definition moved out of scope", "shadow.querySelector('defs').append(gradient)"),
+        ("embedded CSS resized", "definitions.append(gradient); document.getElementById('embedded-css').style.width = '16px'"),
     ]:
         evaluation, _ = await command(client, "Runtime.evaluate", {"expression": script}, session)
         if "exceptionDetails" in evaluation:
@@ -421,7 +426,7 @@ async def check_retained_definitions(args, chromium, session, directory):
                 retained_definition_pixels(chromium, session),
             )
             compare(actual, expected, 3, "retained SVG definitions")
-            print("PASS retained SVG definitions (6 frames, 3 pixel samples each)")
+            print("PASS retained SVG definitions and embedded CSS (7 frames, 5 pixel samples each)")
         finally:
             if client:
                 await client.websocket.close()

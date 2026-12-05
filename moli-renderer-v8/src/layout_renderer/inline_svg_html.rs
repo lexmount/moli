@@ -3,7 +3,7 @@ use std::{cell::RefCell, sync::Arc};
 use moli_layout::{
     DocumentLayoutServices, LayoutFlushReason, LayoutPassRequest, LayoutQuad, LayoutSize,
     LayoutSource, LayoutViewport, NoEmbeddedFrames, PaintCaptureRequest, PaintColor,
-    svg::solver::SvgForeignObjectLayout,
+    SvgEmbeddedLayoutPass, svg::solver::SvgForeignObjectLayout,
 };
 
 use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
@@ -15,12 +15,23 @@ use super::{
 
 const MAX_FOREIGN_OBJECT_GEOMETRY_BYTES: usize = 16 * 1024 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    static REUSED_CSS_SOURCES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reused_css_sources() -> usize {
+    REUSED_CSS_SOURCES.with(std::cell::Cell::get)
+}
+
 pub(super) fn layout_svg_foreign_object(
     reads: &RefCell<StyleObservation<'_>>,
     root: DomHandle,
     size: LayoutSize,
     clips_overflow: bool,
     services: &mut DocumentLayoutServices,
+    mut embedded: Option<&mut SvgEmbeddedLayoutPass<'_, DomHandle>>,
 ) -> Option<SvgForeignObjectLayout<DomHandle>> {
     let runtime = reads.borrow().runtime();
     let dom = runtime.dom_host();
@@ -78,11 +89,19 @@ pub(super) fn layout_svg_foreign_object(
             PaintCaptureRequest::full_document()
         }
     };
-    let request = LayoutPassRequest::with_capture(viewport, LayoutFlushReason::Screenshot, capture);
+    let mut request =
+        LayoutPassRequest::with_capture(viewport, LayoutFlushReason::Screenshot, capture);
+    if embedded.is_some() {
+        request = request.with_retained_layout_world();
+    }
+    let retained = embedded
+        .as_mut()
+        .and_then(|embedded| embedded.take(root, size));
+    let changes = embedded.as_ref().and_then(|embedded| embedded.changes());
     let prepared =
         with_layout_style_observation(&mut reads.borrow_mut(), document, None, |resolver| {
             resolver.set_svg_embedded_root(root, size);
-            moli_layout::prepare_layout_pass(&source, resolver, request)
+            moli_layout::prepare_layout_pass_reusing(&source, resolver, request, retained, changes)
         })
         .ok()?;
     let measured = moli_layout::measure_prepared_layout_pass(prepared, services).ok()?;
@@ -99,6 +118,13 @@ pub(super) fn layout_svg_foreign_object(
         .publish_frozen_svg_geometry(project_geometry)
         .ok()?;
     pass.tree.validate_retention_budget().ok()?;
+    #[cfg(test)]
+    REUSED_CSS_SOURCES.with(|count| count.set(count.get() + pass.metrics.pruned_source_count));
+    if let Some(embedded) = embedded
+        && let Some(world) = pass.take_retained_layout()
+    {
+        embedded.retain(root, size, world);
+    }
     Some(SvgForeignObjectLayout {
         snapshot: Arc::new(pass.take_paint_snapshot().ok()?),
         tree: Box::new(pass.into_tree()),

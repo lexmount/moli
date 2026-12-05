@@ -162,7 +162,8 @@ fn svg_solver_reuses_a_clean_subtree_when_earlier_siblings_change_its_indices() 
             None,
             Some(InlineSvgReuse {
                 previous: &input,
-                changed_nodes: &[dirty],
+                changes: &[crate::LayoutSourceChange::Subtree(dirty)],
+                reference_changes: &[],
             }),
         )
         .expect("incremental scene");
