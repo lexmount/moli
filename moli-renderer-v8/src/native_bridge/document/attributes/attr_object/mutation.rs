@@ -1,12 +1,55 @@
 use super::*;
 use crate::dom::native::DomStringValue;
 use crate::native_bridge::element::{
+    remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
 };
+use crate::native_bridge::node::reference::TreeNodeReference;
 use crate::util::v8_string_from_utf16_units;
 
 impl<'s> AttrReference<'s> {
+    pub fn adopt_into_document(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        document: v8::Local<'s, v8::Object>,
+    ) {
+        let owner = self.owner_element_from_state(scope);
+        self.detach(scope);
+        let _ = self
+            .state
+            .set(scope, v8str(scope, "ownerDocument").into(), document.into());
+        let Some(owner) = owner else {
+            return;
+        };
+        let Some(node) = TreeNodeReference::from_object(scope, owner) else {
+            return;
+        };
+        let Some(context) = owner.get_creation_context(scope) else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        // The Attr must already be detached and adopted when removal reactions run.
+        custom_elements::with_custom_element_reaction_scope(scope, node.runtime_ptr, |scope| {
+            if detached_native_handle_for_runtime(scope, node.runtime_ptr, owner).is_some() {
+                remove_detached_native_attribute_ns_appending_to_current_reaction_queue(
+                    scope,
+                    owner,
+                    self.namespace.as_deref(),
+                    &self.local_name,
+                );
+            } else {
+                remove_live_element_attribute_ns_appending_to_current_reaction_queue(
+                    scope,
+                    node.runtime_ptr,
+                    node.handle,
+                    self.namespace.as_deref(),
+                    &self.local_name,
+                );
+            }
+        });
+    }
+
     pub fn set_value(&self, scope: &mut v8::PinScope<'s, '_>, value: DomStringValue) {
         let Some(owner) = self.owner_element_from_state(scope) else {
             self.store_value(scope, &value);

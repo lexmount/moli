@@ -145,12 +145,31 @@ impl<'s> AttrReference<'s> {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let name = object_string_property(scope, self.state, "name")?;
-        let prefix = nullable_state_string(scope, self.state, "prefix");
-        let value = self.value(scope);
         let document = self.owner_document(scope);
         // Adoption changes the node document while preserving the source realm.
         let context = self.object.get_creation_context(scope)?;
+        self.clone_in_context(scope, context, document)
+    }
+
+    pub fn clone_into_document(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        document: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let document = moli_webapi_declare::web_api_object_target(scope, document)?;
+        let context = crate::native_bridge::node_relevant_context(scope, document)?;
+        self.clone_in_context(scope, context, Some(document))
+    }
+
+    fn clone_in_context(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Context>,
+        document: Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let name = self.name(scope)?;
+        let prefix = self.prefix(scope);
+        let value = self.value(scope);
         let scope = &mut v8::ContextScope::new(scope, context);
         new_attr_object(
             scope,
