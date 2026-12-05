@@ -486,6 +486,7 @@ mod tests {
                     receiver: context.take_renderer_transport_for_owned_state_test(),
                     scheduler_ready: context.state.scheduler_events_ready(),
                     pending: Default::default(),
+                    waiting_for_renderer: Vec::new(),
                 };
                 let owner = context.state;
                 let handle = owner.handle();
@@ -600,6 +601,7 @@ mod tests {
                     receiver: context.take_renderer_transport_for_owned_state_test(),
                     scheduler_ready: context.state.scheduler_events_ready(),
                     pending: Default::default(),
+                    waiting_for_renderer: Vec::new(),
                 };
                 let owner = context.state;
                 let handle = owner.handle();
@@ -651,6 +653,7 @@ mod tests {
                         receiver: context.take_renderer_transport_for_owned_state_test(),
                         scheduler_ready: context.state.scheduler_events_ready(),
                         pending: Default::default(),
+                        waiting_for_renderer: Vec::new(),
                     };
                     let owner = context.state;
                     let handle = owner.handle();
@@ -724,6 +727,7 @@ mod tests {
                     receiver,
                     scheduler_ready: context.state.scheduler_events_ready(),
                     pending: Default::default(),
+                    waiting_for_renderer: Vec::new(),
                 };
                 let owner = context.state;
                 let handle = owner.handle();
@@ -868,6 +872,7 @@ mod tests {
     struct OwnedAutomationRenderer {
         receiver: moli_core::RendererOutputTransportReceiver,
         scheduler_ready: std::sync::Arc<tokio::sync::Notify>,
+        waiting_for_renderer: Vec<crate::ProtocolSchedulerWork>,
         pending: futures_util::stream::FuturesUnordered<
             futures_util::future::LocalBoxFuture<
                 'static,
@@ -894,8 +899,12 @@ mod tests {
                 .collect::<std::collections::VecDeque<_>>();
             while let Some(event) = events.pop_front() {
                 let pending = match event {
-                    // This owner-only fixture consumes producer receipts and actions.
-                    Input::Event(CdpSchedulerEvent::RendererOutputProjected { .. }) => continue,
+                    Input::Event(CdpSchedulerEvent::RendererOutputProjected { .. }) => {
+                        for work in self.waiting_for_renderer.drain(..).rev() {
+                            events.push_front(Input::Work(work));
+                        }
+                        continue;
+                    }
                     Input::Event(CdpSchedulerEvent::ProtocolTaskPrepared { pending }) => {
                         Some(pending)
                     }
@@ -910,6 +919,10 @@ mod tests {
                     }
                     Input::Work(work) => handle
                         .with_state(|state| {
+                            if !work.renderer_output_predecessor_is_projected(state.connection) {
+                                self.waiting_for_renderer.push(work);
+                                return None;
+                            }
                             match state
                                 .connection
                                 .try_start_owned_protocol_scheduler_work(work)
@@ -1076,6 +1089,7 @@ mod tests {
                     receiver: context.take_renderer_transport_for_owned_state_test(),
                     scheduler_ready: context.state.scheduler_events_ready(),
                     pending: Default::default(),
+                    waiting_for_renderer: Vec::new(),
                 };
                 let owner = context.state;
                 let handle = owner.handle();
