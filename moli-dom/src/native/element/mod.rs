@@ -16,6 +16,7 @@ use super::inline_style::CssomStyleAttribute;
 use attribute::{normalized_option_text_content, split_class_names};
 use html5ever::{LocalName, Namespace, Prefix};
 use indexmap::IndexSet;
+use moli_css_parse::ColorWellSpace;
 use rare_data::ElementRareData;
 use selectors::attr::CaseSensitivity;
 use thin_vec::ThinVec;
@@ -649,6 +650,8 @@ impl Element {
             value,
             InputValueSanitizationContext {
                 multiple: self.has_attribute("multiple"),
+                color_alpha: self.has_attribute_ns("", "alpha"),
+                color_space: ColorWellSpace::from_attribute(self.attribute_ns("", "colorspace")),
                 min: self.attribute("min"),
                 max: self.attribute("max"),
                 step: self.attribute("step"),
@@ -1309,13 +1312,21 @@ impl Element {
         let input_min = range_attribute("min");
         let input_max = range_attribute("max");
         let input_step = range_attribute("step");
-        let input_value = range_attribute("value");
+        let input_value = if input_type == InputType::Color {
+            self.attribute_ns("", "value").map(str::to_owned)
+        } else {
+            range_attribute("value")
+        };
+        let color_alpha = input_type == InputType::Color && self.has_attribute_ns("", "alpha");
+        let color_space = ColorWellSpace::from_attribute(self.attribute_ns("", "colorspace"));
         self.rare_data.sync_control_state_from_attribute(
             self.namespace.as_ref(),
             self.local_name.as_ref(),
             input_type,
             InputValueSanitizationContext {
                 multiple: input_multiple,
+                color_alpha,
+                color_space,
                 min: input_min.as_deref(),
                 max: input_max.as_deref(),
                 step: input_step.as_deref(),
