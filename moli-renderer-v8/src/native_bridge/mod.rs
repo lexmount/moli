@@ -26,6 +26,7 @@ pub(crate) use context_host::{
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{
     HoverSample, MouseReleaseFollowUp, PointerCaptureDispatchEvent, PublishedFrameGeometry,
+    RegisteredCloseWatcher,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use current_input::CurrentInputEventScope;
