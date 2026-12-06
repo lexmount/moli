@@ -2667,7 +2667,7 @@ mod tests {
                 realm: "test".to_owned(),
             },
             intercept_response: false,
-            response_stage_override: None,
+            response_stage_overrides: Vec::new(),
             auth_stage_chain: None,
         }
     }

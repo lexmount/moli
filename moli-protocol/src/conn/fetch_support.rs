@@ -228,7 +228,7 @@ pub struct PendingFetchNavigation {
     pub navigation: NavigationDispatchState,
     pub(crate) request_cookie_report: Option<StoredCookieQueryReport>,
     pub intercept_response: bool,
-    pub(crate) response_stage_override: Option<NavigationResponseStageOverride>,
+    pub(crate) response_stage_overrides: Vec<NavigationResponseStageOverride>,
 }
 
 impl PendingFetchNavigation {
@@ -307,7 +307,7 @@ pub struct PendingFetchAuthNavigation {
     pub auth_response: Arc<NetworkFetchResult<RawResponse>>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
-    pub(crate) response_stage_override: Option<NavigationResponseStageOverride>,
+    pub(crate) response_stage_overrides: Vec<NavigationResponseStageOverride>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
 

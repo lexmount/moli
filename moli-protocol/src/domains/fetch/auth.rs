@@ -60,7 +60,7 @@ pub(super) fn navigation_for_auth_retry(
         navigation: pending.navigation,
         request_cookie_report: None,
         intercept_response: pending.intercept_response,
-        response_stage_override: pending.response_stage_override,
+        response_stage_overrides: pending.response_stage_overrides,
     }
 }
 
@@ -88,7 +88,7 @@ pub(super) fn canceled_auth_response(
             navigation: pending.navigation,
             request_cookie_report: pending.request_cookie_report,
             intercept_response: pending.intercept_response,
-            response_stage_override: pending.response_stage_override,
+            response_stage_overrides: pending.response_stage_overrides,
         },
         response,
     )
