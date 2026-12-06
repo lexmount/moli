@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::state::CheckedRadioFormOwner;
 use super::*;
 use crate::native::DomStringValue;
 use crate::native::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
@@ -144,6 +145,9 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) {
+        if namespace.is_none() && local_name == "form" {
+            self.record_named_index_candidate(handle);
+        }
         let affects_native_layout =
             self.attribute_affects_native_layout(handle, namespace, local_name);
         self.record_mutation_and_layout_input(
@@ -572,13 +576,6 @@ impl DomHost {
         value: &str,
         units: Option<Vec<u16>>,
     ) -> DomAttributeMutationOutcome {
-        let checked_radio_owner = if name.eq_ignore_ascii_case("form") {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
         let records_enabled = self.mutation_records_enabled();
         let Some(AttributeBeforeMutation {
             local_name,
@@ -613,6 +610,13 @@ impl DomHost {
             units
                 .as_deref()
                 .map_or_else(|| DomStringValue::from(value), DomStringValue::from_utf16),
+        );
+        let radio_form_owners = self.radio_form_owners_before_attribute_change(
+            handle,
+            namespace.as_deref(),
+            &local_name,
+            prior_value.as_deref(),
+            Some(&new_value),
         );
         let changed = if let Some(units) = units {
             self.dom
@@ -654,12 +658,13 @@ impl DomHost {
             if let Some(change) = input_value_change {
                 change.record(&mut effects, handle, records_enabled);
             }
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                &radio_form_owners,
+                &mut effects,
+            );
             self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         if prior_value.as_ref() == Some(&new_value) {
@@ -671,10 +676,11 @@ impl DomHost {
                 new_value.clone(),
                 records_enabled,
             );
-            self.finish_select_attribute_change(select_change, &mut effects);
             self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
+                &radio_form_owners,
+                &mut effects,
             );
+            self.finish_select_attribute_change(select_change, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         DomAttributeMutationOutcome::new(
@@ -700,6 +706,39 @@ impl DomHost {
         self.record_attribute_mutation(handle, namespace, local_name);
         if changes_named_lookup {
             self.update_target_after_indicated_part_mutation(handle);
+        }
+    }
+
+    fn radio_form_owners_before_attribute_change(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        old_value: Option<&DomStringValue>,
+        new_value: Option<&DomStringValue>,
+    ) -> Vec<CheckedRadioFormOwner> {
+        if namespace.is_some() {
+            return Vec::new();
+        }
+        match local_name {
+            "form" if old_value.is_some() || new_value.is_some() => {
+                let before = self.checked_radio_form_owner(handle);
+                self.reset_parser_form_owner_for_form_attribute_mutation(handle);
+                before.into_iter().collect()
+            }
+            "id" if old_value != new_value && self.is_connected_to_document(handle) => {
+                let Some(root) = self.root_node_handle(handle) else {
+                    return Vec::new();
+                };
+                let old_id = old_value.map(DomStringValue::as_str_lossy);
+                let new_id = new_value.map(DomStringValue::as_str_lossy);
+                let ids = old_id
+                    .into_iter()
+                    .chain(new_id.filter(|id| Some(*id) != old_id))
+                    .filter(|id| !id.is_empty());
+                self.checked_radio_form_owners_referencing(root, ids)
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -886,14 +925,6 @@ impl DomHost {
         replace_existing_prefix: bool,
     ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
-        let checked_radio_owner = if namespace.is_none() && local_name.eq_ignore_ascii_case("form")
-        {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
         let records_enabled = self.mutation_records_enabled();
         let prior_value = self
             .dom
@@ -915,6 +946,13 @@ impl DomHost {
             units
                 .as_deref()
                 .map_or_else(|| DomStringValue::from(value), DomStringValue::from_utf16),
+        );
+        let radio_form_owners = self.radio_form_owners_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.as_deref(),
+            Some(&new_value),
         );
         let changed = self.dom.set_attribute_ns_with_utf16_units(
             handle,
@@ -956,12 +994,13 @@ impl DomHost {
             if let Some(change) = input_value_change {
                 change.record(&mut effects, handle, records_enabled);
             }
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                &radio_form_owners,
+                &mut effects,
+            );
             self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         if prior_value.as_ref() == Some(&new_value) {
@@ -973,10 +1012,11 @@ impl DomHost {
                 new_value.clone(),
                 records_enabled,
             );
-            self.finish_select_attribute_change(select_change, &mut effects);
             self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
+                &radio_form_owners,
+                &mut effects,
             );
+            self.finish_select_attribute_change(select_change, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         DomAttributeMutationOutcome::new(
@@ -1047,13 +1087,13 @@ impl DomHost {
             return DomAttributeMutationOutcome::default();
         };
         let namespace = namespace.as_deref();
-        let checked_radio_owner = if prior_value.is_some() && name.eq_ignore_ascii_case("form") {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
+        let radio_form_owners = self.radio_form_owners_before_attribute_change(
+            handle,
+            namespace,
+            &local_name,
+            prior_value.as_deref(),
+            None,
+        );
         let slot_changes = self.slot_attribute_mutation_snapshots(handle, None, name, "");
         let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
         let select_change = self.select_before_attribute_change(
@@ -1082,12 +1122,13 @@ impl DomHost {
                 None,
                 records_enabled,
             );
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                &radio_form_owners,
+                &mut effects,
+            );
             self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
             return DomAttributeMutationOutcome::new(effects, prior_value, None);
         }
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value, None)
@@ -1115,16 +1156,13 @@ impl DomHost {
             .dom
             .get_attribute_ns_dom_string_value(handle, namespace, local_name)
             .map(Arc::new);
-        let checked_radio_owner = if prior_value.is_some()
-            && namespace.is_none()
-            && local_name.eq_ignore_ascii_case("form")
-        {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
+        let radio_form_owners = self.radio_form_owners_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.as_deref(),
+            None,
+        );
         let slot_changes =
             self.slot_attribute_mutation_snapshots(handle, namespace, local_name, "");
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
@@ -1156,12 +1194,13 @@ impl DomHost {
                 None,
                 records_enabled,
             );
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                &radio_form_owners,
+                &mut effects,
+            );
             self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
             return DomAttributeMutationOutcome::new(effects, prior_value, None);
         }
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value, None)

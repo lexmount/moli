@@ -170,6 +170,7 @@ pub struct DomHost {
     pub(super) document_tree_scope_versions: RefCell<HashMap<DomHandle, u64>>,
     pub(super) id_index: RefCell<Option<NamedElementIndex>>,
     pub(super) name_index: RefCell<Option<NamedElementIndex>>,
+    pub(super) input_form_id_index: RefCell<Option<NamedElementIndex>>,
     pub(super) element_query_index: RefCell<ElementQueryIndex>,
     pub(super) live_collection_cache:
         RefCell<HashMap<LiveCollectionCacheKey, CachedLiveCollection>>,
