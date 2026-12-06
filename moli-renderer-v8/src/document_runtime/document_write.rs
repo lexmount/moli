@@ -1151,7 +1151,8 @@ impl DocumentRuntime {
             context = context.with_sanitizer(sanitizer);
         }
         let host = unsafe { &*host_ptr };
-        let scripting_enabled = host.document_scripting_enabled(document_handle);
+        let scripting_enabled = host.node_document_scripting_enabled(parsing_context);
+        let run_scripts = run_scripts && host.document_scripting_enabled(document_handle);
         let parser = HtmlParser::with_scripting_enabled(scripting_enabled);
         let final_url = host.document_url_for_handle(document_handle);
         let fragment = self.create_document_fragment_for_document(document_handle);
