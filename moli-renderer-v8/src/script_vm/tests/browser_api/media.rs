@@ -1797,7 +1797,7 @@ fn media_text_track_surface_is_declared_on_interface_prototypes() {
       return error && error.name;
     }
   };
-  const listSurfaceNames = ['length', 'onaddtrack', 'onremovetrack', 'getTrackById'];
+  const listSurfaceNames = ['length', 'onchange', 'onaddtrack', 'onremovetrack', 'getTrackById'];
   const cueListSurfaceNames = ['length', 'getCueById'];
   const trackSurfaceNames = [
     'kind', 'label', 'language', 'id', 'mode', 'cues', 'activeCues',
@@ -1825,6 +1825,7 @@ fn media_text_track_surface_is_declared_on_interface_prototypes() {
     ],
     accessors: {
       listLength: accessorDescriptor(TextTrackList.prototype, 'length'),
+      onchange: accessorDescriptor(TextTrackList.prototype, 'onchange'),
       onaddtrack: accessorDescriptor(TextTrackList.prototype, 'onaddtrack'),
       cueListLength: accessorDescriptor(TextTrackCueList.prototype, 'length'),
       mode: accessorDescriptor(TextTrack.prototype, 'mode'),
@@ -1885,7 +1886,7 @@ fn media_text_track_surface_is_declared_on_interface_prototypes() {
 
     assert_eq!(
         result,
-        r#"{"own":{"list":[],"cues":[],"track":[]},"prototypes":{"list":["length","onaddtrack","onremovetrack","getTrackById"],"cues":["length","getCueById"],"track":["kind","id","label","language","mode","cues","activeCues","oncuechange","addCue","removeCue"]},"chains":[true,true],"accessors":{"listLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"onaddtrack":{"enumerable":true,"configurable":true,"getter":"get onaddtrack:0","setter":"set onaddtrack:1"},"cueListLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"mode":{"enumerable":true,"configurable":true,"getter":"get mode:0","setter":"set mode:1"},"oncuechange":{"enumerable":true,"configurable":true,"getter":"get oncuechange:0","setter":"set oncuechange:1"}},"methods":{"getTrackById":{"enumerable":true,"writable":true,"configurable":true,"name":"getTrackById","length":1},"getCueById":{"enumerable":true,"writable":true,"configurable":true,"name":"getCueById","length":1},"addCue":{"enumerable":true,"writable":true,"configurable":true,"name":"addCue","length":1},"removeCue":{"enumerable":true,"writable":true,"configurable":true,"name":"removeCue","length":1}},"borrowed":[2,1,"showing"],"forged":["TypeError","TypeError","TypeError"],"crossBrand":["TypeError","TypeError","TypeError","TypeError"],"getTrackByIdBehavior":[true,true],"getCueByIdBehavior":[true,true,true,true]}"#
+        r#"{"own":{"list":[],"cues":[],"track":[]},"prototypes":{"list":["length","onchange","onaddtrack","onremovetrack","getTrackById"],"cues":["length","getCueById"],"track":["kind","id","label","language","mode","cues","activeCues","oncuechange","addCue","removeCue"]},"chains":[true,true],"accessors":{"listLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"onchange":{"enumerable":true,"configurable":true,"getter":"get onchange:0","setter":"set onchange:1"},"onaddtrack":{"enumerable":true,"configurable":true,"getter":"get onaddtrack:0","setter":"set onaddtrack:1"},"cueListLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"mode":{"enumerable":true,"configurable":true,"getter":"get mode:0","setter":"set mode:1"},"oncuechange":{"enumerable":true,"configurable":true,"getter":"get oncuechange:0","setter":"set oncuechange:1"}},"methods":{"getTrackById":{"enumerable":true,"writable":true,"configurable":true,"name":"getTrackById","length":1},"getCueById":{"enumerable":true,"writable":true,"configurable":true,"name":"getCueById","length":1},"addCue":{"enumerable":true,"writable":true,"configurable":true,"name":"addCue","length":1},"removeCue":{"enumerable":true,"writable":true,"configurable":true,"name":"removeCue","length":1}},"borrowed":[2,1,"showing"],"forged":["TypeError","TypeError","TypeError"],"crossBrand":["TypeError","TypeError","TypeError","TypeError"],"getTrackByIdBehavior":[true,true],"getCueByIdBehavior":[true,true,true,true]}"#
     );
 }
 
@@ -2020,23 +2021,15 @@ async fn media_text_track_data_src_loads_after_media_parent_and_clears_cues() {
   const beforePreferenceTask = track.track.cues === null;
   video.play();
   globalThis.__lmTrackLoadProbe = { track };
-  return [beforeParent, beforePreferenceTask, track.readyState].join('|');
+  return [beforeParent, beforePreferenceTask, track.readyState, track.track.mode].join('|');
 })()
 "#,
         )
         .expect("media text track data source setup should evaluate");
 
-    assert_eq!(before, "0|true|0");
+    assert_eq!(before, "0|true|0|disabled");
 
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("already-applied default-mode task should settle"),
-        "track insertion should queue one coalesced default-mode task"
-    );
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     assert!(
         vm.run_one_text_track_networking_task_executor_turn(&loader)
             .await
@@ -2161,15 +2154,7 @@ async fn media_text_track_load_honors_media_src_csp() {
     )
     .expect("text track CSP setup should evaluate");
 
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("text-track default-mode task should settle"),
-        "track insertion should queue one default-mode task"
-    );
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     assert!(
         vm.run_one_text_track_networking_task_executor_turn(&loader)
             .await
@@ -2258,6 +2243,121 @@ async fn media_text_track_list_addtrack_events_are_queued() {
     assert_eq!(after, "2|true:true:true|true:true:true");
 }
 #[tokio::test]
+async fn media_text_track_mode_change_notifications_are_coalesced() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-text-track-change.test/",
+        &loader,
+    );
+
+    let before = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.createElement('video');
+  const first = media.addTextTrack('subtitles');
+  const second = media.addTextTrack('captions');
+  first.mode = 'showing';
+  first.mode = 'hidden';
+  second.mode = 'disabled';
+  second.mode = 'disabled';
+
+  const list = media.textTracks;
+  const events = [];
+  globalThis.__trackChangeEvents = events;
+  globalThis.__trackChangeDone = false;
+  media.addEventListener('volumechange', () => __trackChangeDone = true, {once: true});
+  list.onchange = event => {
+    events.push([
+      first.mode, second.mode, event.target === list,
+      event instanceof Event, event.isTrusted, 'track' in event
+    ].join(':'));
+    if (events.length === 1) first.mode = 'showing';
+    if (events.length === 2) media.volume = 0.5;
+  };
+  return events.length;
+})()
+"#,
+        )
+        .expect("mode changes should queue a text track list notification");
+    assert_eq!(before, "0");
+
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__trackChangeDone",
+        "true",
+        "the first change handler should be able to schedule another notification",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval("__trackChangeEvents.join('|')").unwrap(),
+        "hidden:disabled:true:true:true:false|showing:disabled:true:true:true:false"
+    );
+}
+
+#[tokio::test]
+async fn media_text_track_lists_follow_atomic_moves_and_removal() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-text-track-list-moves.test/",
+        &loader,
+    );
+
+    let before = vm
+        .eval(
+            r#"
+(() => {
+  const from = document.body.appendChild(document.createElement('video'));
+  const to = document.body.appendChild(document.createElement('video'));
+  const first = from.textTracks;
+  const second = to.textTracks;
+  const element = document.createElement('track');
+  const track = element.track;
+  const events = [];
+  globalThis.__trackMembershipEvents = events;
+  for (const [label, list] of [['first', first], ['second', second]]) {
+    for (const type of ['addtrack', 'removetrack']) {
+      list.addEventListener(type, event => {
+        events.push([
+          label, event.type, event.target === list, event instanceof TrackEvent,
+          event.isTrusted, event.track === track
+        ].join(':'));
+      });
+    }
+  }
+  from.appendChild(element);
+  const added = first[0] === track && first.length === 1;
+  to.moveBefore(element, null);
+  const moved = first.length === 0 && second[0] === track && second.length === 1;
+  element.remove();
+  return [added, moved, second.length === 0, events.length].join(':');
+})()
+"#,
+        )
+        .expect("retained lists should update as the track moves");
+    assert_eq!(before, "true:true:true:0");
+
+    for phase in [
+        "addition",
+        "old media removal",
+        "new media addition",
+        "removal",
+    ] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
+
+    assert_eq!(
+        vm.eval("__trackMembershipEvents.join('|')").unwrap(),
+        concat!(
+            "first:addtrack:true:true:true:true|first:removetrack:true:true:true:true|",
+            "second:addtrack:true:true:true:true|second:removetrack:true:true:true:true"
+        )
+    );
+}
+
+#[tokio::test]
 async fn media_active_cues_update_after_media_load_and_play() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -2307,21 +2407,14 @@ async fn media_active_cues_update_after_media_load_and_play() {
 
     assert_eq!(before, "0:false");
 
-    for phase in [
-        "loadstart",
-        "durationchange",
-        "resize",
-        "loadedmetadata",
-        "loadeddata",
-        "canplay",
-    ] {
-        run_next_page_media_element_event_for_test(
-            &mut vm,
-            &loader,
-            &format!("active-cue media {phase} turn"),
-        )
-        .await;
-    }
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__lmActiveCueProbe.loaded",
+        "true",
+        "loadeddata should run the media active cue probe",
+    )
+    .await;
 
     let after = vm
         .eval(
@@ -2336,6 +2429,164 @@ async fn media_active_cues_update_after_media_load_and_play() {
 
     assert_eq!(after, "true|0:2|1:first|2:third:first");
 }
+
+#[tokio::test]
+async fn paused_media_seek_updates_active_cues_at_boundary() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://paused-media-active-cues.test/",
+        &loader,
+    );
+    load_video_metadata_for_seek_test(&mut vm, &loader).await;
+
+    let before = vm
+        .eval(
+            r#"
+(() => {
+  const media = __seekReadyMedia;
+  const track = media.addTextTrack('subtitles');
+  track.mode = 'hidden';
+  track.addCue(new VTTCue(0, 1, 'ending'));
+  track.addCue(new VTTCue(1, 1, 'empty'));
+  const starting = new VTTCue(1, 2, 'starting');
+  track.addCue(starting);
+  const active = track.activeCues;
+  globalThis.__pausedCueResult = 'pending';
+  media.addEventListener('seeked', () => {
+    globalThis.__pausedCueResult = [media.paused, active.length, active[0] === starting].join(':');
+  }, { once: true });
+  globalThis.__pausedActiveCues = active;
+  media.currentTime = 1;
+  return active.length;
+})()
+"#,
+        )
+        .expect(
+            "a paused seek should start with the poster still represented by an empty cue list",
+        );
+    assert_eq!(before, "0");
+
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__pausedCueResult",
+        "true:1:true",
+        "seeked should observe only the cue starting at the new playback position",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval("__seekReadyMedia.load(); __pausedActiveCues.length")
+            .expect("loading a new resource should clear the live list of active cues"),
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn media_seek_queues_cue_events_in_track_order() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-seek-cue-events.test/",
+        &loader,
+    );
+    load_video_metadata_for_seek_test(&mut vm, &loader).await;
+    vm.eval(
+        r#"
+(() => {
+  const media = __seekReadyMedia;
+  document.body.appendChild(media);
+  const element = media.appendChild(document.createElement('track'));
+  globalThis.__cueSeekElement = element;
+  globalThis.__cueSeekTrackLoaded = false;
+  element.addEventListener('load', () => __cueSeekTrackLoaded = true, { once: true });
+  element.src = 'data:text/vtt,WEBVTT%0A%0A';
+  element.track.mode = 'hidden';
+})()
+"#,
+    )
+    .expect("an empty text track should start loading");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__cueSeekTrackLoaded",
+        "true",
+        "the track should finish loading before adding cues",
+    )
+    .await;
+
+    let immediately = vm
+        .eval(
+            r#"
+(() => {
+  const media = __seekReadyMedia;
+  const element = __cueSeekElement;
+  const first = element.track;
+  const second = media.addTextTrack('metadata');
+  const order = [];
+  globalThis.__cueSeek = {order, first, element, done: false};
+  const observe = (target, type, name) => {
+    target.addEventListener(type, event => {
+      order.push(event.target === target && event.isTrusted ? name : 'unexpected event');
+    });
+  };
+  for (const [track, label] of [[second, 'second'], [first, 'first']]) {
+    const cue = new VTTCue(1, 2, label);
+    track.addCue(cue);
+    observe(cue, 'enter', label + ' enter');
+    observe(track, 'cuechange', label + ' change');
+  }
+  observe(element, 'cuechange', 'element change');
+  const skipped = new VTTCue(0.25, 0.25, 'skipped');
+  first.addCue(skipped);
+  observe(skipped, 'enter', 'skipped enter');
+  observe(skipped, 'exit', 'skipped exit');
+  media.addEventListener('seeked', () => {
+    order.push('seeked');
+    globalThis.__cueSeek.done = true;
+  }, { once: true });
+  media.currentTime = 1;
+  return order.length;
+})()
+"#,
+        )
+        .expect("a seek should enqueue cue events");
+    assert_eq!(immediately, "0");
+
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__cueSeek.done",
+        "true",
+        "seeked should run after the queued cue events",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval("__cueSeek.order.join('|')").unwrap(),
+        "first enter|second enter|first change|element change|second change|seeked"
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const {first, element} = __cueSeek;
+  const before = first.activeCues.length;
+  const previous = element.parentNode;
+  const next = document.body.appendChild(document.createElement('video'));
+  next.moveBefore(element, null);
+  const moved = first.activeCues.length;
+  previous.moveBefore(element, null);
+  const returned = first.activeCues.length;
+  element.remove();
+  return [before, moved, returned, first.activeCues.length].join(':');
+})()
+"#,
+        )
+        .expect("a text track should use its new media timeline when moved"),
+        "1:0:1:0"
+    );
+}
+
 #[tokio::test]
 async fn default_track_inserted_while_playing_refreshes_active_cues() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -2374,15 +2625,18 @@ async fn default_track_inserted_while_playing_refreshes_active_cues() {
 
     assert_eq!(before, "disabled:null");
 
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("default-mode DOM-manipulation task should settle"),
-        "dynamic default track should queue one typed mode-selection task"
-    );
+    for event_type in ["play", "waiting"] {
+        assert!(
+            vm.run_next_media_element_event_of_kind_for_test(
+                crate::page_task_queue::RendererPageMediaElementEventTaskKind::Playback,
+                &loader,
+            )
+            .await
+            .expect("playback task should execute"),
+            "{event_type} should precede the inserted track's tasks"
+        );
+    }
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     assert!(
         vm.run_one_text_track_networking_task_executor_turn(&loader)
             .await

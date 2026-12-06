@@ -225,7 +225,6 @@ mod signal_bridge;
 mod storage_events;
 mod stylesheet_subresource_loads;
 mod svg_load;
-mod text_track_default_modes;
 mod traversal_state;
 mod user_interaction_tasks;
 mod view_transition_updates;
@@ -728,6 +727,10 @@ impl PendingMediaLoadSequence {
 
     pub(crate) fn selection_id(self) -> MediaLoadSequenceId {
         self.selection_id
+    }
+
+    pub(crate) fn loadstart_dispatched(self) -> bool {
+        self.loadstart_dispatched
     }
 
     pub(crate) fn child_sources(self) -> Option<MediaSourceCursor> {
@@ -1272,7 +1275,6 @@ pub(crate) struct PageScriptHost {
     webtransport_tasks: webtransport_tasks::WebTransportTaskState,
     element_toggle_events: element_toggle_events::ElementToggleEventState,
     form_navigations: form_navigations::FormNavigationState,
-    text_track_default_modes: text_track_default_modes::TextTrackDefaultModeState,
     child_document_script_ready_tasks:
         document_script_ready_inputs::ChildDocumentScriptReadyTaskLedger,
     child_runtime_script_order: child_runtime_script_order::ChildRuntimeScriptOrder,

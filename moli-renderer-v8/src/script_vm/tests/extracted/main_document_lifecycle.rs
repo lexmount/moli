@@ -2065,7 +2065,7 @@ async fn main_static_text_track_starts_at_interactive_before_window_load() {
         captions.addEventListener("load", () => {
           __mainTrackLifecycleEvents.push(`track:${document.readyState}`);
         });
-        void captions.track;
+        void captions.parentElement.textTracks;
         "#,
         None,
     )
@@ -2079,23 +2079,20 @@ async fn main_static_text_track_starts_at_interactive_before_window_load() {
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .expect("interactive transition should seed static text tracks");
 
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
+        vm.run_next_media_element_event_of_kind_for_test(
+            crate::page_task_queue::RendererPageMediaElementEventTaskKind::Playback,
             &loader,
         )
         .await
-        .expect("default mode DOM-manipulation turn"),
-        "static default track should queue one typed mode-selection task"
+        .expect("default selection should queue one change event")
     );
     assert!(
-        !vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("duplicate default-mode probe"),
-        "parser insertion and interactive discovery must coalesce the same exact track"
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .expect("duplicate selection probe"),
+        "parser insertion and interactive discovery must coalesce selection for the same media"
     );
     assert!(
         vm.run_one_text_track_networking_task_executor_turn(&loader)
@@ -2137,10 +2134,14 @@ async fn main_text_track_network_terminal_gates_canplay_without_delaying_complet
     vm.exec(
         r#"
         globalThis.__trackMediaEvents = [];
+        globalThis.__trackMediaListEvents = [];
         const clip = document.getElementById("clip");
         const captions = document.getElementById("captions");
         for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "canplaythrough"]) {
           clip.addEventListener(type, () => __trackMediaEvents.push(type));
+        }
+        for (const type of ["addtrack", "change"]) {
+          clip.textTracks.addEventListener(type, () => __trackMediaListEvents.push(type));
         }
         captions.addEventListener("load", () => {
           __trackMediaEvents.push(`track-load:${captions.readyState}:${captions.track.cues.length}`);
@@ -2175,6 +2176,14 @@ async fn main_text_track_network_terminal_gates_canplay_without_delaying_complet
         .pending_media_load_sequence(media)
         .expect("media sequence")
         .id();
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .pending_media_text_track_count(media, media_sequence),
+        Some(0),
+        "the stable resource-selection step must wait for the media track-selection task"
+    );
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     let track_sequence = vm
         ._context_host
         .borrow()
@@ -2185,7 +2194,7 @@ async fn main_text_track_network_terminal_gates_canplay_without_delaying_complet
             .borrow()
             .pending_media_text_track_count(media, media_sequence),
         Some(1),
-        "resource selection must snapshot the enabled text track"
+        "automatic selection before loadstart must register the enabled text track"
     );
     assert!(track_sequence.network_request_id().is_none());
 
@@ -2216,24 +2225,15 @@ async fn main_text_track_network_terminal_gates_canplay_without_delaying_complet
         "the element sequence must be the sole text-track request producer"
     );
 
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadstart owner turn")
-        .await;
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("already-applied default track mode turn"),
-        "interactive selection should leave one coalesced default-mode task"
+    for _ in 0..6 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "remaining media setup event")
+            .await;
+    }
+    assert_eq!(
+        vm.eval("__trackMediaListEvents.join('|')")
+            .expect("text-track list event trace"),
+        "addtrack|change"
     );
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media durationchange owner turn")
-        .await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media resize owner turn").await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadedmetadata owner turn")
-        .await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadeddata owner turn")
-        .await;
     assert_eq!(
         vm.eval("__trackMediaEvents.join('|')")
             .expect("pre-track-terminal event trace"),

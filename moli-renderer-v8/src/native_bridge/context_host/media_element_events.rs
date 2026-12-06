@@ -1,5 +1,8 @@
 use super::window_document_tasks::WindowTaskLedger;
-use super::{MediaLoadSequenceId, PageScriptHost, PendingMediaLoadSequence, WindowTaskTarget};
+use super::{
+    MediaLoadSequenceId, PageScriptHost, PendingMediaLoadSequence, WindowDocumentTaskTarget,
+    WindowTaskTarget,
+};
 use crate::{
     document_runtime::DomHandle,
     native_bridge::element::MediaLoadEventPhase,
@@ -25,6 +28,11 @@ pub(super) enum PendingMediaElementEventPayload {
         list: v8::Global<v8::Object>,
         track: v8::Global<v8::Object>,
         event_type: String,
+    },
+    TextTrackSelection {
+        media_handle: DomHandle,
+        document_handle: DomHandle,
+        document_target: WindowDocumentTaskTarget,
     },
     #[cfg(all(
         feature = "media-ext",
@@ -171,6 +179,53 @@ impl PageScriptHost {
         )
     }
 
+    pub(crate) fn queue_text_track_selection(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media_handle: DomHandle,
+    ) -> bool {
+        let Some(document_handle) = self.dom_host().owner_document_handle(media_handle) else {
+            return false;
+        };
+        let Some(document_target) = self.window_document_task_target_for_node(scope, media_handle)
+        else {
+            return false;
+        };
+        let dispatch_scope = document_target.dispatch_scope();
+        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+            return false;
+        };
+        let target = WindowTaskTarget::new(dispatch_scope, owner);
+        let kind = RendererPageMediaElementEventTaskKind::TextTrackSelection;
+        if self
+            .media_element_events
+            .find_key(target, kind, |payload| {
+                matches!(
+                    payload,
+                    PendingMediaElementEventPayload::TextTrackSelection {
+                        media_handle: pending_media,
+                        document_handle: pending_document,
+                        document_target: pending_target,
+                    } if *pending_media == media_handle
+                        && *pending_document == document_handle
+                        && *pending_target == document_target
+                )
+            })
+            .is_some()
+        {
+            return true;
+        }
+        self.queue_media_element_event_for_target(
+            target,
+            kind,
+            PendingMediaElementEventPayload::TextTrackSelection {
+                media_handle,
+                document_handle,
+                document_target,
+            },
+        )
+    }
+
     pub(super) fn queue_media_element_event_for_node(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -287,6 +342,18 @@ impl PageScriptHost {
         {
             return None;
         }
+        if let PendingMediaElementEventPayload::TextTrackSelection {
+            media_handle,
+            document_handle,
+            document_target,
+        } = pending.payload()
+            && (self.current_window_document_task_target_for_dispatch_scope(
+                document_target.dispatch_scope(),
+            ) != Some(*document_target)
+                || self.dom_host().owner_document_handle(*media_handle) != Some(*document_handle))
+        {
+            return None;
+        }
         self.window_execution_context_owner_is_current(
             pending.target().owner(),
             pending.target().dispatch_scope(),
@@ -360,6 +427,13 @@ impl PageScriptHost {
                     list,
                     track,
                     &event_type,
+                )
+            }
+            PendingMediaElementEventPayload::TextTrackSelection { media_handle, .. } => {
+                crate::native_bridge::element::apply_default_text_track_modes_for_media(
+                    scope,
+                    host_ptr,
+                    media_handle,
                 )
             }
             #[cfg(all(
@@ -437,6 +511,7 @@ impl PageScriptHost {
             | PendingMediaElementEventPayload::VideoDecode(_)
             | PendingMediaElementEventPayload::RemotePlaybackAvailability(_)
             | PendingMediaElementEventPayload::SeekCompletion { .. }
+            | PendingMediaElementEventPayload::TextTrackSelection { .. }
             | PendingMediaElementEventPayload::TextTrackListEvent { .. } => {}
         }
     }

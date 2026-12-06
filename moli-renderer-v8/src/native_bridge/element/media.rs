@@ -41,18 +41,18 @@ pub(in crate::native_bridge) use state::{
     media_playback_rate_setter_function, media_ready_state_getter_function,
     media_seeking_getter_function, media_volume_getter_function, media_volume_setter_function,
 };
-pub(crate) use text_tracks::{
-    apply_default_text_track_mode_for_track, apply_text_track_load_task,
-    dispatch_text_track_list_event, install_text_track_template_bindings,
-    queue_default_text_track_mode_if_needed, queue_media_selection_text_track_loads,
-    queue_text_track_load_if_needed, queue_text_track_terminal_followup,
-    resort_text_track_cues_for_cue,
-};
 pub(in crate::native_bridge) use text_tracks::{
-    apply_default_text_track_modes_for_media, media_add_text_track_callback,
+    advance_media_text_track_cues, media_add_text_track_callback,
     media_text_tracks_getter_function, queue_text_track_load_if_source,
     refresh_media_active_text_track_cues, track_ready_state_for_handle,
     track_text_track_getter_function,
+};
+pub(crate) use text_tracks::{
+    apply_default_text_track_modes_for_media, apply_text_track_load_task,
+    dispatch_text_track_list_event, install_text_track_template_bindings,
+    queue_default_text_track_mode_if_needed, queue_media_selection_text_track_loads,
+    queue_text_track_load_if_needed, queue_text_track_terminal_followup,
+    resort_text_track_cues_for_cue, update_text_track_after_tree_change,
 };
 pub(in crate::native_bridge) use time_ranges::{
     media_buffered_getter_function, media_played_getter_function, media_seekable_getter_function,

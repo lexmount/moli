@@ -71,7 +71,6 @@ mod shared_worker_client_event;
 mod storage_event_delivery;
 mod stylesheet_task;
 mod tasks;
-mod text_track_default_mode;
 mod text_track_load;
 mod user_interaction;
 mod v8_foreground_task;
@@ -533,12 +532,6 @@ pub(super) use self::tasks::{
     ContentSecurityPolicyViolationEventTask, MainDocumentMetaRefreshNavigationTask,
     PageOwnedInternalLoadingTask, PageOwnedInternalLoadingTaskEffect, PageTask,
     WindowScriptFailureReportTask,
-};
-pub(crate) use self::text_track_default_mode::{
-    PageTextTrackDefaultModeTargetEffect, PageTextTrackDefaultModeTurnAction,
-    PageTextTrackDefaultModeTurnOutcome, RendererPageTextTrackDefaultModeOwner,
-    RendererPageTextTrackDefaultModeSender, RendererPageTextTrackDefaultModeTask,
-    RendererPageTextTrackDefaultModeTaskId, RendererPageTextTrackDefaultModeTaskKind,
 };
 pub(crate) use self::text_track_load::{
     PageTextTrackLoadStalePayloadEffect, PageTextTrackLoadTargetEffect,

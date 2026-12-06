@@ -64,10 +64,6 @@ use super::{
         PageConnectedStyleEventTurnAction, RendererPageConnectedStyleEventTask,
         RendererPageStylesheetTaskOwner,
     },
-    text_track_default_mode::{
-        RendererPageTextTrackDefaultModeOwner, RendererPageTextTrackDefaultModeSender,
-        RendererPageTextTrackDefaultModeTask,
-    },
     text_track_load::{RendererPageTextTrackLoadOwner, RendererPageTextTrackLoadTask},
     view_transition_update::{
         RendererPageViewTransitionUpdateOwner, RendererPageViewTransitionUpdateSender,
@@ -155,7 +151,6 @@ pub(crate) enum RendererPageDomManipulationOwner {
     PopupClose(RendererPagePopupCloseOwner),
     ConnectedStyleEvent(RendererPageStylesheetTaskOwner),
     FormNavigation(RendererPageFormNavigationOwner),
-    TextTrackDefaultMode(RendererPageTextTrackDefaultModeOwner),
     TextTrackLoad(RendererPageTextTrackLoadOwner),
     ViewTransitionUpdate(RendererPageViewTransitionUpdateOwner),
 }
@@ -182,7 +177,6 @@ pub(crate) enum RendererPageDomManipulationTask {
     PopupClose(RendererPagePopupCloseTask),
     ConnectedStyleEvent(RendererPageConnectedStyleEventTask),
     FormNavigation(RendererPageFormNavigationTask),
-    TextTrackDefaultMode(RendererPageTextTrackDefaultModeTask),
     TextTrackLoad(RendererPageTextTrackLoadTask),
     ViewTransitionUpdate(RendererPageViewTransitionUpdateTask),
 }
@@ -242,9 +236,6 @@ impl RendererPageDomManipulationTask {
             }
             Self::FormNavigation(task) => {
                 RendererPageDomManipulationOwner::FormNavigation(task.owner())
-            }
-            Self::TextTrackDefaultMode(task) => {
-                RendererPageDomManipulationOwner::TextTrackDefaultMode(task.owner())
             }
             Self::TextTrackLoad(task) => {
                 RendererPageDomManipulationOwner::TextTrackLoad(task.owner())
@@ -327,7 +318,6 @@ pub(crate) enum PageDomManipulationTurnAction {
     PopupClose(super::PagePopupCloseTurnAction),
     ConnectedStyleEvent(PageConnectedStyleEventTurnAction),
     FormNavigation(super::PageFormNavigationTurnAction),
-    TextTrackDefaultMode(super::PageTextTrackDefaultModeTurnAction),
     TextTrackLoad(super::PageTextTrackLoadTurnAction),
     ViewTransitionUpdate(super::PageViewTransitionUpdateTurnAction),
 }
@@ -513,10 +503,6 @@ impl RendererPageDomManipulationSender {
     pub(crate) fn form_navigation(&self) -> RendererPageFormNavigationSender {
         RendererPageFormNavigationSender::new(self.route.clone(), self.root_document)
     }
-    pub(crate) fn text_track_default_mode(&self) -> RendererPageTextTrackDefaultModeSender {
-        RendererPageTextTrackDefaultModeSender::new(self.route.clone(), self.root_document)
-    }
-
     pub(crate) fn view_transition_update(&self) -> RendererPageViewTransitionUpdateSender {
         RendererPageViewTransitionUpdateSender::new(self.route.clone(), self.root_document)
     }

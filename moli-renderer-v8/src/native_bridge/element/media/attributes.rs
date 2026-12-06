@@ -634,7 +634,6 @@ fn begin_media_load(
     if use_child_sources {
         runtime.begin_media_source_cursor(handle, sequence);
     }
-    super::apply_default_text_track_modes_for_media(scope, runtime_ptr, handle);
     super::queue_media_selection_text_track_loads(scope, runtime_ptr, handle, sequence);
     let runtime = unsafe { &mut *runtime_ptr };
     let _ = runtime.set_media_error_code(handle, None);

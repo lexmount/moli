@@ -85,9 +85,6 @@ impl PageVm {
             PageDomManipulationTurnAction::FormNavigation(action) => {
                 action.into_page_task_completion()
             }
-            PageDomManipulationTurnAction::TextTrackDefaultMode(action) => {
-                action.into_page_task_completion()
-            }
             PageDomManipulationTurnAction::TextTrackLoad(action) => {
                 action.into_page_task_completion()
             }

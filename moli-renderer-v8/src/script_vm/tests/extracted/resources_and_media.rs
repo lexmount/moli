@@ -1130,7 +1130,7 @@ globalThis.__defaultTrackPolicyEvents = [];
 const captions = document.getElementById("captions");
 captions.addEventListener("load", () => __defaultTrackPolicyEvents.push("load"));
 captions.addEventListener("error", () => __defaultTrackPolicyEvents.push("error"));
-void captions.track;
+void captions.parentElement.textTracks;
 "#,
         None,
     )
@@ -1148,14 +1148,7 @@ void captions.track;
         .expect("parser EOF should prepare interactive");
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .expect("interactive should discover the default track");
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("default track mode-selection task")
-    );
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     assert!(
         vm.run_one_text_track_networking_task_executor_turn(&loader)
             .await
@@ -1212,10 +1205,14 @@ async fn stale_text_track_start_releases_media_canplay_gate() {
     vm.exec(
         r#"
         globalThis.__staleTrackGateEvents = [];
+        globalThis.__staleTrackGateListEvents = [];
         const clip = document.getElementById("clip");
         const captions = document.getElementById("captions");
         for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay"]) {
           clip.addEventListener(type, () => __staleTrackGateEvents.push(type));
+        }
+        for (const type of ["addtrack", "change", "removetrack"]) {
+          clip.textTracks.addEventListener(type, () => __staleTrackGateListEvents.push(type));
         }
         for (const type of ["load", "error"]) {
           captions.addEventListener(type, () => __staleTrackGateEvents.push(`track-${type}`));
@@ -1250,23 +1247,16 @@ async fn stale_text_track_start_releases_media_canplay_gate() {
         .expect("media sequence")
         .id();
 
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadstart owner turn")
-        .await;
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("default-mode DOM turn")
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
+    for _ in 0..6 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "remaining media setup event")
+            .await;
+    }
+    assert_eq!(
+        vm.eval("__staleTrackGateListEvents.join('|')")
+            .expect("pre-stale text-track list event trace"),
+        "addtrack|change"
     );
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media durationchange owner turn")
-        .await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media resize owner turn").await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadedmetadata owner turn")
-        .await;
-    run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadeddata owner turn")
-        .await;
     assert_eq!(
         vm.eval("__staleTrackGateEvents.join('|')")
             .expect("pre-stale event trace"),
@@ -1301,6 +1291,12 @@ async fn stale_text_track_start_releases_media_canplay_gate() {
         "stale retirement must settle the media selection gate"
     );
 
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "text-track removal event").await;
+    assert_eq!(
+        vm.eval("__staleTrackGateListEvents.join('|')")
+            .expect("post-stale text-track list event trace"),
+        "addtrack|change|removetrack"
+    );
     run_next_page_media_element_event_for_test(
         &mut vm,
         &loader,

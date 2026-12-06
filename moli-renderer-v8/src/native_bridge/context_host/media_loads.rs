@@ -431,8 +431,7 @@ impl PageScriptHost {
                 if target.owner() == WindowExecutionContextOwner::Frame(owner.local_window_id)
                     && !self.media_delays_document_load_event(pending.owner_document_handle)
                 {
-                    // The existing lifecycle resident retains its exact load
-                    // boundary while blocked; this only makes it runnable.
+                    // Resume the exact Document's completion check.
                     self.frame_owner_store
                         .resume_current_main_document_load_after_resources(owner);
                 }

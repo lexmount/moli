@@ -1,6 +1,9 @@
 use super::*;
 
 use crate::page_task_queue::RendererOwnerWakeSource;
+use crate::page_task_queue::RendererPageMediaElementEventTaskKind::{
+    Playback, TextTrackListEvent, TextTrackSelection,
+};
 
 fn take_wake_sources(
     wake_rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
@@ -8,6 +11,34 @@ fn take_wake_sources(
     std::iter::from_fn(|| wake_rx.try_recv().ok())
         .map(|wake| wake.source_for_test())
         .collect()
+}
+
+async fn run_initial_track_selection(
+    page_vm: &mut PageVm,
+    loader: &crate::network::ResourceRequestClient,
+) -> anyhow::Result<()> {
+    for kind in [TextTrackListEvent, TextTrackSelection] {
+        assert!(
+            page_vm
+                .run_next_media_element_event_of_kind_for_test(kind, loader)
+                .await?,
+            "expected the media source's {kind:?} task"
+        );
+    }
+    Ok(())
+}
+
+async fn run_track_list_change(
+    page_vm: &mut PageVm,
+    loader: &crate::network::ResourceRequestClient,
+) -> anyhow::Result<()> {
+    assert!(
+        page_vm
+            .run_next_media_element_event_of_kind_for_test(Playback, loader)
+            .await?,
+        "automatic selection should queue the list's change event"
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -31,17 +62,8 @@ globalThis.__startCompletionTrack = track;
 "queued"
 "#,
         )?;
-        assert!(
-            page_vm
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::DomManipulation(
-                        PageDomManipulationTestFamily::TextTrackDefaultMode
-                    ),
-                    &loader,
-                )
-                .await?,
-            "automatic selection should publish the load-start task"
-        );
+        run_initial_track_selection(&mut page_vm, &loader).await?;
+        run_track_list_change(&mut page_vm, &loader).await?;
         assert!(
             page_vm.has_ready_page_networking_task(),
             "load start should be the next stable Page task"
@@ -120,28 +142,19 @@ document.body.append(video);
 "#,
         )?;
 
+        run_initial_track_selection(&mut page_vm, &loader).await?;
+        run_track_list_change(&mut page_vm, &loader).await?;
         assert!(
             page_vm
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::DomManipulation(
-                        PageDomManipulationTestFamily::TextTrackDefaultMode
-                    ),
-                    &loader,
-                )
+                .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
                 .await?,
-            "automatic selection should run first"
+            "load start should run after the list notifications"
         );
         assert!(
             page_vm
                 .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
                 .await?,
-            "load start should run second"
-        );
-        assert!(
-            page_vm
-                .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
-                .await?,
-            "successful terminal should run third"
+            "successful terminal should run after load start"
         );
         assert_eq!(
             page_vm
@@ -189,17 +202,7 @@ globalThis.__staleTextTrack = track;
 "queued"
 "#,
         )?;
-        assert!(
-            page_vm
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::DomManipulation(
-                        PageDomManipulationTestFamily::TextTrackDefaultMode
-                    ),
-                    &loader,
-                )
-                .await?,
-            "automatic selection should publish one exact start task"
-        );
+        run_initial_track_selection(&mut page_vm, &loader).await?;
         let stale = page_vm
             .claim_exact_selected_page_task_for_test(
                 PageSelectedTaskTestSelector::TextTrackNetworking,
@@ -290,31 +293,21 @@ globalThis.__typedTrack = track;
         assert!(!page_vm.vm().has_ready_timeout());
         assert_eq!(
             take_wake_sources(&mut wake_rx),
-            vec![RendererOwnerWakeSource::DomManipulationTask]
+            vec![RendererOwnerWakeSource::MediaElementEventTask]
         );
 
-        assert!(
-            page_vm
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::DomManipulation(
-                        PageDomManipulationTestFamily::TextTrackDefaultMode
-                    ),
-                    &loader,
-                )
-                .await?,
-            "default mode should run through DOM manipulation"
-        );
-        let wakes = take_wake_sources(&mut wake_rx);
+        run_initial_track_selection(&mut page_vm, &loader).await?;
         assert_eq!(
-            wakes
-                .iter()
-                .filter(|source| **source == RendererOwnerWakeSource::NetworkingTask)
-                .count(),
-            1,
-            "default-mode application must naturally publish one Networking admission"
+            take_wake_sources(&mut wake_rx),
+            vec![
+                RendererOwnerWakeSource::MediaElementEventTask,
+                RendererOwnerWakeSource::NetworkingTask,
+            ],
+            "automatic selection naturally wakes the list change and the Networking start"
         );
         assert!(!page_vm.vm().has_ready_timeout());
 
+        run_track_list_change(&mut page_vm, &loader).await?;
         assert!(
             page_vm
                 .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
@@ -383,18 +376,9 @@ globalThis.__failedTypedTrack = track;
 "#,
         )?;
         take_wake_sources(&mut wake_rx);
-        assert!(
-            page_vm
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::DomManipulation(
-                        PageDomManipulationTestFamily::TextTrackDefaultMode
-                    ),
-                    &loader,
-                )
-                .await?,
-            "default-mode DOM turn"
-        );
+        run_initial_track_selection(&mut page_vm, &loader).await?;
         take_wake_sources(&mut wake_rx);
+        run_track_list_change(&mut page_vm, &loader).await?;
 
         assert!(
             page_vm
