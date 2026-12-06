@@ -601,6 +601,46 @@ fn owner_style_data_import_feeds_computed_style_without_hiding_cssom_import_rule
     );
 }
 #[test]
+fn nested_data_stylesheet_import_uses_the_same_encoding_for_urls_and_style() {
+    let mut vm = new_storage_test_vm("https://data-import-encoding.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const head = document.head || html.appendChild(document.createElement('head'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  const target = body.appendChild(document.createElement('div'));
+  target.id = 'styled';
+  return ['text/css', 'text/css;charset=UTF-8'].map(mime => {
+    const leaf = 'data:text/css,%23styled%7Bcolor:green%7D/*café*/';
+    const css = '@charset "windows-1252"; @import "' + leaf + '"; #styled { --label: café; }';
+    const parent = 'data:' + mime + ',' + encodeURIComponent(css).replaceAll('%C3%A9', '%E9');
+    const style = document.createElement('style');
+    style.textContent = '@import "' + parent + '";';
+    head.appendChild(style);
+
+    const nestedImport = style.sheet.cssRules[0].styleSheet.cssRules[0];
+    const computed = getComputedStyle(target);
+    const result = [
+      decodeURIComponent(nestedImport.href),
+      computed.getPropertyValue('--label').trim(),
+      computed.color
+    ].join('|');
+    style.remove();
+    return result;
+  }).join(';');
+})()
+"#,
+        )
+        .expect("nested data imports should preserve the selected encoding");
+    assert_eq!(
+        result,
+        "data:text/css,#styled{color:green}/*café*/|café|rgb(0, 128, 0);data:text/css,#styled{color:green}/*caf�*/|caf�|rgb(0, 128, 0)"
+    );
+}
+
+#[test]
 fn css_scope_nested_declarations_are_exposed_in_cssom() {
     let mut vm = new_storage_test_vm("https://css-scope-nested-declarations-cssom.test/");
 
