@@ -214,8 +214,10 @@ pub fn constructor<'s>(
         }
     }
     // Read the source only after all observable dictionary conversions.
-    let mut bytes = init.data.to_vec(scope);
-    bytes.truncate(size);
+    let bytes = init
+        .data
+        .copy_prefix(scope, size)
+        .expect("AudioData source length already validated");
     let Some(data) = array_buffer_from_bytes(scope, bytes) else {
         return;
     };
