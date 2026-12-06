@@ -33,7 +33,8 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
-    /// Derives the source view from canonical box provenance.
+    /// Derives box provenance within this storage tree. Use `source_view` for
+    /// Document queries so the returned IDs are paired with their actual owner.
     ///
     /// Ordinary sources need only the box's provenance. Split inline geometry
     /// also follows the recorded construction order for that source.
@@ -137,11 +138,7 @@ where
 
     /// Returns the principal CSS box and the tree that owns its local box IDs.
     pub fn principal_box_for_source(&self, source: N) -> Option<(&Self, &FrozenLayoutBox<N>)> {
-        let tree = self
-            .embedded_svg_css_ancestry(source)
-            .last()
-            .map_or(self, |(_, _, subtree)| subtree.tree.as_ref());
-        Some((tree, tree.local_principal_box_for_source(source)?))
+        self.source_view(source).principal_box()
     }
 
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
@@ -193,10 +190,7 @@ where
     /// without transforms, integer rounding, or absolute CSS zoom. A source
     /// without an applicable principal box keeps its computed value.
     pub fn used_size_for_source(&self, source: N) -> Option<LayoutUsedSize> {
-        let layout_box = self
-            .boxes
-            .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))?;
+        let (_, layout_box) = self.principal_box_for_source(source)?;
         layout_box.used_size()
     }
 
@@ -204,8 +198,8 @@ where
     /// collect this into an operation-local lookup; no index is retained by
     /// the frozen tree, and no DOM or style input is consulted.
     pub fn used_sizes(&self) -> impl Iterator<Item = (N, LayoutUsedSize)> + '_ {
-        self.boxes
-            .iter()
+        self.css_layout_trees()
+            .flat_map(|tree| tree.boxes.iter())
             .filter_map(|layout_box| Some((layout_box.principal_source?, layout_box.used_size()?)))
     }
 
@@ -217,9 +211,8 @@ where
     /// authored width/height CSS, and therefore remains correct for
     /// percentages, `calc()`, box sizing, borders, padding, and transforms.
     pub fn local_content_box_for_source(&self, source: N) -> Option<LayoutRect> {
-        let box_id = self.source_output(source)?.principal_box?;
-        self.box_geometry(box_id)
-            .map(|geometry| geometry.content_box)
+        let (_, layout_box) = self.principal_box_for_source(source)?;
+        Some(layout_box.content_box)
     }
 
     /// Resolves CSSOM View element metrics while allowing the renderer to hide
@@ -236,21 +229,21 @@ where
         source: N,
         mut offset_parent_is_exposed: impl FnMut(N) -> bool,
     ) -> Option<LayoutElementMetrics<N>> {
-        self.element_metrics(source, &mut offset_parent_is_exposed)
+        let view = self.source_view(source);
+        let mut metrics = view
+            .tree
+            .local_element_metrics(source, &mut offset_parent_is_exposed)?;
+        if !view.embeddings.is_empty() {
+            metrics.place_in_viewport(view.viewport_space()?);
+        }
+        Some(metrics)
     }
 
-    fn element_metrics(
+    pub(super) fn local_element_metrics(
         &self,
         source: N,
         offset_parent_is_exposed: &mut impl FnMut(N) -> bool,
     ) -> Option<LayoutElementMetrics<N>> {
-        if let Some((root, subtree)) = self.embedded_svg_css_layout(source) {
-            let mut metrics = subtree
-                .tree
-                .element_metrics(source, offset_parent_is_exposed)?;
-            metrics.place_in_viewport(self.embedded_svg_css_space(root, subtree)?);
-            return Some(metrics);
-        }
         let output = self.source_output(source)?;
         let box_id = output.principal_box?;
         let geometry = self.box_geometry(box_id)?;
@@ -365,8 +358,7 @@ where
     /// Returns used Grid tracks from the same frozen epoch as other CSSOM
     /// geometry, normalized out of the container's effective CSS zoom.
     pub fn used_grid_tracks_for_source(&self, source: N) -> Option<LayoutResolvedGridTracks> {
-        let output = self.source_output(source)?;
-        let layout_box = self.boxes.get(output.principal_box?.index())?;
+        let (_, layout_box) = self.principal_box_for_source(source)?;
         let mut grid = layout_box.resolved_grid_tracks.clone()?;
         let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
         for tracks in [&mut grid.rows, &mut grid.columns] {
@@ -385,6 +377,13 @@ where
         source: N,
         viewport_point: LayoutPoint,
     ) -> Option<LayoutPoint> {
+        let view = self.source_view(source);
+        let to_local = view.viewport_space()?.local_to_viewport.inverse()?;
+        view.tree
+            .local_event_offset(source, to_local.map_point(viewport_point))
+    }
+
+    fn local_event_offset(&self, source: N, viewport_point: LayoutPoint) -> Option<LayoutPoint> {
         let output = self.source_output(source)?;
         let box_id = output.principal_box?;
         if let Some(inline_fragment) = output.fragments.iter().find_map(|id| {
@@ -417,7 +416,17 @@ where
     }
 
     pub fn box_model_for_source(&self, source: N) -> Option<LayoutBoxModel> {
-        self.box_model_for_output(&self.source_output(source)?)
+        let view = self.source_view(source);
+        let (tree, output) = view.output()?;
+        let mut model = tree.box_model_for_output(&output)?;
+        if !view.embeddings.is_empty() {
+            let transform = view.viewport_space()?.local_to_viewport;
+            model.content = transform.map_quad(model.content);
+            model.padding = transform.map_quad(model.padding);
+            model.border = transform.map_quad(model.border);
+            model.margin = transform.map_quad(model.margin);
+        }
+        Some(model)
     }
 
     pub(super) fn box_model_for_output(&self, output: &LayoutNodeOutput) -> Option<LayoutBoxModel> {
@@ -440,24 +449,28 @@ where
     }
 
     pub fn client_rects_for_source(&self, source: N) -> Vec<LayoutQuad> {
-        self.source_output(source)
-            .map_or_else(Vec::new, |output| self.client_rects_for_output(&output))
+        self.source_quads(source, Self::client_rects_for_output)
     }
 
-    pub(crate) fn client_rects_for_sources<'a>(
-        &'a self,
-        sources: &'a [N],
-    ) -> impl Iterator<Item = (N, LayoutQuad)> + 'a {
-        let mut outputs = sources.iter().map(|&source| (source, None)).collect();
-        self.source_outputs(&mut outputs);
-        sources.iter().flat_map(move |&source| {
-            outputs
-                .get(&source)
-                .and_then(Option::as_ref)
-                .map_or_else(Vec::new, |output| self.client_rects_for_output(output))
-                .into_iter()
-                .map(move |quad| (source, quad))
-        })
+    fn source_quads(
+        &self,
+        source: N,
+        project: impl FnOnce(&Self, &LayoutNodeOutput) -> Vec<LayoutQuad>,
+    ) -> Vec<LayoutQuad> {
+        let view = self.source_view(source);
+        let Some((tree, output)) = view.output() else {
+            return Vec::new();
+        };
+        let Some(space) = view.viewport_space() else {
+            return Vec::new();
+        };
+        let mut quads = project(tree, &output);
+        if space.local_to_viewport != LayoutTransform2D::IDENTITY {
+            for quad in &mut quads {
+                *quad = space.local_to_viewport.map_quad(*quad);
+            }
+        }
+        quads
     }
 
     pub(super) fn client_rects_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
@@ -497,8 +510,7 @@ where
     }
 
     pub fn content_quads_for_source(&self, source: N) -> Vec<LayoutQuad> {
-        self.source_output(source)
-            .map_or_else(Vec::new, |output| self.content_quads_for_output(&output))
+        self.source_quads(source, Self::content_quads_for_output)
     }
 
     pub(super) fn content_quads_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
@@ -527,8 +539,8 @@ where
     }
 
     pub fn text_range_rects(&self, source: N, utf16_range: Range<usize>) -> Vec<LayoutQuad> {
-        self.source_output(source).map_or_else(Vec::new, |output| {
-            self.text_range_rects_for_output(&output, utf16_range)
+        self.source_quads(source, |tree, output| {
+            tree.text_range_rects_for_output(output, utf16_range)
         })
     }
 

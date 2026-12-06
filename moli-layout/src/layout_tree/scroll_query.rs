@@ -20,40 +20,37 @@ where
 {
     /// Ordered scroll inputs from the hit box through this document's viewport.
     pub fn wheel_scroll_chain_for_source(&self, source: N) -> Vec<LayoutScrollInput<N>> {
-        if let Some((root, subtree)) = self.embedded_svg_css_layout(source) {
-            let mut chain = subtree.tree.wheel_scroll_chain_for_source(source);
-            chain.retain(|input| !input.is_viewport);
-            chain.extend(self.wheel_scroll_chain_for_source(root));
-            return chain;
-        }
-        let start = self.source_output(source).and_then(|output| {
+        let view = self.source_view(source);
+        let start = view.tree.source_output(source).and_then(|output| {
             output
                 .principal_box
                 .or_else(|| {
                     output
                         .fragments
                         .iter()
-                        .find_map(|&id| self.fragment_box(id))
+                        .find_map(|&id| view.tree.fragment_box(id))
                 })
                 .or_else(|| output.scroll_proxy_boxes.first().copied())
         });
         let mut seen = HashSet::new();
-        std::iter::successors(Some(start.unwrap_or(self.root_box)), |&id| {
-            let geometry = self.box_geometry(id)?;
-            geometry.layout_parent.or(geometry.parent)
-        })
-        .filter_map(|id| self.scroll_input_for_box(id))
-        .filter(|input| seen.insert(input.source))
-        .collect()
+        view.ancestor_origins(Some(start.unwrap_or(view.tree.root_box)))
+            .flat_map(|(tree, start)| {
+                tree.layout_ancestor_ids(start)
+                    .filter_map(move |id| tree.scroll_input_for_box(id))
+                    .filter(move |input| !input.is_viewport || std::ptr::eq(tree, self))
+            })
+            .filter(|input| seen.insert(input.source))
+            .collect()
     }
 
     pub fn scroll_into_view_geometry_for_source(
         &self,
         source: N,
     ) -> Option<LayoutScrollIntoViewGeometry<N>> {
-        if let Some((root, subtree)) = self.embedded_svg_css_layout(source) {
-            let mut geometry = subtree.tree.scroll_into_view_geometry_for_source(source)?;
-            let space = self.embedded_svg_css_space(root, subtree)?;
+        let view = self.source_view(source);
+        let mut geometry = view.tree.local_scroll_into_view(source)?;
+        for embedding in view.embeddings.iter().rev() {
+            let space = embedding.placement()?.css_space;
             for quad in &mut geometry.target_rects {
                 *quad = space.local_to_viewport.map_quad(*quad);
             }
@@ -61,20 +58,23 @@ where
             // Scrolling can continue at the enclosing SVG box's CSS ancestors.
             geometry
                 .scroll_containers
-                .retain(|container| container.source != subtree.tree.source_root());
+                .retain(|container| container.source != embedding.child.tree.source_root());
             for container in &mut geometry.scroll_containers {
                 container.metrics.place_in_viewport(space);
             }
-            if let Some(outer) = self.scroll_into_view_geometry_for_source(root) {
+            if let Some(outer) = embedding.parent.local_scroll_into_view(embedding.svg) {
                 geometry.scroll_containers.extend(outer.scroll_containers);
             }
-            return Some(geometry);
         }
+        Some(geometry)
+    }
+
+    fn local_scroll_into_view(&self, source: N) -> Option<LayoutScrollIntoViewGeometry<N>> {
         let output = self.source_output(source)?;
         let (target_box, target_rects) = if let Some(box_id) = output.principal_box {
-            let mut rects = self.client_rects_for_source(source);
+            let mut rects = self.client_rects_for_output(&output);
             if rects.is_empty() {
-                rects = self.content_quads_for_source(source);
+                rects = self.content_quads_for_output(&output);
             }
             (box_id, rects)
         } else if let Some(box_id) = output
@@ -82,7 +82,7 @@ where
             .iter()
             .find_map(|fragment| self.fragment_box(*fragment))
         {
-            (box_id, self.content_quads_for_source(source))
+            (box_id, self.content_quads_for_output(&output))
         } else {
             output.scroll_proxy_boxes.iter().find_map(|box_id| {
                 let rects = self.scroll_target_rects_for_box(*box_id);
@@ -92,13 +92,9 @@ where
         if target_rects.is_empty() {
             return None;
         }
-        let mut candidate = self
-            .box_geometry(target_box)
-            .and_then(|geometry| geometry.layout_parent.or(geometry.parent));
         let mut seen = HashSet::new();
         let mut scroll_containers = Vec::new();
-        while let Some(box_id) = candidate {
-            let geometry = self.box_geometry(box_id)?;
+        for box_id in self.layout_ancestor_ids(target_box).skip(1) {
             let extent = self.scroll_extent(box_id)?;
             if (extent.is_scroll_container || box_id == self.root_box)
                 && let Some(container_source) = self
@@ -106,14 +102,13 @@ where
                     .get(box_id.index())
                     .and_then(|layout_box| layout_box.geometry_source)
                 && seen.insert(container_source)
-                && let Some(metrics) = self.element_metrics_for_source(container_source)
+                && let Some(metrics) = self.local_element_metrics(container_source, &mut |_| true)
             {
                 scroll_containers.push(LayoutScrollContainerMetrics {
                     source: container_source,
                     metrics,
                 });
             }
-            candidate = geometry.layout_parent.or(geometry.parent);
         }
         Some(LayoutScrollIntoViewGeometry {
             target_rects,
@@ -170,10 +165,8 @@ where
         target: N,
         root: Option<N>,
     ) -> Option<LayoutIntersectionGeometry> {
-        let embeddings: Vec<_> = self.embedded_svg_css_ancestry(target).collect();
-        let mut tree = embeddings
-            .last()
-            .map_or(self, |(_, _, subtree)| subtree.tree.as_ref());
+        let view = self.source_view(target);
+        let mut tree = view.tree;
         let output = tree.source_output(target).unwrap_or_default();
         let mut target_rects = tree.client_rects_for_output(&output);
         let target_box = output.principal_box;
@@ -195,10 +188,10 @@ where
             root_box,
         );
 
-        for &(parent, svg, subtree) in embeddings.iter().rev() {
-            let (size, space) = parent.local_svg_viewport_space(svg)?;
-            let svg_to_parent = space.local_to_viewport;
-            let to_parent = svg_to_parent.concatenate(subtree.to_svg_viewport);
+        for embedding in view.embeddings.iter().rev() {
+            let placement = embedding.placement()?;
+            let svg_to_parent = placement.svg_to_parent;
+            let to_parent = placement.css_space.local_to_viewport;
             if root_box.is_some() {
                 // Once the root is reached, the remaining embeddings only
                 // project the reported rectangles into the Document viewport.
@@ -211,34 +204,33 @@ where
             for clip in &mut ancestor_clips {
                 clip.to_root_viewport = to_parent.concatenate(clip.to_root_viewport);
             }
-            if let Some(clip) = subtree.viewport_clip {
-                ancestor_clips.push(LayoutIntersectionClip {
-                    rect: LayoutTransform2D::IDENTITY.map_rect(clip),
-                    to_root_viewport: to_parent,
-                    is_scrollport: false,
-                });
-            }
-            ancestor_clips.extend(subtree.svg_ancestor_clips.iter().rev().map(|&quad| {
-                LayoutIntersectionClip {
-                    rect: quad,
-                    to_root_viewport: svg_to_parent,
-                    is_scrollport: false,
-                }
-            }));
-            let viewport = parent.svg_viewports.get(&svg)?;
-            if viewport.clips_overflow && root != Some(svg) {
+            ancestor_clips.extend(
+                embedding
+                    .child
+                    .svg_ancestor_clips
+                    .iter()
+                    .rev()
+                    .filter(|clip| !clip.is_svg_root || root != Some(embedding.svg))
+                    .map(|clip| LayoutIntersectionClip {
+                        rect: clip.rect,
+                        to_root_viewport: svg_to_parent,
+                        is_scrollport: false,
+                    }),
+            );
+            let viewport = placement.viewport;
+            if viewport.clips_overflow && root != Some(embedding.svg) {
                 ancestor_clips.push(LayoutIntersectionClip {
                     rect: LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(
                         0.0,
                         0.0,
-                        size.width,
-                        size.height,
+                        viewport.size.width,
+                        viewport.size.height,
                     )),
                     to_root_viewport: svg_to_parent,
                     is_scrollport: false,
                 });
             }
-            tree = parent;
+            tree = embedding.parent;
             scope_target = Some(viewport.owner);
             root_box = root_in_tree(tree);
             tree.append_intersection_clips(&mut ancestor_clips, &[], scope_target, root_box);
@@ -344,22 +336,21 @@ where
         }
     }
 
+    fn layout_ancestor_ids(
+        &self,
+        start: LayoutOutputBoxId,
+    ) -> impl Iterator<Item = LayoutOutputBoxId> + '_ {
+        std::iter::successors(Some(start), |&id| {
+            let geometry = self.box_geometry(id)?;
+            geometry.layout_parent.or(geometry.parent)
+        })
+    }
+
     fn box_is_layout_descendant_of(
         &self,
-        mut candidate: LayoutOutputBoxId,
+        candidate: LayoutOutputBoxId,
         ancestor: LayoutOutputBoxId,
     ) -> bool {
-        loop {
-            if candidate == ancestor {
-                return true;
-            }
-            let Some(parent) = self
-                .box_geometry(candidate)
-                .and_then(|geometry| geometry.layout_parent.or(geometry.parent))
-            else {
-                return false;
-            };
-            candidate = parent;
-        }
+        self.layout_ancestor_ids(candidate).any(|id| id == ancestor)
     }
 }

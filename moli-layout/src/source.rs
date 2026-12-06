@@ -777,8 +777,7 @@ pub struct InlineSvgEmbeddedLayout<N> {
     pub(crate) descendants: Range<usize>,
     pub(crate) tree: Arc<crate::FrozenLayoutTree<N>>,
     pub(crate) to_svg_viewport: crate::LayoutTransform2D,
-    pub(crate) viewport_clip: Option<crate::LayoutRect>,
-    pub(crate) svg_ancestor_clips: Box<[crate::LayoutQuad]>,
+    pub(crate) svg_ancestor_clips: Box<[crate::svg::SvgAncestorClip]>,
     retention: crate::LayoutTreeRetentionMetrics,
 }
 
@@ -794,7 +793,6 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgEmbeddedLayout<N> {
             descendants,
             tree: Arc::from(tree),
             to_svg_viewport: crate::LayoutTransform2D::IDENTITY,
-            viewport_clip: None,
             svg_ancestor_clips: Box::default(),
             retention,
         }
@@ -888,23 +886,12 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
         Vec<(N, crate::LayoutQuad)>,
     ) {
         let (paint, projection) = self.scene.project(viewport, geometry);
-        let mut objects: Vec<_> = projection
+        let objects = projection
             .objects
             .into_iter()
             .filter(|&(index, _)| index != 0)
             .map(|(index, bounds)| (self.elements[index], bounds))
             .collect();
-        if geometry {
-            for subtree in &self.embedded {
-                let sources = &self.elements[subtree.descendants.clone()];
-                objects.extend(
-                    subtree
-                        .tree
-                        .client_rects_for_sources(sources)
-                        .map(|(source, quad)| (source, subtree.to_svg_viewport.map_quad(quad))),
-                );
-            }
-        }
         (paint, objects)
     }
 }

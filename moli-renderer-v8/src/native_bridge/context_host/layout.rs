@@ -1075,10 +1075,14 @@ impl PageScriptHost {
         let mut sources = queries
             .iter()
             .filter_map(|query| match *query {
-                LayoutQuery::ClientRects { source }
+                LayoutQuery::BoxModel { source }
+                | LayoutQuery::ClientRects { source }
                 | LayoutQuery::ContentQuads { source }
+                | LayoutQuery::TextRangeRects { source, .. }
                 | LayoutQuery::ElementMetrics { source }
                 | LayoutQuery::ResizeObserverMetrics { source }
+                | LayoutQuery::UsedGridTracks { source }
+                | LayoutQuery::EventOffset { source, .. }
                 | LayoutQuery::ScrollIntoViewGeometry { source } => Some(source),
                 LayoutQuery::IntersectionGeometry { target, .. } => Some(target),
                 _ => None,

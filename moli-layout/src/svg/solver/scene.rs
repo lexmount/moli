@@ -16,11 +16,12 @@ use crate::{
     LayoutSize, LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics,
     SvgReferenceDependencies,
     svg::{
-        SvgBrush, SvgEffects, SvgEmbeddedContent, SvgHitTarget, SvgMarker, SvgMask, SvgMaskScene,
-        SvgMaskSource, SvgPattern, SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeInput,
-        SvgShapeMarkers, SvgShapeStroke, SvgTextSpanGeometry, SvgViewport,
-        resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
-        svg_children_bounds, svg_css_filter, svg_positioning_rect,
+        SvgBrush, SvgClip, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget,
+        SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneChildren,
+        SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke,
+        SvgTextSpanGeometry, SvgViewport, resolve_svg_image_transform, resolve_svg_stroke,
+        resolve_svg_transform, svg_blend_mode, svg_children_bounds, svg_css_filter,
+        svg_positioning_rect,
     },
 };
 use moli_svg::{
@@ -1038,30 +1039,19 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     ) -> Option<SvgSceneNode> {
         let services = self.text_services?;
         let region = svg_positioning_rect(computed, viewport)?;
-        let local = resolve_svg_transform(computed, viewport, || {
-            Some(moli_svg::SvgGeometryBox {
-                x: region.x.into(),
-                y: region.y.into(),
-                width: region.width.into(),
-                height: region.height.into(),
-            })
-        })?;
+        let object_bounds = rect_bounds(region);
+        let local = resolve_svg_transform(computed, viewport, || Some(object_bounds))?;
         let zoom = computed.effective_zoom.value();
         let size = LayoutSize::new(region.width * zoom, region.height * zoom);
         let bounds = LayoutRect::new(0.0, 0.0, size.width, size.height);
         let unzoom = 1.0 / f64::from(zoom);
-        let transform = local.concatenate(LayoutTransform2D::new([
-            unzoom,
-            0.0,
-            0.0,
-            unzoom,
-            region.x.into(),
-            region.y.into(),
-        ]));
+        let placement =
+            LayoutTransform2D::new([unzoom, 0.0, 0.0, unzoom, region.x.into(), region.y.into()]);
+        let transform = local.concatenate(placement);
         self.record_dom_metrics(
             element_index,
             SvgDomMetrics {
-                object_bounds: Some(rect_bounds(region)),
+                object_bounds: Some(object_bounds),
                 local_transform: Some(local),
                 ..Default::default()
             },
@@ -1086,9 +1076,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 .foreign_object(element, size, clips_overflow, &mut services.borrow_mut())?;
         let first = self.elements.len();
         self.elements.extend(layout.descendants);
-        let mut embedded =
+        let embedded =
             InlineSvgEmbeddedLayout::new(element_index, first..self.elements.len(), layout.tree);
-        embedded.viewport_clip = clips_overflow.then_some(bounds);
         self.retained_bytes = self
             .retained_bytes
             .saturating_add(embedded.retention_metrics().estimated_geometry_bytes);
@@ -1096,6 +1085,14 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         let content = SvgEmbeddedContent {
             bounds,
             clips_overflow,
+            clip: self
+                .clip_path(element, computed, viewport, object_bounds)
+                .and_then(|clip| {
+                    Some(Arc::new(SvgEmbeddedClip {
+                        clip,
+                        to_content: placement.inverse()?,
+                    }))
+                }),
             snapshot: layout.snapshot,
             opacity: computed.clone_opacity(),
             blend: svg_blend_mode(computed),
@@ -1474,17 +1471,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         bounds: moli_svg::SvgGeometryBox,
         apply_css_filter: bool,
     ) -> SvgEffects {
-        let clip = match computed.clone_clip_path() {
-            ComputedClipPath::Url(reference) => svg_clip(
-                self.reads,
-                element,
-                &reference,
-                viewport,
-                bounds,
-                self.text_services,
-            ),
-            _ => None,
-        };
+        let clip = self.clip_path(element, computed, viewport, bounds);
         // Presentation attributes can reference an SVG filter even though
         // Stylo currently only accepts filter functions in the CSS property.
         let filter = match svg_filter_attribute(self.reads, element, computed) {
@@ -1497,6 +1484,26 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             filter,
             mask: None,
         }
+    }
+
+    fn clip_path(
+        &self,
+        element: S::NodeId,
+        computed: &ComputedValues,
+        viewport: SvgViewport,
+        bounds: moli_svg::SvgGeometryBox,
+    ) -> Option<SvgClip> {
+        let ComputedClipPath::Url(reference) = computed.clone_clip_path() else {
+            return None;
+        };
+        svg_clip(
+            self.reads,
+            element,
+            &reference,
+            viewport,
+            bounds,
+            self.text_services,
+        )
     }
 
     fn shape_brush(

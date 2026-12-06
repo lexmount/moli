@@ -12,7 +12,7 @@ use crate::{
     PaintFillRule, PaintPathElement, PaintShape,
 };
 
-use super::{SvgClip, SvgEffects, SvgMaskShape, SvgMaskSource, SvgSceneNode, svg_stroke_contains};
+use super::{SvgClip, SvgMaskShape, SvgMaskSource, SvgSceneNode, svg_stroke_contains};
 
 /// Event targeting sampled alongside geometry and paint style.
 #[derive(Clone, Copy, Debug)]
@@ -105,50 +105,29 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
         hits: &mut Vec<LayoutHit<N>>,
     ) {
         for node in children.iter().rev() {
-            let (index, transform, effects) = match node {
-                SvgSceneNode::Shape(shape) => (
-                    shape.element_index,
-                    shape.transform,
-                    shape.effects.as_deref(),
-                ),
-                SvgSceneNode::Text {
-                    element_index,
-                    transform,
-                    effects,
-                    ..
-                }
-                | SvgSceneNode::Container {
-                    element_index,
-                    transform,
-                    effects,
-                    ..
-                } => (*element_index, *transform, effects.as_deref()),
-                SvgSceneNode::Embedded {
-                    element_index,
-                    transform,
-                    ..
-                } => (*element_index, *transform, None),
-            };
-            let index = index.saturating_add_signed(index_offset);
-            let transform = parent.concatenate(transform);
+            let index = node.element_index().saturating_add_signed(index_offset);
+            let transform = parent.concatenate(node.local_transform());
             let Some(inverse) = transform.inverse() else {
                 continue;
             };
             let local = inverse.map_point(point);
-            if !effects_allow(effects, local) {
+            let clips = node.clips(parent, transform);
+            let passes_viewport = clips.viewport.is_none_or(|(bounds, placement)| {
+                placement
+                    .inverse()
+                    .is_some_and(|inverse| bounds.contains(inverse.map_point(point)))
+            });
+            let passes_path = clips.path.is_none_or(|path| {
+                path.to_viewport
+                    .inverse()
+                    .is_some_and(|inverse| clip_contains(path.clip, inverse.map_point(point)))
+            });
+            if !passes_viewport || !passes_path {
                 continue;
             }
             let target = self.hit_targets.get(index).copied().flatten();
             match node {
-                SvgSceneNode::Container { clip, children, .. } => {
-                    if clip.is_some_and(|(bounds, placement)| {
-                        !parent
-                            .concatenate(placement)
-                            .inverse()
-                            .is_some_and(|inverse| bounds.contains(inverse.map_point(point)))
-                    }) {
-                        continue;
-                    }
+                SvgSceneNode::Container { children, .. } => {
                     self.hit_children(
                         children.nodes(),
                         index_offset + children.index_offset,
@@ -160,9 +139,6 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
                 }
                 SvgSceneNode::Embedded { content, .. } => {
                     let inside = content.bounds.contains(local);
-                    if content.clips_overflow && !inside {
-                        continue;
-                    }
                     if let Ok(index) = self
                         .embedded
                         .binary_search_by_key(&index, |subtree| subtree.element_index)
@@ -244,12 +220,6 @@ fn svg_hit<N>(source: N, local_point: LayoutPoint) -> LayoutHit<N> {
         local_point,
         is_text: false,
     }
-}
-
-fn effects_allow(effects: Option<&SvgEffects>, point: LayoutPoint) -> bool {
-    effects
-        .and_then(|effects| effects.clip.as_ref())
-        .is_none_or(|clip| clip_contains(clip, point))
 }
 
 fn clip_contains(clip: &SvgClip, point: LayoutPoint) -> bool {

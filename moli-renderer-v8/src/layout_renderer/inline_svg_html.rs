@@ -65,7 +65,10 @@ pub(super) fn layout_svg_foreign_object(
     let mut descendants = Vec::new();
     let mut pending = source.flat_children(root).collect::<Vec<_>>();
     while let Some(node) = pending.pop() {
-        if dom.element(node).is_some() {
+        if dom
+            .node(node)
+            .is_some_and(|node| node.is_element() || node.is_text())
+        {
             descendants.push(node);
             if descendants.len()
                 > MAX_FOREIGN_OBJECT_GEOMETRY_BYTES / size_of::<(DomHandle, LayoutQuad)>()
