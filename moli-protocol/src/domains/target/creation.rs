@@ -238,11 +238,11 @@ fn start_devtools_create_target_command_with_result_host(
             return TargetCommandTaskStep::Complete(plan);
         }
     };
-    let initial_document_route =
-        conn.target_session_route_for_target_id(created_target_id.as_str());
-    let pending_initial_document = if let Some(route) = initial_document_route {
-        let owner = crate::conn::CommandOwnerScope::for_route(route);
-        conn.start_initial_document_page_ensure_for_owner(&owner)
+    let pending_initial_document = if let Some(context_id) =
+        conn.browser_context_id_for_target(created_target_id.as_str())
+    {
+        let target = crate::conn::PageTargetIdentity::new(context_id, created_target_id.as_str());
+        conn.start_initial_document_page_ensure_for_target(&target)
     } else {
         Ok(None)
     };

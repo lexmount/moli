@@ -156,9 +156,7 @@ impl fmt::Debug for ProtocolSchedulerWork {
                     .field("navigation_kind", &action.kind());
             }
             ProtocolSchedulerWorkPayload::PageTargetTerminationOwnerAction(action) => {
-                debug
-                    .field("session_id", &action.owner_scope().session_id())
-                    .field("target_id", &action.target_id());
+                debug.field("target_id", &action.target_id());
             }
         }
         debug.finish()

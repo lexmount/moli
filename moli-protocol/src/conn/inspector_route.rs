@@ -10,7 +10,9 @@ use super::state::{
     CommittedRendererAgentAttachment, FinishedRendererDocumentNavigation,
     PreparedRendererAgentAttachment, RendererAgentAttachment, RendererPageResidenceIdentity,
 };
-use super::{CdpConnection, CommandOwnerScope, DocumentNavigationToken, NoDocumentLoaded};
+use super::{
+    CdpConnection, CommandOwnerScope, DocumentNavigationToken, NoDocumentLoaded, PageTargetIdentity,
+};
 
 #[derive(Debug, thiserror::Error)]
 enum NavigationAttachmentError {
@@ -42,16 +44,24 @@ impl CdpConnection {
             .map(RendererAgentAttachment::id)
     }
 
-    pub(crate) fn prepare_renderer_agent_candidate_token_for_owner(
+    pub(crate) fn current_renderer_agent_attachment_id_for_target(
+        &self,
+        target: &PageTargetIdentity,
+    ) -> Option<RendererAgentAttachmentId> {
+        self.page_target_for_identity(target)?
+            .runtime_slot
+            .current_renderer_attachment()
+            .map(RendererAgentAttachment::id)
+    }
+
+    pub(crate) fn prepare_renderer_agent_candidate_token(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
         token: &DocumentNavigationToken,
         agent_token: RendererDevToolsAgentToken,
     ) -> Result<PreparedRendererAgentAttachment> {
-        self.validate_navigation_target_owner_for_scope(owner, token)?;
         Ok(self
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .context(NoDocumentLoaded)?
+            .navigation_target_runtime_slot(target, token)?
             .prepare_renderer_agent_candidate_token(token, agent_token)?)
     }
 
@@ -141,19 +151,17 @@ impl CdpConnection {
         }
     }
 
-    pub(crate) fn commit_renderer_agent_candidate_for_owner(
+    pub(crate) fn commit_renderer_agent_candidate(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
         candidate: PreparedRendererAgentAttachment,
         renderer_page: RendererPageResidenceIdentity,
     ) -> Result<CommittedRendererAgentAttachment> {
-        self.validate_navigation_target_owner_for_scope(owner, candidate.navigation())?;
         let transaction = self
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .context(NoDocumentLoaded)?
+            .navigation_target_runtime_slot(target, candidate.navigation())?
             .commit_renderer_agent_candidate_transaction(candidate, renderer_page)?;
         let page_owner = self
-            .pending_target_page_residence_identity_for_owner(owner)
+            .pending_target_page_residence_identity(target)
             .context(NavigationAttachmentError::TargetOwnerMissing)?;
         self.bind_renderer_page_output_owner(renderer_page, page_owner);
         Ok(transaction)
@@ -161,21 +169,17 @@ impl CdpConnection {
 
     pub(crate) fn commit_renderer_agent_candidate_for_existing_page(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
         candidate: PreparedRendererAgentAttachment,
         expected: &crate::conn::StablePageNavigationCommitTarget,
     ) -> Result<CommittedRendererAgentAttachment> {
-        if self
-            .target_page_residence_identity_for_owner(owner)
-            .as_ref()
-            != Some(&expected.target_page)
+        if self.target_page_residence_identity(target).as_ref() != Some(&expected.target_page)
             || !self.target_page_residence_identity_is_current(&expected.target_page)
         {
             return Err(NavigationAttachmentError::TargetPageChanged.into());
         }
         if !self
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .context(NoDocumentLoaded)?
+            .navigation_target_runtime_slot(target, candidate.navigation())?
             .page_slot_mut()
             .bind_existing_page_document_navigation(
                 candidate.navigation(),
@@ -185,39 +189,41 @@ impl CdpConnection {
         {
             return Err(NavigationAttachmentError::TargetPageChanged.into());
         }
-        self.commit_renderer_agent_candidate_for_owner(owner, candidate, expected.renderer_page)
+        self.commit_renderer_agent_candidate(target, candidate, expected.renderer_page)
     }
 
-    pub(crate) fn rollback_committed_renderer_agent_candidate_for_owner(
+    pub(crate) fn rollback_committed_renderer_agent_candidate(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
         transaction: CommittedRendererAgentAttachment,
     ) -> Result<()> {
-        self.validate_navigation_target_owner_for_scope(owner, transaction.navigation())?;
-        self.runtime_session_owner_slot_mut_for_owner(owner)
-            .context(NoDocumentLoaded)?
+        self.navigation_target_runtime_slot(target, transaction.navigation())?
             .rollback_committed_renderer_agent_candidate(transaction)?;
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_renderer_document_navigation_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
         token: &DocumentNavigationToken,
     ) -> Option<FinishedRendererDocumentNavigation> {
-        if self
-            .validate_navigation_target_owner_for_scope(owner, token)
-            .is_err()
-        {
-            return None;
-        }
-        let slot = self.runtime_session_owner_slot_mut_for_owner(owner)?;
+        let target = self.page_target_identity_for_owner(owner)?;
+        self.finish_renderer_document_navigation(&target, token)
+    }
+
+    pub(crate) fn finish_renderer_document_navigation(
+        &mut self,
+        target: &PageTargetIdentity,
+        token: &DocumentNavigationToken,
+    ) -> Option<FinishedRendererDocumentNavigation> {
+        let slot = self.navigation_target_runtime_slot(target, token).ok()?;
         match slot.finish_renderer_document_navigation(token) {
             Ok(finish) => Some(finish),
             Err(error) => {
                 tracing::debug!(
                     %error,
-                    session_id = owner.session_id(),
+                    target_id = target.target_id(),
                     loader_id = token.loader_id,
                     "renderer channel rejected navigation completion"
                 );
@@ -245,18 +251,18 @@ impl CdpConnection {
             .collect()
     }
 
-    fn validate_navigation_target_owner_for_scope(
-        &self,
-        owner: &CommandOwnerScope,
+    fn navigation_target_runtime_slot(
+        &mut self,
+        target: &PageTargetIdentity,
         token: &DocumentNavigationToken,
-    ) -> Result<()> {
-        let (_, target_id) = self
-            .target_owner_identity_for_owner(owner)
+    ) -> Result<&mut super::TargetRuntimeSlot> {
+        let host = self
+            .page_target_mut_for_identity(target)
             .context(NoDocumentLoaded)?;
-        if target_id.as_deref() != Some(token.target_id.as_str()) {
+        if target.target_id() != token.target_id {
             return Err(NavigationAttachmentError::TargetOwnerMismatch.into());
         }
-        Ok(())
+        Ok(&mut host.runtime_slot)
     }
 }
 
@@ -275,15 +281,15 @@ mod tests {
     #[test]
     fn navigation_attachment_errors_keep_the_original_typed_cause() {
         let mut conn = CdpConnection::default();
-        let owner = CommandOwnerScope::for_session("SID-typed-navigation");
+        let target = PageTargetIdentity::new("BID-typed-navigation", "TID-typed-navigation");
         let absent = DocumentNavigationToken {
             target_id: "TID-typed-navigation".to_owned(),
             loader_id: "LID-absent".into(),
             request_id: crate::conn::state::NavigationRequestId::allocate(),
         };
         let error = conn
-            .prepare_renderer_agent_candidate_token_for_owner(
-                &owner,
+            .prepare_renderer_agent_candidate_token(
+                &target,
                 &absent,
                 RendererDevToolsAgentToken::allocate(),
             )
@@ -292,16 +298,17 @@ mod tests {
 
         let mut context = BrowserContext::new("BID-typed-navigation".to_owned());
         context.set_active_target_id("TID-typed-navigation".to_owned());
-        context.attach_active_session("SID-typed-navigation".to_owned());
         conn.install_browser_context_fixture_for_test(context);
         let original = conn
-            .start_document_navigation_for_owner(&owner, "LID-original".into())
+            .browser_context_by_id_mut(target.browser_context_id())
+            .unwrap()
+            .start_document_navigation_for_target(target.target_id(), "LID-original".into())
             .unwrap();
         let mut other_target = original.clone();
         other_target.target_id = "TID-unrelated".into();
         let error = conn
-            .prepare_renderer_agent_candidate_token_for_owner(
-                &owner,
+            .prepare_renderer_agent_candidate_token(
+                &target,
                 &other_target,
                 RendererDevToolsAgentToken::allocate(),
             )
@@ -312,11 +319,13 @@ mod tests {
         ));
 
         let _successor = conn
-            .start_document_navigation_for_owner(&owner, "LID-successor".into())
+            .browser_context_by_id_mut(target.browser_context_id())
+            .unwrap()
+            .start_document_navigation_for_target(target.target_id(), "LID-successor".into())
             .unwrap();
         let candidate = conn
-            .prepare_renderer_agent_candidate_token_for_owner(
-                &owner,
+            .prepare_renderer_agent_candidate_token(
+                &target,
                 &original,
                 RendererDevToolsAgentToken::allocate(),
             )
@@ -324,8 +333,8 @@ mod tests {
         // Candidate capture can precede commit. Rejection belongs to commit,
         // before this obsolete operation is allowed to bind a renderer Page.
         let error = conn
-            .commit_renderer_agent_candidate_for_owner(
-                &owner,
+            .commit_renderer_agent_candidate(
+                &target,
                 candidate,
                 crate::conn::RendererPageResidenceIdentity::new(
                     moli_core::RendererOwnerLocalHostId::new_for_testing(900),

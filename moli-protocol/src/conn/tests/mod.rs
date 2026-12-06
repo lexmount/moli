@@ -1743,7 +1743,7 @@ async fn assert_stale_completion_retires_renderer_suspension(finish_current_firs
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
     let state =
         materialized_navigation_test_state(Some(7), "LOADER-1", "https://example.test/stale");
-    let owner = state.owner().clone();
+    let owner = state.protocol_scope();
     if finish_current_first {
         ctx.with_fixture(|conn| {
             conn.finish_renderer_document_navigation_for_owner(&owner, &current)
@@ -1893,7 +1893,7 @@ fn materialized_navigation_test_state(
         redirect_chain: Vec::new(),
         redirect_headers: None,
         reply_to: navigate_id.map(|id| crate::conn::NavigationReplyTarget::new(id, None)),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("CTX-nav", "TID-nav"),
+        target_owner: crate::conn::PageTargetIdentity::new("CTX-nav", "TID-nav"),
         result_projection: NavigationResultProjection::Cdp(
             json!({ "frameId": "TID-nav", "loaderId": loader_id }),
         ),

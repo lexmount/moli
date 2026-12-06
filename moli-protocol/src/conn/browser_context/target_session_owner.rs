@@ -502,17 +502,6 @@ fn renderer_runtime_inspector_session_id(session_key: &DevToolsSessionKey) -> Op
 }
 
 impl<'a> TargetSessionOwnerRef<'a> {
-    pub(super) fn navigation_browsing_context_group(
-        &self,
-        browser_initiated: bool,
-    ) -> crate::conn::state::NavigationBrowsingContextGroup {
-        let group = self.target().window_identity().name().group();
-        let target = self.target();
-        target
-            .navigation_history
-            .browsing_context_group_for_navigation(group, target.committed_url(), browser_initiated)
-    }
-
     fn target(&self) -> &'a crate::conn::PageTargetHost {
         self.browser_context
             .page_target(&self.target_id)
@@ -734,20 +723,6 @@ impl<'a> TargetSessionOwnerMut<'a> {
         previous
     }
 
-    fn take_loaded_page_after_failed_navigation(&mut self) -> Option<Page> {
-        let target = self.target_mut();
-        target.mark_initial_empty_document_exited();
-        target.document.reset_for_document(None);
-        clear_page_loaded_document_session_state(target);
-        target.runtime_slot.clear_document_navigation_state();
-        let previous = target
-            .runtime_slot
-            .clear_loaded_page_with_reason(TargetPageAbsenceReason::NavigationFailed);
-        target.runtime_slot.reset_subresource_cursor();
-        target.runtime_slot.clear_websocket_artifacts();
-        previous
-    }
-
     pub(super) fn runtime_slot_mut(&mut self) -> &mut TargetRuntimeSlot {
         &mut self.target_mut().runtime_slot
     }
@@ -921,14 +896,15 @@ impl<'a> TargetSessionOwnerMut<'a> {
             })
         }
     }
+}
 
-    pub(super) fn commit_loaded_navigation_document_state(
+impl PageTargetHost {
+    fn commit_loaded_navigation_document_state(
         &mut self,
         main_document_commit: &RendererMainDocumentCommit,
         target_url: &Url,
-    ) -> Option<()> {
-        let target = self.target_mut();
-        let native_source = target
+    ) {
+        let native_source = self
             .runtime_slot
             .page_slot()
             .prepared_document_output_binding()
@@ -936,79 +912,59 @@ impl<'a> TargetSessionOwnerMut<'a> {
             .or_else(|| {
                 Some((
                     crate::conn::RendererPageResidenceIdentity::from_page(
-                        target.runtime_slot.loaded_page()?,
+                        self.runtime_slot.loaded_page()?,
                     ),
-                    target
-                        .runtime_slot
+                    self.runtime_slot
                         .page_slot()
                         .renderer_document_lifecycle_binding()?
                         .renderer_document,
                 ))
             });
-        if native_source.is_none() || target.navigation_history.recorded_document != native_source {
-            target.document.commit_url(
+        if native_source.is_none() || self.navigation_history.recorded_document != native_source {
+            self.document.commit_url(
                 target_url.clone(),
                 main_document_commit.unreachable_url.is_some(),
             );
         }
-        target.document.security = TargetDocumentSecurityContext::new(
+        self.document.security = TargetDocumentSecurityContext::new(
             main_document_commit.security_origin.clone(),
             main_document_commit.secure_context_type.clone(),
         );
-        target.mark_initial_empty_document_exited();
-        Some(())
+        self.mark_initial_empty_document_exited();
     }
 
-    pub(super) fn record_native_navigation_history(
+    fn record_native_navigation_history(
         &mut self,
         renderer_page: crate::conn::RendererPageResidenceIdentity,
         document: moli_core::RendererDocumentLifecycleIdentity,
         url: &Url,
     ) {
-        let group = self.target().window_identity().name().group();
-        let target = self.target_mut();
-        if target.navigation_history.recorded_document == Some((renderer_page, document.document)) {
+        let group = self.window_identity().name().group();
+        if self.navigation_history.recorded_document == Some((renderer_page, document.document)) {
             return;
         }
-        if let Some(previous_title) = target.document.title.take() {
-            target
-                .navigation_history
+        if let Some(previous_title) = self.document.title.take() {
+            self.navigation_history
                 .refresh_current_entry_title(previous_title);
         }
-        target.record_loaded_page_navigation_history_with_group(
+        self.record_loaded_page_navigation_history_with_group(
             (url.to_string(), String::new()),
             Some(group),
         );
-        target.navigation_history.recorded_document = Some((renderer_page, document.document));
+        self.navigation_history.recorded_document = Some((renderer_page, document.document));
     }
 
-    pub(super) fn clear_pending_navigation_history_update(&mut self) -> Option<()> {
-        self.target_mut().navigation_history.clear_pending_update();
-        Some(())
-    }
-
-    pub(super) fn install_loaded_navigation_page(
-        &mut self,
-        page: Page,
-        renderer_attachment_commit: LoadedNavigationRendererAttachmentCommit,
-        history_url: &Url,
-        document: moli_core::RendererDocumentLifecycleIdentity,
-    ) -> Option<Result<InstalledNavigationPage>> {
-        let browser_context_id = self.browser_context.id.clone();
-        let group = self.target().window_identity().name().group();
-        Some(
-            self.browser_context
-                .page_target_mut(&self.target_id)
-                .expect("resolved Page target owner must remain live")
-                .install_loaded_navigation_page(
-                    &browser_context_id,
-                    page,
-                    renderer_attachment_commit,
-                    history_url,
-                    document,
-                    group,
-                ),
-        )
+    fn take_loaded_page_after_failed_navigation(&mut self) -> Option<Page> {
+        self.mark_initial_empty_document_exited();
+        self.document.reset_for_document(None);
+        clear_page_loaded_document_session_state(self);
+        self.runtime_slot.clear_document_navigation_state();
+        let previous = self
+            .runtime_slot
+            .clear_loaded_page_with_reason(TargetPageAbsenceReason::NavigationFailed);
+        self.runtime_slot.reset_subresource_cursor();
+        self.runtime_slot.clear_websocket_artifacts();
+        previous
     }
 }
 
@@ -1081,15 +1037,19 @@ impl CdpConnection {
         )
     }
 
-    pub(crate) fn navigation_browsing_context_group_for_owner(
+    pub(crate) fn navigation_load_inputs_for_target(
         &self,
-        owner: &CommandOwnerScope,
-        browser_initiated: bool,
-    ) -> Option<crate::conn::state::NavigationBrowsingContextGroup> {
-        Some(
-            self.target_session_owner_ref_for_owner(owner)?
-                .navigation_browsing_context_group(browser_initiated),
-        )
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<TargetNavigationLoadInputs> {
+        let browser_context = self.browser_context_by_id(target.browser_context_id())?;
+        browser_context.page_target(target.target_id())?;
+        let mut inputs = TargetNavigationLoadInputs::from_browser_context_target(
+            browser_context,
+            target.target_id(),
+        );
+        inputs.permission_overrides =
+            self.effective_permission_overrides_for_browser_context_id(target.browser_context_id());
+        Some(inputs)
     }
 
     pub(crate) fn effective_page_bypass_csp_enabled_for_session_owner(
@@ -1188,49 +1148,86 @@ impl CdpConnection {
         main_document_commit: &RendererMainDocumentCommit,
         target_url: &Url,
     ) -> Option<()> {
-        let prepared_source = self
-            .runtime_session_owner_slot_for_owner(owner)?
+        let target = self.page_target_identity_for_owner(owner)?;
+        self.commit_loaded_navigation_document_state_for_target(
+            &target,
+            main_document_commit,
+            target_url,
+        )
+    }
+
+    pub(crate) fn commit_loaded_navigation_document_state_for_target(
+        &mut self,
+        target: &crate::conn::PageTargetIdentity,
+        main_document_commit: &RendererMainDocumentCommit,
+        target_url: &Url,
+    ) -> Option<()> {
+        let host = self.page_target_mut_for_identity(target)?;
+        let prepared_source = host
+            .runtime_slot
             .page_slot()
             .prepared_document_output_binding()
             .map(|(page, binding)| (page, binding.renderer_document_identity()));
-        let mut target = self.target_session_owner_mut_for_owner(owner)?;
-        target.commit_loaded_navigation_document_state(main_document_commit, target_url)?;
+        host.commit_loaded_navigation_document_state(main_document_commit, target_url);
         if let Some((page, document)) = prepared_source {
-            target.record_native_navigation_history(page, document, target_url);
+            host.record_native_navigation_history(page, document, target_url);
         }
         Some(())
     }
 
+    #[cfg(test)]
     pub(crate) fn install_loaded_navigation_page_for_owner(
         &mut self,
-        owner: &crate::conn::CommandOwnerScope,
+        owner: &CommandOwnerScope,
         page: Page,
         renderer_attachment_commit: LoadedNavigationRendererAttachmentCommit,
         history_url: &Url,
         document: moli_core::RendererDocumentLifecycleIdentity,
     ) -> Option<Result<InstalledNavigationPage>> {
-        self.target_session_owner_mut_for_owner(owner)?
-            .install_loaded_navigation_page(page, renderer_attachment_commit, history_url, document)
+        let target = self.page_target_identity_for_owner(owner)?;
+        self.install_loaded_navigation_page_for_target(
+            &target,
+            page,
+            renderer_attachment_commit,
+            history_url,
+            document,
+        )
     }
 
-    pub(crate) fn commit_existing_page_navigation_for_owner(
+    pub(crate) fn install_loaded_navigation_page_for_target(
         &mut self,
-        owner: &crate::conn::CommandOwnerScope,
+        target: &crate::conn::PageTargetIdentity,
+        page: Page,
+        renderer_attachment_commit: LoadedNavigationRendererAttachmentCommit,
+        history_url: &Url,
+        document: moli_core::RendererDocumentLifecycleIdentity,
+    ) -> Option<Result<InstalledNavigationPage>> {
+        let host = self.page_target_mut_for_identity(target)?;
+        let group = host.window_identity().name().group();
+        Some(host.install_loaded_navigation_page(
+            target.browser_context_id(),
+            page,
+            renderer_attachment_commit,
+            history_url,
+            document,
+            group,
+        ))
+    }
+
+    pub(crate) fn commit_existing_page_navigation_for_target(
+        &mut self,
+        target: &crate::conn::PageTargetIdentity,
         expected: &crate::conn::StablePageNavigationCommitTarget,
         transaction: crate::conn::CommittedRendererAgentAttachment,
         history_url: &Url,
         document: moli_core::RendererDocumentLifecycleIdentity,
     ) -> Option<Result<LoadedNavigationPageCommit>> {
-        if self
-            .target_page_residence_identity_for_owner(owner)
-            .as_ref()
-            != Some(&expected.target_page)
-        {
+        if self.target_page_residence_identity(target).as_ref() != Some(&expected.target_page) {
             return None;
         }
-        let mut resolved = self.target_session_owner_mut_for_owner(owner)?;
-        let group = resolved.target().window_identity().name().group();
-        Some(resolved.target_mut().commit_existing_page_navigation(
+        let host = self.page_target_mut_for_identity(target)?;
+        let group = host.window_identity().name().group();
+        Some(host.commit_existing_page_navigation(
             expected,
             transaction,
             history_url,
@@ -1239,39 +1236,27 @@ impl CdpConnection {
         ))
     }
 
-    pub(crate) fn initial_document_page_owner_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<InitialDocumentPageOwner> {
-        let (browser_context_id, target_id) = self.target_owner_identity_for_owner(owner)?;
-        Some(InitialDocumentPageOwner {
-            browser_context_id,
-            target_id: target_id?,
-            page_owner: None,
-        })
-    }
-
     pub(crate) fn install_initial_loaded_page_for_page_owner(
         &mut self,
         owner: &InitialDocumentPageOwner,
         page: Page,
         page_creation_artifacts: RendererPageCreationArtifacts,
     ) -> (Result<InitialDocumentPageInstallResult>, Option<Page>) {
-        let Some(browser_context) = self.browser_context_by_id_mut(&owner.browser_context_id)
+        let Some(browser_context) =
+            self.browser_context_by_id_mut(owner.target.browser_context_id())
         else {
             return (Ok(InitialDocumentPageInstallResult::Stale), Some(page));
         };
-        if !browser_context.can_install_current_initial_empty_document_page(&owner.target_id)
-            || owner.page_owner.as_ref().is_some_and(|expected| {
-                browser_context
-                    .page_target(&owner.target_id)
-                    .and_then(|target| target.runtime_slot.pending_page_attachment_id())
-                    != Some(expected.page_attachment_id())
-            })
+        if !browser_context
+            .can_install_current_initial_empty_document_page(owner.target.target_id())
+            || browser_context
+                .page_target(owner.target.target_id())
+                .and_then(|target| target.runtime_slot.pending_page_attachment_id())
+                != Some(owner.page_attachment_id)
         {
             return (Ok(InitialDocumentPageInstallResult::Stale), Some(page));
         }
-        let Some(target) = browser_context.page_target_mut(&owner.target_id) else {
+        let Some(target) = browser_context.page_target_mut(owner.target.target_id()) else {
             return (Err(crate::conn::NoDocumentLoaded.into()), Some(page));
         };
         let loader_id = target
@@ -1294,23 +1279,24 @@ impl CdpConnection {
                 .bind_renderer_document_lifecycle(
                     page_creation_artifacts,
                     None,
-                    owner.target_id.clone(),
+                    owner.target.target_id().to_owned(),
                     loader_id,
                 );
         }
         let result = browser_context
-            .assert_target_materialized_initial_empty_document_has_page(&owner.target_id)
+            .assert_target_materialized_initial_empty_document_has_page(owner.target.target_id())
             .map(|()| InitialDocumentPageInstallResult::Installed)
             .map_err(Into::into);
         (result, previous)
     }
 
-    pub(crate) fn clear_pending_navigation_history_update_for_owner(
+    pub(crate) fn clear_pending_navigation_history_update(
         &mut self,
-        owner: &CommandOwnerScope,
-    ) -> Option<()> {
-        self.target_session_owner_mut_for_owner(owner)?
-            .clear_pending_navigation_history_update()
+        target: &crate::conn::PageTargetIdentity,
+    ) {
+        if let Some(host) = self.page_target_mut_for_identity(target) {
+            host.navigation_history.clear_pending_update();
+        }
     }
 
     pub(crate) fn take_crashed_page_for_owner(
@@ -1321,39 +1307,34 @@ impl CdpConnection {
             .take_crashed_page()
     }
 
-    pub(crate) fn take_loaded_page_after_failed_navigation_for_owner(
+    pub(crate) fn take_loaded_page_after_failed_navigation_for_target(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &crate::conn::PageTargetIdentity,
         token: &crate::conn::DocumentNavigationToken,
         expected: Option<&crate::conn::StablePageNavigationCommitTarget>,
     ) -> Option<Page> {
-        // A session and even a renderer Page can survive multiple Documents.
-        // Cleanup requires both the failed navigation and its captured Page.
-        if !self.accepts_pending_document_navigation_for_owner(owner, token)
-            || self
-                .target_page_residence_identity_for_owner(owner)
-                .as_ref()
+        // Both the original navigation and its captured Page must still match.
+        if !self.accepts_pending_document_navigation(target, token)
+            || self.target_page_residence_identity(target).as_ref()
                 != expected.map(|expected| &expected.target_page)
-            || self.renderer_page_residence_identity_for_owner(owner)
+            || self.renderer_page_residence_identity_for_target(target)
                 != expected.map(|expected| expected.renderer_page)
         {
             return None;
         }
-        self.target_session_owner_mut_for_owner(owner)?
+        self.page_target_mut_for_identity(target)?
             .take_loaded_page_after_failed_navigation()
     }
 
     pub(crate) fn start_page_target_close(
         &mut self,
-        target_id: &str,
+        target: &crate::conn::PageTargetIdentity,
         out: &mut Vec<BackgroundProtocolEvent>,
         reason: &'static str,
     ) -> Option<PendingPageTargetClose> {
-        let primary_route = self.target_session_route_for_target_id(target_id)?;
-        let browser_context_id = primary_route.browser_context_id()?.to_owned();
-        self.browser_context_by_id(&browser_context_id)?
-            .page_target(target_id)?;
-        let primary_owner = CommandOwnerScope::for_route(primary_route);
+        self.page_target_for_identity(target)?;
+        let target_id = target.target_id();
+        let primary_owner = CommandOwnerScope::for_page_target(target);
         out.extend(
             crate::domains::page::dismiss_javascript_dialogs_for_target_close(self, &primary_owner),
         );
@@ -1388,7 +1369,7 @@ impl CdpConnection {
         }
 
         let (target, primary_session_id, attached_session_ids, collected_network_data_artifacts) = {
-            let browser_context = self.browser_context_by_id_mut(&browser_context_id)?;
+            let browser_context = self.browser_context_by_id_mut(target.browser_context_id())?;
             let mut target = browser_context.take_page_target_for_close(target_id)?;
             // Revoke installation and release modal waits in the finite close
             // commit, before any queued Native teardown can wait on that Page.
@@ -1702,6 +1683,55 @@ impl CdpConnection {
         self.target_page_residence_identity_for_owner(&owner)
     }
 
+    pub(crate) fn page_target_identity_for_owner(
+        &self,
+        owner: &CommandOwnerScope,
+    ) -> Option<crate::conn::PageTargetIdentity> {
+        let (browser_context_id, target_id) = self.target_owner_identity_for_owner(owner)?;
+        Some(crate::conn::PageTargetIdentity::new(
+            browser_context_id,
+            target_id?,
+        ))
+    }
+
+    pub(crate) fn page_target_for_identity(
+        &self,
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<&PageTargetHost> {
+        self.browser_context_by_id(target.browser_context_id())?
+            .page_target(target.target_id())
+    }
+
+    pub(crate) fn page_target_mut_for_identity(
+        &mut self,
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<&mut PageTargetHost> {
+        self.browser_context_by_id_mut(target.browser_context_id())?
+            .page_target_mut(target.target_id())
+    }
+
+    pub(crate) fn target_page_residence_identity(
+        &self,
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<TargetPageResidenceIdentity> {
+        let page_attachment_id = self
+            .page_target_for_identity(target)?
+            .runtime_slot
+            .page_attachment_id()?;
+        Some(target.page_residence(page_attachment_id))
+    }
+
+    pub(crate) fn pending_target_page_residence_identity(
+        &self,
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<TargetPageResidenceIdentity> {
+        let page_attachment_id = self
+            .page_target_for_identity(target)?
+            .runtime_slot
+            .pending_page_attachment_id()?;
+        Some(target.page_residence(page_attachment_id))
+    }
+
     pub(crate) fn target_page_residence_identity_for_owner(
         &self,
         owner: &CommandOwnerScope,
@@ -1926,6 +1956,16 @@ impl CdpConnection {
             .map(crate::conn::RendererPageResidenceIdentity::from_page)
     }
 
+    pub(crate) fn renderer_page_residence_identity_for_target(
+        &self,
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<crate::conn::RendererPageResidenceIdentity> {
+        self.page_target_for_identity(target)?
+            .runtime_slot
+            .loaded_page()
+            .map(crate::conn::RendererPageResidenceIdentity::from_page)
+    }
+
     /// Resolves the exact protocol attachment named by one renderer inspector
     /// output route, while proving that it still belongs to the Page whose
     /// source snapshot is being captured.
@@ -2128,6 +2168,17 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
     ) -> Option<moli_core::RendererDocumentLifecycleIdentity> {
         self.runtime_session_owner_slot_for_owner(owner)?
+            .page_slot()
+            .renderer_document_lifecycle_binding()
+            .map(crate::conn::CommittedRendererDocumentBinding::renderer_document_identity)
+    }
+
+    pub(crate) fn target_root_document_lifecycle_identity(
+        &self,
+        target: &crate::conn::PageTargetIdentity,
+    ) -> Option<moli_core::RendererDocumentLifecycleIdentity> {
+        self.page_target_for_identity(target)?
+            .runtime_slot
             .page_slot()
             .renderer_document_lifecycle_binding()
             .map(crate::conn::CommittedRendererDocumentBinding::renderer_document_identity)
@@ -2440,16 +2491,23 @@ impl CdpConnection {
     /// A download retains the request until delivery settles, without a Document commit.
     pub(crate) fn resolve_navigation_as_download(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &crate::conn::PageTargetIdentity,
         token: &DocumentNavigationToken,
     ) -> crate::conn::TargetEventPlan {
-        self.with_initial_navigation_url_change(owner, |conn| {
-            if let Some(slot) = conn.runtime_session_owner_slot_mut_for_owner(owner)
-                && slot.accepts_pending_document_navigation_event(token)
-            {
-                slot.page_slot_mut().clear_pending_navigation_url();
-            }
-        })
+        self.with_initial_navigation_url_change(
+            &CommandOwnerScope::for_page_target(target),
+            |conn| {
+                if let Some(host) = conn.page_target_mut_for_identity(target)
+                    && host
+                        .runtime_slot
+                        .accepts_pending_document_navigation_event(token)
+                {
+                    host.runtime_slot
+                        .page_slot_mut()
+                        .clear_pending_navigation_url();
+                }
+            },
+        )
         .1
     }
 
@@ -2488,29 +2546,11 @@ impl CdpConnection {
         .1
     }
 
-    pub(crate) fn runtime_session_owner_initial_empty_document_url_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<&Url> {
-        self.target_session_owner_ref_for_owner(owner)?
-            .target()
-            .document
-            .initial_empty_document_url_if_current()
-    }
-
     pub(crate) fn runtime_session_owner_initial_empty_document_storage_key(
         &self,
         session_id: Option<&str>,
     ) -> Option<moli_storage_key::MoliStorageKey> {
         self.target_session_owner_ref(session_id)?
-            .initial_empty_document_storage_key_if_current()
-    }
-
-    pub(crate) fn runtime_session_owner_initial_empty_document_storage_key_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<moli_storage_key::MoliStorageKey> {
-        self.target_session_owner_ref_for_owner(owner)?
             .initial_empty_document_storage_key_if_current()
     }
 
@@ -2989,6 +3029,7 @@ mod tests {
             // Force publication before protocol adopts a navigation result.
             conn.target_session_owner_mut_for_owner(&owner)
                 .unwrap()
+                .target_mut()
                 .record_native_navigation_history(
                     page,
                     document,
@@ -3808,16 +3849,10 @@ mod tests {
             session_history_position: None,
             browsing_context_group: None,
         };
-        {
-            let mut owner = TargetSessionOwnerMut {
-                browser_context: &mut background,
-                target_id: "TID-background".to_owned(),
-                session_key: DevToolsSessionKey::Primary,
-            };
-            owner
-                .commit_loaded_navigation_document_state(&main_document_commit, &navigation_url)
-                .expect("background navigation identity should commit")
-        };
+        background
+            .page_target_mut("TID-background")
+            .expect("background target")
+            .commit_loaded_navigation_document_state(&main_document_commit, &navigation_url);
         assert_eq!(
             background
                 .background_target("TID-background")
@@ -3842,11 +3877,11 @@ mod tests {
     }
 
     #[test]
-    fn target_session_owner_mut_clears_background_navigation_history_update() {
+    fn target_identity_clears_background_navigation_history_update_without_a_session() {
         let mut background = BrowserContext::new("BID-background".to_owned());
         background.insert_page_target_host(crate::conn::PageTargetHost::with_url(
             "TID-background".to_owned(),
-            Some("SID-background".to_owned()),
+            None,
             "about:blank".to_owned(),
         ));
         {
@@ -3859,27 +3894,16 @@ mod tests {
             ));
             target.navigation_history.mark_replace_current();
         }
-        {
-            let mut owner = TargetSessionOwnerMut {
-                browser_context: &mut background,
-                target_id: "TID-background".to_owned(),
-                session_key: DevToolsSessionKey::Primary,
-            };
-            owner
-                .clear_pending_navigation_history_update()
-                .expect("background history update should clear");
-        }
-        background
-            .background_target_mut("TID-background")
-            .expect("background target must exist")
-            .record_loaded_page_navigation_history((
-                "https://new.example/".to_owned(),
-                "new".to_owned(),
-            ));
-        let (_, entries) = background
-            .background_target_mut("TID-background")
-            .expect("background target must exist")
-            .navigation_history_snapshot(None);
+        let identity = crate::conn::PageTargetIdentity::new("BID-background", "TID-background");
+        let mut conn = CdpConnection::new();
+        conn.install_browser_context_fixture_for_test(background);
+        conn.clear_pending_navigation_history_update(&identity);
+        let target = conn.page_target_mut_for_identity(&identity).unwrap();
+        target.record_loaded_page_navigation_history((
+            "https://new.example/".to_owned(),
+            "new".to_owned(),
+        ));
+        let (_, entries) = target.navigation_history_snapshot(None);
         assert_eq!(
             entries
                 .iter()
@@ -3890,7 +3914,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn target_session_owner_mut_commits_loaded_page_to_background_owner() {
+    async fn target_identity_installs_loaded_page_in_background_target() {
         let mut ctx = TestContext::new();
         let page = ctx
             .build_fixture_page_navigation("data:text/html,<title>background commit</title>")
@@ -3908,40 +3932,36 @@ mod tests {
             .expect("background target")
             .page_attachment_id();
 
-        {
-            let mut owner = TargetSessionOwnerMut {
-                browser_context: &mut background,
-                target_id: "TID-background".to_owned(),
-                session_key: DevToolsSessionKey::Primary,
-            };
-            let installed = owner
-                .install_loaded_navigation_page(
-                    page.page,
-                    LoadedNavigationRendererAttachmentCommit::Prepare(None),
-                    &page_url,
-                    moli_core::RendererDocumentLifecycleIdentity {
-                        frame: page.page_creation_artifacts.lifecycle_snapshot.frame,
-                        document: page.page_creation_artifacts.active_document,
-                        epoch: page.page_creation_artifacts.active_epoch,
-                    },
-                )
-                .expect("background page owner should exist")
-                .expect("background page Inspector binding should activate");
-            installed.close_previous().await;
-        }
+        let target = crate::conn::PageTargetIdentity::new("BID-background", "TID-background");
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(background));
+        let installed = ctx.with_fixture(|conn| {
+            conn.install_loaded_navigation_page_for_target(
+                &target,
+                page.page,
+                LoadedNavigationRendererAttachmentCommit::Prepare(None),
+                &page_url,
+                moli_core::RendererDocumentLifecycleIdentity {
+                    frame: page.page_creation_artifacts.lifecycle_snapshot.frame,
+                    document: page.page_creation_artifacts.active_document,
+                    epoch: page.page_creation_artifacts.active_epoch,
+                },
+            )
+            .expect("background target should exist")
+            .expect("background page Inspector binding should activate")
+        });
+        installed.close_previous().await;
 
-        let target = background
-            .background_target("TID-background")
-            .expect("background target");
-        assert!(target.has_loaded_page());
-        assert!(
-            target.page_attachment_id().is_some()
-                && target.page_attachment_id() != initial_attachment_id
-        );
-        let (_, entries) = background
-            .background_target_mut("TID-background")
-            .expect("background target must exist")
-            .navigation_history_snapshot(None);
+        let (_, entries) = ctx.with_fixture(|conn| {
+            let host = conn
+                .page_target_mut_for_identity(&target)
+                .expect("background target");
+            assert!(host.has_loaded_page());
+            assert!(
+                host.page_attachment_id().is_some()
+                    && host.page_attachment_id() != initial_attachment_id
+            );
+            host.navigation_history_snapshot(None)
+        });
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "background commit");
     }

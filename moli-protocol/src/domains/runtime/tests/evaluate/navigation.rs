@@ -674,7 +674,7 @@ async fn page_navigate_network_failure_commits_error_document() {
             redirect_chain: Vec::new(),
             redirect_headers: None,
             reply_to: None,
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+            target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
             result_projection: crate::conn::NavigationResultProjection::Cdp(json!({})),
             frame_id: "TID-1".to_owned(),
             request_id: Some(stale_request_id.to_owned()),

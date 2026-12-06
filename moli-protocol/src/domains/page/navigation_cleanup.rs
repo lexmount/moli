@@ -28,7 +28,7 @@ impl PreparedNavigationFailureCleanup {
             output.extend_background_events_after_messages(
                 super::super::web_mcp::navigation_failed(
                     conn,
-                    state.owner(),
+                    &state.protocol_scope(),
                     invocation.invocation_id,
                 ),
             );
@@ -36,7 +36,7 @@ impl PreparedNavigationFailureCleanup {
         super::push_superseded_navigation_result(output, &state);
         Self {
             page: None,
-            renderer: conn.prepare_renderer_navigation_finish(state.owner(), &token),
+            renderer: conn.prepare_renderer_navigation_finish(&state.target_owner, &token),
         }
     }
 
@@ -58,9 +58,9 @@ pub(crate) fn prepare_failed_navigation_cleanup(
     state: NavigationDispatchState,
     failure: MaterializedFailedDocumentProgress,
 ) -> PreparedNavigationFailureCleanup {
-    let owner = state.owner().clone();
+    let owner = state.protocol_scope();
     let loader = state.loader_id.clone();
-    let current = conn.accepts_pending_document_navigation_for_owner(&owner, &token);
+    let current = conn.accepts_pending_document_navigation(&state.target_owner, &token);
     if !current {
         return PreparedNavigationFailureCleanup::superseded(conn, output, token, state);
     }
@@ -71,7 +71,7 @@ pub(crate) fn prepare_failed_navigation_cleanup(
             invocation.invocation_id,
         ));
     }
-    let _ = conn.clear_pending_navigation_history_update_for_owner(&owner);
+    conn.clear_pending_navigation_history_update(&state.target_owner);
     let network::MaterializedFailedDocumentProgress {
         error_text,
         document_policy,
@@ -81,24 +81,27 @@ pub(crate) fn prepare_failed_navigation_cleanup(
     let (cleanup, events) = conn.with_initial_navigation_url_change(&owner, |conn| {
         let page = if document_policy.invalidates_committed_document() {
             let expected = conn
-                .target_page_residence_identity_for_owner(&owner)
-                .zip(conn.renderer_page_residence_identity_for_owner(&owner))
+                .target_page_residence_identity(&state.target_owner)
+                .zip(conn.renderer_page_residence_identity_for_target(&state.target_owner))
                 .map(
                     |(target_page, renderer_page)| StablePageNavigationCommitTarget {
                         target_page,
                         renderer_page,
                     },
                 );
-            conn.take_loaded_page_after_failed_navigation_for_owner(
-                &owner,
+            conn.take_loaded_page_after_failed_navigation_for_target(
+                &state.target_owner,
                 &token,
                 expected.as_ref(),
             )
         } else {
             None
         };
-        let renderer = conn.prepare_renderer_navigation_finish(&owner, &token);
-        conn.clear_pending_document_navigation_for_owner_if_loader_matches(&owner, &loader);
+        let renderer = conn.prepare_renderer_navigation_finish(&state.target_owner, &token);
+        conn.clear_pending_document_navigation_for_target_if_loader_matches(
+            &state.target_owner,
+            &loader,
+        );
         PreparedNavigationFailureCleanup { page, renderer }
     });
     activity::MainDocumentFailedNavigationActivity::new(state, progress_gate, response_mode)

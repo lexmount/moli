@@ -91,12 +91,12 @@ impl ProtocolWorkflowState<'_> {
     #[cfg(test)]
     pub(crate) fn start_page_target_close(
         self,
-        target_id: &str,
+        target: &crate::conn::PageTargetIdentity,
         events: &mut Vec<BackgroundProtocolEvent>,
         reason: &'static str,
     ) -> Option<crate::conn::PendingPageTargetClose> {
         self.connection
-            .start_page_target_close(target_id, events, reason)
+            .start_page_target_close(target, events, reason)
     }
 
     #[cfg(test)]

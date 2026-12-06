@@ -165,8 +165,7 @@ impl PreparedNavigationProtocolCompletion {
             output_mode,
             prefix_output: None,
         };
-        if !conn.accepts_pending_document_navigation_for_owner(result.state.owner(), &result.token)
-        {
+        if !conn.accepts_pending_document_navigation(&result.state.target_owner, &result.token) {
             super::super::push_superseded_navigation_result(&mut output, &result.state);
         } else {
             match navigation {
@@ -185,12 +184,12 @@ impl PreparedNavigationProtocolCompletion {
                 Err(error) => {
                     if error.disposition() == moli_core::page::RendererPageReplacementFailureDisposition::DocumentUnavailable {
                         if let Some(expected) = expected.as_ref() {
-                            result.failed_page = conn.take_loaded_page_after_failed_navigation_for_owner(
-                                result.state.owner(), &result.token, Some(expected),
+                            result.failed_page = conn.take_loaded_page_after_failed_navigation_for_target(
+                                &result.state.target_owner, &result.token, Some(expected),
                             );
                         }
                     } else if let Some(transaction) = transaction
-                        && let Err(error) = conn.rollback_committed_renderer_agent_candidate_for_owner(result.state.owner(), transaction) {
+                        && let Err(error) = conn.rollback_committed_renderer_agent_candidate(&result.state.target_owner, transaction) {
                         tracing::warn!(%error, "failed to roll back prepared navigation attachment");
                     }
                     result.emit_failure(conn, &mut output, error.into());
@@ -214,7 +213,7 @@ impl PreparedNavigationProtocolCompletion {
         let transaction = transaction.ok_or(NavigationProtocolCommitError::MissingAttachment)?;
         anyhow::ensure!(
             transaction.navigation() == &self.token
-                && conn.current_renderer_agent_attachment_id_for_owner(self.state.owner())
+                && conn.current_renderer_agent_attachment_id_for_target(&self.state.target_owner)
                     == Some(transaction.current().id()),
             NavigationProtocolCommitError::SupersededAttachment
         );
@@ -239,8 +238,8 @@ impl PreparedNavigationProtocolCompletion {
                 );
                 page.bind_renderer_agent_attachment(renderer_attachment);
                 PreparedPageInstallation::Created(
-                    conn.install_loaded_navigation_page_for_owner(
-                        self.state.owner(),
+                    conn.install_loaded_navigation_page_for_target(
+                        &self.state.target_owner,
                         *page,
                         LoadedNavigationRendererAttachmentCommit::AlreadyCommitted(transaction),
                         &target_url,
@@ -250,8 +249,8 @@ impl PreparedNavigationProtocolCompletion {
                 )
             }
             CommittedNavigationPage::Replaced(expected) => PreparedPageInstallation::Existing(
-                conn.commit_existing_page_navigation_for_owner(
-                    self.state.owner(),
+                conn.commit_existing_page_navigation_for_target(
+                    &self.state.target_owner,
                     &expected,
                     transaction,
                     &target_url,
@@ -280,7 +279,7 @@ impl PreparedNavigationProtocolCompletion {
             output.extend_background_events_after_messages(
                 crate::domains::web_mcp::navigation_failed(
                     conn,
-                    self.state.owner(),
+                    &self.state.protocol_scope(),
                     invocation.invocation_id,
                 ),
             );
@@ -386,14 +385,14 @@ impl PreparedNavigationProtocolCompletion {
                     tracing::warn!(%error, "navigation retired worker cleanup failed");
                 }
             }
-            let owner = self.state.owner().clone();
+            let target = self.state.target_owner.clone();
             let token = self.token.clone();
             let renderer_attachment = loaded.renderer_attachment;
             let main_commit = loaded.main_commit;
             let url = loaded.publication.committed_url();
             let preloads = context.with_state(driver, move |state, context| {
                 state.prepare_navigation_commit_preloads(
-                    owner,
+                    target,
                     token,
                     renderer_attachment,
                     main_commit,
@@ -413,10 +412,10 @@ impl PreparedNavigationProtocolCompletion {
             attachment = Some(renderer_attachment);
             publication = Some(loaded.publication);
         }
-        let owner = self.state.owner().clone();
+        let target = self.state.target_owner.clone();
         let token = self.token.clone();
         let finish = context.with_state(driver, move |state, _| {
-            state.prepare_navigation_protocol_finish(owner, token)
+            state.prepare_navigation_protocol_finish(target, token)
         })?;
         let events = finish.wait_using(driver).await?;
         Ok(CompletedNavigationProtocolCompletion {
@@ -450,10 +449,8 @@ impl CompletedNavigationProtocolCompletion {
         let mut output = self.prefix_output.unwrap_or_default();
         if let Some(publication) = self.publication {
             if self.attachment
-                == conn.current_renderer_agent_attachment_id_for_owner(self.state.owner())
-                && conn
-                    .runtime_session_owner_slot_for_owner(self.state.owner())
-                    .is_some_and(|slot| slot.accepts_document_body_completion_event(&self.token))
+                == conn.current_renderer_agent_attachment_id_for_target(&self.state.target_owner)
+                && conn.accepts_document_body_completion(&self.state.target_owner, &self.token)
             {
                 publication.publish(conn, &mut output);
             } else {
@@ -461,16 +458,17 @@ impl CompletedNavigationProtocolCompletion {
             }
         }
         output.extend_background_events_after_messages(self.finish_events);
-        let ((), events) = conn.with_initial_navigation_url_change(self.state.owner(), |conn| {
-            conn.abandon_unbound_prepared_document_navigation_for_owner(
-                self.state.owner(),
-                &self.token,
-            );
-            conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-                self.state.owner(),
-                &self.state.loader_id,
-            );
-        });
+        let ((), events) =
+            conn.with_initial_navigation_url_change(&self.state.protocol_scope(), |conn| {
+                conn.abandon_unbound_prepared_document_navigation(
+                    &self.state.target_owner,
+                    &self.token,
+                );
+                conn.clear_pending_document_navigation_for_target_if_loader_matches(
+                    &self.state.target_owner,
+                    &self.state.loader_id,
+                );
+            });
         output.extend_background_events_after_messages(events.into_background_events());
         conn.settle_background_navigation_completion(&self.token);
         self.output_mode.project(&self.state, output.into_plan())

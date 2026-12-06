@@ -27,13 +27,10 @@ impl ProtocolWorkflowState<'_> {
         action: &crate::domains::page::PageTargetTerminationOwnerAction,
         pending: crate::conn::DrainedFetchRequests,
     ) -> Option<crate::domains::fetch::PreparedFetchCleanup> {
-        action.is_current_host(self.connection).then(|| {
-            crate::domains::fetch::prepare_page_close(
-                self.connection,
-                action.owner_scope(),
-                pending,
-            )
-        })
+        let owner = action.protocol_scope()?;
+        action
+            .is_current_host(self.connection)
+            .then(|| crate::domains::fetch::prepare_page_close(self.connection, &owner, pending))
     }
 
     pub(crate) fn publish_page_close_after_cleanup(
@@ -72,50 +69,48 @@ impl ProtocolWorkflowState<'_> {
 
     pub(crate) fn finish_popup_initialization(
         self,
-        owner: CommandOwnerScope,
+        target: crate::conn::PageTargetIdentity,
         host: crate::conn::PageTargetHostIdentity,
         expected_page: Option<crate::conn::TargetPageResidenceIdentity>,
         initialized: bool,
         predecessor: Option<moli_core::RendererOutputCursor>,
     ) {
         let conn = self.connection;
-        if conn
-            .page_target_host_identity_for_owner(&owner)
-            .is_none_or(|current| !host.matches(&current))
-            || conn.target_is_closing_for_owner(&owner)
+        let Some(context) = conn.browser_context_by_id(target.browser_context_id()) else {
+            return;
+        };
+        if context.closing
+            || context
+                .page_target(target.target_id())
+                .is_none_or(|current| current.closing || !host.matches(&current.host_identity()))
         {
             return;
         }
         let current_page = conn
-            .pending_target_page_residence_identity_for_owner(&owner)
-            .or_else(|| conn.target_page_residence_identity_for_owner(&owner));
+            .pending_target_page_residence_identity(&target)
+            .or_else(|| conn.target_page_residence_identity(&target));
         if current_page.is_some() && current_page != expected_page {
             return;
         }
         let start = conn.scheduler_state.protocol_work_publication_mark();
         if initialized && current_page.is_some() {
-            if let Some((_, Some(target_id))) = conn.target_owner_identity_for_owner(&owner) {
-                crate::domains::target::schedule_initial_document_target_url_navigation_after_debugger_barrier_release_for_target(conn, &target_id, &Default::default());
-            }
+            crate::domains::target::schedule_initial_document_target_url_navigation_after_debugger_barrier_release_for_target(conn, target.target_id(), &Default::default());
         } else {
-            let target_id = conn
-                .target_owner_identity_for_owner(&owner)
-                .and_then(|(_, target)| target);
-            if let Some(target_id) = target_id {
-                let action = crate::domains::page::PageTargetTerminationOwnerAction::new(
-                    conn, owner, target_id,
+            let action = crate::domains::page::PageTargetTerminationOwnerAction::new(
+                conn,
+                CommandOwnerScope::for_page_target(&target),
+                target.target_id().to_owned(),
+            );
+            if let Some(termination) =
+                crate::domains::page::TargetTermination::prepare(conn, action)
+            {
+                let pending = crate::conn::PendingProtocolSchedulerWork::for_termination(
+                    termination,
+                    conn.protocol_state_access(),
                 );
-                if let Some(termination) =
-                    crate::domains::page::TargetTermination::prepare(conn, action)
-                {
-                    let pending = crate::conn::PendingProtocolSchedulerWork::for_termination(
-                        termination,
-                        conn.protocol_state_access(),
-                    );
-                    conn.scheduler_state.push_scheduler_event(
-                        crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending },
-                    );
-                }
+                conn.scheduler_state.push_scheduler_event(
+                    crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending },
+                );
             }
         }
         if let Some(predecessor) = predecessor {

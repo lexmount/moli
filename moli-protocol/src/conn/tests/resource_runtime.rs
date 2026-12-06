@@ -112,7 +112,7 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
             1,
             owner.session_id(),
         )),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("BID-target", "TID-target"),
+        target_owner: crate::conn::PageTargetIdentity::new("BID-target", "TID-target"),
         result_projection: NavigationResultProjection::Cdp(json!({
             "frameId": "TID-target",
             "loaderId": "LOADER-target",

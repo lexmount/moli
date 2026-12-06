@@ -18,10 +18,7 @@ impl ProtocolWorkflowState<'_> {
         {
             return None;
         }
-        let target = self
-            .connection
-            .browser_context_by_id(&owner.browser_context_id)?
-            .page_target(&owner.target_id)?;
+        let target = self.connection.page_target_for_identity(&owner.target)?;
         Some((&target.effective_emulation_state.emulated_media).into())
     }
 

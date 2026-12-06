@@ -1,8 +1,9 @@
 use crate::conn::DrainedFetchRequests;
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, Cmd, CommandOwnerScope, DEFAULT_LOADER_ID,
-    PendingSubresourceFetchAuthRequest, PendingSubresourceFetchRequest,
-    PendingSubresourceFetchResponseRequest, monotonic_timestamp_seconds,
+    PageTargetHost, PageTargetHostIdentity, PageTargetIdentity, PendingSubresourceFetchAuthRequest,
+    PendingSubresourceFetchRequest, PendingSubresourceFetchResponseRequest,
+    monotonic_timestamp_seconds,
 };
 use crate::domains::network;
 use anyhow::Result;
@@ -17,9 +18,8 @@ pub(crate) use target::{
 
 #[derive(Clone, Debug)]
 pub(crate) struct PageTargetTerminationOwnerAction {
-    owner_scope: CommandOwnerScope,
     target_id: String,
-    host: Option<crate::conn::PageTargetHostIdentity>,
+    target: Option<(PageTargetIdentity, PageTargetHostIdentity)>,
 }
 
 impl PageTargetTerminationOwnerAction {
@@ -28,22 +28,18 @@ impl PageTargetTerminationOwnerAction {
         owner_scope: CommandOwnerScope,
         target_id: String,
     ) -> Self {
-        let host = conn.page_target_host_identity_for_owner(&owner_scope);
-        // An admitted close belongs to the target, including after its
-        // initiating frontend session detaches.
-        let owner_scope = conn
-            .target_session_route_for_target_id(&target_id)
-            .map(CommandOwnerScope::for_route)
-            .unwrap_or(owner_scope);
-        Self {
-            owner_scope,
-            target_id,
-            host,
-        }
+        let target = conn
+            .page_target_identity_for_owner(&owner_scope)
+            .filter(|target| target.target_id() == target_id)
+            .and_then(|target| {
+                let host = conn.page_target_for_identity(&target)?.host_identity();
+                Some((target, host))
+            });
+        Self { target_id, target }
     }
 
-    pub(crate) fn owner_scope(&self) -> &CommandOwnerScope {
-        &self.owner_scope
+    pub(crate) fn protocol_scope(&self) -> Option<CommandOwnerScope> {
+        Some(CommandOwnerScope::for_page_target(&self.target.as_ref()?.0))
     }
 
     pub(crate) fn target_id(&self) -> &str {
@@ -51,20 +47,13 @@ impl PageTargetTerminationOwnerAction {
     }
 
     pub(crate) fn is_current_host(&self, conn: &CdpConnection) -> bool {
-        self.host.as_ref().is_some_and(|host| {
-            conn.page_target_host_identity_for_owner(&self.owner_scope)
-                .is_some_and(|current| host.matches(&current))
-        })
+        self.current_host(conn).is_some()
     }
 
-    fn into_parts(
-        self,
-    ) -> (
-        CommandOwnerScope,
-        String,
-        Option<crate::conn::PageTargetHostIdentity>,
-    ) {
-        (self.owner_scope, self.target_id, self.host)
+    fn current_host<'a>(&self, conn: &'a CdpConnection) -> Option<&'a PageTargetHost> {
+        let (target, host) = self.target.as_ref()?;
+        conn.page_target_for_identity(target)
+            .filter(|current| host.matches(&current.host_identity()))
     }
 }
 
@@ -351,10 +340,9 @@ impl PreparedPageCrash {
         action: PageTargetTerminationOwnerAction,
         events: Vec<BackgroundProtocolEvent>,
     ) -> Vec<BackgroundProtocolEvent> {
-        if action.is_current_host(conn)
-            && conn
-                .target_host_for_owner(action.owner_scope())
-                .is_some_and(|state| state.target_crash_state.is_crashed())
+        if action
+            .current_host(conn)
+            .is_some_and(|state| state.target_crash_state.is_crashed())
         {
             events
         } else {

@@ -319,7 +319,7 @@ impl ProtocolWorkflowState<'_> {
 
     pub(crate) fn finish_fetch_document_body_read(
         self,
-        target: &super::NavigationTargetOwner,
+        target: &super::PageTargetIdentity,
         completed: super::CompletedDocumentBodyRead<serde_json::Value>,
     ) -> (
         crate::domains::command_output::CommandOutputPlan,

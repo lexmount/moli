@@ -79,8 +79,7 @@ struct CompletedBrowserPageCommand {
 #[derive(Clone)]
 struct PendingBrowserPageTarget {
     host: crate::conn::PageTargetHostIdentity,
-    browser_context_id: String,
-    target_id: String,
+    target: crate::conn::PageTargetIdentity,
     page_id: u64,
     attachment_id: Option<moli_core::page::RendererAgentAttachmentId>,
 }
@@ -792,8 +791,7 @@ fn start_loaded_page_permission_override_commands(
                 .context("failed to update page permission overrides")?;
             pending.push(PendingBrowserPageCommand {
                 target: PendingBrowserPageTarget {
-                    browser_context_id: browser_context_id.clone(),
-                    target_id,
+                    target: crate::conn::PageTargetIdentity::new(&browser_context_id, target_id),
                     host,
                     page_id: page.page_id(),
                     attachment_id: page_command.renderer_agent_attachment_id(),
@@ -836,8 +834,7 @@ fn finish_pending_permission_override_command(
 ) -> Result<()> {
     let target = command.target;
     let page = conn
-        .browser_context_by_id_mut(&target.browser_context_id)
-        .and_then(|browser_context| browser_context.page_target_mut(&target.target_id))
+        .page_target_mut_for_identity(&target.target)
         .filter(|current| target.host.matches(&current.host_identity()))
         .and_then(|target| target.loaded_page_mut())
         .filter(|page| {

@@ -1,5 +1,5 @@
 use super::{
-    CdpConnection, CdpSessionRoute, TargetPageProtocolAttachmentIdentity,
+    CdpConnection, CdpSessionRoute, PageTargetIdentity, TargetPageProtocolAttachmentIdentity,
     TargetPageResidenceIdentity,
 };
 
@@ -48,6 +48,14 @@ impl CommandOwnerScope {
         Self {
             identity: CommandOwnerIdentity::Route(route),
         }
+    }
+
+    pub(crate) fn for_page_target(target: &PageTargetIdentity) -> Self {
+        Self::for_route(CdpSessionRoute::PageTarget {
+            browser_context_id: target.browser_context_id().to_owned(),
+            target_id: target.target_id().to_owned(),
+            session_key: moli_page_types::DevToolsSessionKey::Primary,
+        })
     }
 
     pub(crate) fn for_page_attachment(attachment: &TargetPageProtocolAttachmentIdentity) -> Self {

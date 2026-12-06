@@ -31,7 +31,6 @@ pub(crate) enum RendererNavigationError {
 pub(crate) struct PreparedRendererNavigation {
     work: RendererNavigationWork,
     source: Option<RendererNavigationSource>,
-    owner: CommandOwnerScope,
     prefix: CommandOutputPlan,
 }
 
@@ -45,6 +44,7 @@ enum RendererNavigationWork {
     Load(Box<BackgroundNavigationLoadJob>),
     Request(DocumentNavigationResponse),
     SameDocument {
+        owner: CommandOwnerScope,
         pending: PendingPageCommand,
         binding: Option<TargetRootDocumentProtocolAttachmentIdentity>,
     },
@@ -227,7 +227,6 @@ impl PreparedRendererNavigation {
                 .and_then(|slot| slot.reserve_initial_document_navigation())
             {
                 return Some(Self {
-                    owner,
                     work: RendererNavigationWork::InitialDocument {
                         waiter,
                         admission,
@@ -326,6 +325,7 @@ impl PreparedRendererNavigation {
                             )
                         });
                     RendererNavigationWork::SameDocument {
+                        owner,
                         pending: pending.pending,
                         binding,
                     }
@@ -338,7 +338,6 @@ impl PreparedRendererNavigation {
         Self {
             work,
             source,
-            owner,
             prefix,
         }
     }
@@ -349,13 +348,11 @@ impl PreparedRendererNavigation {
         auth: Option<moli_core::page::SubresourceAuthCredentials>,
         prior_journal: Option<moli_fetch::NetworkObservationJournal>,
     ) -> Self {
-        let owner = pending.navigation.owner().clone();
         let (navigation, request) =
             RendererNavigationSource::prepare_request(conn, pending, auth, prior_journal);
         Self {
             work: RendererNavigationWork::Request(request),
             source: Some(navigation),
-            owner,
             prefix: CommandOutputPlan::default(),
         }
     }
@@ -367,14 +364,12 @@ impl PreparedRendererNavigation {
         response: PreparedFetchNavigationResponse,
         events: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
-        let owner = state.owner().clone();
         let source = RendererNavigationSource::new(conn, token, state);
         let mut prefix = CommandOutputPlan::default();
         prefix.extend_background_events(events);
         Self {
             work: RendererNavigationWork::Request(DocumentNavigationResponse::Prepared(response)),
             source: Some(source),
-            owner,
             prefix,
         }
     }
@@ -452,14 +447,18 @@ impl PreparedRendererNavigation {
                 };
                 source.finish_response(response, driver, context).await?;
             }
-            RendererNavigationWork::SameDocument { pending, binding } => {
+            RendererNavigationWork::SameDocument {
+                owner,
+                pending,
+                binding,
+            } => {
                 let completed = pending.wait().await?;
                 let navigated = completed
                     .bool_reply_value()
                     .context(RendererNavigationError::UnexpectedSameDocumentReply)?;
                 context.with_state(driver, move |state, context| {
                     state.finish_renderer_same_document_navigation(
-                        self.owner, binding, completed, context,
+                        owner, binding, completed, context,
                     )
                 })??;
                 anyhow::ensure!(navigated, RendererNavigationError::NotSameDocument);
@@ -488,7 +487,7 @@ impl PreparedRendererNavigationResult {
         output_mode: super::NavigationCommandOutput,
         prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
-        if !conn.accepts_pending_document_navigation_for_owner(state.owner(), &token) {
+        if !conn.accepts_pending_document_navigation(&state.target_owner, &token) {
             return Self::superseded(conn, token, state, context, output_mode, prefix);
         }
         let navigation = network::materialize_navigation_load_result(conn, &state, response);
@@ -520,7 +519,7 @@ impl PreparedRendererNavigationResult {
         output_mode: super::NavigationCommandOutput,
         mut prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
-        if !conn.accepts_pending_document_navigation_for_owner(state.owner(), &token) {
+        if !conn.accepts_pending_document_navigation(&state.target_owner, &token) {
             return Self::superseded(conn, token, state, context, output_mode, prefix);
         }
         match navigation {
@@ -539,17 +538,17 @@ impl PreparedRendererNavigationResult {
                 Self::Failure(pending)
             }
             network::MaterializedNavigationLoadOutcome::Download(download) => {
-                prefix.extend(conn.resolve_navigation_as_download(state.owner(), &token));
+                prefix.extend(conn.resolve_navigation_as_download(&state.target_owner, &token));
                 if let Some(invocation) = state.web_mcp_invocation.as_ref() {
                     context.context_mut().protocol_events_mut().extend(
                         crate::domains::web_mcp::navigation_failed(
                             conn,
-                            state.owner(),
+                            &state.protocol_scope(),
                             invocation.invocation_id,
                         ),
                     );
                 }
-                let _ = conn.clear_pending_navigation_history_update_for_owner(state.owner());
+                conn.clear_pending_navigation_history_update(&state.target_owner);
                 let download =
                     crate::domains::activity::PreparedMainDocumentDownload::prepare_with_output(
                         conn,
@@ -587,17 +586,17 @@ impl PreparedRendererNavigationResult {
                 state,
             } => {
                 download.run(context).await;
-                let owner = state.owner().clone();
+                let target = state.target_owner.clone();
                 let finish_token = token.clone();
                 let finish = driver.with_state(move |access| {
-                    access.prepare_navigation_protocol_finish(owner, finish_token)
+                    access.prepare_navigation_protocol_finish(target, finish_token)
                 })?;
                 context
                     .context_mut()
                     .protocol_events_mut()
                     .extend(finish.wait_using(driver).await?);
                 driver.with_state(move |access| {
-                    access.finish_renderer_navigation_result(state.owner().clone(), state.loader_id)
+                    access.finish_renderer_navigation_result(state.target_owner, state.loader_id)
                 })?;
             }
         }

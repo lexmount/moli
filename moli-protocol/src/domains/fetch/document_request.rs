@@ -92,13 +92,12 @@ impl PreparedInterceptedNavigationRequest {
         prior_journal: Option<NetworkObservationJournal>,
     ) -> Self {
         let handle_auth = conn.target_fetch_matches_auth_required_for_owner(
-            pending.navigation.owner(),
+            &pending.navigation.protocol_scope(),
             &pending.navigation.requested_url,
         );
         let buffered = !navigation::navigation_response_stage_auth_can_stream(auth.as_ref());
         let renderer_runtime = conn
-            .target_owner_identity_for_owner(pending.navigation.owner())
-            .and_then(|(id, _)| conn.browser_context_by_id(&id))
+            .browser_context_by_id(pending.navigation.target_owner.browser_context_id())
             .map(|context| context.renderer_runtime());
         let request = if auth.is_some() && !pending.auth_retry_budget.try_restart() {
             None
@@ -124,7 +123,7 @@ impl PreparedInterceptedNavigationRequest {
             Some(prepared.map(|mut prepared| {
                 let intercept = conn
                     .target_fetch_subresource_interception_snapshot_for_owner(
-                        pending.navigation.owner(),
+                        &pending.navigation.protocol_scope(),
                     )
                     .is_some_and(|snapshot| {
                         snapshot.has_request_stage_candidate(
@@ -298,7 +297,7 @@ pub(crate) fn accept_navigation_response(
         .as_ref()
         .expect("request token")
         .clone();
-    if !conn.accepts_pending_document_navigation_for_owner(pending.navigation.owner(), &token) {
+    if !conn.accepts_pending_document_navigation(&pending.navigation.target_owner, &token) {
         return PreparedFetchNavigationResponse::Superseded;
     }
     let response = match response {
@@ -312,7 +311,7 @@ pub(crate) fn accept_navigation_response(
             let head = response.response();
             let auth_sessions = if handle_auth && matches!(head.status, 401 | 407) {
                 conn.target_fetch_subresource_interception_snapshot_for_owner(
-                    pending.navigation.owner(),
+                    &pending.navigation.protocol_scope(),
                 )
                 .map(|snapshot| {
                     snapshot.matching_auth_required_pause_sessions(None, &head.final_url)
@@ -326,7 +325,7 @@ pub(crate) fn accept_navigation_response(
             {
                 populate_auth_challenge_origin(
                     conn,
-                    pending.navigation.owner(),
+                    &pending.navigation.protocol_scope(),
                     &head.final_url,
                     &mut challenge,
                 );
@@ -474,7 +473,9 @@ pub(super) fn prepare_fulfilled_navigation(
             handlers.retain(|handler| handler.session_id != pending.interception_session_id);
             if !handlers.is_empty() {
                 pending.fetch_request_id = conn
-                    .allocate_fetch_navigation_request_id_for_owner(pending.navigation.owner())
+                    .allocate_fetch_navigation_request_id_for_owner(
+                        &pending.navigation.protocol_scope(),
+                    )
                     .context("synthetic response lost its navigation target")?;
                 let mut out = CommandOutputBuffer::default();
                 navigation::pause_captured_navigation_response_into_buffer(
@@ -532,14 +533,14 @@ pub(crate) fn prepare_navigation_redirect(
         .document_navigation_token
         .as_ref()
         .is_some_and(|token| {
-            conn.accepts_pending_document_navigation_for_owner(pending.navigation.owner(), token)
+            conn.accepts_pending_document_navigation(&pending.navigation.target_owner, token)
         })
     {
         return RedirectNavigation::Superseded;
     }
-    let Some((id, _)) =
-        conn.allocate_pending_subresource_fetch_request_ids_for_owner(pending.navigation.owner())
-    else {
+    let Some((id, _)) = conn.allocate_pending_subresource_fetch_request_ids_for_owner(
+        &pending.navigation.protocol_scope(),
+    ) else {
         return RedirectNavigation::Superseded;
     };
     let hop = executor.request();
@@ -595,7 +596,7 @@ pub(crate) fn prepare_navigation_redirect(
         return RedirectNavigation::Continue(Box::new((pending, executor)));
     }
     pending.interception = Some(executor);
-    let owner = pending.navigation.owner().clone();
+    let owner = pending.navigation.protocol_scope();
     let event = super::request_paused_background_event(
         pending.interception_session_id.as_deref(),
         &pending,

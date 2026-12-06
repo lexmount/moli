@@ -83,11 +83,11 @@ impl PendingRendererCallReplay {
 impl CdpConnection {
     pub(crate) fn prepare_renderer_navigation_finish(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &crate::conn::PageTargetIdentity,
         token: &DocumentNavigationToken,
     ) -> PreparedRendererNavigationFinish {
         let replacements = self
-            .finish_renderer_document_navigation_for_owner(owner, token)
+            .finish_renderer_document_navigation(target, token)
             .and_then(|finish| finish.renderer_call_replacements);
         let mut events = Vec::new();
         let replays = replacements.map(|replacements| {
