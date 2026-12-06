@@ -185,6 +185,34 @@ queueMicrotask(() => {
 }
 
 #[test]
+fn multiselect_selectedcontent_updates_after_reconnecting_inserted_options() {
+    let mut vm = new_parsed_test_vm("https://multiselect-reconnect.test/", "<!doctype html>");
+    vm.eval(
+        r#"
+const select = document.createElement('select');
+select.multiple = true;
+select.innerHTML = '<button><selectedcontent></selectedcontent></button>' +
+  '<option selected>one</option>';
+document.body.append(select);
+const content = select.querySelector('selectedcontent');
+const original = content.firstElementChild;
+select.remove();
+select.append(new Option('two'));
+queueMicrotask(() => {
+  const detached = [content.textContent, content.firstElementChild === original];
+  document.body.append(select);
+  globalThis.reconnectTrace = JSON.stringify([detached, [...content.children].map(c => c.text)]);
+});
+"#,
+    )
+    .expect("multiselect option insertion should complete");
+    assert_eq!(
+        vm.eval("globalThis.reconnectTrace").unwrap(),
+        r#"[["one",true],["one","two"]]"#,
+    );
+}
+
+#[test]
 fn selectedcontent_clones_upgrade_in_the_selection_reaction_scope() {
     let mut vm = new_parsed_test_vm("https://selectedcontent-reactions.test/", "<!doctype html>");
     let result = vm
