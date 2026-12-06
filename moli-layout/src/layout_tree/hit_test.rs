@@ -119,16 +119,33 @@ where
         if !self.viewport.contains(viewport_point) {
             return None;
         }
-        let mut clips = PointClipQuery::new(self, viewport_point);
+        // Select the CSS-only scan before walking the fragments.
+        if self.published_svg_layouts.is_none() {
+            self.frontmost_dom_hit::<false>(viewport_point, ignore_pointer_events_none)
+        } else {
+            self.frontmost_dom_hit::<true>(viewport_point, ignore_pointer_events_none)
+        }
+    }
+
+    fn frontmost_dom_hit<const INCLUDE_SVG: bool>(
+        &self,
+        point: LayoutPoint,
+        ignore_pointer_events_none: bool,
+    ) -> Option<LayoutHit<N>> {
+        let mut clips = PointClipQuery::new(self, point);
         let mut foremost: Option<LayoutHit<N>> = None;
         for entry in self.hit_test_entries() {
             if foremost.is_some_and(|hit| hit.paint_order >= Some(entry.paint_order)) {
                 continue;
             }
-            let hit = self
-                .svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips)
-                .into_iter()
-                .next()
+            let svg_hit = if INCLUDE_SVG {
+                self.svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips)
+                    .into_iter()
+                    .next()
+            } else {
+                None
+            };
+            let hit = svg_hit
                 .or_else(|| self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
             if let Some(hit) = hit {
                 foremost = Some(hit);
@@ -167,6 +184,14 @@ where
         ignore_pointer_events_none: bool,
     ) -> Vec<LayoutHit<N>> {
         let mut clips = PointClipQuery::new(self, point);
+        if self.published_svg_layouts.is_none() {
+            return self
+                .hit_test_entries()
+                .filter_map(|entry| {
+                    self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips)
+                })
+                .collect();
+        }
         let mut hits = Vec::new();
         for entry in self.hit_test_entries() {
             hits.extend(self.svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips));
