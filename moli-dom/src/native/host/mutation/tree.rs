@@ -979,13 +979,12 @@ impl DomHost {
         attributes: crate::native::ProcessingInstructionAttributes,
     ) -> DomMutationEffects {
         let value = attributes.serialize();
-        let Some(instruction) = self
-            .node_mut(handle)
-            .and_then(|node| node.data_mut().as_processing_instruction_mut())
-        else {
+        if !self
+            .dom
+            .replace_processing_instruction_attributes(handle, attributes)
+        {
             return DomMutationEffects::default();
-        };
-        instruction.replace_attributes(attributes);
+        }
         self.set_character_data_value_effects_with_attribute_update(handle, value, true, false)
     }
 
@@ -1010,10 +1009,8 @@ impl DomHost {
             && node.as_processing_instruction().is_some())
         .then(|| crate::native::ProcessingInstructionAttributes::from_data(&value));
         if let Some(attributes) = attributes {
-            self.node_mut(handle)
-                .and_then(|node| node.data_mut().as_processing_instruction_mut())
-                .expect("the captured node is a processing instruction")
-                .replace_attributes(attributes);
+            self.dom
+                .replace_processing_instruction_attributes(handle, attributes);
         }
         if !changed && !should_record {
             return DomMutationEffects::default();
