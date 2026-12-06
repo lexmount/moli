@@ -742,6 +742,13 @@ pub trait ParserDomMutationConsumer {
 
     fn add_attrs_if_missing_for_parser(&mut self, node_id: NativeNodeId, attrs: ParserAttributes);
 
+    fn apply_parser_registry_association(
+        &mut self,
+        _association: ParserCustomElementRegistryAssociation,
+    ) -> bool {
+        false
+    }
+
     fn create_text_node(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId;
 
     fn create_comment(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId;
@@ -817,6 +824,8 @@ struct ParserDomMutationSink {
         Option<String>,
     ) -> NativeNodeId,
     add_attrs_if_missing_for_parser: unsafe fn(NonNull<()>, NativeNodeId, ParserAttributes),
+    apply_parser_registry_association:
+        unsafe fn(NonNull<()>, ParserCustomElementRegistryAssociation) -> bool,
     create_text_node: unsafe fn(NonNull<()>, NativeNodeId, String) -> NativeNodeId,
     create_comment: unsafe fn(NonNull<()>, NativeNodeId, String) -> NativeNodeId,
     create_processing_instruction:
@@ -901,6 +910,13 @@ impl ParserDomMutationSink {
             // SAFETY: ParserDomMutationSink::from_consumer_unchecked requires the
             // pointed-to consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.add_attrs_if_missing_for_parser(node_id, attrs);
+        }
+        unsafe fn apply_parser_registry_association_impl<T: ParserDomMutationConsumer>(
+            data: NonNull<()>,
+            association: ParserCustomElementRegistryAssociation,
+        ) -> bool {
+            // SAFETY: the parser step keeps the consumer live and exclusive.
+            unsafe { data.cast::<T>().as_mut() }.apply_parser_registry_association(association)
         }
         unsafe fn create_text_node_impl<T: ParserDomMutationConsumer>(
             data: NonNull<()>,
@@ -1062,6 +1078,7 @@ impl ParserDomMutationSink {
             create_parser_element_for_document_without_attributes:
                 create_parser_element_for_document_without_attributes_impl::<T>,
             add_attrs_if_missing_for_parser: add_attrs_if_missing_for_parser_impl::<T>,
+            apply_parser_registry_association: apply_parser_registry_association_impl::<T>,
             create_text_node: create_text_node_impl::<T>,
             create_comment: create_comment_impl::<T>,
             create_processing_instruction: create_processing_instruction_impl::<T>,
@@ -1138,6 +1155,14 @@ impl ParserDomMutationSink {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe { (self.add_attrs_if_missing_for_parser)(self.data, node_id, attrs) };
+    }
+
+    fn apply_parser_registry_association(
+        self,
+        association: ParserCustomElementRegistryAssociation,
+    ) -> bool {
+        // SAFETY: the consumer remains live for the current parser step.
+        unsafe { (self.apply_parser_registry_association)(self.data, association) }
     }
 
     fn create_text_node(self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
@@ -2868,6 +2893,20 @@ impl ParserStreamHtmlTreeSinkTarget {
         std::mem::take(&mut self.pending_custom_element_registry_associations)
     }
 
+    fn record_parser_registry_association(
+        &mut self,
+        association: ParserCustomElementRegistryAssociation,
+    ) {
+        if !self.runtime_dom_sinks.as_ref().is_some_and(|sinks| {
+            sinks
+                .dom_mutation_sink()
+                .apply_parser_registry_association(association)
+        }) {
+            self.pending_custom_element_registry_associations
+                .push(association);
+        }
+    }
+
     pub(super) fn take_parser_stream_document(&mut self) -> DomHost {
         assert!(
             self.runtime_dom_sinks.is_none(),
@@ -3834,7 +3873,8 @@ impl ParserStreamHtmlTreeSinkTarget {
         let attributes: Vec<NativeAttribute> = attrs
             .into_iter()
             .map(|attribute| {
-                if attribute.name.ns.to_string().is_empty()
+                if namespace == "http://www.w3.org/1999/xhtml"
+                    && attribute.name.ns.to_string().is_empty()
                     && AsRef::<str>::as_ref(&attribute.name.local)
                         .eq_ignore_ascii_case("customelementregistry")
                 {
@@ -3939,8 +3979,9 @@ impl ParserStreamHtmlTreeSinkTarget {
         script_nonceable: Option<bool>,
     ) -> ParseHandle {
         if has_null_custom_element_registry_attribute {
-            self.pending_custom_element_registry_associations
-                .push(ParserCustomElementRegistryAssociation::Null(node_id));
+            self.record_parser_registry_association(ParserCustomElementRegistryAssociation::Null(
+                node_id,
+            ));
         }
         if is_script {
             if self
@@ -3971,13 +4012,15 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.state.parser_meta_csp_candidates.insert(node_id);
         }
         self.pending_open_parser_element = Some(node_id);
-        if let Some(handoff) = self.parser_custom_element_handoff_for_created_element(
-            node_id,
-            token_local_name,
-            token_namespace,
-            token_prefix,
-            token_attributes,
-        ) {
+        if !has_null_custom_element_registry_attribute
+            && let Some(handoff) = self.parser_custom_element_handoff_for_created_element(
+                node_id,
+                token_local_name,
+                token_namespace,
+                token_prefix,
+                token_attributes,
+            )
+        {
             self.state
                 .pending_custom_element_construction_handoffs
                 .push_back(handoff);
@@ -4364,8 +4407,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             } else {
                 ParserCustomElementRegistryAssociation::DocumentDefault(root)
             };
-            self.pending_custom_element_registry_associations
-                .push(association);
+            self.record_parser_registry_association(association);
         }
         attached
     }

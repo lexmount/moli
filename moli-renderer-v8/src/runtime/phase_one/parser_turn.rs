@@ -353,6 +353,15 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
         }
     }
 
+    fn apply_parser_registry_association(
+        &mut self,
+        association: crate::parser::ParserCustomElementRegistryAssociation,
+    ) -> bool {
+        self.vm
+            .apply_parser_created_registry_associations_in_default_context(&[association])
+            .is_ok()
+    }
+
     fn create_text_node(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
         self.vm
             .document_runtime
