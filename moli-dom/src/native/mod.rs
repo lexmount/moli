@@ -32,7 +32,6 @@ pub use element::{
     SvgElementRef, SvgGeometryRef, SvgUserTransform, html_element_interface_name,
     mathml_element_interface_name, svg_element_interface_name,
 };
-use host::StylesheetCandidateRegistries;
 pub use host::{
     ConnectedShadowRootSnapshot, CssDirection, DomAdoptionTarget, DomAssociatedTreeEdgeKind,
     DomAttributeMutation, DomAttributeMutationOutcome, DomChildListMutation, DomFocusStateChange,
@@ -46,6 +45,7 @@ pub use host::{
     StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
     html_auto_directionality_root,
 };
+use host::{ContentPatchMarkers, StylesheetCandidateRegistries};
 pub use host::{
     HostElementSnapshot, HtmlContentPatchPlan, ShadowRootBindingSnapshot, ShadowRootInclusion,
     ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
@@ -80,6 +80,7 @@ pub struct NativeDom {
     document_node_id: NativeNodeId,
     tree_version: u64,
     stylesheet_candidate_registries: StylesheetCandidateRegistries,
+    content_patch_markers: ContentPatchMarkers,
     pending_base_url_documents: Vec<NativeNodeId>,
     parse_errors: Vec<String>,
 }
@@ -93,6 +94,7 @@ impl Clone for NativeDom {
             document_node_id: self.document_node_id,
             tree_version: self.tree_version,
             stylesheet_candidate_registries: self.stylesheet_candidate_registries.clone(),
+            content_patch_markers: self.content_patch_markers.clone(),
             pending_base_url_documents: self.pending_base_url_documents.clone(),
             parse_errors: self.parse_errors.clone(),
         }
@@ -137,6 +139,7 @@ impl NativeDom {
             document_node_id,
             tree_version: 0,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
+            content_patch_markers: ContentPatchMarkers::default(),
             pending_base_url_documents: Vec::new(),
             parse_errors: Vec::new(),
         }
@@ -156,6 +159,7 @@ impl NativeDom {
             document_node_id,
             tree_version: 0,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
+            content_patch_markers: ContentPatchMarkers::default(),
             pending_base_url_documents: Vec::new(),
             parse_errors: Vec::new(),
         }
@@ -324,9 +328,19 @@ impl NativeDom {
         let node_id = NativeNodeId::new(self.nodes.len());
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
-        self.nodes
-            .push(Node::new(node_id, None, owner_document, flags, data));
+        self.push_node(Node::new(node_id, None, owner_document, flags, data));
         node_id
+    }
+
+    fn push_node(&mut self, node: Node) {
+        self.content_patch_markers.insert_node(&node);
+        self.nodes.push(node);
+    }
+
+    fn take_node_for_transfer(&mut self, handle: NativeNodeId) -> Option<Node> {
+        let node = self.nodes.take(handle.index())?;
+        self.content_patch_markers.remove_node(&node);
+        Some(node)
     }
 
     pub fn create_element(&mut self, local_name: &str) -> NativeNodeId {
