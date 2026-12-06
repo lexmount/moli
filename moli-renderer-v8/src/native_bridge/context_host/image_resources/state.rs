@@ -473,7 +473,7 @@ impl ImageResourceStore {
         };
         let decoded = self
             .decode
-            .decode_for_canvas(resource.descriptor.decode_metadata, &source.encoded)
+            .decode_for_canvas(&resource.descriptor, &source.encoded)
             .map_err(|error| {
                 tracing::debug!(%error, "canvas image resource decode failed");
                 CanvasImageReadError
@@ -633,7 +633,13 @@ mod tests {
     fn svg_canvas_demand_decodes_once_and_releases_the_owner_budget_on_retirement() {
         let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="lime"/></svg>"#;
         let metadata = moli_image::probe_svg_image(bytes).unwrap();
-        let retained = metadata.retained_byte_estimate(bytes.len()).unwrap();
+        let descriptor = ImageResponseDescriptor::svg(metadata)
+            .unwrap()
+            .with_origin_clean(false);
+        let estimate = descriptor
+            .decode_metadata
+            .retained_byte_len(bytes.len())
+            .unwrap();
         let mut store = ImageResourceStore::default();
         let budget = store.decode.budget_for_test();
         let identity = image_identity(90, 1, "https://images.test/vector.svg");
@@ -642,19 +648,15 @@ mod tests {
             moli_parkable_image::ParkableImagePolicy::default(),
         );
         store.begin(identity.clone(), false);
-        assert!(
-            store.complete_metadata(
-                &identity,
-                super::super::ImageResponseDescriptor::svg(metadata)
-                    .unwrap()
-                    .with_origin_clean(false),
-                manager.from_frozen_bytes(bytes.to_vec())
-            )
-        );
+        assert!(store.complete_metadata(
+            &identity,
+            descriptor,
+            manager.from_frozen_bytes(bytes.to_vec())
+        ));
         let blocked = budget
             .reserve_decoded(
                 crate::native_bridge::context_host::decode_budget::MAX_RETAINED_DECODED_BYTES
-                    - retained
+                    - estimate
                     + 1,
             )
             .unwrap();
@@ -672,6 +674,7 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(store.origin_clean(identity.element), Some(false));
+        let retained = estimate.max(first.retained_byte_estimate(bytes.len()));
         assert_eq!(budget.counters(), (0, 0, retained));
         assert!(store.retire_element(identity.element));
         assert_eq!(budget.counters(), (0, 0, 0));
@@ -841,9 +844,7 @@ mod tests {
         let (descriptor, encoded) = png(vec![0, 255, 0, 255]);
         store.begin(identity.clone(), false);
         assert!(store.complete_metadata(&identity, descriptor, encoded));
-        assert!(
-            store.ready_for_layout(identity.element).is_none()
-        );
+        assert!(store.ready_for_layout(identity.element).is_none());
         let budget = store.decode.budget_for_test();
         assert_eq!(budget.counters(), (0, 0, 0));
         let before = store.visual_generation();

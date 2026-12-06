@@ -96,7 +96,10 @@ impl SvgSource {
         let sy = f64::from(output_height) / height;
         let scene = self
             .image
-            .layout(moli_layout::LayoutSize::new(self.viewport.0, self.viewport.1))
+            .layout(moli_layout::LayoutSize::new(
+                self.viewport.0,
+                self.viewport.1,
+            ))
             .ok_or_else(|| "Unable to resolve the SVG image viewport.".to_owned())?;
         let size = scene.size();
         let transform = moli_layout::LayoutTransform2D {

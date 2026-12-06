@@ -112,7 +112,7 @@ impl ImageDecodeCoordinator {
     /// metadata. Use the same admission and retained-byte budget as workers.
     pub(super) fn decode_for_canvas(
         &self,
-        metadata: ImageDecodeMetadata,
+        descriptor: &ImageResponseDescriptor,
         encoded: &ParkableImage,
     ) -> Result<ReadyDecodedImage, String> {
         let _job = self
@@ -121,7 +121,12 @@ impl ImageDecodeCoordinator {
             .admit_job(encoded.len())
             .map_err(|error| format!("canvas image decode admission failed: {error:?}"))?;
         let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
-        decode_image(&self.inner.budget, metadata, &snapshot, None)
+        decode_image(
+            &self.inner.budget,
+            descriptor.decode_metadata,
+            &snapshot,
+            descriptor.svg_base_url.as_deref().cloned(),
+        )
     }
 
     pub(super) fn submit(
@@ -322,7 +327,9 @@ fn decode_image(
                 .map_err(|error| error.to_string())?;
             decoded_bytes_permit
                 .resize(retained_bytes.max(decoded.retained_byte_estimate(snapshot.len())))
-                .map_err(|error| format!("decoded SVG image budget rejected the resource: {error:?}"))?;
+                .map_err(|error| {
+                    format!("decoded SVG image budget rejected the resource: {error:?}")
+                })?;
             DecodedImageContent::Svg(Arc::new(decoded))
         }
     };
@@ -349,7 +356,8 @@ mod tests {
         let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
         let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
         let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
-        let metadata = ImageDecodeMetadata::Raster(moli_image::probe_raster_image(&bytes).unwrap());
+        let descriptor =
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
         let manager = ParkableImageManager::new(None, ParkableImagePolicy::default());
         let image = manager.from_frozen_bytes(bytes);
         let mut occupied = (0..MAX_QUEUED_DECODE_JOBS)
@@ -360,7 +368,7 @@ mod tests {
         coordinator
             .submit_job(
                 runner.clone(),
-                metadata,
+                descriptor.clone(),
                 image.clone(),
                 move |decoded, slot| {
                     drop(slot);
@@ -385,7 +393,7 @@ mod tests {
 
         let (send_result, result) = tokio::sync::oneshot::channel();
         coordinator
-            .submit_preload(runner, metadata, image, move |decoded| {
+            .submit_preload(runner, descriptor, image, move |decoded| {
                 let _ = send_result.send(decoded);
             })
             .unwrap();

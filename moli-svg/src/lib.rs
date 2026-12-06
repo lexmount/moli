@@ -23,8 +23,7 @@ pub use geometry::{
     SvgFillRule, SvgGeometryBox, SvgGeometryElement, SvgGeometryPoint, SvgGeometrySegment,
     bounding_box_for_element, bounding_box_for_segments, bounding_box_for_transformed_element,
     geometry_path, is_point_in_fill, is_point_in_fill_with_rule, is_point_in_path_with_rule,
-    path_contains, point_at_length,
-    segments_for_element,
+    path_contains, point_at_length, segments_for_element,
 };
 pub use length::{
     SvgLength, SvgLengthUnit, parse_length, parse_length_list, parse_number, parse_number_list,
@@ -36,8 +35,8 @@ pub use path::{
     SvgPath, SvgPathCommand, SvgPathSegment, parse_path_data, parse_path_segments,
     svg_path_from_commands,
 };
-pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
 pub use stroke::{StrokeQueryLimitExceeded, is_point_in_stroke_path};
+pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
 pub use timing::{
     SvgAnimationEvent, SvgAnimationEventKind, SvgAnimationEvents, SvgAnimationInstanceTimes,
     SvgAnimationInterval, SvgAnimationRestart, SvgAnimationSample, SvgAnimationTiming,

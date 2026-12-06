@@ -216,8 +216,6 @@ async fn canvas_demand_decodes_accepted_http_response_with_mock_layout() {
         vm._context_host
             .borrow()
             .ready_image_for_layout(handle)
-            .unwrap()
-            .pixels
             .is_none(),
         "metadata-only loads must not eagerly decode for Mock layout"
     );
@@ -232,14 +230,13 @@ async fn canvas_demand_decodes_accepted_http_response_with_mock_layout() {
         .unwrap(),
         "[0,255,0,255]"
     );
-    assert!(
+    assert!(matches!(
         vm._context_host
             .borrow()
             .ready_image_for_layout(handle)
-            .unwrap()
-            .pixels
-            .is_some()
-    );
+            .map(|resource| resource.content),
+        Some(LayoutImageContent::Raster(_))
+    ));
     assert!(
         vm.take_pending_subresource_fetch_infos().is_empty(),
         "canvas must use the accepted response instead of refetching its URL"
