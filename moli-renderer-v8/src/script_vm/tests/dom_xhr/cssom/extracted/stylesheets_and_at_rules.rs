@@ -1424,6 +1424,31 @@ fn adopted_stylesheets_direct_assignment_rejects_non_constructed_sheets() {
     );
 }
 #[test]
+fn inline_stylesheet_uses_direct_text_children() {
+    let mut vm = new_storage_html_test_vm("https://stylesheet-child-text.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  const selectors = () => Array.from(style.sheet.cssRules, rule => rule.selectorText);
+  let observed;
+  globalThis.recordInsertedStyle = () => { observed = selectors(); };
+
+  const script = document.createElement('script');
+  script.textContent = 'recordInsertedStyle()';
+  const nested = document.createElement('span');
+  nested.textContent = '.nested {}';
+  style.append(new Text('.first {}'), nested, script, new Text('.last {}'));
+  return JSON.stringify([observed, selectors(), style.textContent.includes('.nested {}')]);
+})()
+"#,
+        )
+        .expect("stylesheet rules should be observable during insertion");
+    assert_eq!(result, r#"[[".first",".last"],[".first",".last"],true]"#);
+}
+
+#[test]
 fn css_stylesheet_exposes_escaped_namespace_attribute_selector_rules() {
     let mut vm = new_storage_test_vm("https://css-escaped-namespace-selector.test/");
 

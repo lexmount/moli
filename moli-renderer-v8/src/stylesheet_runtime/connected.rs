@@ -1851,7 +1851,7 @@ impl DocumentRuntime {
             .or_else(|| self.dom_host.document_url().cloned())?;
         Some(Arc::new(crate::style_engine::OwnerStyleSheetSource::new(
             handle,
-            self.dom_host.text_content(handle).unwrap_or_default(),
+            self.dom_host.dom().child_text_content(handle),
             parser_base,
         )))
     }
