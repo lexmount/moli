@@ -1,10 +1,10 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type CdpSocket =
+pub(super) type CdpSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn attach_fetch_handler(
+pub(super) async fn attach_fetch_handler(
     endpoint: &str,
     target_id: &str,
     params: serde_json::Value,

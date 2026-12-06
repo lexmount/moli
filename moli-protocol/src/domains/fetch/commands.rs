@@ -384,14 +384,16 @@ fn start_devtools_continue_intercepted_request_command(
     }
     if let Some(mut pending) = take_pending_navigation(conn, owner, action_session_id, &request_id)
     {
-        if command.intercept_response {
-            pending.response_stage_override =
+        if command.intercept_response
+            && let Some(stage) =
                 super::navigation_interception::capture_navigation_response_stage_override(
                     conn,
                     &pending,
                     action_session_id,
                     command.context.protocol,
-                );
+                )
+        {
+            pending.response_stage_overrides.push(stage);
         }
         let (method, body) = continue_request_method_and_body(
             command,

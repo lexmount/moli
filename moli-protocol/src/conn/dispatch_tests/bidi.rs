@@ -236,7 +236,7 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                 },
                 request_cookie_report: None,
                 intercept_response: false,
-                response_stage_override: None,
+                response_stage_overrides: Vec::new(),
             },
         )
         .expect("background pending navigation should register")

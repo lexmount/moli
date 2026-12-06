@@ -25,11 +25,11 @@ pub(super) fn navigation_response_handlers(
     pending: &PendingFetchNavigation,
     final_url: &Url,
 ) -> Option<Vec<TargetFetchResponseStageSession>> {
-    if !pending.intercept_response && pending.response_stage_override.is_none() {
+    if !pending.intercept_response && pending.response_stage_overrides.is_empty() {
         return None;
     }
     let owner = pending.navigation.owner();
-    let mut handlers = if pending.intercept_response {
+    let configured = if pending.intercept_response {
         conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?
             .matching_response_stage_pause_sessions(
                 None,
@@ -39,15 +39,23 @@ pub(super) fn navigation_response_handlers(
     } else {
         Vec::new()
     };
-    if let Some(handler) = pending
-        .response_stage_override
-        .as_ref()
-        .and_then(|stage| registered_response_handler(conn, owner, stage))
-    {
-        handlers.retain(|candidate| {
-            candidate.session_id != handler.session_id || candidate.owner_kind != handler.owner_kind
-        });
-        handlers.insert(0, handler);
+    let requested = pending
+        .response_stage_overrides
+        .iter()
+        .filter_map(|stage| registered_response_handler(conn, owner, stage));
+    let mut handlers: Vec<TargetFetchResponseStageSession> = Vec::new();
+    for handler in requested.chain(configured) {
+        if let Some(current) = handlers.iter_mut().find(|current| {
+            current.session_id == handler.session_id && current.owner_kind == handler.owner_kind
+        }) {
+            for intercept in handler.blocked_intercepts {
+                if !current.blocked_intercepts.contains(&intercept) {
+                    current.blocked_intercepts.push(intercept);
+                }
+            }
+        } else {
+            handlers.push(handler);
+        }
     }
     (!handlers.is_empty()).then_some(handlers)
 }
@@ -413,7 +421,7 @@ pub(super) fn register_navigation_auth_required_event(
         auth_response: std::sync::Arc::new(response),
         challenge,
         intercept_response: pending.intercept_response,
-        response_stage_override: pending.response_stage_override.clone(),
+        response_stage_overrides: pending.response_stage_overrides.clone(),
         auth_stage_chain: (!remaining_sessions.is_empty())
             .then(|| Box::new(PendingSubresourceFetchAuthStageChain { remaining_sessions })),
     };
