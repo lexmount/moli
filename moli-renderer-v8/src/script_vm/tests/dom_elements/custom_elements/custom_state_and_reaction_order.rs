@@ -207,8 +207,8 @@ fn defined_pseudo_tracks_customized_builtin_candidates() {
                 getComputedStyle(direct).color
               ].join("|");
 
-              customElements.define("wpt-defined-p", class extends HTMLElement {}, { extends: "p" });
-              customElements.define("wpt-defined-ns-p", class extends HTMLElement {}, { extends: "p" });
+              customElements.define("wpt-defined-p", class extends HTMLParagraphElement {}, { extends: "p" });
+              customElements.define("wpt-defined-ns-p", class extends HTMLParagraphElement {}, { extends: "p" });
 
               return [
                 before,
