@@ -223,6 +223,10 @@ impl DocumentRuntime {
                     }
                     continue;
                 }
+                TreeInsertionPostConnectionStep::MetaElement(meta) => {
+                    self.apply_default_style_pragma(unsafe { &mut *host_ptr }, meta);
+                    continue;
+                }
                 TreeInsertionPostConnectionStep::SelectedContent { .. } => self
                     .dom_host
                     .selectedcontent_nearest_ancestor_select(handle),
@@ -367,7 +371,8 @@ impl DocumentRuntime {
                                 && selected_option.is_some())
                     }),
                 TreeInsertionPostConnectionStep::Script(_)
-                | TreeInsertionPostConnectionStep::ChildFrame(_) => None,
+                | TreeInsertionPostConnectionStep::ChildFrame(_)
+                | TreeInsertionPostConnectionStep::MetaElement(_) => None,
             };
             if let Some(select) = select {
                 self.queue_selectedcontent_update_microtask(scope, host_ptr, select);

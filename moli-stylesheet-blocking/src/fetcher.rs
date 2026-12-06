@@ -6,6 +6,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Context, Poll, Waker},
 };
 
 use moli_dom::NodeId;
@@ -21,10 +22,10 @@ use crate::types::{
 pub struct StylesheetFetchOptions {
     parameters: Arc<StylesheetFetchOptionsData>,
     render_blocking: bool,
+    parser_data_load: bool,
 }
 
-// Render blocking is an observation at request admission. It does not
-// invalidate stylesheet processing or change which response can be reused.
+// Scheduling at request admission does not change which response can be reused.
 impl PartialEq for StylesheetFetchOptions {
     fn eq(&self, other: &Self) -> bool {
         self.parameters == other.parameters
@@ -85,6 +86,7 @@ impl StylesheetFetchOptions {
                 quirks_mode_mime_compatibility: false,
             }),
             render_blocking: false,
+            parser_data_load: false,
         }
     }
 
@@ -95,6 +97,15 @@ impl StylesheetFetchOptions {
 
     pub fn render_blocking(&self) -> bool {
         self.render_blocking
+    }
+
+    pub(crate) fn with_parser_data_load(mut self, parser_data_load: bool) -> Self {
+        self.parser_data_load = parser_data_load;
+        self
+    }
+
+    pub fn parser_data_load(&self) -> bool {
+        self.parser_data_load
     }
 
     pub fn with_quirks_mode_mime_compatibility(mut self, enabled: bool) -> Self {
@@ -134,6 +145,7 @@ impl StylesheetFetchOptions {
                 ..Default::default()
             }),
             render_blocking: false,
+            parser_data_load: false,
         }
     }
 
@@ -527,6 +539,7 @@ type StylesheetPublishedCallback = Box<dyn FnOnce(&StylesheetFetchTerminal) + Se
 
 pub(crate) enum PreparedStylesheetResponse {
     Reused(Arc<StylesheetFetchTerminal>),
+    Ready(Box<StylesheetFetchTerminal>),
     Pending(StylesheetResponseFuture),
 }
 
@@ -556,6 +569,17 @@ impl PreparedStylesheetFetch {
             on_published: None,
             render_blocking_timing: None,
         }
+    }
+
+    pub fn resolve_if_ready(mut self) -> Self {
+        if let PreparedStylesheetResponse::Pending(response) = &mut self.response
+            && let Poll::Ready(terminal) = response
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            self.response = PreparedStylesheetResponse::Ready(Box::new(terminal));
+        }
+        self
     }
 
     pub fn with_render_blocking_timing(mut self, timing: ResourceRenderBlockingTiming) -> Self {

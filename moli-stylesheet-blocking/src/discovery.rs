@@ -105,6 +105,7 @@ pub struct DocumentOwnedStylesheetDiscoveryInput {
 pub struct StylesheetElementRead {
     is_html_element: bool,
     local_name: String,
+    parser_created: bool,
     parser_blocking_eligible: bool,
     render_blocking_eligible: bool,
     rel: Option<String>,
@@ -142,6 +143,7 @@ impl StylesheetElementRead {
         Some(Self {
             is_html_element: element.namespace() == "http://www.w3.org/1999/xhtml",
             local_name: element.local_name().to_owned(),
+            parser_created: node.flags().parser_created(),
             parser_blocking_eligible,
             render_blocking_eligible,
             rel: element.attribute("rel").map(str::to_owned),
@@ -171,6 +173,7 @@ impl StylesheetElementRead {
         Self {
             is_html_element: true,
             local_name: "link".to_owned(),
+            parser_created: true,
             parser_blocking_eligible: true,
             render_blocking_eligible: false,
             rel: Some("stylesheet".to_owned()),
@@ -516,7 +519,9 @@ fn stylesheet_link_disposition_in_view(
     let is_alternate = link_rel_includes_token(rel, "alternate");
     let blocking =
         !is_alternate && document.media_query_matches(element.media.as_deref().unwrap_or_default());
-    let options = options.with_render_blocking(blocking && element.render_blocking_eligible);
+    let options = options
+        .with_render_blocking(blocking && element.render_blocking_eligible)
+        .with_parser_data_load(element.parser_created && is_alternate && url.scheme() == "data");
     Some(if blocking {
         StylesheetLinkDisposition::Blocking { url, options }
     } else {

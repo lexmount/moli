@@ -99,6 +99,7 @@ struct DocumentArenaState {
     // Sticky for this Document; aborting a parser disables document.open/write.
     active_parser_was_aborted: bool,
     css_styling_enabled: bool,
+    preferred_stylesheet_set_name: Option<Box<str>>,
     paragraph_separator: ParagraphSeparator,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
@@ -373,6 +374,10 @@ impl Document {
         self.arena_state.css_styling_enabled
     }
 
+    pub fn preferred_stylesheet_set_name(&self) -> Option<&str> {
+        self.arena_state.preferred_stylesheet_set_name.as_deref()
+    }
+
     pub fn paragraph_separator(&self) -> ParagraphSeparator {
         self.arena_state.paragraph_separator
     }
@@ -422,6 +427,14 @@ impl Document {
 
     pub fn set_css_styling_enabled(&mut self, enabled: bool) {
         self.arena_state.css_styling_enabled = enabled;
+    }
+
+    pub fn set_preferred_stylesheet_set_name(&mut self, name: &str) -> bool {
+        if self.preferred_stylesheet_set_name() == Some(name) {
+            return false;
+        }
+        self.arena_state.preferred_stylesheet_set_name = Some(name.into());
+        true
     }
 
     pub fn set_paragraph_separator(&mut self, separator: ParagraphSeparator) {
