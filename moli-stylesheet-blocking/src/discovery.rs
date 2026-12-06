@@ -521,7 +521,9 @@ fn stylesheet_link_disposition_in_view(
         !is_alternate && document.media_query_matches(element.media.as_deref().unwrap_or_default());
     let options = options
         .with_render_blocking(blocking && element.render_blocking_eligible)
-        .with_parser_data_load(element.parser_created && is_alternate && url.scheme() == "data");
+        .with_synchronous_data_load(
+            element.parser_created && is_alternate && url.scheme() == "data",
+        );
     Some(if blocking {
         StylesheetLinkDisposition::Blocking { url, options }
     } else {

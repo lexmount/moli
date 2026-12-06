@@ -1,3 +1,4 @@
+use moli_stylesheet_blocking::StylesheetLinkDisposition;
 use tracing::debug;
 
 use super::*;
@@ -8,6 +9,7 @@ use crate::live_stylesheet::LiveStylesheetRef;
 use crate::module_runtime::{
     ModuleMapKey, NativeModuleSingleFetchRequest, NativeModulepreloadLinkClient,
 };
+use crate::mutation_coordinator::DomMutationSource;
 use crate::planning::{ScriptFetchMetadata, module_script_credentials_mode};
 #[cfg(test)]
 use crate::service_worker_runtime::ServiceWorkerRequestDestination;
@@ -117,17 +119,27 @@ pub(crate) struct ConnectedStyleLoadPrimeResult {
     completed_stylesheet_clients: Vec<StylesheetLinkClientTerminal>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(in crate::document_runtime) struct ConnectedStyleRequestSource {
+    from_dom_api: bool,
+    pub(super) csp_source_location: Option<ContentSecurityPolicySourceLocation>,
+    pub(super) resource_timing_initiator: Option<crate::context_bootstrap::ResourceTimingInitiator>,
+}
+
+fn defers_data_stylesheet_response(
+    from_dom_api: bool,
+    disposition: &StylesheetLinkDisposition,
+) -> bool {
+    from_dom_api
+        && disposition.url().scheme() == "data"
+        && !disposition.options().synchronous_data_load()
+}
+
 /// One DOM-derived connected-style operation awaiting lifecycle commit.
 ///
 /// The plan contains no `ContextHost` state and owns no load-delay token. Its
 /// caller must commit `event_plan` and apply the result synchronously, before
 /// running script or another DOM mutation.
-#[derive(Clone, Debug, Default)]
-pub(in crate::document_runtime) struct ConnectedStyleRequestSource {
-    pub(super) csp_source_location: Option<ContentSecurityPolicySourceLocation>,
-    pub(super) resource_timing_initiator: Option<crate::context_bootstrap::ResourceTimingInitiator>,
-}
-
 #[derive(Debug)]
 pub(crate) struct PreparedConnectedStyleLoad {
     owner: DomHandle,
@@ -135,8 +147,7 @@ pub(crate) struct PreparedConnectedStyleLoad {
     remember_before_initial_scan: bool,
     event_plan: ConnectedStyleLoadEventPlan,
     document_referrer_policy: Option<String>,
-    csp_source_location: Option<ContentSecurityPolicySourceLocation>,
-    resource_timing_initiator: Option<crate::context_bootstrap::ResourceTimingInitiator>,
+    request_source: Option<ConnectedStyleRequestSource>,
 }
 
 #[derive(Debug)]
@@ -194,8 +205,7 @@ impl PreparedConnectedStyleLoad {
         &mut self,
         source: ConnectedStyleRequestSource,
     ) {
-        self.csp_source_location = source.csp_source_location;
-        self.resource_timing_initiator = source.resource_timing_initiator;
+        self.request_source = Some(source);
     }
 
     fn new(
@@ -210,8 +220,7 @@ impl PreparedConnectedStyleLoad {
             remember_before_initial_scan,
             event_plan,
             document_referrer_policy: None,
-            csp_source_location: None,
-            resource_timing_initiator: None,
+            request_source: None,
         }
     }
 
@@ -453,6 +462,7 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host: &mut PageScriptHost,
         owner: DomHandle,
+        mutation_source: DomMutationSource,
     ) -> ConnectedStyleRequestSource {
         let document_url = self
             .dom_host
@@ -480,6 +490,7 @@ impl DocumentRuntime {
                 .is_some_and(|policy| policy.has_policies()))
         .then(|| ContentSecurityPolicySourceLocation::capture(scope));
         ConnectedStyleRequestSource {
+            from_dom_api: mutation_source == DomMutationSource::JsDomApi,
             csp_source_location,
             resource_timing_initiator,
         }
@@ -806,10 +817,7 @@ impl DocumentRuntime {
             host_ptr,
             Some(event_admission),
             prepared.document_referrer_policy,
-            Some(ConnectedStyleRequestSource {
-                csp_source_location: prepared.csp_source_location,
-                resource_timing_initiator: prepared.resource_timing_initiator,
-            }),
+            prepared.request_source,
         )
     }
 
@@ -1167,6 +1175,7 @@ impl DocumentRuntime {
         source: Option<ConnectedStyleRequestSource>,
     ) -> ConnectedStyleLoadPrimeResult {
         let ConnectedStyleRequestSource {
+            from_dom_api,
             csp_source_location,
             resource_timing_initiator,
         } = source.unwrap_or_default();
@@ -1217,15 +1226,16 @@ impl DocumentRuntime {
         if let Some(disposition) = stylesheet_link_disposition(&self.dom_host, node_id) {
             let load_event_binding =
                 Self::load_event_binding_for_connected_admission(event_admission);
-            // A script-created link can observe a local response in the
-            // same insertion. Its load event still belongs to the task queue.
+            let defer_data_response = defers_data_stylesheet_response(from_dom_api, &disposition);
             let script_created = self
                 .dom_host
                 .node(handle)
                 .is_some_and(|node| !node.flags().parser_created());
             let mut stylesheet_fetcher = self
                 .stylesheet_fetcher_for_owner(handle, host_ptr)
-                .with_data_url_poll_on_admission(script_created && !host_ptr.is_null());
+                .with_data_url_poll_on_admission(
+                    script_created && !host_ptr.is_null() && !defer_data_response,
+                );
             if let Some(policy) = document_referrer_policy.as_ref() {
                 stylesheet_fetcher =
                     stylesheet_fetcher.with_document_referrer_policy(Some(policy.clone()));
@@ -1240,13 +1250,13 @@ impl DocumentRuntime {
             {
                 self.note_discovered_live_blocking_stylesheets();
             }
+            let options = disposition.options();
             let fetch = self.stylesheet_lifecycle.fetches.adopt_or_begin_link_load(
                 &stylesheet_fetcher,
                 node_id,
                 document_url.clone(),
                 disposition.url().clone(),
-                disposition
-                    .options()
+                options
                     .clone()
                     .with_quirks_mode_mime_compatibility(
                         stylesheet_fetcher.quirks_mode() == style::context::QuirksMode::Quirks,
@@ -1305,12 +1315,18 @@ impl DocumentRuntime {
                     LinkStyleState::new(Arc::clone(&load), import_completion),
                     disposition.options().render_blocking(),
                 );
+                if defer_data_response && load.fetch().terminal().is_some() {
+                    // This fetch has no upcoming response task. Queue delivery to
+                    // the new client before exposing its stylesheet to script.
+                    let producer = self.connected_style_task_producer(load.document_owner());
+                    let sent = producer.send_reused_link_completion(Arc::clone(&load));
+                    assert!(sent.is_ok(), "a live link must publish its stylesheet task");
+                }
                 load
             };
-            // `adopt_or_begin_link_load` may attach this owner to a fetch that
-            // completed for an earlier link. Such an admission has no future
-            // network terminal, so deliver only this exact client now.
-            if let Some(client) = self.promote_stylesheet_link_client_if_ready(Arc::clone(&load)) {
+            if !defer_data_response
+                && let Some(client) = self.promote_stylesheet_link_client_if_ready(load)
+            {
                 result.push_completed_stylesheet_client(client);
             }
             // Network and data responses are processed through the same exact
@@ -2007,9 +2023,10 @@ impl DocumentRuntime {
         self.prime_document_lifecycle_processing_for_owner(std::ptr::null_mut())
     }
 
-    pub(crate) fn prepare_stylesheet_owner_runtime_changes(
+    pub(in crate::document_runtime) fn prepare_stylesheet_owner_runtime_changes(
         &mut self,
         changes: &[crate::dom::native::DomStylesheetOwnerChange],
+        sources: &HashMap<DomHandle, ConnectedStyleRequestSource>,
     ) -> PreparedStylesheetOwnerRuntimeChanges {
         let mut transitions = Vec::<(DomHandle, bool)>::new();
         for change in changes {
@@ -2071,11 +2088,15 @@ impl DocumentRuntime {
             if !should_queue {
                 continue;
             }
+            let from_dom_api = sources
+                .get(&owner)
+                .is_some_and(|source| source.from_dom_api);
             let cached_linked_stylesheet_url = self
                 .dom_host
                 .is_html_element_named(owner, "link")
                 .then(|| stylesheet_link_disposition(&self.dom_host, NodeId::new(owner.index())))
                 .flatten()
+                .filter(|disposition| !defers_data_stylesheet_response(from_dom_api, disposition))
                 .map(|disposition| disposition.url().clone());
             prepared.push(PreparedStylesheetOwnerRuntimeChange::new(
                 owner,
