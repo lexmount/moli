@@ -203,6 +203,57 @@ document.fonts.load('12px "Network Face"').then(faces => fontResult.push(faces[0
     assert_eq!(vm.eval("document.fonts.status").unwrap(), "loaded");
 }
 
+#[tokio::test]
+async fn font_face_remains_loading_until_the_network_fallback_completes() {
+    let (url, request_rx, release_tx, server) = spawn_gated_font_resource_server().await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let document_url = url.replace("/print-only.woff2", "/page");
+    let (mut vm, mut completions) =
+        new_storage_test_vm_with_loader_and_resource_completion_queue(&document_url, &loader);
+    let initial = vm.eval(&format!(r#"
+(() => {{
+  const face = new FontFace('Fallback Face', 'url("data:font/woff2;base64,d09GMmdhcmJhZ2U="), url("{url}")');
+  globalThis.fontFallback = [];
+  const before = face.status;
+  const loaded = face.loaded;
+  const returned = face.load();
+  returned.then(value => fontFallback.push(value === face, face.loaded === loaded, face.status));
+  return JSON.stringify([before, face.status, returned === loaded, fontFallback.length]);
+}})()
+"#)).unwrap();
+    assert_eq!(initial, r#"["unloaded","loading",true,0]"#);
+    let request = tokio::time::timeout(Duration::from_secs(2), request_rx)
+        .await
+        .expect("the next source should be requested")
+        .unwrap();
+    assert!(
+        request.starts_with("GET /print-only.woff2 HTTP/1.1"),
+        "{request}"
+    );
+    assert_eq!(vm.eval("fontFallback.length").unwrap(), "0");
+    release_tx.send(()).unwrap();
+    server.await.unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            completions.wait_for_arrival_without_timeout(),
+        )
+        .await
+        .unwrap()
+    );
+    let completion = completions.pop_next_async_subresource_event().unwrap();
+    let activity = vm
+        .complete_async_subresource_fetch_event_body(completion)
+        .unwrap();
+    vm.finish_async_subresource_body_checkpoint_for_test(activity)
+        .unwrap();
+    run_font_tasks(&mut vm);
+    assert_eq!(
+        vm.eval("JSON.stringify(fontFallback)").unwrap(),
+        r#"[true,true,"loaded"]"#
+    );
+}
+
 #[test]
 fn font_face_url_sources_enforce_font_src_instead_of_connect_src() {
     let mut vm = new_storage_test_vm("https://font-sources.test/");
