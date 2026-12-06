@@ -111,11 +111,14 @@ impl RendererSessionHistories {
             return None;
         }
         let pending = self.pending.remove(&popup)?;
-        Some(if pending.committed {
-            pending.step
-        } else {
-            self.get_mut(popup).current_step()
-        })
+        let history = self.get_mut(popup);
+        Some(
+            if pending.committed && history.contains_step(pending.step) {
+                pending.step
+            } else {
+                history.current_step()
+            },
+        )
     }
 
     pub(crate) fn finish_traversal_without_document_commit(
@@ -136,8 +139,10 @@ impl RendererSessionHistories {
             .rollback
             .as_ref()
             .and_then(|plan| self.get_mut(popup).commit_traversal(plan));
-        let step = if delta.is_some() || !pending.committed {
-            self.get_mut(popup).current_step()
+        let history = self.get_mut(popup);
+        let step = if delta.is_some() || !pending.committed || !history.contains_step(pending.step)
+        {
+            history.current_step()
         } else {
             pending.step
         };

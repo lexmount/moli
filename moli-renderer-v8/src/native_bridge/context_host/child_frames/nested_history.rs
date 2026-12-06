@@ -60,6 +60,10 @@ pub(crate) struct NestedHistoryStore {
 }
 
 impl NestedHistoryStore {
+    pub(super) fn remove(&self, identity: &ChildHistoryIdentity) {
+        self.records.lock().remove(identity);
+    }
+
     pub(crate) fn prune(
         &self,
         history: &JointSessionHistory,

@@ -64,7 +64,12 @@ impl PageScriptHost {
         SubframeLoadingDisabler { state, documents }
     }
 
-    fn retire_child_history(&mut self, handle: DomHandle, retirement: ChildHistoryRetirement) {
+    fn retire_child_history(
+        &mut self,
+        handle: DomHandle,
+        entry: &ChildBrowsingContextEntry,
+        fallback: ChildHistoryRetirement,
+    ) {
         let Some(binding) = self
             .session_histories
             .unbind(super::super::OwnerDispatchScope::Child(handle))
@@ -72,15 +77,23 @@ impl PageScriptHost {
             return;
         };
         let history = self.session_histories.get_mut(binding.popup);
-        if retirement == ChildHistoryRetirement::Preserve {
+        if entry.retirement.unwrap_or(fallback) == ChildHistoryRetirement::Preserve {
             history.detach(binding.context);
             return;
         }
         let removed = history.remove_child_history(binding.context);
+        let position = history.position();
+        let root = binding.popup.map_or(
+            super::super::OwnerDispatchScope::Top,
+            super::super::OwnerDispatchScope::LightweightPopup,
+        );
+        if let Some(identity) = &entry.history_identity {
+            self.nested_history_store(root).remove(identity);
+        }
+        self.remember_nested_histories(root);
         if removed.is_empty() {
             return;
         }
-        let position = history.position();
         self.update_history_delta_positions_after_removal(binding.popup, &removed);
         // Only lightweight popups share this host with their opener. A CDP
         // popup Page has its own host and publishes through its main history.
@@ -123,7 +136,7 @@ impl PageScriptHost {
         self.history_update_limits
             .remove(super::super::OwnerDispatchScope::Child(handle));
         let entry = self.child_browsing_contexts.shift_remove(&handle)?;
-        self.retire_child_history(handle, entry.retirement.unwrap_or(fallback));
+        self.retire_child_history(handle, &entry, fallback);
         self.document_layout_state
             .borrow_mut()
             .retire_frame_viewport(handle);
