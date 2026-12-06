@@ -337,6 +337,50 @@ fn transfer_remaps_element_references_without_confusing_host_local_ids() {
 }
 
 #[test]
+fn internals_label_references_resolve_after_separate_adoptions() {
+    let mut source = host("source");
+    let mut target = host("target");
+    let source_root = source.create_element("div");
+    let owner = source.create_element("labelled-element");
+    let label = source.create_element("span");
+    source.append_child(source_root, owner);
+    source.append_child(source_root, label);
+    let reference = source.reference_element(label).unwrap();
+    source.set_internals_labelled_by(owner, Some(vec![reference]));
+    assert_eq!(
+        source.internals_labelled_by_handles(owner),
+        Some(vec![label])
+    );
+    let snapshot = source.dom().clone();
+
+    let target_root = target.create_element("div");
+    source.remove_child(source_root, owner);
+    let moved_owner = target
+        .transfer_detached_subtree_from(target.document_handle(), &mut source, owner)
+        .unwrap()
+        .root();
+    target.append_child(target_root, moved_owner);
+    assert_eq!(
+        target.internals_labelled_by_handles(moved_owner),
+        Some(vec![])
+    );
+
+    source.remove_child(source_root, label);
+    let moved_label = target
+        .transfer_detached_subtree_from(target.document_handle(), &mut source, label)
+        .unwrap()
+        .root();
+    target.append_child(target_root, moved_label);
+
+    assert_eq!(source.dom().element_for_reference(reference), None);
+    assert_eq!(snapshot.element_for_reference(reference), Some(label));
+    assert_eq!(
+        target.internals_labelled_by_handles(moved_owner),
+        Some(vec![moved_label])
+    );
+}
+
+#[test]
 fn transfer_rejects_open_references_before_mutating_either_host() {
     for incoming in [false, true] {
         let mut source = host("source");
