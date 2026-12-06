@@ -121,9 +121,7 @@ navigation-api/navigate-event/defer/tentative/defer-back.html
 navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html
 navigation-api/navigate-event/defer/tentative/defer-same-document.html
 navigation-api/navigate-event/intercept-cross-origin.html
-navigation-api/navigate-event/navigate-form-requestSubmit.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
-navigation-api/navigation-methods/return-value/traverseTo-detach-same-document-before-navigate-event.html
 navigation-api/ordering-and-transition/anchor-download-intercept-reject.html?currententrychange
 navigation-api/ordering-and-transition/anchor-download-intercept-reject.html?no-currententrychange
 navigation-api/ordering-and-transition/anchor-download-intercept.html?currententrychange
@@ -134,7 +132,6 @@ navigation-api/ordering-and-transition/back-same-document-intercept.html?current
 navigation-api/ordering-and-transition/back-same-document-intercept.html?no-currententrychange
 navigation-api/ordering-and-transition/navigate-intercept-precommitHandler-redirect.html?currententrychange
 navigation-api/ordering-and-transition/navigate-intercept-precommitHandler-redirect.html?no-currententrychange
-navigation-api/updateCurrentEntry-method/reentrancy-on-serialize.html
 page-visibility/iframe-unload.html
 page-visibility/onvisibilitychange.html
 page-visibility/unload-bubbles.html

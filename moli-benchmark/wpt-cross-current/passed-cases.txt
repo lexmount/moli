@@ -4593,6 +4593,7 @@ dom/events/Event-dispatch-reenter.html
 dom/events/Event-dispatch-single-activation-behavior.html
 dom/events/Event-dispatch-target-moved.html
 dom/events/Event-dispatch-target-removed.html
+dom/events/Event-dispatch-throwing-multiple-globals.html
 dom/events/Event-dispatch-throwing.html
 dom/events/Event-init-while-dispatching.html
 dom/events/Event-initEvent.html
@@ -4614,6 +4615,8 @@ dom/events/EventTarget-dispatchEvent-returnvalue.html
 dom/events/EventTarget-this-of-listener.html
 dom/events/KeyEvent-initKeyEvent.html
 dom/events/event-disabled-dynamic.html
+dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html
+dom/events/event-global-is-still-set-when-reporting-exception-onerror.html
 dom/events/event-global.html
 dom/events/event-handler-attribute-replace-preserves-passive.html
 dom/events/event-src-element-nullable.html
@@ -6365,6 +6368,8 @@ encoding/streams/stringification-crash.html
 encoding/utf-32-from-win1252.html
 encoding/utf-32.html
 event-timing/supported-types-consistent-with-self.html
+eventsource/dedicated-worker/eventsource-onmessage.htm
+eventsource/shared-worker/eventsource-onmessage.htm
 fetch/api/abort/destroyed-context.html
 fetch/api/basic/request-referrer-redirected-worker.html
 fetch/api/cors/data-url-iframe.html
@@ -6426,6 +6431,7 @@ gyroscope/Gyroscope_insecure_context.html
 hr-time/clamped-time-origin.html
 hr-time/navigation-start-post-before-unload.html
 hr-time/performance-tojson.html
+hr-time/test_cross_frame_start.html
 hr-time/timeOrigin.html
 hr-time/timing-attack.html
 html/browsers/browsing-the-web/back-forward-cache/service-worker-client-postmessage.https.html
@@ -7074,6 +7080,7 @@ html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-reload-na
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-simple-crash.html
 html/semantics/embedded-content/the-iframe-element/iframe-nosrc.html
 html/semantics/embedded-content/the-iframe-element/iframe-src-encoding.html
+html/semantics/embedded-content/the-iframe-element/iframe-synchronously-discard.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_01.htm
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_form_submission.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_in_src.htm
@@ -7547,12 +7554,16 @@ html/semantics/interactive-elements/the-details-element/toggleEvent.html
 html/semantics/interactive-elements/the-dialog-element/default-color.html
 html/semantics/interactive-elements/the-dialog-element/dialog-active-document.html
 html/semantics/interactive-elements/the-dialog-element/dialog-audio-video-crash.html
+html/semantics/interactive-elements/the-dialog-element/dialog-autofocus-just-once.html
 html/semantics/interactive-elements/the-dialog-element/dialog-close-event-async.html
 html/semantics/interactive-elements/the-dialog-element/dialog-close-event.html
 html/semantics/interactive-elements/the-dialog-element/dialog-close.html
 html/semantics/interactive-elements/the-dialog-element/dialog-closedby-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-closewatcher-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-enabled.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focus-previous-outside.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow-double-nested.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-disconnected.html
 html/semantics/interactive-elements/the-dialog-element/dialog-form-submission-unusual.html
 html/semantics/interactive-elements/the-dialog-element/dialog-inert.html
@@ -8033,6 +8044,7 @@ html/syntax/parsing-html-fragments/the-input-byte-stream-034.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-037.html
 html/syntax/parsing-html-fragments/the-input-byte-stream-038.html
 html/syntax/parsing-html-fragments/tokenizer-modes-001.html
+html/syntax/parsing/DOMContentLoaded-defer.html
 html/syntax/parsing/Document.getElementsByTagName-foreign-01.html
 html/syntax/parsing/Document.getElementsByTagName-foreign-02.html
 html/syntax/parsing/Element.getElementsByTagName-foreign-01.html
@@ -8341,8 +8353,16 @@ html/webappapis/dynamic-markup-insertion/document-write/iframe_007.html
 html/webappapis/dynamic-markup-insertion/document-write/iframe_008.html
 html/webappapis/dynamic-markup-insertion/document-write/iframe_009.html
 html/webappapis/dynamic-markup-insertion/document-write/iframe_010.html
+html/webappapis/dynamic-markup-insertion/document-write/module-delayed.html
 html/webappapis/dynamic-markup-insertion/document-write/module-dynamic-import.html
+html/webappapis/dynamic-markup-insertion/document-write/module-static-import-delayed.html
+html/webappapis/dynamic-markup-insertion/document-write/module-static-import.html
+html/webappapis/dynamic-markup-insertion/document-write/module-tla-delayed.html
+html/webappapis/dynamic-markup-insertion/document-write/module-tla-immediate-promise.html
 html/webappapis/dynamic-markup-insertion/document-write/module-tla-import.html
+html/webappapis/dynamic-markup-insertion/document-write/module-tla-promise.html
+html/webappapis/dynamic-markup-insertion/document-write/module.html
+html/webappapis/dynamic-markup-insertion/document-write/mutation-observer.html
 html/webappapis/dynamic-markup-insertion/document-write/script_001.html
 html/webappapis/dynamic-markup-insertion/document-write/script_002.html
 html/webappapis/dynamic-markup-insertion/document-write/script_003.html
@@ -8634,6 +8654,7 @@ navigation-api/navigate-event/navigate-event-canintercept-cross-port.html
 navigation-api/navigate-event/navigate-form-get.html
 navigation-api/navigate-event/navigate-form-onformdata-navigate-crash.html
 navigation-api/navigate-event/navigate-form-reload.html
+navigation-api/navigate-event/navigate-form-requestSubmit.html
 navigation-api/navigate-event/navigate-form-traverse.html
 navigation-api/navigate-event/navigate-form-with-target.html
 navigation-api/navigate-event/navigate-form.html
@@ -8814,6 +8835,7 @@ navigation-api/navigation-methods/return-value/traverseTo-beforeunload.html
 navigation-api/navigation-methods/return-value/traverseTo-cross-document-preventDefault.html
 navigation-api/navigation-methods/return-value/traverseTo-current.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document.html
+navigation-api/navigation-methods/return-value/traverseTo-detach-same-document-before-navigate-event.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-same-document.html
 navigation-api/navigation-methods/return-value/traverseTo-intercept-rejected.html
 navigation-api/navigation-methods/return-value/traverseTo-intercept.html
@@ -8947,9 +8969,11 @@ navigation-api/updateCurrentEntry-method/initial-about-blank.html
 navigation-api/updateCurrentEntry-method/no-args.html
 navigation-api/updateCurrentEntry-method/not-fully-active.html
 navigation-api/updateCurrentEntry-method/opaque-origin.html
+navigation-api/updateCurrentEntry-method/reentrancy-on-serialize.html
 navigation-api/updateCurrentEntry-method/same-document-away-and-back-location-api.html
 navigation-api/updateCurrentEntry-method/unserializable.html
 navigation-timing/nav2-test-attributes-exist.html
+navigation-timing/nav2-test-attributes-values.html
 navigation-timing/nav2-test-document-open.html
 navigation-timing/nav2-test-document-replaced.html
 navigation-timing/nav2-test-frame-removed.html
@@ -8959,12 +8983,15 @@ navigation-timing/nav2-test-navigate-iframe.html
 navigation-timing/nav2-test-navigate-within-document.html
 navigation-timing/nav2-test-navigation-type-backforward.html
 navigation-timing/nav2-test-navigation-type-navigate.html
+navigation-timing/nav2-test-navigation-type-reload.html
 navigation-timing/nav2-test-redirect-none.html
 navigation-timing/nav2-test-unique-nav-instances.html
 navigation-timing/navigation-type-post-backforward.html
+navigation-timing/nested-unload-timing.html
 navigation-timing/po-navigation.html
 navigation-timing/prefetch-transfer-size-executor.html
 navigation-timing/prefetch-transfer-size-iframe.html
+navigation-timing/test-document-onload.html
 navigation-timing/test-document-open.html
 navigation-timing/test-document-readiness-exist.html
 navigation-timing/test-navigate-within-document.html
@@ -8978,6 +9005,7 @@ navigation-timing/test-performance-attributes-exist-in-object.html
 navigation-timing/test-performance-attributes-exist.html
 navigation-timing/test-readwrite.html
 navigation-timing/test-timing-attributes-exist.html
+navigation-timing/test-timing-attributes-order.html
 navigation-timing/test-timing-client-redirect.html
 navigation-timing/test-timing-reload.html
 navigation-timing/test-unique-performance-objects.html
@@ -9133,6 +9161,11 @@ resource-timing/tentative/initiator-url/set-interval.html
 resource-timing/tentative/initiator-url/set-timeout.html
 resource-timing/tentative/initiator-url/xml-http-request.html
 resource-timing/tojson.html
+scheduler/post-task-then-detach.html
+scheduler/post-task-with-signal-from-detached-iframe.html
+scheduler/tentative/yield/yield-priority-idle-callbacks.html
+scheduler/tentative/yield/yield-scripted-subframe-propagation.html
+scheduler/tentative/yield/yield-then-detach.html
 screen-orientation/lock-bad-argument.html
 secure-contexts/basic-dedicated-worker.html
 secure-contexts/basic-popup-and-iframe-tests.html
@@ -9229,6 +9262,7 @@ selection/shadow-dom/tentative/Selection-isCollapsed.html
 selection/shadow-dom/tentative/Selection-later-become-slotted-content.html
 selection/textcontrols/onselectionchange-content-attribute.html
 selection/textcontrols/selectionchange-bubble.html
+selection/textcontrols/selectionchange-on-shadow-dom.html
 selection/textcontrols/selectionchange.html
 selection/toString-ff-bug-001.html
 selection/toString-user-select-none.html
@@ -10669,6 +10703,8 @@ xhr/open-url-worker-origin.htm
 xhr/open-url-worker-simple.htm
 xhr/open-user-password-non-same-origin.htm
 xhr/overridemimetype-blob.html
+xhr/overridemimetype-headers-received-state-force-shiftjis.htm
+xhr/overridemimetype-invalid-mime-type.htm
 xhr/overridemimetype-loading-state.htm
 xhr/overridemimetype-open-state-force-utf-8.htm
 xhr/overridemimetype-open-state-force-xml.htm
@@ -10682,8 +10718,11 @@ xhr/response-json.htm
 xhr/responseText-status.html
 xhr/responseType-document-in-worker.html
 xhr/responseXML-unavailable-in-worker.html
+xhr/responsedocument-decoding.htm
+xhr/responsetext-decoding.htm
 xhr/responseurl.html
 xhr/responsexml-basic.htm
+xhr/responsexml-document-properties.htm
 xhr/responsexml-get-twice.htm
 xhr/responsexml-invalid-type.html
 xhr/responsexml-media-type.htm
@@ -10705,7 +10744,9 @@ xhr/send-entity-body-get-head.htm
 xhr/send-entity-body-none.htm
 xhr/send-no-response-event-loadend.htm
 xhr/send-no-response-event-loadstart.htm
+xhr/send-no-response-event-order.htm
 xhr/send-non-same-origin.htm
+xhr/send-receive-utf16.htm
 xhr/send-redirect-infinite-sync.htm
 xhr/send-redirect-infinite.htm
 xhr/send-redirect-no-location.htm
