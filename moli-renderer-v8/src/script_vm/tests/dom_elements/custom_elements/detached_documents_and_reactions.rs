@@ -2379,6 +2379,47 @@ async fn child_document_write_custom_element_reaction_queue_wpt_shape() {
 }
 
 #[test]
+fn child_parser_applies_null_registries_before_custom_element_construction() {
+    let mut vm = new_storage_html_test_vm("https://parser-registry.test/");
+
+    vm.eval(
+        r#"
+        (() => {
+          const frame = document.createElement("iframe");
+          frame.srcdoc = `<!doctype html><body><script>
+            let constructions = 0;
+            class RegistryProbe extends HTMLElement {
+              constructor() {
+                super();
+                constructions++;
+              }
+            }
+            customElements.define("registry-probe", RegistryProbe);
+          </script><section customelementregistry>
+            <registry-probe id="inherited"></registry-probe>
+          </section><registry-probe id="explicit" customelementregistry></registry-probe>
+          <registry-probe id="global"></registry-probe><script>
+            parent.parserRegistryResult = [
+              document.getElementById("inherited").customElementRegistry === null,
+              document.getElementById("explicit").customElementRegistry === null,
+              document.getElementById("global") instanceof RegistryProbe,
+              constructions,
+            ].join("|");
+          </script>`;
+          document.body.append(frame);
+        })()
+        "#,
+    )
+    .expect("child parser registry setup should evaluate");
+    vm.drain_pending_child_frame_work_for_test();
+
+    assert_eq!(
+        vm.eval("globalThis.parserRegistryResult").unwrap(),
+        "true|true|true|1"
+    );
+}
+
+#[test]
 fn child_parser_checkpoints_once_before_adoption_agency_custom_element_construction() {
     let mut vm = new_storage_test_vm("https://parser-checkpoint.test/");
 

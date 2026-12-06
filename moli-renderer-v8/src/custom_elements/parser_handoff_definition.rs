@@ -21,7 +21,7 @@ pub(super) fn lookup_parser_custom_element_definition_for_token(
     token_attributes: &[Attribute],
     intended_parent: Option<DomHandle>,
 ) -> Option<ParserCustomElementDefinitionMatch> {
-    if namespace != XHTML_NS {
+    if namespace != XHTML_NS || has_null_custom_element_registry_attribute(token_attributes) {
         return None;
     }
     let host = unsafe { &*host_ptr };
@@ -49,6 +49,12 @@ pub(super) fn lookup_parser_custom_element_definition_for_token(
         registry_key,
         definition_name,
         local_name: local_name.to_owned(),
+    })
+}
+
+pub(super) fn has_null_custom_element_registry_attribute(attributes: &[Attribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        attribute.namespace().is_empty() && attribute.local_name() == "customelementregistry"
     })
 }
 

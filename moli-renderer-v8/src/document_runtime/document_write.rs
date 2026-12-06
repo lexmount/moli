@@ -314,6 +314,14 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         }
     }
 
+    fn apply_parser_registry_association(
+        &mut self,
+        association: crate::parser::ParserCustomElementRegistryAssociation,
+    ) -> bool {
+        custom_elements::apply_parser_created_registry_associations(self.host_ptr, &[association]);
+        true
+    }
+
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
         self.runtime
             .dom_host_mut_for_active_parser_step()
@@ -697,7 +705,11 @@ impl DocumentRuntime {
             node.is_document() || node.is_document_fragment() || node.is_element()
         }) {
             let host = unsafe { &mut *host_ptr };
-            if host.effective_custom_element_registry_association(root) != association {
+            // Preserve a registry opt-out when the node leaves the parser's synthetic root.
+            if host.custom_element_registry_association(root)
+                != Some(custom_elements::CustomElementRegistryAssociation::Null)
+                && host.effective_custom_element_registry_association(root) != association
+            {
                 host.set_custom_element_registry_association(root, association);
             }
         }
