@@ -2072,6 +2072,42 @@ fn preferred_stylesheet_title_filters_cascade_only() {
 }
 
 #[test]
+fn default_style_pragma_selects_subsequently_inserted_stylesheets() {
+    let mut vm = new_storage_html_test_vm("https://default-style-pragma.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const preferred = document.createElement('style');
+  preferred.title = 'first';
+  preferred.textContent = 'body { color: red; }';
+  document.head.append(preferred);
+  const persistent = document.createElement('style');
+  persistent.textContent = 'body { font-weight: 700; }';
+  document.head.append(persistent);
+
+  const style = getComputedStyle(document.body);
+  const before = style.color;
+  const meta = document.createElement('meta');
+  meta.httpEquiv = 'Default-Style';
+  meta.content = 'second';
+  document.head.append(meta);
+  meta.remove();
+
+  const next = document.createElement('style');
+  next.title = 'second';
+  next.textContent = 'body { color: blue; }';
+  document.head.prepend(next);
+  return [before, style.color, style.fontWeight, document.styleSheets.length].join('|');
+})()
+"#,
+        )
+        .expect("default-style should persist after removing its meta element");
+
+    assert_eq!(result, "rgb(255, 0, 0)|rgb(0, 0, 255)|700|3");
+}
+
+#[test]
 fn stylesheet_title_is_live_only_in_a_document_tree() {
     let mut vm = new_storage_test_vm("https://stylesheet-title.test/");
     let result = vm

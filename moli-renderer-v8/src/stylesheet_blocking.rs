@@ -269,6 +269,13 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         let prepared = moli_stylesheet_blocking::PreparedStylesheetFetch::new(
             self.fetch_stylesheet_resource(document_url, url, options.clone()),
         );
+        // A parser-created alternate sheet can be available before the next
+        // script even when it does not block the parser.
+        let prepared = if options.parser_data_load() {
+            prepared.resolve_if_ready()
+        } else {
+            prepared
+        };
         if let Some(producer) = producer {
             prepared
                 .with_render_blocking_timing(producer.render_blocking_timing())
