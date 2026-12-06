@@ -165,7 +165,8 @@ impl PreparedNavigationProtocolCompletion {
             output_mode,
             prefix_output: None,
         };
-        if !conn.accepts_pending_document_navigation_for_owner(result.state.owner(), &result.token) {
+        if !conn.accepts_pending_document_navigation_for_owner(result.state.owner(), &result.token)
+        {
             // Native replacement adoption can precede this finite protocol
             // completion. Supersession skips installation below, so the Page
             // still owns this Document's response-gated parser continuation.

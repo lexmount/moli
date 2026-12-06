@@ -447,7 +447,7 @@ mod tests {
             ))
             .unwrap();
             assert_eq!(
-                data_stylesheet_import_readiness(&stylesheet),
+                data_stylesheet_import_readiness(&stylesheet, None),
                 DataStylesheetImportReadiness::Imports(vec![
                     Url::parse(&format!("https://example.test/{expected}")).unwrap()
                 ])

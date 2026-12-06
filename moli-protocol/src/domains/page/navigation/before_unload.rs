@@ -41,12 +41,8 @@ impl PendingBeforeUnloadNavigationCommand {
         pending: Result<PendingPageCommand>,
         prefix_events: Vec<BackgroundProtocolEvent>,
     ) -> Self {
-        let termination = NavigationTermination::new(
-            conn,
-            &navigation.state.owner,
-            Some(&navigation.token),
-            &navigation.state,
-        );
+        let termination =
+            NavigationTermination::new(conn, Some(&navigation.token), &navigation.state);
         Self {
             source,
             navigation,
@@ -91,7 +87,7 @@ impl CompletedBeforeUnloadNavigationCommand {
             }
             if let Some(predecessor) = predecessor {
                 let target_id = conn
-                    .target_owner_identity_for_owner(&self.navigation.state.owner)
+                    .target_owner_identity_for_owner(self.navigation.state.owner())
                     .and_then(|(_, target_id)| target_id);
                 projection =
                     Some(conn.renderer_output_projection_receipt(predecessor.clone(), target_id));
@@ -153,12 +149,12 @@ impl PreparedBeforeUnloadNavigation {
             prefix_events,
             ..
         } = self;
-        let owner = navigation.state.owner.clone();
+        let owner = navigation.state.owner().clone();
         if conn.accepts_pending_document_navigation_for_owner(&owner, &navigation.token)
             && conn.target_page_residence_identity_is_current(&source)
             && matches!(allowed, Ok(true))
         {
-            let command_id = navigation.state.navigate_id;
+            let command_id = navigation.state.reply_command_id();
             let start = start_prepared_main_document_navigation(conn, navigation, prefix_events);
             return BeforeUnloadNavigationStep::Continue(
                 finish_started_navigation_command_for_parts(conn, command_id, owner, start, &[]),

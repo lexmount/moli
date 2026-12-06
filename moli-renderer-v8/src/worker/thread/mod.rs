@@ -68,7 +68,7 @@ use dispatch::{
     dispatch_shared_worker_connect_event, dispatch_worker_error_event,
     dispatch_worker_reported_error, enqueue_service_worker_navigation_preload_stream_chunk,
     fail_service_worker_navigation_preload_response,
-    finish_service_worker_navigation_preload_stream, fire_timer_callback,
+    finish_service_worker_navigation_preload_stream, fire_timer_callback, fire_worker_callback,
     install_worker_promise_rejection_dispatch,
     perform_worker_microtask_checkpoint_and_report_pending_promise_rejections, run_worker_task,
     run_worker_task_with_admission, start_service_worker_navigation_preload_response,

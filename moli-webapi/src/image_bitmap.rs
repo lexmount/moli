@@ -95,25 +95,6 @@ pub fn build_image_bitmap_from_rgba<'s>(
     Some(bitmap)
 }
 
-/// Clone the dimensions and immutable backing store of an open bitmap.
-pub fn snapshot_image_bitmap<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let source = moli_webapi_declare::web_api_object_target(scope, source)?;
-    let width = get_private_value(scope, source, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
-    let height = get_private_value(scope, source, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
-    if width == 0 || height == 0 {
-        return None;
-    }
-    match get_private_value(scope, source, IMAGE_BITMAP_RGBA_SLOT)
-        .and_then(|value| value.try_cast::<v8::ArrayBuffer>().ok())
-    {
-        Some(rgba) => build_image_bitmap_from_rgba(scope, width, height, rgba),
-        None => build_image_bitmap_object(scope, width, height),
-    }
-}
-
 fn image_bitmap_dimension_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

@@ -2811,7 +2811,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         request_load_policy == NavigationRequestLoadPolicy::Reload,
         navigation_history,
     );
-    let mut navigation_state = NavigationDispatchState {
+    let navigation_state = NavigationDispatchState {
         blob_resource,
         web_mcp_invocation,
         navigation_initiator,
@@ -2957,9 +2957,11 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     };
     if beforeunload == BeforeUnloadCheck::Required
         && requested_url.scheme() != "javascript"
-        && let Some(source) = conn.target_page_residence_identity_for_owner(owner)
-        && let Some(page) = conn.loaded_page_mut_for_owner(owner)
+        && let Some(source) = conn.target_page_residence_identity_for_owner(&owner)
+        && let Some(page) = conn.loaded_page_mut_for_owner(command_owner)
     {
+        // Dispatch the source Document's check through the active inspector
+        // binding. The pending navigation itself belongs to the page target.
         let pending = page.start_check_main_document_beforeunload();
         return NavigateCommandStart::PendingBeforeUnload(Box::new(
             PendingBeforeUnloadNavigationCommand::new(conn, source, navigation, pending, out),
@@ -2980,7 +2982,6 @@ fn start_prepared_main_document_navigation(
         fetch_request_stage,
         allow_background_navigation,
     } = navigation;
-    let owner = &navigation_state.owner.clone();
     if let Some(mut pending) = pending_fetch_navigation {
         let request_pause = fetch::prepare_navigation_request_pause(conn, &mut pending);
         if fetch_request_stage == FetchRequestStage::Request && request_pause {
@@ -3042,7 +3043,8 @@ fn start_prepared_main_document_navigation(
     }
 
     if allow_background_navigation
-        && let Some(sender) = conn.background_navigation_completion_sender_for_owner(&owner)
+        && let Some(sender) =
+            conn.background_navigation_completion_sender_for_owner(navigation_state.owner())
     {
         let body_progress_source = if navigation_state.request_id.is_some() {
             let request_cookie_report = navigation_cookie_access_report_for_owner(

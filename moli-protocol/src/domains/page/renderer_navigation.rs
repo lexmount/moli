@@ -426,6 +426,7 @@ impl PreparedRendererNavigation {
             source: Some(source),
             owner,
             prefix,
+            _history_completion: None,
         }
     }
 
@@ -651,7 +652,7 @@ impl PreparedRendererNavigationResult {
                     output.extend_background_events_after_messages(
                         crate::domains::web_mcp::navigation_failed(
                             conn,
-                            &state.owner,
+                            state.owner(),
                             id.invocation_id,
                         ),
                     );
