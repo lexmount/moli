@@ -864,7 +864,7 @@ impl NativeDom {
             })
     }
 
-    fn child_text_content(&self, handle: NativeNodeId) -> String {
+    pub fn child_text_content(&self, handle: NativeNodeId) -> String {
         self.child_ids(handle)
             .filter_map(|child| match self.node(child)?.data() {
                 NodeData::Text(text) => Some(text.data()),
