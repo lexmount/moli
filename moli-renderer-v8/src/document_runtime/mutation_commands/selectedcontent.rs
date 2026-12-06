@@ -68,6 +68,7 @@ impl DocumentRuntime {
         prepublished_removals: Vec<super::devtools_mutations::DevToolsDomPrepublishedRemoval>,
     ) -> bool {
         if effects.did_change() {
+            self.run_media_source_insertion_steps(scope, host_ptr, insertion_plan);
             self.queue_selectedcontent_updates_for_tree_insertion(
                 scope,
                 host_ptr,
