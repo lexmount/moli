@@ -4547,6 +4547,7 @@ custom-elements/upgrading/Document-importNode-customized-builtins.html
 custom-elements/upgrading/Document-importNode.html
 custom-elements/upgrading/Node-cloneNode-customized-builtins.html
 custom-elements/upgrading/Node-cloneNode.html
+custom-elements/upgrading/upgrade-custom-element-error-event.html
 custom-elements/upgrading/upgrading-enqueue-reactions.html
 custom-elements/upgrading/upgrading-parser-created-element.html
 custom-elements/when-defined-reentry-crash.html
@@ -4945,6 +4946,7 @@ domparsing/innerhtml-07.html
 domparsing/innerhtml-li-autoclosing.html
 domparsing/insert-adjacent.html
 domparsing/insert_adjacent_html-001-crash.html
+domparsing/insert_adjacent_html.html
 domparsing/outerhtml-01.html
 domparsing/outerhtml-02.html
 domparsing/style_attribute_html.html
@@ -6771,6 +6773,7 @@ html/dom/documents/dom-tree-accessors/document.title-08.html
 html/dom/documents/dom-tree-accessors/document.title-09.html
 html/dom/documents/dom-tree-accessors/document.title-not-in-html-svg.html
 html/dom/documents/dom-tree-accessors/nameditem-01.html
+html/dom/documents/dom-tree-accessors/nameditem-02.html
 html/dom/documents/dom-tree-accessors/nameditem-03.html
 html/dom/documents/dom-tree-accessors/nameditem-04.html
 html/dom/documents/dom-tree-accessors/nameditem-05.html
@@ -7465,14 +7468,18 @@ html/semantics/forms/the-select-element/common-HTMLOptionsCollection.html
 html/semantics/forms/the-select-element/customizable-select/nested-select-crash.html
 html/semantics/forms/the-select-element/customizable-select/option-color-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/option-disabled-invalid-nesting.html
+html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup.html
 html/semantics/forms/the-select-element/customizable-select/option-form-ancestor-select.html
 html/semantics/forms/the-select-element/customizable-select/option-list.html
 html/semantics/forms/the-select-element/customizable-select/select-highlight-crash.html
 html/semantics/forms/the-select-element/customizable-select/select-optgroup-crash.html
 html/semantics/forms/the-select-element/customizable-select/select-options-id.html
 html/semantics/forms/the-select-element/customizable-select/select-parsing.html
+html/semantics/forms/the-select-element/customizable-select/select-value-selectedOption.html
 html/semantics/forms/the-select-element/customizable-select/selected-option-parser-crash.html
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-in-option-crash.html
+html/semantics/forms/the-select-element/customizable-select/selectedcontent-insertion-removal.html
+html/semantics/forms/the-select-element/customizable-select/selectedcontent-nested.html
 html/semantics/forms/the-select-element/inserted-or-removed.html
 html/semantics/forms/the-select-element/option-selectedness-script-mutation.html
 html/semantics/forms/the-select-element/select-add-optgroup-before-argument-is-select-crash.html
