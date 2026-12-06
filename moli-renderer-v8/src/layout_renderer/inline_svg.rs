@@ -355,6 +355,24 @@ pub(crate) fn solve_count() -> usize {
     SOLVE_COUNT.with(Cell::get)
 }
 
+pub(super) fn has_embedded_svg_viewports(runtime: &PageScriptHost, root: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    dom.dom()
+        .light_subtree_handles(root, false)
+        .filter(|&node| {
+            dom.element(node)
+                .is_some_and(|element| element.is_svg_element("foreignObject"))
+        })
+        .any(|foreign_object| {
+            dom.shadow_including_subtree(foreign_object)
+                .skip(1)
+                .any(|node| {
+                    dom.element(node)
+                        .is_some_and(|element| element.is_svg_element("svg"))
+                })
+        })
+}
+
 pub(super) fn required_embedded_css_svg_roots(
     runtime: &PageScriptHost,
     document: DomHandle,

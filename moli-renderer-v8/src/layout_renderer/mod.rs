@@ -30,6 +30,7 @@ mod working_sets;
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
 pub(crate) use working_sets::{
     DocumentLayout, DocumentLayoutRevisions, PublishedDocumentLayout, ScreenLayoutEnvironment,
+    SvgViewportSample, SvgViewportSampleKey,
 };
 
 use std::{
@@ -120,6 +121,8 @@ pub(crate) enum LayoutInputRetention {
     Transient,
     Frozen,
     Realtime,
+    /// A geometry-only pass that also measures CSS viewports inside SVG.
+    SvgViewports,
 }
 
 pub(crate) fn build_native_layout_pass<'a>(
@@ -151,7 +154,7 @@ pub(crate) fn build_native_layout_pass<'a>(
         environment_override,
         &mut Vec::new(),
         &mut feedback,
-        inputs == LayoutInputRetention::Frozen,
+        inputs,
         retained,
     )?;
     Ok((pass, feedback))
@@ -175,7 +178,7 @@ pub(crate) fn build_screen_document_layout<'host>(
         None,
         None,
         feedback,
-        false,
+        LayoutInputRetention::Realtime,
         retained,
         |_, _, _, _| Ok(None),
     )
@@ -189,7 +192,7 @@ fn build_document_layout_pass<'host>(
     css_images: Option<&CssImagePaintSnapshot>,
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     feedback: &mut LayoutPassFeedback<'host>,
-    retain_svg_layouts: bool,
+    inputs: LayoutInputRetention,
     mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     render_frame: impl FnMut(
         &mut LayoutPassFeedback<'host>,
@@ -295,18 +298,19 @@ fn build_document_layout_pass<'host>(
                     feedback,
                     render_frame,
                 },
-                &|svg_root| {
-                    retain_svg_layouts
-                        || (collect_screen_styles
-                            && required_svg_roots
-                                .get_or_init(|| {
-                                    inline_svg::required_embedded_css_svg_roots(
-                                        runtime, document, root,
-                                    )
-                                })
-                                .contains(&svg_root))
+                &|svg_root| match inputs {
+                    LayoutInputRetention::Transient => false,
+                    LayoutInputRetention::Frozen => true,
+                    LayoutInputRetention::Realtime => required_svg_roots
+                        .get_or_init(|| {
+                            inline_svg::required_embedded_css_svg_roots(runtime, document, root)
+                        })
+                        .contains(&svg_root),
+                    LayoutInputRetention::SvgViewports => {
+                        inline_svg::has_embedded_svg_viewports(runtime, svg_root)
+                    }
                 },
-                retain_svg_layouts || collect_screen_styles,
+                inputs == LayoutInputRetention::Frozen || collect_screen_styles,
             )
         };
         if services.has_stylesheet_web_fonts() {
@@ -456,7 +460,7 @@ fn build_page_document_layout<'host>(
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     document_stack: &mut Vec<DomHandle>,
     feedback: &mut LayoutPassFeedback<'host>,
-    retain_svg_layouts: bool,
+    inputs: LayoutInputRetention,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     const MAX_EMBEDDED_DOCUMENT_DEPTH: usize = 32;
@@ -474,7 +478,7 @@ fn build_page_document_layout<'host>(
         css_images,
         environment_override,
         feedback,
-        retain_svg_layouts,
+        inputs,
         retained,
         |feedback, frame, viewport, paint| {
             let Some(document) = runtime.child_browsing_context_document_handle(frame) else {
@@ -548,7 +552,11 @@ fn build_page_document_layout<'host>(
                     .map(crate::style_engine::StyloStyleEnvironment::without_print_media_size),
                 document_stack,
                 feedback,
-                retain_svg_layouts,
+                if inputs == LayoutInputRetention::SvgViewports {
+                    LayoutInputRetention::Transient
+                } else {
+                    inputs
+                },
                 retained,
             );
             *embedded_document_services

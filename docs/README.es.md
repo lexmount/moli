@@ -226,12 +226,13 @@ En Moli, las operaciones caras del navegador hay que activarlas explícitamente:
 | Modo u opción | Comportamiento |
 | --- | --- |
 | Por defecto | `LayoutPolicy::Mock`: devuelve geometría determinista, compatible con el formato esperado, sin layout ni pintado reales |
-| `--layout` | `LayoutPolicy::OnDemand`: layout real, geometría, hit-testing, inputs por coordenadas, capturas de pantalla y screencast |
+| `--layout` | `LayoutPolicy::Lazy`: layout real, geometría, hit-testing, inputs por coordenadas, capturas de pantalla y screencast |
+| `--realtime` | `LayoutPolicy::Realtime` — Mantiene actualizada la geometría observable de pantalla y reutiliza los cálculos de layout válidos |
 | `--resource` | Descarga todas las familias opcionales de recursos visuales y multimedia |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | Activa por separado una familia concreta de recursos opcionales |
 | `--profile-dir`, `--http-cache-dir`, `--cookie` | Activa de forma selectiva la persistencia que necesite tu carga de trabajo |
 
-El resultado del layout es una instantánea tomada bajo demanda, no un estado que se mantiene todo el tiempo: la primera petición de geometría (cold start) construye un árbol de trabajo temporal a partir del DOM y los estilos actuales, congela su geometría canónica en un `FrozenLayoutTree` inmutable e independiente del DOM, y se queda solo con ese árbol, el más reciente. Las lecturas de geometría normales pueden reutilizarlo aunque la página haya cambiado entretanto. Las capturas de pantalla siempre reconstruyen y sustituyen el árbol congelado. Cada suscripción de screencast solo conserva un token opaco del estado visual: un token sin cambios evita el trabajo, mientras que un cambio genera un frame nuevo. Los resultados de pintado nunca se reutilizan.
+En el modo bajo demanda, la primera consulta de geometría calcula y publica el layout actual. Las consultas de geometría habituales usan la última instantánea hasta que una operación explícita, como una captura de pantalla, la actualiza. El modo en tiempo real actualiza la geometría observable al cambiar el documento y reutiliza los cálculos de layout que siguen siendo válidos. El screencast usa un token de estado visual para omitir fotogramas cuyas entradas no han cambiado.
 
 ## Arquitectura
 
@@ -244,7 +245,7 @@ Moli es un motor de navegador independiente, no un wrapper de Chromium. Está co
 - Taffy + Parley — layout de cajas y de texto
 - AnyRender/Vello CPU y el ecosistema de imágenes de Rust — renderizado por software
 
-El documento y los estilos tienen una única fuente de verdad: la integración del DOM nativo con Stylo. Cada actualización real crea un árbol de trabajo temporal, genera y consume bajo demanda una nueva instantánea de pintado, congela la geometría final de cajas y fragmentos en un `FrozenLayoutTree` compacto, y después descarta el árbol de trabajo, las referencias de estilo, las cachés de layout, los diagnósticos y el estado de pintado. Los tokens de screencast contienen metadatos de generación, nunca datos de layout o pintado. Los índices de origen y los candidatos de hit-test se derivan del árbol congelado en el momento de la consulta. No hay ningún árbol de layout mantenido de forma incremental, ni damage graph, ni display list retenida, ni compositor de GPU, ni ventana persistente.
+El DOM nativo y Stylo proporcionan las entradas de cada pasada de layout. El modo bajo demanda libera el árbol de trabajo al terminar el cálculo. En tiempo real, el documento conserva su árbol de trabajo y sus cachés numéricas para las actualizaciones incrementales. Cada instantánea de pantalla contiene un `FrozenLayoutTree` independiente del DOM con la geometría de cajas y fragmentos, los resultados del layout SVG y el layout CSS que contienen los elementos SVG `foreignObject`. Las consultas de geometría, el desplazamiento, la detección de impactos y los observadores usan esta instantánea. Las capturas generan un `PaintSnapshot` con los recursos de pintado necesarios. El modo en tiempo real también puede conservar las entradas de pintado para volver a dibujar la instantánea actual.
 
 ## Datos de las pruebas
 

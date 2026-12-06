@@ -226,12 +226,13 @@ Dans Moli, les opérations coûteuses du navigateur ne sont jamais activées par
 | Mode ou option | Comportement |
 | --- | --- |
 | Par défaut | `LayoutPolicy::Mock` — géométrie déterministe au format compatible, sans véritable mise en page ni rendu |
-| `--layout` | `LayoutPolicy::OnDemand` — véritables mise en page, géométrie, hit-testing, entrées par coordonnées, captures d'écran et screencast |
+| `--layout` | `LayoutPolicy::Lazy` — véritables mise en page, géométrie, hit-testing, entrées par coordonnées, captures d'écran et screencast |
+| `--realtime` | `LayoutPolicy::Realtime` — Actualise la géométrie observable à l’écran et réutilise les calculs de mise en page encore valides |
 | `--resource` | Récupère l'ensemble des familles de ressources optionnelles (visuelles et multimédias) |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | Active une famille spécifique de ressources optionnelles |
 | `--profile-dir`, `--http-cache-dir`, `--cookie` | Active, au cas par cas, la persistance dont la charge de travail a besoin |
 
-Le résultat de la mise en page est un instantané produit à la demande, pas un état maintenu en continu : la première requête de géométrie (« à froid ») construit un arbre de travail temporaire à partir du DOM et des styles courants, fige sa géométrie canonique dans un `FrozenLayoutTree` immuable et indépendant du DOM, puis ne conserve que ce dernier. Les lectures de géométrie ultérieures peuvent réutiliser cet arbre figé, même si la page a changé entre-temps. Les captures d'écran reconstruisent toujours et remplacent l'arbre figé. Chaque abonnement de screencast ne mémorise qu'un jeton opaque d'état visuel : un jeton inchangé supprime le travail, tandis qu'un changement produit une image fraîche. Les résultats de rendu ne sont jamais réutilisés.
+En mode à la demande, la première requête de géométrie calcule et publie la mise en page actuelle. Les lectures de géométrie ordinaires utilisent le dernier instantané jusqu’à un rafraîchissement explicite, par exemple une capture d’écran. Le mode temps réel actualise la géométrie observable lorsque le document change et réutilise les calculs de mise en page encore valides. Une diffusion d’écran utilise un jeton d’état visuel pour ignorer les images dont les entrées sont restées identiques.
 
 ## Architecture
 
@@ -244,7 +245,7 @@ Moli est un noyau de navigateur autonome — pas une surcouche posée sur Chromi
 - Taffy + Parley — mise en page des boîtes et du texte
 - AnyRender/Vello CPU et l'écosystème d'images Rust — rendu logiciel
 
-Le document et les styles n'ont qu'une seule source de vérité : le DOM natif, intégré à Stylo. Chaque véritable rafraîchissement crée un arbre de travail temporaire, produit et consomme au besoin un nouvel instantané de rendu, fige la géométrie finale des boîtes et des fragments dans un `FrozenLayoutTree` compact, puis élimine l'arbre de travail, les références de style, les caches de mise en page, les diagnostics et l'état de rendu. Les jetons de screencast contiennent des métadonnées de génération, jamais des données de mise en page ou de rendu. Les associations aux sources et les candidats au hit-testing sont dérivés de l'arbre figé au moment des requêtes. Il n'y a ici ni arbre de mise en page maintenu de façon incrémentale, ni graphe de dommages, ni liste d'affichage persistante, ni compositeur GPU, ni fenêtre persistante.
+Le DOM natif et Stylo fournissent les données de chaque passe de mise en page. Le mode à la demande libère l’arbre de travail après le calcul. En temps réel, le document conserve son arbre de travail et ses caches numériques pour les mises à jour incrémentales. Chaque instantané de mise en page à l’écran possède un `FrozenLayoutTree` indépendant du DOM, avec la géométrie des boîtes et des fragments, les résultats SVG et les mises en page CSS imbriquées dans les éléments SVG `foreignObject`. Les requêtes de géométrie, le défilement, le hit-testing et les observateurs utilisent cet instantané. Une capture produit un `PaintSnapshot` avec les ressources nécessaires au rendu. Le mode temps réel peut également conserver les données de dessin de l’instantané courant pour le rejouer.
 
 ## Données de test
 

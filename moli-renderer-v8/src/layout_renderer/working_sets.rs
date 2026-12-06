@@ -1,6 +1,9 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
-use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
+use moli_layout::{
+    DocumentLayoutServices, FrozenLayoutTree, LayoutSize, LayoutTransform2D, LayoutViewport,
+    RetainedLayoutWorld,
+};
 
 use crate::{
     document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
@@ -14,6 +17,25 @@ pub(crate) struct DocumentLayout {
     pub(crate) services: RefCell<Option<DocumentLayoutServices>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
     pub(crate) resource_revision: u64,
+    /// Measurements from the current inputs for Lazy SVG DOM queries.
+    pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct SvgViewportSampleKey {
+    pub(crate) document: DomHandle,
+    pub(crate) viewport: LayoutViewport,
+    pub(crate) environment: StyloStyleEnvironment,
+    pub(crate) dom: u64,
+    pub(crate) style_inputs: u64,
+    pub(crate) stylesheets: u64,
+    pub(crate) visual: u64,
+    pub(crate) resources: u64,
+}
+
+pub(crate) struct SvgViewportSample {
+    pub(crate) key: SvgViewportSampleKey,
+    pub(crate) coordinates: HashMap<DomHandle, (LayoutSize, LayoutTransform2D)>,
 }
 
 pub(crate) struct PublishedDocumentLayout {

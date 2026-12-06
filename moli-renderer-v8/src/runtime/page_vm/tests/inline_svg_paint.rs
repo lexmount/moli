@@ -640,6 +640,70 @@ async fn svg_length_queries_follow_the_used_css_and_nested_viewports() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn lazy_svg_viewport_queries_share_one_document_measurement() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/lazy-svg-viewports.html")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Lazy);
+        vm.eval(
+            r#"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<svg id="a" width="120" height="40" style="display:block">
+                <rect id="left" width="50%" height="10"/>
+              </svg>
+              <svg width="80" height="40" style="display:block;margin-left:12px">
+                <rect id="right" width="50%" height="10"/>
+                <foreignObject x="5" y="3" width="40" height="30">
+                  <div id="host" style="padding-left:3px;padding-top:2px"></div>
+                </foreignObject>
+              </svg>`;
+            const byId = id => document.getElementById(id);
+            const shadow = byId('host').attachShadow({mode:'closed'});
+            shadow.innerHTML = `<svg width="20" height="10" style="display:block">
+                <rect id="inner" width="50%" height="10"/>
+              </svg>`;
+            const nodes = [byId('left'), byId('right'), shadow.getElementById('inner')];
+            const query = () => JSON.stringify(nodes.map(node => {
+                const matrix = node.getScreenCTM();
+                return [node.width.baseVal.value, matrix.e, matrix.f];
+            }));
+        "#,
+        )?;
+        assert_eq!(vm.eval("byId('a').getBoundingClientRect().width")?, "120");
+        let before = vm.layout_pass_observability_for_test().1;
+        let initial = "[[60,0,0],[40,12,40],[10,20,45]]";
+        assert_eq!(vm.eval("query()")?, initial);
+        assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
+        assert_eq!(
+            vm.eval(
+                "(() => { const result = query(); return Array.from({ length: 20 }, query).every(value => value === result) && result; })()"
+            )?,
+            initial
+        );
+        assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
+
+        vm.eval("byId('a').style.width = '200px'")?;
+        let before = vm.layout_pass_observability_for_test().1;
+        let updated = "[[100,0,0],[40,12,40],[10,20,45]]";
+        assert_eq!(
+            vm.eval("query()")?,
+            updated
+        );
+        assert_eq!(vm.eval("query()")?, updated);
+        assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
+        assert_eq!(vm.eval("byId('a').getBoundingClientRect().width")?, "120");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("all Lazy SVG viewport queries share the current Document measurement");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_coordinates_compose_through_foreign_object() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1979,6 +2043,98 @@ async fn inline_svg_use_limits_reconciliation_to_affected_instances() {
     })
     .await
     .expect("SVG content changes should reconcile the consumers of that source");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_use_retries_an_over_budget_source_after_it_shrinks() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-use-budget.html")?,
+        );
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 72,
+            inner_height: 24,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))?;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut().eval(
+            r##"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<svg id="svg" width="72" height="24">
+              <defs><g id="large"></g><rect id="other" width="8" height="12"/></defs>
+              <rect id="noise" x="65" width="3" height="3"/>
+            </svg>`;
+            const byId = id => document.getElementById(id);
+            const large = byId('large');
+            const svg = byId('svg');
+            // All the comments count toward the instance node budget. The
+            // wrapper keeps the later structural edit to one removed subtree.
+            large.innerHTML = '<g>' + '<!--filler-->'.repeat(65536)
+                + '</g><rect width="12" height="12" fill="red"/>';
+            const small = large.lastElementChild;
+            svg.insertAdjacentHTML('beforeend', '<use id="icon" href="#large"/>');
+            const icon = byId('icon');
+            const width = node => node.getBBox().width;
+        "##,
+        )?;
+        assert_eq!(page.vm_mut().eval("width(icon)")?, "0");
+        let reconciled = |page: &PageVm| {
+            page.vm()
+                .document_runtime
+                .take_reconciled_svg_use_count_for_test()
+        };
+        reconciled(&page);
+        page.vm_mut()
+            .eval("byId('noise').setAttribute('width','4')")?;
+        assert_eq!(reconciled(&page), 0);
+
+        // The removed subtree contains no IDs or use elements.
+        assert_eq!(
+            page.vm_mut()
+                .eval("large.firstElementChild.remove(); width(icon)")?,
+            "12"
+        );
+        assert_eq!(reconciled(&page), 1);
+        assert_eq!(
+            page.vm_mut().eval(
+                r##"
+            svg.insertAdjacentHTML('beforeend', '<use id="fresh" href="#large" x="24"/>');
+            JSON.stringify([width(icon), width(byId('fresh'))])
+        "##
+            )?,
+            "[12,12]"
+        );
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(72, 24, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        for x in [6, 30] {
+            let offset = (6 * raster.width as usize + x) * 4;
+            assert_eq!(raster.rgba[offset..offset + 4], [255, 0, 0, 255]);
+        }
+
+        page.vm_mut().eval(
+            r##"
+            icon.setAttribute('href', '#other');
+            byId('fresh').remove();
+        "##,
+        )?;
+        reconciled(&page);
+        assert_eq!(
+            page.vm_mut()
+                .eval("small.setAttribute('width','16'); width(icon)")?,
+            "8"
+        );
+        assert_eq!(reconciled(&page), 0);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("a resolved use can recover after exceeding the instance budget");
 }
 
 #[tokio::test(flavor = "current_thread")]

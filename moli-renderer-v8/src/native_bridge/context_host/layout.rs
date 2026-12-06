@@ -11,9 +11,7 @@ use moli_selector::QueryContainerSizes;
 
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::PublishedFrameGeometry;
-use super::layout_state::{
-    InferredFrameStyleViewportCacheKey, SvgViewportSample, SvgViewportSampleKey,
-};
+use super::layout_state::InferredFrameStyleViewportCacheKey;
 use super::{LayoutPublicationRequest, PageScriptHost};
 use crate::{
     css_resource_urls::{
@@ -21,8 +19,8 @@ use crate::{
     },
     document_runtime::DomHandle,
     layout_renderer::{
-        LayoutInputRetention, LayoutPassFeedback, PublishedDocumentLayout,
-        layout_viewport_for_surface,
+        LayoutInputRetention, LayoutPassFeedback, PublishedDocumentLayout, SvgViewportSample,
+        SvgViewportSampleKey, layout_viewport_for_surface,
     },
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
@@ -951,55 +949,57 @@ impl PageScriptHost {
         document: DomHandle,
         root: DomHandle,
     ) -> Option<(LayoutSize, LayoutTransform2D)> {
-        let dom = self.dom_host();
+        let main = self.document_handle();
         let viewport = self.layout_viewport_for_document(document);
         let key = SvgViewportSampleKey {
             document,
-            root,
             viewport,
             environment: StyloStyleEnvironment::from_emulated_media(self.emulated_media()),
-            dom: dom.dom_version(),
-            style: self
+            dom: self.dom_host().dom_version(),
+            style_inputs: self
                 .style_engine
-                .target_context_epoch_for_document(document),
+                .visual_style_input_generation_for_document(document),
             stylesheets: self
                 .style_engine
                 .source_set_generation_for_document(document),
             visual: self.visual_state_generation(),
             resources: self.visual_resource_generation(),
         };
-        if let Some(sample) = &self.document_layout_state.borrow().svg_viewport_sample
+        if let Some(sample) = self
+            .document_layout_state
+            .borrow()
+            .document_layout(document, main)
+            .and_then(|slot| slot.svg_viewports.as_deref())
             && sample.key == key
         {
-            return Some(sample.coordinates);
+            return sample.coordinates.get(&root).copied();
         }
 
         // SVG DOM queries are live in Lazy mode. Measure without replacing
         // the publication read by ordinary CSS geometry queries.
-        let embedded = std::iter::successors(dom.parent_node(root), |&node| {
-            dom.parent_node(dom.shadow_root_host(node).unwrap_or(node))
-        })
-        .any(|node| {
-            dom.element(node)
-                .is_some_and(|element| element.is_svg_element("foreignObject"))
-        });
-        let inputs = if embedded {
-            LayoutInputRetention::Frozen
-        } else {
-            LayoutInputRetention::Transient
-        };
         let request = LayoutPassRequest::new(viewport, LayoutFlushReason::SynchronousGeometry);
         let (pass, feedback) = self
-            .build_layout_pass_for_document_in_environment(document, request, None, inputs)
+            .build_layout_pass_for_document_in_environment(
+                document,
+                request,
+                None,
+                LayoutInputRetention::SvgViewports,
+            )
             .ok()??;
-        let coordinates = pass.tree.svg_viewport_coordinates(root)?;
+        let coordinates: HashMap<_, _> = pass.tree.svg_viewports_in_document().collect();
+        let requested = coordinates.get(&root).copied();
         drop(feedback);
         // Resource decoding can complete independently of the layout owner.
-        if key.dom != u64::MAX && key.resources == self.visual_resource_generation() {
-            self.document_layout_state.borrow_mut().svg_viewport_sample =
-                Some(Box::new(SvgViewportSample { key, coordinates }));
+        if key.dom != u64::MAX
+            && key.resources == self.visual_resource_generation()
+            && let Some(slot) = self
+                .document_layout_state
+                .borrow_mut()
+                .document_layout_mut(document, main)
+        {
+            slot.svg_viewports = Some(Box::new(SvgViewportSample { key, coordinates }));
         }
-        Some(coordinates)
+        requested
     }
 
     /// SVG metrics are live, even when the ordinary Lazy layout APIs keep

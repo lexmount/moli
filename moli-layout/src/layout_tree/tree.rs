@@ -290,6 +290,15 @@ where
         Some((size, to_viewport.concatenate(local.local_to_viewport)))
     }
 
+    /// The measured SVG viewports in this Document, including embedded CSS.
+    pub fn svg_viewports_in_document(
+        &self,
+    ) -> impl Iterator<Item = (N, (LayoutSize, LayoutTransform2D))> + '_ {
+        self.css_layout_trees()
+            .flat_map(|tree| tree.svg_viewports.keys().copied())
+            .filter_map(|root| Some((root, self.svg_viewport_coordinates(root)?)))
+    }
+
     /// Whether a published CSS subtree inside SVG owns this source.
     pub fn contains_embedded_svg_css_source(&self, source: N) -> bool {
         self.embedded_svg_css_layout(source).is_some()

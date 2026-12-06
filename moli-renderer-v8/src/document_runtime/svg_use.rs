@@ -8,7 +8,7 @@ use indexmap::IndexSet;
 use super::{DocumentRuntime, DomHandle};
 use crate::dom::native::{DomHost, DomMutationEffects};
 use moli_svg::XLINK_NAMESPACE;
-use moli_svg_dom::{SvgUseResolver, reconcile_svg_use_reference};
+use moli_svg_dom::{SvgUseDependency, SvgUseResolver, reconcile_svg_use_reference};
 
 #[cfg(test)]
 thread_local! {
@@ -26,14 +26,14 @@ type SvgFragmentKey = (DomHandle, Arc<str>);
 
 #[derive(Debug, Default)]
 pub(super) struct SvgUseSubscriptions {
-    consumers: HashMap<SvgFragmentKey, IndexSet<DomHandle>>,
-    lookups: HashMap<DomHandle, HashSet<SvgFragmentKey>>,
+    consumers: HashMap<SvgUseDependency, IndexSet<DomHandle>>,
+    dependencies: HashMap<DomHandle, HashSet<SvgUseDependency>>,
 }
 
 impl SvgUseSubscriptions {
-    fn replace(&mut self, element: DomHandle, lookups: HashSet<SvgFragmentKey>) {
-        if let Some(old) = self.lookups.remove(&element) {
-            for key in old.difference(&lookups) {
+    fn replace(&mut self, element: DomHandle, dependencies: HashSet<SvgUseDependency>) {
+        if let Some(old) = self.dependencies.remove(&element) {
+            for key in old.difference(&dependencies) {
                 if let std::collections::hash_map::Entry::Occupied(mut entry) =
                     self.consumers.entry(key.clone())
                 {
@@ -44,16 +44,16 @@ impl SvgUseSubscriptions {
                 }
             }
         }
-        if lookups.is_empty() {
+        if dependencies.is_empty() {
             return;
         }
-        for key in &lookups {
+        for key in &dependencies {
             self.consumers
                 .entry(key.clone())
                 .or_default()
                 .insert(element);
         }
-        self.lookups.insert(element, lookups);
+        self.dependencies.insert(element, dependencies);
     }
 }
 
@@ -65,15 +65,27 @@ impl DocumentRuntime {
         mutations: SvgUseMutations,
     ) -> Vec<DomHandle> {
         let mut candidates = mutations.uses;
-        for binding in mutations.bindings {
-            if let Some(consumers) = self.svg_use_subscriptions.consumers.get(&binding) {
+        let subscriptions = &self.svg_use_subscriptions.consumers;
+        for (scope, id) in mutations.bindings {
+            if let Some(consumers) = subscriptions.get(&SvgUseDependency::Fragment { scope, id }) {
                 candidates.extend(consumers);
             }
         }
-        candidates.extend(
-            self.dom_host
-                .svg_use_hosts_affected_by_sources(&mutations.source_changes),
-        );
+        if !subscriptions.is_empty() {
+            let mut visited = HashSet::new();
+            for &changed in &mutations.source_changes {
+                let ancestors = std::iter::successors(Some(changed), |&handle| {
+                    let node = self.dom_host.node(handle)?;
+                    node.parent_node()
+                        .or_else(|| node.as_document_fragment()?.host())
+                });
+                for source in ancestors.take_while(|&source| visited.insert(source)) {
+                    if let Some(consumers) = subscriptions.get(&SvgUseDependency::Source(source)) {
+                        candidates.extend(consumers);
+                    }
+                }
+            }
+        }
         self.reconcile_svg_use_candidates(candidates, Some(&mutations.source_changes))
     }
 
@@ -97,7 +109,7 @@ impl DocumentRuntime {
     pub(crate) fn retire_svg_use_subscriptions(&mut self, document: DomHandle) {
         let retired = self
             .svg_use_subscriptions
-            .lookups
+            .dependencies
             .keys()
             .copied()
             .filter(|&node| {
@@ -117,7 +129,7 @@ impl DocumentRuntime {
         source_changes: Option<&[DomHandle]>,
     ) -> Vec<DomHandle> {
         let mut invalidated = Vec::new();
-        let mut resolver = SvgUseResolver::tracking_lookups();
+        let mut resolver = SvgUseResolver::tracking_dependencies();
         for element in candidates {
             if self.dom_host.is_svg_use_instance_member(element) {
                 continue;
@@ -135,7 +147,7 @@ impl DocumentRuntime {
                     })
             {
                 self.svg_use_subscriptions
-                    .replace(element, resolver.take_lookups());
+                    .replace(element, resolver.take_dependencies());
                 continue;
             }
             resolver.reconcile(
@@ -146,7 +158,7 @@ impl DocumentRuntime {
                 &mut invalidated,
             );
             self.svg_use_subscriptions
-                .replace(element, resolver.take_lookups());
+                .replace(element, resolver.take_dependencies());
         }
         invalidated
     }

@@ -384,6 +384,12 @@ impl MoliStyleEngine {
         self.document_worlds.visual_input_generations(documents)
     }
 
+    pub(crate) fn visual_style_input_generation_for_document(&self, document: DomHandle) -> u64 {
+        self.document_worlds
+            .active_world(document)
+            .map_or(0, |world| world.document_state.visual_input_generation())
+    }
+
     pub(crate) fn stylesheet_resource_snapshot_for_document(
         &self,
         document: DomHandle,
