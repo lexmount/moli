@@ -3,9 +3,9 @@ use std::cell::Cell;
 use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::Arc};
 
 use moli_layout::{
-    DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, InlineSvgSolveOptions,
-    LayoutImageContent, LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics,
-    ResolvedLayoutStyle, SvgEmbeddedLayoutPass, SvgIdLookup, SvgReferenceDependencies,
+    DocumentLayoutServices, InlineSvgSolveOptions, LayoutImageContent, LayoutImageResource,
+    LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle, SvgEmbeddedLayoutPass,
+    SvgIdLookup, SvgLayoutResult, SvgLayoutUpdate, SvgReferenceDependencies,
     svg::{
         SvgViewport,
         solver::{
@@ -41,12 +41,13 @@ pub(crate) struct PageSvgLayoutSource<'a, 'host> {
 struct ReferenceObservation {
     targets: HashSet<DomHandle>,
     id_lookups: HashSet<SvgIdLookup<DomHandle>>,
-    unresolved: bool,
+    recheck_on_document_change: bool,
 }
 
 impl ReferenceObservation {
     fn finish(self, dom: &DomHost) -> Option<SvgReferenceDependencies<DomHandle>> {
-        if self.targets.is_empty() && self.id_lookups.is_empty() && !self.unresolved {
+        if self.targets.is_empty() && self.id_lookups.is_empty() && !self.recheck_on_document_change
+        {
             return None;
         }
         // Child-list damage records the parent. Deletion or relocation can
@@ -60,11 +61,20 @@ impl ReferenceObservation {
                 }
             }
         }
+        for &target in &self.targets {
+            let Some(document) = dom.owner_document_handle(target) else {
+                continue;
+            };
+            let parent = |node| crate::dom_presentation::flat_parent(dom, document, node);
+            for node in std::iter::successors(parent(target), |&node| parent(node)) {
+                ancestors.insert(node);
+            }
+        }
         Some(SvgReferenceDependencies {
             targets: self.targets.into_iter().collect(),
             ancestors: ancestors.into_iter().collect(),
             id_lookups: self.id_lookups.into_iter().collect(),
-            unresolved: self.unresolved,
+            recheck_on_document_change: self.recheck_on_document_change,
         })
     }
 }
@@ -215,7 +225,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
                 .map_or(target, |(_, source)| source);
             self.references.borrow_mut().targets.insert(source);
         } else if !observed_lookup {
-            self.references.borrow_mut().unresolved = true;
+            self.references.borrow_mut().recheck_on_document_change = true;
         }
         target
     }
@@ -231,11 +241,11 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
     }
 
     fn use_instance(&self, element: DomHandle) -> Option<SvgUseInstance<DomHandle>> {
-        let mut references = self.references.borrow_mut();
         if let Some((_, instance)) = self.dom_host().svg_use_instance(element) {
-            references.targets.insert(instance.source_root());
-        } else {
-            references.unresolved = true;
+            self.references
+                .borrow_mut()
+                .targets
+                .insert(instance.source_root());
         }
         native_svg_use_instance(self.dom_host(), element)
     }
@@ -319,7 +329,7 @@ fn intrinsic_size_attribute(value: &str) -> &str {
     }
 }
 
-pub(crate) type SvgGeometry = Vec<InlineSvgGeometry<DomHandle>>;
+pub(crate) type SvgGeometry = Vec<SvgLayoutUpdate<DomHandle>>;
 
 #[cfg(test)]
 thread_local! { static SCENE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -474,10 +484,10 @@ pub(crate) fn prepare_svg_geometry_for_layout(
                     solve(&style, size, InlineSvgSolveOptions::default())
                 })
             };
-            InlineSvgGeometry {
+            SvgLayoutUpdate {
                 root: node,
                 objects: input.as_deref().map_or_else(Vec::new, project_geometry),
-                input,
+                result: input,
             }
         })
         .collect()
@@ -491,7 +501,7 @@ pub(super) fn collect_input<'host>(
     reads: &RefCell<StyleObservation<'host>>,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
     options: InlineSvgSolveOptions<'_, DomHandle>,
-) -> Option<InlineSvgInput<DomHandle>> {
+) -> Option<SvgLayoutResult<DomHandle>> {
     #[cfg(test)]
     SOLVE_COUNT.with(|count| count.set(count.get() + 1));
     let source = PageSvgLayoutSource::new(runtime, reads);
@@ -506,14 +516,14 @@ pub(super) fn collect_input<'host>(
     )
 }
 
-pub(crate) fn project_geometry(input: &InlineSvgInput<DomHandle>) -> Vec<(DomHandle, LayoutQuad)> {
+pub(crate) fn project_geometry(input: &SvgLayoutResult<DomHandle>) -> Vec<(DomHandle, LayoutQuad)> {
     #[cfg(test)]
     SCENE_COUNT.with(|count| count.set(count.get() + 1));
     input.project(None, true).1
 }
 
 pub(crate) fn project_paint(
-    input: &InlineSvgInput<DomHandle>,
+    input: &SvgLayoutResult<DomHandle>,
     viewport: LayoutSize,
     collect_geometry: bool,
 ) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
@@ -540,7 +550,7 @@ pub(crate) fn solve_svg_layout(
     viewport: LayoutSize,
     options: InlineSvgSolveOptions<'_, DomHandle>,
     services: &mut DocumentLayoutServices,
-) -> Option<Arc<InlineSvgInput<DomHandle>>> {
+) -> Option<Arc<SvgLayoutResult<DomHandle>>> {
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
         runtime,
         document,

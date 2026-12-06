@@ -566,6 +566,80 @@ async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_con
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn svg_length_queries_follow_the_used_css_and_nested_viewports() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/svg-length-viewports.html")?,
+            );
+            let vm = page.vm_mut();
+            vm.set_layout_policy(policy);
+            vm.eval(
+                r#"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `<svg id="outer" width="50%" height="50%"
+                    style="display:block;width:180px;height:80px">
+                  <rect id="shape" width="50%" height="50%"/>
+                  <svg id="nested" x="25%" width="50%" height="50%">
+                    <rect id="nestedShape" width="50%" height="50%"/>
+                  </svg>
+                  <svg id="box" x="25%" width="50%" height="50%" viewBox="0 0 160 60">
+                    <rect id="boxShape" width="50%" height="50%"/>
+                  </svg>
+                </svg>`;
+                const [outer, shape, nested, nestedShape, box, boxShape] =
+                    ['outer', 'shape', 'nested', 'nestedShape', 'box', 'boxShape']
+                        .map(id => document.getElementById(id));
+                const widths = () => JSON.stringify([
+                    outer.width.baseVal.value, shape.width.baseVal.value,
+                    nested.width.baseVal.value, nested.x.baseVal.value,
+                    nestedShape.width.baseVal.value, box.width.baseVal.value,
+                    boxShape.width.baseVal.value, shape.getBBox().width,
+                ]);
+                const publishedWidth = () => outer.getBoundingClientRect().width;
+            "#,
+            )?;
+            assert_eq!(vm.eval("publishedWidth()")?, "180", "{policy:?}");
+            assert_eq!(
+                vm.eval("widths()")?,
+                "[90,90,90,45,45,90,80,90]",
+                "{policy:?}"
+            );
+            let measured = vm.layout_pass_observability_for_test().1;
+            assert_eq!(
+                vm.eval("widths()")?,
+                "[90,90,90,45,45,90,80,90]",
+                "{policy:?}"
+            );
+            assert_eq!(
+                vm.layout_pass_observability_for_test().1,
+                measured,
+                "{policy:?}"
+            );
+            vm.eval("outer.style.width = '240px'")?;
+            assert_eq!(
+                vm.eval("widths()")?,
+                "[120,120,120,60,60,120,80,120]",
+                "{policy:?}"
+            );
+            let expected = if policy == LayoutPolicy::Lazy {
+                "180"
+            } else {
+                "240"
+            };
+            assert_eq!(vm.eval("publishedWidth()")?, expected, "{policy:?}");
+            assert_eq!(vm.eval("shape.remove(); shape.width.baseVal.value")?, "50");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG queries use live viewport sizes and retain the CSS snapshot policy");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_coordinates_compose_through_foreign_object() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1882,12 +1956,17 @@ async fn inline_svg_use_limits_reconciliation_to_affected_instances() {
         assert_eq!(reconciled(&page_vm), 2);
         assert_eq!(page_vm.vm_mut().eval(width)?, "8");
 
+        page_vm
+            .vm_mut()
+            .eval("document.getElementById('noise').id = 'unreferenced'")?;
+        assert_eq!(reconciled(&page_vm), 0);
         page_vm.vm_mut().eval("earlier.id = 'leaf'")?;
+        assert_eq!(reconciled(&page_vm), 2);
         assert_eq!(page_vm.vm_mut().eval(width)?, "4");
         page_vm.vm_mut().eval("earlier.remove()")?;
+        assert_eq!(reconciled(&page_vm), 2);
         assert_eq!(page_vm.vm_mut().eval(width)?, "8");
 
-        reconciled(&page_vm);
         page_vm
             .vm_mut()
             .eval("icon.setAttribute('href', '#other')")?;

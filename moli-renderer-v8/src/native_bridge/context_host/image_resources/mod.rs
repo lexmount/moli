@@ -181,7 +181,6 @@ impl super::PageScriptHost {
         result
     }
 
-    #[cfg(feature = "devtools")]
     pub(in crate::native_bridge::context_host) fn visual_resource_generation(&self) -> u64 {
         self.image_resources.visual_generation()
     }

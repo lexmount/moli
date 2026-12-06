@@ -450,7 +450,7 @@ impl PageScriptHost {
                 )
             };
         let inline_svg =
-            |node, input: &std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>, size| {
+            |node, input: &std::sync::Arc<moli_layout::SvgLayoutResult<DomHandle>>, size| {
                 let collect_geometry = tree.pending_svg_viewport(node).is_some();
                 let (image, objects) =
                     crate::layout_renderer::project_svg_paint(input, size, collect_geometry)
@@ -463,10 +463,10 @@ impl PageScriptHost {
                         .borrow_mut()
                         .entry(tree.source_root())
                         .or_default()
-                        .push(moli_layout::InlineSvgGeometry {
+                        .push(moli_layout::SvgLayoutUpdate {
                             root: node,
                             objects,
-                            input: Some(input.clone()),
+                            result: Some(input.clone()),
                         });
                 }
                 image
@@ -632,6 +632,8 @@ impl PageScriptHost {
             }
             self.invalidate_layout_projection();
             self.request_realtime_rendering_opportunity();
+        } else if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
+            self.document_layout_state.borrow_mut().svg_viewport_sample = None;
         }
     }
 

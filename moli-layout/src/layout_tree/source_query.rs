@@ -1089,106 +1089,136 @@ mod tests {
         )
     }
 
-    fn add_frozen_svg(tree: &mut FrozenLayoutTree<u8>, source: u8, scene_bytes: usize) {
+    fn add_svg_viewport(tree: &mut FrozenLayoutTree<u8>, source: u8) {
         tree.svg_viewports.insert(
             source,
             crate::pass::InlineSvgViewport {
                 owner: LayoutOutputBoxId::from_index(0),
                 size: crate::LayoutSize::new(100.0, 100.0),
                 clips_overflow: false,
-                prepared: false,
+                geometry_projected: false,
             },
         );
-        tree.frozen_inline_svg
-            .get_or_insert_with(|| Box::new(crate::layout_tree::FrozenInlineSvgInputs::new()))
-            .insert(
-                source,
-                std::sync::Arc::new(crate::InlineSvgInput {
-                    elements: vec![source, source + 1],
-                    embedded: Vec::new(),
-                    hit_targets: Box::default(),
-                    dom_metrics: Box::default(),
-                    reference_dependencies: Vec::new(),
-                    reused_node_count: 0,
-                    scene: crate::svg::SvgSceneInput {
-                        transform: crate::LayoutTransform2D::IDENTITY,
-                        clips_overflow: false,
-                        root_mask: None,
-                        children: Vec::with_capacity(
-                            scene_bytes / size_of::<crate::svg::SvgSceneNode>(),
-                        ),
-                    },
-                }),
-            );
     }
 
-    #[test]
-    fn svg_geometry_budget_accounts_for_the_frozen_input_it_replaces() {
-        let mut tree = inline_fragment_tree();
-        let limit = crate::layout_tree::MAX_RETAINED_LAYOUT_TREE_BYTES;
-        let base = tree.retention_metrics().estimated_geometry_bytes;
-        // Exercise the retained capacity of a typed SVG scene.
-        add_frozen_svg(&mut tree, 1, limit - base - 4096);
-        add_frozen_svg(&mut tree, 3, 0);
-        tree.validate_retention_budget().unwrap();
-        let mut metrics = tree.retention_metrics();
-        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
-
-        assert!(matches!(
-            tree.append_svg_geometry_with_metrics(0, vec![(3, vec![(4, quad); 256])], &mut metrics),
-            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
-        ));
-        assert_eq!(metrics, tree.retention_metrics());
-        assert!(tree.pending_frozen_svg_input(4).is_some());
-
-        tree.append_svg_geometry_with_metrics(
-            0,
-            vec![
-                (1, vec![(2, quad); 256]),
-                (1, vec![(2, quad)]),
-                (9, vec![(10, quad)]),
-            ],
-            &mut metrics,
-        )
-        .unwrap();
-        assert_eq!(metrics, tree.retention_metrics());
-        assert_eq!(tree.object_geometry.len(), 256);
-        assert!(tree.pending_frozen_svg_input(2).is_none());
-        assert!(tree.pending_frozen_svg_input(4).is_some());
-
-        tree.append_svg_geometry_with_metrics(0, vec![(3, vec![(4, quad)])], &mut metrics)
-            .unwrap();
-        assert_eq!(metrics, tree.retention_metrics());
-        assert!(tree.frozen_inline_svg.is_none());
-    }
-
-    #[test]
-    fn oversized_frozen_svg_inputs_fall_back_to_eager_geometry() {
-        let mut tree = inline_fragment_tree();
-        add_frozen_svg(&mut tree, 1, 0);
-        tree.validate_retention_budget_with_svg_fallback(|_| panic!("inputs fit"))
-            .unwrap();
-        assert!(tree.pending_frozen_svg_input(2).is_some());
-
-        add_frozen_svg(
-            &mut tree,
-            3,
-            crate::layout_tree::MAX_RETAINED_LAYOUT_TREE_BYTES,
-        );
-        assert!(matches!(
-            tree.validate_retention_budget(),
-            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
-        ));
-        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
-        tree.validate_retention_budget_with_svg_fallback(|input| {
-            let root = input.elements[0];
-            assert_eq!(input.elements, [root, root + 1]);
-            vec![(root + 1, quad)]
+    fn svg_layout_with_embedded_css(source: u8) -> std::sync::Arc<crate::SvgLayoutResult<u8>> {
+        let html = source + 2;
+        let mut embedded = Box::new(inline_fragment_tree());
+        embedded.boxes[0].geometry_source = Some(html);
+        embedded.boxes[0].principal_source = Some(html);
+        embedded.boxes[0].hit_source = Some(html);
+        std::sync::Arc::new(crate::SvgLayoutResult {
+            elements: vec![source, source + 1, html],
+            embedded: vec![crate::InlineSvgEmbeddedLayout::new(1, 2..3, embedded)],
+            hit_targets: Box::default(),
+            dom_metrics: Box::new([(
+                1,
+                crate::SvgDomMetrics {
+                    local_transform: Some(LayoutTransform2D::IDENTITY),
+                    ..Default::default()
+                },
+            )]),
+            reference_dependencies: Vec::new(),
+            reused_node_count: 0,
+            scene: crate::svg::SvgSceneInput {
+                transform: LayoutTransform2D::IDENTITY,
+                clips_overflow: false,
+                root_mask: None,
+                children: Vec::new(),
+            },
         })
-        .unwrap();
-        assert!(tree.frozen_inline_svg.is_none());
-        assert_eq!(tree.client_rects_for_source(2), vec![quad]);
-        assert_eq!(tree.client_rects_for_source(4), vec![quad]);
+    }
+
+    #[test]
+    fn svg_projection_preserves_the_published_layout_and_embedded_box_owner() {
+        let mut tree = inline_fragment_tree();
+        add_svg_viewport(&mut tree, 10);
+        let layout = svg_layout_with_embedded_css(10);
+        tree.published_svg_layouts
+            .get_or_insert_with(|| Box::new(crate::layout_tree::PublishedSvgLayouts::new()))
+            .insert(10, layout.clone());
+        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
+
+        let mut page_metrics = tree.retention_metrics();
+        page_metrics.estimated_geometry_bytes = crate::MAX_RETAINED_LAYOUT_TREE_BYTES;
+        let original = page_metrics;
+        let projection = || {
+            vec![crate::SvgLayoutUpdate {
+                root: 10,
+                objects: vec![(11, quad)],
+                result: None,
+            }]
+        };
+        assert!(matches!(
+            tree.append_inline_svg_geometry_with_metrics(0, projection(), &mut page_metrics),
+            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
+        ));
+        assert_eq!(page_metrics, original);
+        assert!(tree.pending_published_svg_layout(11).is_some());
+        assert!(tree.object_geometry.is_empty());
+
+        tree.append_inline_svg_geometry(0, projection()).unwrap();
+        assert!(tree.pending_published_svg_layout(11).is_none());
+        assert!(std::sync::Arc::ptr_eq(
+            tree.svg_layout_result(10).unwrap(),
+            &layout
+        ));
+        assert!(tree.principal_box_for_source(12).is_some());
+        assert!(tree.svg_dom_metrics(11).unwrap().local_transform.is_some());
+        assert_eq!(tree.client_rects_for_source(11), vec![quad]);
+    }
+
+    #[test]
+    fn svg_layout_budget_rejects_a_new_result_without_publishing_its_quads() {
+        let mut tree = inline_fragment_tree();
+        add_svg_viewport(&mut tree, 10);
+        add_svg_viewport(&mut tree, 20);
+        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
+        let update = |root| {
+            vec![crate::SvgLayoutUpdate {
+                root,
+                objects: vec![(root + 1, quad)],
+                result: Some(svg_layout_with_embedded_css(root)),
+            }]
+        };
+        tree.append_inline_svg_geometry(0, update(10)).unwrap();
+        let local = tree.retention_metrics();
+        assert!(matches!(
+            tree.append_inline_svg_geometry(
+                0,
+                vec![crate::SvgLayoutUpdate {
+                    root: 20,
+                    objects: vec![(21, quad)],
+                    result: None,
+                }]
+            ),
+            Err(crate::LayoutError::SourceContract { .. })
+        ));
+        assert_eq!(tree.retention_metrics(), local);
+        // Another Document occupies the remaining page box budget. Quads
+        // alone would fit, but the result carries an embedded CSS box.
+        let mut page_metrics = crate::LayoutTreeRetentionMetrics {
+            box_count: crate::MAX_RETAINED_LAYOUT_BOXES,
+            ..local
+        };
+        let original = page_metrics;
+        assert!(matches!(
+            tree.append_inline_svg_geometry_with_metrics(0, update(20), &mut page_metrics),
+            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
+        ));
+        assert_eq!(page_metrics, original);
+        assert_eq!(tree.retention_metrics(), local);
+        assert!(tree.svg_layout_result(20).is_none());
+        assert!(tree.pending_svg_viewport(20).is_some());
+        assert!(tree.client_rects_for_source(21).is_empty());
+        assert!(tree.principal_box_for_source(12).is_some());
+
+        let mut local = local;
+        tree.append_inline_svg_geometry_with_metrics(0, update(20), &mut local)
+            .unwrap();
+        assert_eq!(local, tree.retention_metrics());
+        assert_eq!(tree.client_rects_for_source(21), vec![quad]);
+        assert!(tree.principal_box_for_source(22).is_some());
     }
 
     #[test]

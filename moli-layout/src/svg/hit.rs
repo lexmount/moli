@@ -8,8 +8,8 @@ use style::{
 };
 
 use crate::{
-    InlineSvgInput, LayoutHit, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
-    PaintFillRule, PaintPathElement, PaintShape,
+    LayoutHit, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D, PaintFillRule,
+    PaintPathElement, PaintShape, SvgLayoutResult,
 };
 
 use super::{SvgClip, SvgMaskShape, SvgMaskSource, SvgSceneNode, svg_stroke_contains};
@@ -71,7 +71,7 @@ impl<N> SvgHitTarget<N> {
     }
 }
 
-impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
+impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
     pub(crate) fn hits_at(
         &self,
         viewport: LayoutSize,

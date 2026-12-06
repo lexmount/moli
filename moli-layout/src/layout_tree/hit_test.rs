@@ -82,7 +82,7 @@ where
         self.svg_viewports
             .iter()
             .filter_map(move |(&source, viewport)| {
-                if !self.viewport.contains(point) || viewport.prepared {
+                if !self.viewport.contains(point) || viewport.geometry_projected {
                     return None;
                 }
                 let geometry = self.box_geometry(viewport.owner)?;
@@ -509,7 +509,7 @@ where
             if self.fragment_box_id(entry.fragment) != Some(viewport.owner) {
                 return None;
             }
-            let input = self.frozen_inline_svg.as_ref()?.input(entry.source)?;
+            let input = self.published_svg_layouts.as_ref()?.result(entry.source)?;
             let geometry = self.box_geometry(viewport.owner)?;
             let inverse = self
                 .local_to_viewport(geometry.coordinate_space)?

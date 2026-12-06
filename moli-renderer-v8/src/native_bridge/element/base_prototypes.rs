@@ -28,13 +28,6 @@ pub(in crate::native_bridge) const BODY_LEGACY_PROTOTYPE_ACCESSORS: &[&str] = &[
     "background",
 ];
 
-pub(crate) fn computed_style_property_for_handle(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> String {
-    styles::ComputedStyleRead::new(runtime, handle).property(property)
-}
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Element)]
 pub(super) struct ElementPrototypeReflectionDeclaration {

@@ -118,7 +118,7 @@ pub(super) fn layout_svg_foreign_object(
     )
     .ok()?;
     pass.tree
-        .publish_frozen_svg_geometry(project_geometry)
+        .project_published_svg_geometry(project_geometry)
         .ok()?;
     pass.tree.validate_retention_budget().ok()?;
     #[cfg(test)]

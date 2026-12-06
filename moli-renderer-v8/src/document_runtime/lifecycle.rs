@@ -523,9 +523,6 @@ impl DocumentRuntime {
     ) {
         let document = self.dom_host.document_handle();
         unsafe { &mut *host_ptr }.queue_document_svg_use_loads(scope, document);
-        for handle in self.reconcile_local_svg_uses(&[document], None) {
-            unsafe { &*host_ptr }.retire_computed_style_for_inactive_handle(handle);
-        }
         let handles = self
             .dom_host
             .dom()

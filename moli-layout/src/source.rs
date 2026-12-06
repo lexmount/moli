@@ -724,14 +724,20 @@ pub trait LayoutSource {
             .map_or(LayoutCssImageState::Unrequested, LayoutCssImageState::Ready)
     }
 
+    /// The fragment bindings that could have changed since publication.
+    /// Sources without a complete mutation record request a lookup recheck.
+    fn changed_svg_id_bindings(&self) -> Option<Vec<(Self::NodeId, Arc<str>)>> {
+        None
+    }
+
     /// Resolves an SVG fragment ID in the scope sampled by an earlier solve.
     fn svg_id_target(&self, _scope: Self::NodeId, _id: &str) -> Option<Self::NodeId> {
         None
     }
 }
 
-/// One inline SVG's element identities and immutable paint input.
-pub struct InlineSvgInput<N> {
+/// Solved inline SVG geometry, paint, hit targets, and embedded CSS layouts.
+pub struct SvgLayoutResult<N> {
     pub elements: Vec<N>,
     pub scene: crate::svg::SvgSceneInput,
     pub embedded: Vec<InlineSvgEmbeddedLayout<N>>,
@@ -757,8 +763,8 @@ pub struct SvgReferenceDependencies<N> {
     pub ancestors: Box<[N]>,
     /// Local fragment lookups include misses and changes to the first duplicate ID.
     pub id_lookups: Box<[SvgIdLookup<N>]>,
-    /// A reference could not be tied to a specific local lookup or target.
-    pub unresolved: bool,
+    /// The reference's document or style context needs a conservative recheck.
+    pub recheck_on_document_change: bool,
 }
 
 /// SVG DOM metrics in the node's user space, before clipping and paint effects.
@@ -807,22 +813,24 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgEmbeddedLayout<N> {
     }
 }
 
-pub struct InlineSvgGeometry<N> {
+/// One measured SVG's viewport-relative quad projection.
+pub struct SvgLayoutUpdate<N> {
     pub root: N,
     pub objects: Vec<(N, crate::LayoutQuad)>,
-    pub input: Option<Arc<InlineSvgInput<N>>>,
+    /// Required for a new nonempty layout. A projection can reuse its published result.
+    pub result: Option<Arc<SvgLayoutResult<N>>>,
 }
 
-impl<N> Debug for InlineSvgInput<N> {
+impl<N> Debug for SvgLayoutResult<N> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("InlineSvgInput")
+            .debug_struct("SvgLayoutResult")
             .field("element_count", &self.elements.len())
             .finish_non_exhaustive()
     }
 }
 
-impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
+impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
     pub(crate) fn embedded_layout_for_slot(
         &self,
         slot: usize,
@@ -897,20 +905,20 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
 }
 
 /// Solve an SVG using the used content size of its CSS box.
-pub type InlineSvgInputLookup<'a, N> = dyn Fn(
+pub type SvgLayoutLookup<'a, N> = dyn Fn(
         N,
         crate::LayoutViewport,
         N,
         &ResolvedLayoutStyle,
         crate::LayoutSize,
         InlineSvgSolveOptions<'_, N>,
-    ) -> Option<Arc<InlineSvgInput<N>>>
+    ) -> Option<Arc<SvgLayoutResult<N>>>
     + 'a;
 
 /// Exact changes between the last SVG result and its next solve.
 #[derive(Clone, Copy)]
 pub struct InlineSvgReuse<'a, N> {
-    pub previous: &'a InlineSvgInput<N>,
+    pub previous: &'a SvgLayoutResult<N>,
     pub changes: &'a [crate::LayoutSourceChange<N>],
     /// Consumers whose references changed without changing their own local inputs.
     pub reference_changes: &'a [N],
@@ -934,7 +942,7 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgSolveOptions<'_, N> {
 }
 
 pub struct InlineSvgConsumers<'a, N: Copy + Debug + Eq + Hash> {
-    pub solve: Option<&'a InlineSvgInputLookup<'a, N>>,
+    pub solve: Option<&'a SvgLayoutLookup<'a, N>>,
     /// Roots whose inputs must be available as soon as the CSS layout publishes.
     pub freeze: &'a dyn Fn(N) -> bool,
     pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
@@ -952,7 +960,7 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgConsumers<'_, N> {
 
 /// Project paint from the resolved SVG owned by a CSS box.
 pub type InlineSvgImageLookup<'a, N> =
-    dyn Fn(N, &Arc<InlineSvgInput<N>>, crate::LayoutSize) -> Option<LayoutImageResource> + 'a;
+    dyn Fn(N, &Arc<SvgLayoutResult<N>>, crate::LayoutSize) -> Option<LayoutImageResource> + 'a;
 
 /// One element's primary style and the pseudo styles eagerly cascaded with it.
 ///

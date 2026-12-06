@@ -1,3 +1,8 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
 use indexmap::IndexSet;
 
 use super::{DocumentRuntime, DomHandle};
@@ -12,9 +17,44 @@ thread_local! {
 
 #[derive(Default)]
 pub(super) struct SvgUseMutations {
-    binding_scopes: Vec<DomHandle>,
-    href_changes: Vec<DomHandle>,
+    bindings: HashSet<SvgFragmentKey>,
+    uses: IndexSet<DomHandle>,
     source_changes: Vec<DomHandle>,
+}
+
+type SvgFragmentKey = (DomHandle, Arc<str>);
+
+#[derive(Debug, Default)]
+pub(super) struct SvgUseSubscriptions {
+    consumers: HashMap<SvgFragmentKey, IndexSet<DomHandle>>,
+    lookups: HashMap<DomHandle, HashSet<SvgFragmentKey>>,
+}
+
+impl SvgUseSubscriptions {
+    fn replace(&mut self, element: DomHandle, lookups: HashSet<SvgFragmentKey>) {
+        if let Some(old) = self.lookups.remove(&element) {
+            for key in old.difference(&lookups) {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    self.consumers.entry(key.clone())
+                {
+                    entry.get_mut().swap_remove(&element);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+        }
+        if lookups.is_empty() {
+            return;
+        }
+        for key in &lookups {
+            self.consumers
+                .entry(key.clone())
+                .or_default()
+                .insert(element);
+        }
+        self.lookups.insert(element, lookups);
+    }
 }
 
 impl DocumentRuntime {
@@ -24,11 +64,12 @@ impl DocumentRuntime {
         &mut self,
         mutations: SvgUseMutations,
     ) -> Vec<DomHandle> {
-        let mut candidates: IndexSet<_> = self
-            .svg_uses_in_scopes(&mutations.binding_scopes)
-            .into_iter()
-            .collect();
-        candidates.extend(mutations.href_changes);
+        let mut candidates = mutations.uses;
+        for binding in mutations.bindings {
+            if let Some(consumers) = self.svg_use_subscriptions.consumers.get(&binding) {
+                candidates.extend(consumers);
+            }
+        }
         candidates.extend(
             self.dom_host
                 .svg_use_hosts_affected_by_sources(&mutations.source_changes),
@@ -36,31 +77,38 @@ impl DocumentRuntime {
         self.reconcile_svg_use_candidates(candidates, Some(&mutations.source_changes))
     }
 
-    pub(crate) fn reconcile_local_svg_uses(
+    pub(crate) fn prepare_document_svg_uses(
         &mut self,
-        scopes: &[DomHandle],
-        source_changes: Option<&[DomHandle]>,
-    ) -> Vec<DomHandle> {
-        self.reconcile_svg_use_candidates(self.svg_uses_in_scopes(scopes), source_changes)
-    }
-
-    fn svg_uses_in_scopes(&self, scopes: &[DomHandle]) -> Vec<DomHandle> {
-        if scopes.is_empty() {
-            return Vec::new();
-        }
-        self.dom_host
+        document: DomHandle,
+    ) -> (Vec<DomHandle>, Vec<DomHandle>) {
+        let elements = self
+            .dom_host
             .svg_use_candidate_handles()
             .into_iter()
             .filter(|&element| {
-                let document = self.dom_host.owner_document_handle(element);
-                scopes.iter().any(|&scope| {
-                    document == Some(scope)
-                        || self
-                            .dom_host
-                            .is_host_including_inclusive_ancestor(scope, element)
-                })
+                self.dom_host.owner_document_handle(element) == Some(document)
+                    && self.dom_host.is_connected(element)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        let retired = self.reconcile_svg_use_candidates(elements.iter().copied(), None);
+        (elements, retired)
+    }
+
+    pub(crate) fn retire_svg_use_subscriptions(&mut self, document: DomHandle) {
+        let retired = self
+            .svg_use_subscriptions
+            .lookups
+            .keys()
+            .copied()
+            .filter(|&node| {
+                self.dom_host
+                    .owner_document_handle(node)
+                    .is_none_or(|owner| owner == document)
+            })
+            .collect::<Vec<_>>();
+        for node in retired {
+            self.svg_use_subscriptions.replace(node, HashSet::new());
+        }
     }
 
     fn reconcile_svg_use_candidates(
@@ -69,8 +117,11 @@ impl DocumentRuntime {
         source_changes: Option<&[DomHandle]>,
     ) -> Vec<DomHandle> {
         let mut invalidated = Vec::new();
-        let mut resolver = SvgUseResolver::default();
+        let mut resolver = SvgUseResolver::tracking_lookups();
         for element in candidates {
+            if self.dom_host.is_svg_use_instance_member(element) {
+                continue;
+            }
             #[cfg(test)]
             RECONCILED_USE_COUNT.with(|count| count.set(count.get() + 1));
             let target = resolver.local_target(&self.dom_host, element);
@@ -83,6 +134,8 @@ impl DocumentRuntime {
                             .is_svg_use_resource_document(instance.source_document())
                     })
             {
+                self.svg_use_subscriptions
+                    .replace(element, resolver.take_lookups());
                 continue;
             }
             resolver.reconcile(
@@ -92,6 +145,8 @@ impl DocumentRuntime {
                 source_changes,
                 &mut invalidated,
             );
+            self.svg_use_subscriptions
+                .replace(element, resolver.take_lookups());
         }
         invalidated
     }
@@ -122,59 +177,64 @@ pub(super) fn svg_use_mutations(dom: &DomHost, effects: &DomMutationEffects) -> 
     if !dom.has_svg_use_candidates() {
         return SvgUseMutations::default();
     }
-    let mut binding_scopes = IndexSet::new();
-    let mut href_changes = IndexSet::new();
+    let mut mutations = SvgUseMutations::default();
     let mut source_changes = IndexSet::new();
     let style = effects.style();
     for attribute in style.attribute_mutations() {
         let node = attribute.target();
         source_changes.insert(node);
         match (attribute.namespace(), attribute.local_name()) {
-            (None | Some(""), "id") => {
-                binding_scopes.extend(dom.owner_document_handle(node));
+            (None | Some(""), "id")
+                if dom.is_connected(node)
+                    && let Some(scope) = dom.author_tree_scope(node) =>
+            {
+                for id in attribute
+                    .old_value()
+                    .into_iter()
+                    .chain(attribute.new_value())
+                {
+                    mutations.bindings.insert((scope, Arc::from(id)));
+                }
             }
             (None | Some("" | XLINK_NAMESPACE), "href")
                 if dom
                     .element(node)
                     .is_some_and(|tag| tag.is_svg_element("use")) =>
             {
-                href_changes.insert(node);
+                mutations.uses.insert(node);
             }
             _ => {}
         }
     }
     source_changes.extend(style.character_data_mutations().iter().copied());
-    let affects_binding = |root| {
-        dom.shadow_including_subtree(root).any(|node| {
-            dom.element(node)
-                .is_some_and(|tag| tag.id().is_some() || tag.is_svg_element("use"))
-        })
-    };
+    let mut roots = IndexSet::new();
     for mutation in style.child_list_mutations() {
         // The parent records content removals even after the removed child
         // has lost its source ancestry.
-        source_changes.insert(mutation.target());
-        if mutation
+        let parent = mutation.target();
+        source_changes.insert(parent);
+        let scope = dom.author_tree_scope(parent);
+        for &root in mutation
             .added_nodes()
             .iter()
             .chain(mutation.removed_nodes())
-            .copied()
-            .any(affects_binding)
         {
-            binding_scopes.extend(dom.owner_document_handle(mutation.target()));
+            roots.insert(root);
+            if let Some(scope) = scope {
+                dom.visit_subtree_id_bindings(root, scope, |scope, id| {
+                    mutations.bindings.insert((scope, Arc::from(id)));
+                });
+            }
         }
     }
-    binding_scopes.extend(
-        effects
-            .tree()
-            .disconnected_roots()
-            .iter()
-            .copied()
-            .filter(|&root| affects_binding(root)),
-    );
-    SvgUseMutations {
-        binding_scopes: binding_scopes.into_iter().collect(),
-        href_changes: href_changes.into_iter().collect(),
-        source_changes: source_changes.into_iter().collect(),
-    }
+    roots.extend(effects.tree().disconnected_roots().iter().copied());
+    roots.extend(effects.tree().connected_roots().iter().copied());
+    mutations.uses.extend(roots.into_iter().flat_map(|root| {
+        dom.shadow_including_subtree(root).filter(|&node| {
+            dom.element(node)
+                .is_some_and(|element| element.is_svg_element("use"))
+        })
+    }));
+    mutations.source_changes = source_changes.into_iter().collect();
+    mutations
 }

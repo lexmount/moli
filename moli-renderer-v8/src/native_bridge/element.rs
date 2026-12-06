@@ -151,9 +151,7 @@ mod table_elements;
 use self::table_elements::*;
 mod shadow_template;
 pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_ACCESSORS;
-pub(crate) use self::base_prototypes::{
-    computed_style_property_for_handle, install_html_select_element_prototype_bindings,
-};
+pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
 pub(crate) use animations::{

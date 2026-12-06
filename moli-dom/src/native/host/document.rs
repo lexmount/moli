@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::super::{Document, DocumentReadyState};
 use super::*;
 
@@ -227,6 +229,7 @@ impl DomHost {
         {
             tracked.targets.clear();
             tracked.has_native_changes = false;
+            tracked.svg_id_changes = Some(HashSet::new());
             return;
         }
         *tracking = document.map(|document| {
@@ -234,6 +237,7 @@ impl DomHost {
                 document,
                 targets: IndexMap::new(),
                 has_native_changes: false,
+                svg_id_changes: Some(HashSet::new()),
             })
         });
     }
@@ -251,6 +255,65 @@ impl DomHost {
                     .map(|(&node, &scroll)| (node, scroll))
                     .collect()
             })
+    }
+
+    pub fn tracked_svg_id_changes(
+        &self,
+        document: DomHandle,
+    ) -> Option<Vec<(DomHandle, Arc<str>)>> {
+        let tracking = self.tracked_layout_changes.borrow();
+        let tracking = tracking
+            .as_ref()
+            .filter(|tracked| tracked.document == document)?;
+        Some(tracking.svg_id_changes.as_ref()?.iter().cloned().collect())
+    }
+
+    fn record_tracked_svg_id(&self, document: DomHandle, scope: DomHandle, id: &str) {
+        const MAX_TRACKED_IDS: usize = 1_024;
+
+        let mut tracking = self.tracked_layout_changes.borrow_mut();
+        if let Some(tracked) = tracking
+            .as_mut()
+            .filter(|tracked| tracked.document == document)
+            && let Some(changes) = &mut tracked.svg_id_changes
+        {
+            changes.insert((scope, Arc::from(id)));
+            if changes.len() > MAX_TRACKED_IDS {
+                tracked.svg_id_changes = None;
+            }
+        }
+    }
+
+    fn forget_tracked_svg_id_changes(&self) {
+        if let Some(tracked) = self.tracked_layout_changes.borrow_mut().as_mut() {
+            tracked.svg_id_changes = None;
+        }
+    }
+
+    pub(in crate::native::host) fn record_svg_id_subtree_change(
+        &self,
+        parent: DomHandle,
+        roots: &[DomHandle],
+    ) {
+        let Some(document) = self.layout_document_for_mutation_target(parent) else {
+            return;
+        };
+        if !self
+            .tracked_layout_changes
+            .borrow()
+            .as_ref()
+            .is_some_and(|tracked| tracked.document == document && tracked.svg_id_changes.is_some())
+        {
+            return;
+        }
+        let Some(scope) = self.author_tree_scope(parent) else {
+            return;
+        };
+        for &root in roots {
+            self.visit_subtree_id_bindings(root, scope, |scope, id| {
+                self.record_tracked_svg_id(document, scope, id);
+            });
+        }
     }
 
     pub fn tracked_layout_changes_are_inline_style_only(&self, document: DomHandle) -> bool {
@@ -461,7 +524,17 @@ impl DomHost {
             return;
         };
         if let Some(index) = self.id_index.borrow_mut().as_mut() {
-            Self::update_named_element_index(index, handle, element.id());
+            let previous = index.value_by_handle.get(&handle).map(AsRef::as_ref);
+            let current = element.id();
+            if previous != current
+                && let Some(document) = self.layout_document_for_mutation_target(handle)
+                && let Some(scope) = self.author_tree_scope(handle)
+            {
+                for id in previous.into_iter().chain(current) {
+                    self.record_tracked_svg_id(document, scope, id);
+                }
+            }
+            Self::update_named_element_index(index, handle, current);
         }
         if let Some(index) = self.name_index.borrow_mut().as_mut() {
             Self::update_named_element_index(index, handle, element.name_attribute());
@@ -559,6 +632,7 @@ impl DomHost {
     }
 
     pub fn mark_subtree_connected_preserving_owner_document(&mut self, root: DomHandle) {
+        self.forget_tracked_svg_id_changes();
         self.record_query_index_candidates_in_subtree(root);
         let mut touched_shadow_root = false;
         let mut touched_documents = HashSet::new();
@@ -592,6 +666,7 @@ impl DomHost {
     }
 
     pub fn mark_subtree_disconnected_preserving_owner_document(&mut self, root: DomHandle) {
+        self.forget_tracked_svg_id_changes();
         let previous_document = self.layout_document_for_mutation_target(root);
         let mut touched_shadow_root = false;
         let mut touched_documents = HashSet::new();
@@ -2705,6 +2780,7 @@ impl DomHost {
     }
 
     pub fn restore_shadow_root_bindings(&mut self, bindings: Vec<ShadowRootBindingSnapshot>) {
+        self.forget_tracked_svg_id_changes();
         let mut restored = false;
         let mut membership_documents = HashSet::new();
         for binding in bindings {

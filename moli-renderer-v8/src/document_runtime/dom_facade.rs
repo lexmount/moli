@@ -57,6 +57,8 @@ impl DocumentRuntime {
         let _ = dom_host.set_document_url(self.document_url().clone());
         let _ = dom_host.set_document_ready_state(self.document_ready_state());
         self.dom_host.dom_host = dom_host;
+        self.svg_use_subscriptions = Default::default();
+        self.prepare_document_svg_uses(self.dom_host.document_handle());
         self.set_viewport_surface(self.configured_viewport_surface());
         self.style_source_document_sync_pending = true;
         for handle in started_scripts {

@@ -126,8 +126,9 @@ impl DocumentRuntime {
         let stylesheet_lifecycle = StylesheetLifecycleState::new(stylesheet_task_sender);
         let _ = dom_host.set_document_ready_state(DocumentReadyState::Loading);
         let parser_boundary_lifecycle_tx = page_task_parser_boundary_injection_tx.clone();
-        Self {
+        let mut runtime = Self {
             dom_host,
+            svg_use_subscriptions: Default::default(),
             parser_reentry: ParserReentryState::default(),
             pending_parser_post_step_runtime_work: ParserPostStepRuntimeWork::default(),
             #[cfg(test)]
@@ -186,7 +187,10 @@ impl DocumentRuntime {
             main_document_script_preloads: Default::default(),
             document_write_script_preloads: HashMap::new(),
             pending_parser_blocking_work: None,
-        }
+        };
+        // A prebuilt DOM can become script-observable before load discovery.
+        runtime.prepare_document_svg_uses(runtime.dom_host.document_handle());
+        runtime
     }
 
     #[cfg(test)]
@@ -257,6 +261,7 @@ impl DocumentRuntime {
     pub(crate) fn into_dom_host(self) -> DomHost {
         let Self {
             dom_host,
+            svg_use_subscriptions: _,
             parser_reentry: _,
             pending_parser_post_step_runtime_work: _,
             #[cfg(test)]

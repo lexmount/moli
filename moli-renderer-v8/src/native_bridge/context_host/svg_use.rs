@@ -497,6 +497,7 @@ impl PageScriptHost {
     }
 
     pub(super) fn retire_svg_use_resources_for_document(&mut self, document: DomHandle) {
+        unsafe { &mut *self.document_runtime }.retire_svg_use_subscriptions(document);
         let clients = self
             .svg_use_resources
             .clients
@@ -534,13 +535,11 @@ impl PageScriptHost {
         document: DomHandle,
     ) {
         let runtime = unsafe { &mut *self.document_runtime };
-        for handle in runtime.reconcile_local_svg_uses(&[document], None) {
+        let (elements, retired) = runtime.prepare_document_svg_uses(document);
+        for handle in retired {
             self.retire_computed_style_for_inactive_handle(handle);
         }
-        for element in self.dom_host().svg_use_candidate_handles() {
-            if self.dom_host().owner_document_handle(element) != Some(document) {
-                continue;
-            }
+        for element in elements {
             crate::network_host::queue_svg_use_resource(
                 scope,
                 self,

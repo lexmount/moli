@@ -180,7 +180,7 @@ where
     /// Publishes the geometry of SVG boxes that paint already resolved.
     pub fn record_painted_svg_geometry(
         &mut self,
-        scenes: Vec<crate::InlineSvgGeometry<N>>,
+        scenes: Vec<crate::SvgLayoutUpdate<N>>,
     ) -> Result<(), LayoutError> {
         self.tree
             .append_inline_svg_geometry(self.tree.source_root(), scenes)

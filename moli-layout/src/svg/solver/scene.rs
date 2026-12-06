@@ -12,8 +12,8 @@ use std::{
 };
 
 use crate::{
-    DocumentLayoutServices, InlineSvgEmbeddedLayout, InlineSvgInput, InlineSvgReuse, LayoutRect,
-    LayoutSize, LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics,
+    DocumentLayoutServices, InlineSvgEmbeddedLayout, InlineSvgReuse, LayoutRect, LayoutSize,
+    LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics, SvgLayoutResult,
     SvgReferenceDependencies,
     svg::{
         SvgBrush, SvgClip, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget,
@@ -140,7 +140,7 @@ pub fn collect_svg_input<S: SvgLayoutSource>(
     computed: &ComputedValues,
     viewport: LayoutSize,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
-) -> Option<InlineSvgInput<S::NodeId>> {
+) -> Option<SvgLayoutResult<S::NodeId>> {
     collect_svg_input_reusing(reads, root, computed, viewport, text_services, None)
 }
 
@@ -151,7 +151,7 @@ pub fn collect_svg_input_reusing<S: SvgLayoutSource>(
     viewport: LayoutSize,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
     reuse: Option<InlineSvgReuse<'_, S::NodeId>>,
-) -> Option<InlineSvgInput<S::NodeId>> {
+) -> Option<SvgLayoutResult<S::NodeId>> {
     let (input, dependencies) = reads.observe_references(|| {
         collect_svg_root(
             reads,
@@ -209,14 +209,14 @@ fn collect_svg_root<S: SvgLayoutSource>(
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
     kind: SvgPurpose,
     reuse: Option<InlineSvgReuse<'_, S::NodeId>>,
-) -> Option<InlineSvgInput<S::NodeId>> {
+) -> Option<SvgLayoutResult<S::NodeId>> {
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
     reads.descriptor(root)?;
     let image = kind == SvgPurpose::Image;
     if image && computed.clone_display().is_none() {
-        return Some(InlineSvgInput {
+        return Some(SvgLayoutResult {
             elements: vec![root],
             embedded: Vec::new(),
             hit_targets: Box::default(),
@@ -342,7 +342,7 @@ fn collect_svg_root<S: SvgLayoutSource>(
             Some(())
         })?;
     }
-    Some(InlineSvgInput {
+    Some(SvgLayoutResult {
         elements: collector.elements,
         embedded: collector.embedded,
         hit_targets,
@@ -389,7 +389,7 @@ struct SvgUseContent {
 }
 
 struct SvgReusableBranches<'a, N> {
-    previous: &'a InlineSvgInput<N>,
+    previous: &'a SvgLayoutResult<N>,
     changed: HashSet<N>,
     dirty_ancestors: HashSet<N>,
 }

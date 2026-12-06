@@ -18,8 +18,10 @@ use crate::{
 };
 
 mod storage;
+mod svg_references;
 use slotmap::{Key, KeyData};
 pub(crate) use storage::LayoutBoxes;
+use svg_references::SvgReferenceIndex;
 
 slotmap::new_key_type! {
     /// Opaque generational identity scoped to one LayoutWorld.
@@ -608,7 +610,7 @@ where
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
-    pub(crate) inline_svg_layouts: RefCell<HashMap<LayoutBoxId, InlineSvgLayout<N>>>,
+    pub(crate) inline_svg_layouts: RefCell<InlineSvgLayouts<N>>,
     /// Full numeric measurement retains baselines without publishing layouts.
     pub(crate) measure_baselines: bool,
     /// Complete results within the current measurement, separate from the
@@ -629,7 +631,7 @@ where
 #[derive(Debug)]
 pub(crate) struct InlineSvgLayout<N: Copy + Debug + Eq + Hash> {
     pub(crate) size: crate::LayoutSize,
-    pub(crate) input: Option<Arc<crate::InlineSvgInput<N>>>,
+    pub(crate) input: Option<Arc<crate::SvgLayoutResult<N>>>,
     pub(crate) image: Option<Option<crate::LayoutImageResource>>,
     pub(crate) invalidation: InlineSvgInvalidation<N>,
     embedded: Option<Box<SvgEmbeddedLayoutWorlds<N>>>,
@@ -696,8 +698,10 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayout<N> {
     pub(crate) fn resolve(
         &mut self,
         retain_world: bool,
-        solve: impl FnOnce(crate::InlineSvgSolveOptions<'_, N>) -> Option<Arc<crate::InlineSvgInput<N>>>,
-    ) -> Option<Arc<crate::InlineSvgInput<N>>> {
+        solve: impl FnOnce(
+            crate::InlineSvgSolveOptions<'_, N>,
+        ) -> Option<Arc<crate::SvgLayoutResult<N>>>,
+    ) -> Option<Arc<crate::SvgLayoutResult<N>>> {
         let invalidation = std::mem::take(&mut self.invalidation);
         let (reuse, changes) = match &invalidation {
             InlineSvgInvalidation::Clean if self.input.is_some() => return self.input.clone(),
@@ -755,27 +759,81 @@ pub(crate) enum InlineSvgInvalidation<N> {
     },
 }
 
-fn svg_reference_consumers<'a, N: Copy + Debug + Eq + Hash + 'a>(
-    input: &'a crate::InlineSvgInput<N>,
-    is_dirty: &'a impl Fn(&crate::SvgReferenceDependencies<N>) -> bool,
-) -> impl Iterator<Item = N> + 'a {
-    let direct = input
-        .reference_dependencies
-        .iter()
-        .filter(|(_, deps)| is_dirty(deps))
-        .map(|(slot, _)| input.elements[*slot]);
-    let embedded = input.embedded.iter().filter_map(|embedded| {
-        // Embedded HTML owns any SVG results it measured. Their paint
-        // is retained by the outer SVG and becomes stale with them.
-        let dirty = embedded.tree.svg_viewports.keys().any(|&root| {
-            embedded
-                .tree
-                .inline_svg_input(root)
-                .is_none_or(|input| svg_reference_consumers(input, is_dirty).next().is_some())
-        });
-        dirty.then(|| input.elements[embedded.element_index])
-    });
-    direct.chain(embedded)
+#[derive(Debug)]
+pub(crate) struct InlineSvgLayouts<N: Copy + Debug + Eq + Hash> {
+    layouts: HashMap<LayoutBoxId, InlineSvgLayout<N>>,
+    references: Option<Box<SvgReferenceIndex<N>>>,
+}
+
+impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgLayouts<N> {
+    fn default() -> Self {
+        Self {
+            layouts: HashMap::new(),
+            references: None,
+        }
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
+    pub(crate) fn update<R>(
+        &mut self,
+        id: LayoutBoxId,
+        size: crate::LayoutSize,
+        update: impl FnOnce(&mut InlineSvgLayout<N>) -> R,
+    ) -> R {
+        let layout = self
+            .layouts
+            .entry(id)
+            .or_insert_with(|| InlineSvgLayout::new(size));
+        let before = layout.input.clone();
+        let value = update(layout);
+        if before.as_deref().map(std::ptr::from_ref)
+            != layout.input.as_deref().map(std::ptr::from_ref)
+        {
+            if layout.input.as_ref().is_some_and(|result| {
+                !result.reference_dependencies.is_empty() || !result.embedded.is_empty()
+            }) {
+                self.references.get_or_insert_with(Default::default);
+            }
+            if let Some(index) = &mut self.references {
+                index.replace(id, before.as_deref(), layout.input.as_deref());
+            }
+        }
+        value
+    }
+
+    pub(crate) fn contains(&self, id: LayoutBoxId) -> bool {
+        self.layouts.contains_key(&id)
+    }
+
+    pub(crate) fn remove(&mut self, id: LayoutBoxId) {
+        if let Some(layout) = self.layouts.remove(&id)
+            && let Some(index) = &mut self.references
+        {
+            index.replace(id, layout.input.as_deref(), None);
+        }
+    }
+
+    pub(crate) fn retain(
+        &mut self,
+        mut retain: impl FnMut(LayoutBoxId, &InlineSvgLayout<N>) -> bool,
+    ) {
+        for (id, layout) in self.layouts.extract_if(|&id, layout| !retain(id, layout)) {
+            if let Some(index) = &mut self.references {
+                index.replace(id, layout.input.as_deref(), None);
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn discard_paint(&mut self) {
+        for layout in self.layouts.values_mut() {
+            layout.image = None;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -793,11 +851,12 @@ where
         source: &impl crate::LayoutSource<NodeId = N>,
         changes: Option<&[crate::LayoutSourceChange<N>]>,
     ) {
-        if self.inline_svg_layouts.get_mut().is_empty() {
+        let svg = self.inline_svg_layouts.get_mut();
+        if svg.layouts.is_empty() {
             return;
         }
         let Some(changes) = changes else {
-            self.inline_svg_layouts.get_mut().clear();
+            svg.clear();
             return;
         };
         let changed: HashSet<_> = changes.iter().map(|change| change.node()).collect();
@@ -811,55 +870,36 @@ where
                 .map(|(_, node)| node)
         };
         let changed_branches: HashSet<_> = changed.iter().copied().flat_map(ancestors).collect();
-        let contains_change = |node| changed_branches.contains(&node);
-        let changed_above = |node| ancestors(node).any(|ancestor| changed.contains(&ancestor));
-        let target_changed = |node| contains_change(node) || changed_above(node);
-        let resolved = RefCell::new(HashMap::new());
-        let lookup_changed = |lookup: &crate::SvgIdLookup<N>| {
-            *resolved
-                .borrow_mut()
-                .entry((lookup.scope, Arc::clone(&lookup.id)))
-                .or_insert_with(|| source.svg_id_target(lookup.scope, &lookup.id))
-                != lookup.target
-        };
-        let is_dirty = |deps: &crate::SvgReferenceDependencies<N>| {
-            deps.unresolved
-                || deps.ancestors.iter().any(|node| changed.contains(node))
-                || deps.targets.iter().copied().any(target_changed)
-                || deps.id_lookups.iter().any(&lookup_changed)
-        };
+        let mut dependents = svg.references.as_ref().map_or_else(HashMap::new, |index| {
+            index.dirty_consumers(source, &changed, &changed_branches)
+        });
         let mut shared_changes = None;
-        self.inline_svg_layouts.get_mut().retain(|&id, layout| {
+        for (&id, layout) in &mut svg.layouts {
             let Some(root) = self
                 .boxes
                 .get(id)
                 .and_then(|layout_box| layout_box.source())
             else {
-                return false;
+                continue;
             };
-            let Some(input) = &layout.input else {
-                return false;
-            };
-            if changed_above(root) {
+            if ancestors(root).any(|ancestor| changed.contains(&ancestor)) {
                 layout.invalidation = InlineSvgInvalidation::Rebuild;
                 layout.image = None;
-            } else {
-                let references = svg_reference_consumers(input, &is_dirty).collect::<Vec<_>>();
-                if !references.is_empty()
-                    || contains_change(root)
-                    || input.elements.iter().any(|node| changed.contains(node))
-                {
-                    layout.invalidation = InlineSvgInvalidation::ChangedNodes {
-                        changes: Arc::clone(
-                            shared_changes.get_or_insert_with(|| Arc::from(changes)),
-                        ),
-                        references,
-                    };
-                    layout.image = None;
-                }
+            } else if dependents.contains_key(&id)
+                || changed_branches.contains(&root)
+                || layout
+                    .input
+                    .as_ref()
+                    .is_some_and(|result| result.elements.iter().any(|node| changed.contains(node)))
+            {
+                layout.invalidation = InlineSvgInvalidation::ChangedNodes {
+                    changes: Arc::clone(shared_changes.get_or_insert_with(|| Arc::from(changes))),
+                    references: dependents.remove(&id).unwrap_or_default(),
+                };
+                layout.image = None;
             }
-            true
-        });
+        }
+        svg.retain(|id, layout| self.boxes.get(id).is_some() && layout.input.is_some());
     }
 
     pub(crate) fn new(root: LayoutBox<N>, root_is_document_element: bool) -> Self {

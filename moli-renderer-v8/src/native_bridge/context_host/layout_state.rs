@@ -3,7 +3,8 @@ use std::collections::HashMap;
 #[cfg(feature = "devtools")]
 use moli_layout::RetainedLayoutWorld;
 use moli_layout::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
+    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutSize,
+    LayoutTransform2D, LayoutViewport,
 };
 
 use super::layout_snapshot::LatestLayoutTreeCache;
@@ -33,6 +34,24 @@ struct CachedInferredFrameStyleViewport {
     viewport: StyleViewport,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SvgViewportSampleKey {
+    pub(super) document: DomHandle,
+    pub(super) root: DomHandle,
+    pub(super) viewport: LayoutViewport,
+    pub(super) environment: StyloStyleEnvironment,
+    pub(super) dom: u64,
+    pub(super) style: u64,
+    pub(super) stylesheets: u64,
+    pub(super) visual: u64,
+    pub(super) resources: u64,
+}
+
+pub(super) struct SvgViewportSample {
+    pub(super) key: SvgViewportSampleKey,
+    pub(super) coordinates: (LayoutSize, LayoutTransform2D),
+}
+
 /// Layout-facing state whose lifetime is bounded by exactly one main Document.
 ///
 /// `ScriptVm` outlives `document.open()`, so the main-document owner
@@ -51,6 +70,8 @@ pub(super) struct DocumentLayoutState {
     embedded_web_fonts: Option<Box<HashMap<DomHandle, DocumentWebFontState>>>,
     visual_state_generation: u64,
     pub(super) latest_layout: LatestLayoutTreeCache,
+    /// Reuse a live SVG query's used viewport while its page inputs are current.
+    pub(super) svg_viewport_sample: Option<Box<SvgViewportSample>>,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout

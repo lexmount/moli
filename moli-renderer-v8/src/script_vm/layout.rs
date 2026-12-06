@@ -472,11 +472,11 @@ impl ScriptVm {
     pub(crate) fn retained_inline_svg_for_test(
         &self,
         id: &str,
-    ) -> Option<std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>> {
+    ) -> Option<std::sync::Arc<moli_layout::SvgLayoutResult<DomHandle>>> {
         let host = self._context_host.borrow();
         let root = host.dom_host().element_handle_by_id(id)?;
         host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
-            tree.inline_svg_input(root).cloned()
+            tree.svg_layout_result(root).cloned()
         })?
     }
 
