@@ -1259,6 +1259,7 @@ async fn child_static_text_track_starts_at_interactive_without_own_load_token() 
       document.getElementById("captions").addEventListener("load", () => {
         parent.__childStaticTrackEvents.push("track:" + document.readyState);
       });
+      void document.querySelector("video").textTracks;
     <\/script>`;
   (document.body || document.documentElement || document).appendChild(frame);
 })()
@@ -1286,15 +1287,7 @@ async fn child_static_text_track_starts_at_interactive_without_own_load_token() 
         "interactive",
         "parser EOF must apply interactive synchronously"
     );
-    assert!(
-        vm.run_one_dom_manipulation_task_executor_turn(
-            PageDomManipulationTestFamily::TextTrackDefaultMode,
-            &loader,
-        )
-        .await
-        .expect("child default text-track mode owner turn"),
-        "child default track should use the shared DOM-manipulation source"
-    );
+    run_page_text_track_selection_for_test(&mut vm, &loader).await;
     let frame = vm
         .document_runtime
         .get_element_by_id("track-frame")

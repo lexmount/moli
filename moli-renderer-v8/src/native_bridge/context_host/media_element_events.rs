@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
 use super::window_document_tasks::WindowTaskLedger;
-use super::{MediaLoadSequenceId, PageScriptHost, PendingMediaLoadSequence, WindowTaskTarget};
+use super::{
+    MediaLoadSequenceId, PageScriptHost, PendingMediaLoadSequence, WindowDocumentTaskTarget,
+    WindowTaskTarget,
+};
 use crate::{
     document_runtime::DomHandle,
     native_bridge::element::MediaLoadEventPhase,
@@ -24,13 +27,15 @@ pub(super) enum PendingMediaElementEventPayload {
         sequence: MediaLoadSequenceId,
         phase: MediaLoadEventPhase,
     },
-    TextTrackListChange {
-        media_handle: DomHandle,
-    },
     TextTrackListEvent {
         list: v8::Global<v8::Object>,
         track: v8::Global<v8::Object>,
         event_type: String,
+    },
+    TextTrackSelection {
+        media_handle: DomHandle,
+        document_handle: DomHandle,
+        document_target: WindowDocumentTaskTarget,
     },
     #[cfg(all(
         feature = "media-ext",
@@ -63,7 +68,7 @@ pub(super) struct MediaElementEventState {
         PendingMediaElementEventPayload,
         WindowTaskTarget,
     >,
-    text_track_changes: HashSet<(WindowTaskTarget, DomHandle)>,
+    text_track_selections: HashSet<(WindowTaskTarget, DomHandle, DomHandle, WindowDocumentTaskTarget)>,
 }
 
 impl MediaElementEventState {
@@ -73,8 +78,8 @@ impl MediaElementEventState {
         kind: RendererPageMediaElementEventTaskKind,
         payload: PendingMediaElementEventPayload,
     ) -> Option<RendererPageMediaElementEventTaskId> {
-        if let PendingMediaElementEventPayload::TextTrackListChange { media_handle } = &payload
-            && !self.text_track_changes.insert((target, *media_handle))
+        if let PendingMediaElementEventPayload::TextTrackSelection { media_handle, document_handle, document_target } = &payload
+            && !self.text_track_selections.insert((target, *media_handle, *document_handle, *document_target))
         {
             return None;
         }
@@ -93,7 +98,7 @@ impl MediaElementEventState {
         task: RendererPageMediaElementEventTaskId,
     ) -> Option<MediaElementEventEntry> {
         let pending = self.events.remove(task)?;
-        self.release_text_track_change(&pending);
+        self.release_text_track_selection(&pending);
         Some(pending)
     }
 
@@ -104,16 +109,16 @@ impl MediaElementEventState {
         kind: RendererPageMediaElementEventTaskKind,
     ) -> Option<MediaElementEventEntry> {
         let pending = self.events.remove_exact(task, target, kind)?;
-        self.release_text_track_change(&pending);
+        self.release_text_track_selection(&pending);
         Some(pending)
     }
 
-    fn release_text_track_change(&mut self, pending: &MediaElementEventEntry) {
-        if let PendingMediaElementEventPayload::TextTrackListChange { media_handle } =
+    fn release_text_track_selection(&mut self, pending: &MediaElementEventEntry) {
+        if let PendingMediaElementEventPayload::TextTrackSelection { media_handle, document_handle, document_target } =
             pending.payload()
         {
-            self.text_track_changes
-                .remove(&(pending.target(), *media_handle));
+            self.text_track_selections
+                .remove(&(pending.target(), *media_handle, *document_handle, *document_target));
         }
     }
 
@@ -197,19 +202,6 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn queue_text_track_list_change(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        media_handle: DomHandle,
-    ) -> bool {
-        self.queue_media_element_event_for_node(
-            scope,
-            media_handle,
-            RendererPageMediaElementEventTaskKind::TextTrackListChange,
-            PendingMediaElementEventPayload::TextTrackListChange { media_handle },
-        )
-    }
-
     fn media_load_event_sequence(
         &self,
         media: DomHandle,
@@ -263,6 +255,42 @@ impl PageScriptHost {
                 list: v8::Global::new(scope, list),
                 track: v8::Global::new(scope, track),
                 event_type,
+            },
+        )
+    }
+
+    pub(crate) fn queue_text_track_selection(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media_handle: DomHandle,
+    ) -> bool {
+        let Some(document_handle) = self.dom_host().owner_document_handle(media_handle) else {
+            return false;
+        };
+        let Some(document_target) = self.window_document_task_target_for_node(scope, media_handle)
+        else {
+            return false;
+        };
+        let dispatch_scope = document_target.dispatch_scope();
+        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+            return false;
+        };
+        let target = WindowTaskTarget::new(dispatch_scope, owner);
+        let kind = RendererPageMediaElementEventTaskKind::TextTrackSelection;
+        if self
+            .media_element_events
+            .text_track_selections
+            .contains(&(target, media_handle, document_handle, document_target))
+        {
+            return true;
+        }
+        self.queue_media_element_event_for_target(
+            target,
+            kind,
+            PendingMediaElementEventPayload::TextTrackSelection {
+                media_handle,
+                document_handle,
+                document_target,
             },
         )
     }
@@ -379,6 +407,18 @@ impl PageScriptHost {
         {
             return None;
         }
+        if let PendingMediaElementEventPayload::TextTrackSelection {
+            media_handle,
+            document_handle,
+            document_target,
+        } = pending.payload()
+            && (self.current_window_document_task_target_for_dispatch_scope(
+                document_target.dispatch_scope(),
+            ) != Some(*document_target)
+                || self.dom_host().owner_document_handle(*media_handle) != Some(*document_handle))
+        {
+            return None;
+        }
         self.window_execution_context_owner_is_current(
             pending.target().owner(),
             pending.target().dispatch_scope(),
@@ -440,9 +480,6 @@ impl PageScriptHost {
                 sequence,
                 phase,
             ),
-            PendingMediaElementEventPayload::TextTrackListChange { media_handle } => {
-                crate::native_bridge::element::dispatch_text_track_list_change(scope, media_handle)
-            }
             PendingMediaElementEventPayload::TextTrackListEvent {
                 list,
                 track,
@@ -455,6 +492,13 @@ impl PageScriptHost {
                     list,
                     track,
                     &event_type,
+                )
+            }
+            PendingMediaElementEventPayload::TextTrackSelection { media_handle, .. } => {
+                crate::native_bridge::element::apply_default_text_track_modes_for_media(
+                    scope,
+                    host_ptr,
+                    media_handle,
                 )
             }
             #[cfg(all(
@@ -532,7 +576,7 @@ impl PageScriptHost {
             | PendingMediaElementEventPayload::VideoDecode(_)
             | PendingMediaElementEventPayload::RemotePlaybackAvailability(_)
             | PendingMediaElementEventPayload::SeekCompletion { .. }
-            | PendingMediaElementEventPayload::TextTrackListChange { .. }
+            | PendingMediaElementEventPayload::TextTrackSelection { .. }
             | PendingMediaElementEventPayload::TextTrackListEvent { .. } => {}
         }
     }
@@ -545,7 +589,7 @@ mod tests {
     use crate::native_bridge::context_host::{OwnerDispatchScope, WindowExecutionContextOwner};
 
     #[test]
-    fn text_track_changes_are_coalesced_until_the_exact_event_is_removed() {
+    fn text_track_selections_are_coalesced_until_the_exact_event_is_removed() {
         let mut events = MediaElementEventState::default();
         let target = |owner| {
             WindowTaskTarget::new(
@@ -555,9 +599,14 @@ mod tests {
         };
         let first = target(1);
         let replacement = target(2);
-        let kind = RendererPageMediaElementEventTaskKind::TextTrackListChange;
-        let payload = || PendingMediaElementEventPayload::TextTrackListChange {
+        let kind = RendererPageMediaElementEventTaskKind::TextTrackSelection;
+        let payload = || PendingMediaElementEventPayload::TextTrackSelection {
             media_handle: DomHandle::new(0),
+            document_handle: DomHandle::new(1),
+            document_target: WindowDocumentTaskTarget::new(
+                crate::window_document_identity::WindowDocumentOwner::for_test(1),
+                OwnerDispatchScope::Top,
+            ),
         };
 
         let first_task = events.insert(first, kind, payload()).unwrap();

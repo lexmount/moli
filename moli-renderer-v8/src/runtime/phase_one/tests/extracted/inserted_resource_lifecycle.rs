@@ -589,16 +589,26 @@ document.getElementById('js-replace-track-video').replaceChild(
                 None,
                 "default text-track mode selection must not acquire a PageTimer descriptor"
             );
-            let task = take_next_dom_manipulation_task_for_test(&page_vm);
-            assert!(
-                matches!(
-                    task,
-                    crate::page_task_queue::RendererPageDomManipulationTask::TextTrackDefaultMode(_)
-                ),
-                "mutation-owned default-mode work should share the DOM-manipulation source"
-            );
+            assert_text_track_selection_queued_from_mutation(&mut page_vm);
         }));
 }
+
+fn assert_text_track_selection_queued_from_mutation(page_vm: &mut PageVm) {
+    use crate::page_task_queue::RendererPageMediaElementEventTaskKind::{
+        TextTrackListEvent, TextTrackSelection,
+    };
+    use crate::runtime::page_vm::PageSelectedTaskTestSelector;
+
+    for kind in [TextTrackListEvent, TextTrackSelection] {
+        let task = page_vm
+            .claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MediaElementEvent,
+            )
+            .expect("track insertion should publish media tasks");
+        assert_eq!(task.media_element_event_kind(), Some(kind));
+    }
+}
+
 #[test]
 fn parser_mutation_owner_queues_inserted_default_text_track_without_getter() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -657,14 +667,7 @@ fn parser_mutation_owner_queues_inserted_default_text_track_without_getter() {
             None,
             "parser insertion must not represent default-mode work as a timer"
         );
-        let task = take_next_dom_manipulation_task_for_test(&page_vm);
-        assert!(
-            matches!(
-                task,
-                crate::page_task_queue::RendererPageDomManipulationTask::TextTrackDefaultMode(_)
-            ),
-            "parser-owned default-mode work should share the DOM-manipulation source"
-        );
+        assert_text_track_selection_queued_from_mutation(&mut page_vm);
     }));
 }
 #[test]
@@ -828,6 +831,7 @@ fn parser_document_fragment_insertion_queues_resource_followups_from_hoisted_roo
             None,
             "parser DocumentFragment insertion must not represent text-track default-mode work as a timer"
         );
+        assert_text_track_selection_queued_from_mutation(&mut page_vm);
         page_vm
             .vm_mut()
             .perform_script_task_checkpoint(None)
@@ -835,16 +839,9 @@ fn parser_document_fragment_insertion_queues_resource_followups_from_hoisted_roo
         assert!(
             matches!(
                 take_next_dom_manipulation_task_for_test(&page_vm),
-                crate::page_task_queue::RendererPageDomManipulationTask::TextTrackDefaultMode(_)
-            ),
-            "the synchronous text-track task should precede the image terminal queued by the task-end microtask"
-        );
-        assert!(
-            matches!(
-                take_next_dom_manipulation_task_for_test(&page_vm),
                 crate::page_task_queue::RendererPageDomManipulationTask::ImageLoadEvent(_)
             ),
-            "the image-update microtask should queue its terminal after the earlier text-track task"
+            "the image-update microtask should queue its terminal on the DOM source"
         );
     }));
 }
@@ -951,6 +948,7 @@ fn parser_document_fragment_insert_before_queues_resource_followups_from_hoisted
             None,
             "parser DocumentFragment insertBefore must not represent text-track default-mode work as a timer"
         );
+        assert_text_track_selection_queued_from_mutation(&mut page_vm);
         page_vm
             .vm_mut()
             .perform_script_task_checkpoint(None)
@@ -958,16 +956,9 @@ fn parser_document_fragment_insert_before_queues_resource_followups_from_hoisted
         assert!(
             matches!(
                 take_next_dom_manipulation_task_for_test(&page_vm),
-                crate::page_task_queue::RendererPageDomManipulationTask::TextTrackDefaultMode(_)
-            ),
-            "the synchronous text-track task should precede the image terminal queued by the task-end microtask"
-        );
-        assert!(
-            matches!(
-                take_next_dom_manipulation_task_for_test(&page_vm),
                 crate::page_task_queue::RendererPageDomManipulationTask::ImageLoadEvent(_)
             ),
-            "the image-update microtask should queue its terminal after the earlier text-track task"
+            "the image-update microtask should queue its terminal on the DOM source"
         );
     }));
 }
