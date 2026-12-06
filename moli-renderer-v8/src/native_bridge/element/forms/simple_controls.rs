@@ -4,7 +4,7 @@ use crate::native_bridge::document::{
     detached_native_object_for_handle, detached_parent_node_object,
 };
 use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
-use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
+use crate::native_bridge::{encode_tag_name_ns_query, set_wrapped_handle_or_null_for_receiver};
 use moli_dom::forms::{
     MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
 };
@@ -148,8 +148,11 @@ pub(in crate::native_bridge) fn datalist_options_getter_function<'s>(
         runtime_ptr,
         handle,
         CollectionKind::HtmlCollection,
-        LiveCollectionQueryKind::TagName,
-        Some("option".to_owned()),
+        LiveCollectionQueryKind::TagNameNs,
+        Some(encode_tag_name_ns_query(
+            Some("http://www.w3.org/1999/xhtml"),
+            "option",
+        )),
         false,
     );
     rv.set(collection.into());
