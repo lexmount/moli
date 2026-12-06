@@ -1,7 +1,7 @@
 use super::backing_store::{
     attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_has_context,
-    canvas_like_origin_clean, reset_canvas_like_backing_store, set_canvas_like_origin_clean,
-    with_canvas_like_pixels_mut,
+    canvas_like_origin_clean, ensure_canvas_like_backing_store, reset_canvas_like_backing_store,
+    set_canvas_like_origin_clean, with_canvas_like_pixels_mut,
 };
 use super::image_bitmap::build_image_bitmap_object;
 use super::objects::build_offscreen_2d_context_object;
@@ -11,6 +11,8 @@ use crate::util::{
 };
 use crate::web_api_interfaces;
 use crate::webidl;
+use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
+use moli_webapi::image_bitmap::build_image_bitmap_from_rgba;
 use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -202,9 +204,6 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
 /// `OffscreenCanvas.prototype.transferToImageBitmap()`: hands the current bitmap to a new
 /// `ImageBitmap` and leaves the canvas with a transparent-black bitmap of the same size. The
 /// rendering context and its state (transform, styles, ...) are kept, as the HTML Standard asks.
-///
-/// Moli's `ImageBitmap` carries only its dimensions today (see `createImageBitmap`), so the
-/// returned object does too.
 pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -222,15 +221,31 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
         );
         return;
     }
-    let bitmap = match canvas_like_dimensions(scope, canvas) {
-        Some((width, height)) if width > 0 && height > 0 => {
-            build_image_bitmap_object(scope, width, height)
+    let bitmap = (|| {
+        let (width, height) = canvas_like_dimensions(scope, canvas)?;
+        if width == 0 || height == 0 {
+            return None;
         }
-        _ => None,
-    };
-    if let Some(bitmap) = bitmap
-        && with_canvas_like_pixels_mut(scope, canvas, true, |bytes, _width, _height| bytes.fill(0))
-    {
+        if !canvas_like_origin_clean(scope, canvas) {
+            // ImageBitmap readback currently assumes an origin-clean backing.
+            let bitmap = build_image_bitmap_object(scope, width, height)?;
+            return with_canvas_like_pixels_mut(scope, canvas, true, |bytes, _, _| bytes.fill(0))
+                .then_some(bitmap);
+        }
+
+        let pixels = ensure_canvas_like_backing_store(scope, canvas)?.buffer(scope)?;
+        let bitmap = build_image_bitmap_from_rgba(scope, width, height, pixels)?;
+        // The bitmap now owns the old buffer. The context lazily allocates
+        // a blank buffer at its next draw or read without resetting its state.
+        set_private_value(
+            scope,
+            canvas,
+            CANVAS_BACKING_STORE_SLOT,
+            v8::undefined(scope).into(),
+        );
+        Some(bitmap)
+    })();
+    if let Some(bitmap) = bitmap {
         set_canvas_like_origin_clean(scope, canvas, true);
         rv.set(bitmap.into());
         return;
