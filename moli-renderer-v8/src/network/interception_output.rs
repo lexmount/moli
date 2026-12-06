@@ -8,6 +8,8 @@ use crate::{
     types::AsyncSubresourceFetchEvent,
 };
 
+#[cfg(test)]
+mod tests;
 mod worker;
 pub(crate) use worker::WorkerInterceptionOutput;
 pub use worker::{ResourceInterceptionEvent, ResourceInterceptionPolicy};
@@ -189,6 +191,26 @@ impl InterceptionOutput {
                 return;
             }
             notified.await;
+        }
+    }
+
+    /// Hand off completed resource facts before their source is consumed on the
+    /// owner lane. The caller first appends its command prefix. Pause capabilities
+    /// remain queued for the selected networking task; no JS work runs here.
+    pub(crate) fn drain_network_facts(&self) {
+        let mut state = self.inner.state.lock();
+        for _ in 0..state.pending.len() {
+            let record = state.pending.pop_front().expect("fixed pending prefix");
+            if matches!(
+                record.item(),
+                crate::runtime::RendererOutputItem::Observation(
+                    crate::runtime::RendererProtocolObservation::Network { .. }
+                )
+            ) {
+                self.inner.journal.append(record);
+            } else {
+                state.pending.push_back(record);
+            }
         }
     }
 
