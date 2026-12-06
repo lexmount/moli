@@ -154,7 +154,7 @@ impl DomHost {
             return None;
         }
 
-        if let Some(form_id) = element.attribute("form")
+        if let Some(form_id) = element.attribute_ns("", "form")
             && self.is_connected_to_document(handle)
         {
             return self
@@ -251,7 +251,10 @@ impl DomHost {
         if !element.is_html_input() || element.input_type() != InputType::Radio {
             return Vec::new();
         }
-        let Some(name) = element.name_attribute() else {
+        let Some(name) = element
+            .attribute_ns("", "name")
+            .filter(|name| !name.is_empty())
+        else {
             return Vec::new();
         };
         let Some(tree_root) = self.root_node_handle(handle) else {
@@ -264,7 +267,7 @@ impl DomHost {
                 .is_some_and(|candidate_element| {
                     candidate_element.is_html_input()
                         && candidate_element.input_type() == InputType::Radio
-                        && candidate_element.matches_name(name)
+                        && candidate_element.attribute_ns("", "name") == Some(name)
                         && self.form_control_owner(candidate) == form_owner
                 })
         })

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::state::CheckedRadioFormOwner;
 use super::*;
 use crate::native::DomStringValue;
 use crate::native::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
@@ -146,6 +147,9 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) {
+        if namespace.is_none() && local_name == "form" {
+            self.record_named_index_candidate(handle);
+        }
         let affects_native_layout =
             self.attribute_affects_native_layout(handle, namespace, local_name);
         let change = if namespace.is_none() && local_name == "style" {
@@ -610,15 +614,13 @@ impl DomHost {
         apply: impl FnOnce(&mut NativeDom) -> bool,
     ) -> DomAttributeMutationOutcome {
         let value = new_value.as_deref().map(DomStringValue::as_str_lossy);
-        let content_name = namespace.is_none().then_some(local_name);
-        let checked_radio_owner =
-            if content_name == Some("form") && (value.is_some() || prior_value.is_some()) {
-                let owner = self.checked_radio_form_owner_snapshot(handle);
-                self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-                owner
-            } else {
-                None
-            };
+        let radio_form_owners = self.radio_form_owners_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.as_deref(),
+            new_value.as_deref(),
+        );
         let records_enabled = self.mutation_records_enabled();
         let slot_changes = self.slot_attribute_mutation_snapshots(
             handle,
@@ -688,10 +690,11 @@ impl DomHost {
                 new_value,
             );
         };
-        self.finish_select_attribute_change(select_change, &mut effects);
         self.normalize_checked_radio_groups_after_form_owner_changes(
-            checked_radio_owner.as_slice(),
+            &radio_form_owners,
+            &mut effects,
         );
+        self.finish_select_attribute_change(select_change, &mut effects);
         DomAttributeMutationOutcome::new(effects, prior_value, new_value)
     }
 
@@ -742,6 +745,39 @@ impl DomHost {
         self.record_attribute_mutation(handle, namespace, local_name);
         if changes_named_lookup {
             self.update_target_after_indicated_part_mutation(handle);
+        }
+    }
+
+    fn radio_form_owners_before_attribute_change(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        old_value: Option<&DomStringValue>,
+        new_value: Option<&DomStringValue>,
+    ) -> Vec<CheckedRadioFormOwner> {
+        if namespace.is_some() {
+            return Vec::new();
+        }
+        match local_name {
+            "form" if old_value.is_some() || new_value.is_some() => {
+                let before = self.checked_radio_form_owner(handle);
+                self.reset_parser_form_owner_for_form_attribute_mutation(handle);
+                before.into_iter().collect()
+            }
+            "id" if old_value != new_value && self.is_connected_to_document(handle) => {
+                let Some(root) = self.root_node_handle(handle) else {
+                    return Vec::new();
+                };
+                let old_id = old_value.map(DomStringValue::as_str_lossy);
+                let new_id = new_value.map(DomStringValue::as_str_lossy);
+                let ids = old_id
+                    .into_iter()
+                    .chain(new_id.filter(|id| Some(*id) != old_id))
+                    .filter(|id| !id.is_empty());
+                self.checked_radio_form_owners_referencing(root, ids)
+            }
+            _ => Vec::new(),
         }
     }
 
