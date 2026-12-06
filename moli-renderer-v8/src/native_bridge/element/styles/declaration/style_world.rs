@@ -386,6 +386,8 @@ pub(super) fn active_stylesheet_handles(
     if runtime.author_styles_disabled() {
         return Vec::new();
     }
+    let document = runtime.dom_host().node(root).and_then(Node::as_document);
+    let default_style = document.and_then(|document| document.preferred_stylesheet_set_name());
     let mut handles = runtime
         .dom_host()
         .stylesheet_candidate_handles_for_tree_scope(root)
@@ -396,27 +398,31 @@ pub(super) fn active_stylesheet_handles(
                 return false;
             };
             let style = element.is_inline_style_element();
-            let link =
-                element.is_html_element("link") && link_stylesheet_is_enabled(runtime, *handle);
+            let link = element.is_html_element("link")
+                && link_stylesheet_is_enabled(element, default_style);
             (style || link)
                 && (include_detached || stylesheet_is_active_in_scope(runtime, root, *handle))
                 && stylesheet_owner_type_is_supported(element)
         })
         .collect::<Vec<_>>();
-    if !runtime.dom_host().node(root).is_some_and(Node::is_document) {
+    if document.is_none() {
         return handles;
     }
-    let preferred_title = handles
-        .iter()
-        .filter_map(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute(*handle, "title")
-                .filter(|title| !title.is_empty())
-                .map(|title| (*handle, title))
-        })
-        .min_by_key(|(handle, _)| handle.index())
-        .map(|(_, title)| title);
+    let preferred_title = default_style.or_else(|| {
+        handles
+            .iter()
+            .filter_map(|handle| {
+                runtime
+                    .dom_host()
+                    .node(*handle)
+                    .and_then(Node::as_element)
+                    .and_then(|element| element.attribute("title"))
+                    .filter(|title| !title.is_empty())
+                    .map(|title| (*handle, title))
+            })
+            .min_by_key(|(handle, _)| handle.index())
+            .map(|(_, title)| title)
+    });
     if let Some(preferred_title) = preferred_title {
         handles.retain(|handle| {
             runtime
@@ -489,28 +495,23 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
         .with_owner_media_text(&media)
 }
 
-fn link_stylesheet_is_enabled(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    if runtime
-        .dom_host()
-        .get_attribute(handle, "disabled")
-        .is_some()
-    {
+fn link_stylesheet_is_enabled(
+    element: &crate::dom::native::Element,
+    default_style: Option<&str>,
+) -> bool {
+    if element.has_attribute_ns("", "disabled") {
         return false;
     }
-    let rel = runtime.dom_host().get_attribute(handle, "rel");
-    let Some(rel) = rel.as_deref() else {
+    let Some(rel) = element.attribute("rel") else {
         return false;
     };
-    let title = runtime.dom_host().get_attribute(handle, "title");
-    if !link_rel_qualifies_as_stylesheet(Some(rel), title.as_deref()) {
+    let title = element.attribute("title");
+    if !link_rel_qualifies_as_stylesheet(Some(rel), title) {
         return false;
     }
     !link_rel_includes_token(rel, "alternate")
-        || runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.link_explicitly_enabled())
+        || element.link_explicitly_enabled()
+        || default_style.is_some_and(|name| title == Some(name))
 }
 
 fn stylesheet_is_active_in_scope(

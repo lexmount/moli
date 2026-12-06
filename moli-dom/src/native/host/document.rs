@@ -1536,6 +1536,16 @@ impl DomHost {
         true
     }
 
+    pub fn set_document_preferred_stylesheet_set_name(
+        &mut self,
+        document_handle: DomHandle,
+        name: &str,
+    ) -> bool {
+        self.node_mut(document_handle)
+            .and_then(|node| node.data_mut().as_document_mut())
+            .is_some_and(|document| document.set_preferred_stylesheet_set_name(name))
+    }
+
     pub fn set_document_source_last_modified_for_handle(
         &mut self,
         document_handle: DomHandle,

@@ -16,6 +16,7 @@ use crate::{
 pub(in crate::document_runtime::mutation_commands) enum TreeInsertionPostConnectionStep {
     Script(DomHandle),
     ChildFrame(DomHandle),
+    MetaElement(DomHandle),
     SelectedContent {
         handle: DomHandle,
         previous_select: Option<DomHandle>,
@@ -31,6 +32,7 @@ impl TreeInsertionPostConnectionStep {
         match self {
             Self::Script(handle)
             | Self::ChildFrame(handle)
+            | Self::MetaElement(handle)
             | Self::SelectedContent { handle, .. }
             | Self::OptionElement { handle, .. } => handle,
         }
@@ -202,6 +204,9 @@ impl DocumentRuntime {
                     source_elements.push(handle);
                 } else if element.is_html_element("iframe") || element.is_html_element("frame") {
                     post_connection_steps.push(TreeInsertionPostConnectionStep::ChildFrame(handle));
+                } else if element.is_html_element("meta") {
+                    post_connection_steps
+                        .push(TreeInsertionPostConnectionStep::MetaElement(handle));
                 } else if element.is_html_element("selectedcontent") {
                     post_connection_steps.push(TreeInsertionPostConnectionStep::SelectedContent {
                         handle,
