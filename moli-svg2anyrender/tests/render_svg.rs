@@ -158,6 +158,36 @@ fn svg_filter_and_mask_composite_over_the_destination() {
 }
 
 #[test]
+fn svg_css_image_mask_fallback_preserves_graphics_and_clip_paths() {
+    let svg = resolve_svg(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12">
+            <clipPath id="strip"><rect x="12" width="4" height="8"/></clipPath>
+            <rect width="8" height="8" fill="red" style="mask-image:linear-gradient(black,black)"/>
+            <g clip-path="url(#strip)"
+                style="mask-image:linear-gradient(black,black),linear-gradient(black,black)">
+                <rect x="12" width="8" height="8" fill="red"/>
+            </g>
+            <rect x="24" width="8" height="8" fill="red" mask="url(#missing)"/>
+        </svg>"##,
+        32.0,
+        12.0,
+    );
+    let mut scene = with_backdrop(32, 12);
+    render_svg(
+        &mut scene,
+        &svg,
+        PaintViewport::new(32, 12, 1.0),
+        LayoutTransform2D::IDENTITY,
+    )
+    .unwrap();
+    let pixels = render_pixels(scene, 32, 12);
+    assert_eq!(pixel(&pixels, 32, 4, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 32, 14, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 32, 18, 4), [0, 255, 0, 255]);
+    assert_eq!(pixel(&pixels, 32, 28, 4), [0, 255, 0, 255]);
+}
+
+#[test]
 fn failed_placement_or_filter_leaves_the_destination_unchanged() {
     let svg = resolve_svg(
         br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">

@@ -1836,6 +1836,73 @@ async fn inline_svg_use_matches_source_rules_on_private_instances_and_reuses_nod
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_use_limits_reconciliation_to_affected_instances() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-use-source-mutation.html")?,
+        );
+        page_vm.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page_vm.vm_mut().eval(
+            r##"
+            document.body.innerHTML = `<svg width="120" height="24" style="display:block">
+                <defs>
+                    <rect id="earlier" width="4" height="10"/>
+                    <rect id="leaf" width="12" height="10"/>
+                    <g id="wrapper"><use href="#leaf"/></g>
+                    <rect id="other" width="10" height="10"/>
+                </defs>
+                <use id="icon" href="#wrapper" x="2" y="2"/>
+                <use href="#other" x="30" y="2"/>
+                <rect id="noise" x="52" width="3" height="3"/>
+            </svg>`;
+            const icon = document.getElementById('icon');
+            const leaf = document.getElementById('leaf');
+            const earlier = document.getElementById('earlier');
+        "##,
+        )?;
+        let width = "String(icon.getBoundingClientRect().width)";
+        let reconciled = |page_vm: &PageVm| {
+            page_vm
+                .vm()
+                .document_runtime
+                .take_reconciled_svg_use_count_for_test()
+        };
+        assert_eq!(page_vm.vm_mut().eval(width)?, "12");
+        reconciled(&page_vm);
+
+        page_vm
+            .vm_mut()
+            .eval("document.getElementById('noise').setAttribute('x', '53')")?;
+        assert_eq!(reconciled(&page_vm), 0);
+
+        page_vm.vm_mut().eval("leaf.setAttribute('width', '8')")?;
+        assert_eq!(reconciled(&page_vm), 2);
+        assert_eq!(page_vm.vm_mut().eval(width)?, "8");
+
+        page_vm.vm_mut().eval("earlier.id = 'leaf'")?;
+        assert_eq!(page_vm.vm_mut().eval(width)?, "4");
+        page_vm.vm_mut().eval("earlier.remove()")?;
+        assert_eq!(page_vm.vm_mut().eval(width)?, "8");
+
+        reconciled(&page_vm);
+        page_vm
+            .vm_mut()
+            .eval("icon.setAttribute('href', '#other')")?;
+        assert_eq!(reconciled(&page_vm), 1);
+        assert_eq!(page_vm.vm_mut().eval(width)?, "10");
+        page_vm.vm_mut().eval("leaf.setAttribute('width', '7')")?;
+        assert_eq!(reconciled(&page_vm), 1);
+        assert_eq!(page_vm.vm_mut().eval(width)?, "10");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG content changes should reconcile the consumers of that source");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

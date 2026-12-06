@@ -79,6 +79,7 @@ impl DomHost {
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
             svg_use_candidates: RefCell::new(None),
+            svg_use_hosts_by_source: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
             hovered_elements: RefCell::new(IndexSet::new()),
@@ -405,6 +406,7 @@ impl DomHost {
         self.shadow_root_binding_version
             .set(self.shadow_root_binding_version.get().saturating_add(1));
         self.connected_shadow_roots_cache.borrow_mut().take();
+        self.svg_use_hosts_by_source.borrow_mut().take();
     }
 
     fn record_connected_shadow_roots_mutation(&self) {
