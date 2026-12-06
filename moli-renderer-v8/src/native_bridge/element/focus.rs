@@ -480,6 +480,7 @@ pub(super) fn restore_dialog_focus_after_close(
         .dom_host_mut()
         .set_dialog_previously_focused_element(dialog, None);
     let Some(previously_focused) = previously_focused.filter(|_| should_restore) else {
+        // Rendering will recheck focusability if closing hid the focused element.
         return;
     };
     if let Err(error) = focus_element_with_options(scope, runtime_ptr, previously_focused, true) {
