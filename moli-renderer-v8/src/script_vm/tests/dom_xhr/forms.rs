@@ -44,6 +44,40 @@ fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
 }
 
 #[test]
+fn datalist_options_follow_the_html_namespace_in_live_and_detached_documents() {
+    let mut vm = new_parsed_test_vm("https://datalist-options.test/", "<!doctype html>");
+    let result = vm
+        .eval(
+            r#"
+[document, document.implementation.createHTMLDocument("")].map(owner => {
+  const datalist = owner.createElement("datalist");
+  owner.body.append(datalist);
+  const html = owner.createElement("option");
+  html.id = "html";
+  const foreign = owner.createElementNS("urn:test", "option");
+  foreign.id = "foreign";
+  const prefixed = owner.createElementNS("http://www.w3.org/1999/xhtml", "p:option");
+  prefixed.id = "prefixed";
+  const wrapper = owner.createElement("div");
+  wrapper.append(prefixed);
+  datalist.append(html, foreign, wrapper);
+
+  const options = datalist.options;
+  const ids = () => Array.from(options, option => option.id).join(",");
+  const before = ids();
+  html.remove();
+  return [before, ids(), options === datalist.options].join("|");
+}).join(";")
+"#,
+        )
+        .expect("datalist options should evaluate in both documents");
+    assert_eq!(
+        result,
+        "html,prefixed|prefixed|true;html,prefixed|prefixed|true"
+    );
+}
+
+#[test]
 fn selectedcontent_captures_option_children_at_parser_stack_removal() {
     let mut vm = new_parsed_test_vm("https://selectedcontent-parser.test/", "<!doctype html>");
     let result = vm
