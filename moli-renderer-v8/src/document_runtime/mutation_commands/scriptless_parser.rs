@@ -145,5 +145,11 @@ impl DocumentRuntime {
                 self.prime_stylesheet_owner_runtime_changes(host_ptr, changes, &HashMap::new());
             self.pending_connected_style_load_prime_result.extend(prime);
         }
+        for &select in effects.selectedcontent_updates() {
+            let clones = self
+                .dom_host
+                .populate_parsed_multiselect_without_runtime(select);
+            self.apply_parser_mutation_effects_without_window_realm(host_ptr, &clones);
+        }
     }
 }

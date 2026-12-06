@@ -1,3 +1,5 @@
+use std::sync::{Arc, atomic::AtomicBool};
+
 use super::*;
 
 impl DomHost {
@@ -81,10 +83,14 @@ impl DomHost {
         self.allocate_element_for_document(document_handle, local_name, namespace, prefix, true)
     }
 
-    pub(in crate::native) fn begin_parsing_children(&mut self, node: DomHandle) -> bool {
+    pub(in crate::native) fn begin_parsing_children(
+        &mut self,
+        node: DomHandle,
+        parser_aborted: &Arc<AtomicBool>,
+    ) -> bool {
         self.node_mut(node)
             .and_then(|node| node.data_mut().as_element_mut())
-            .is_some_and(Element::begin_parsing_children)
+            .is_some_and(|element| element.begin_parsing_children(parser_aborted))
     }
 
     pub fn parser_template_contents_handle(&self, node_id: DomHandle) -> Option<DomHandle> {
