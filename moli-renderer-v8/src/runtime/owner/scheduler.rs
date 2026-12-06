@@ -176,7 +176,7 @@ impl RendererOwnerHandle {
         parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
         pending_turns: &mut RenderRuntimePendingTurnQueue,
     ) {
-        if reply_tx.as_ref().is_some_and(|tx| tx.is_closed()) {
+        if turn.reply_observer_cancelled(reply_tx.as_ref()) {
             self.detach_navigation_or_cancel_pending_turn(turn, pending_turns);
             return;
         }
@@ -651,11 +651,7 @@ impl RendererOwnerHandle {
         parked_turn: RenderRuntimeParkedTurn,
         pending_turns: &mut RenderRuntimePendingTurnQueue,
     ) -> Option<RenderRuntimePendingTurn> {
-        if parked_turn
-            .reply_tx
-            .as_ref()
-            .is_some_and(|tx| tx.is_closed())
-        {
+        if parked_turn.reply_observer_cancelled() {
             self.detach_navigation_or_cancel_pending_turn(parked_turn.turn, pending_turns);
             None
         } else {
@@ -757,10 +753,7 @@ impl RendererOwnerHandle {
             let ready = parked_turns[index]
                 .ready_at
                 .is_some_and(|ready_at| ready_at <= now)
-                || parked_turns[index]
-                    .reply_tx
-                    .as_ref()
-                    .is_some_and(|tx| tx.is_closed());
+                || parked_turns[index].reply_observer_cancelled();
             if ready {
                 let Some(parked_turn) = parked_turns.remove(index) else {
                     break;
@@ -793,10 +786,7 @@ impl RendererOwnerHandle {
         while index < parked_turns.len() {
             let should_wake = (parked_turns[index].wake_token == token
                 && parked_turns[index].condition.admits_page_activity())
-                || parked_turns[index]
-                    .reply_tx
-                    .as_ref()
-                    .is_some_and(|tx| tx.is_closed());
+                || parked_turns[index].reply_observer_cancelled();
             if should_wake {
                 let Some(parked_turn) = parked_turns.remove(index) else {
                     break;
@@ -821,10 +811,7 @@ impl RendererOwnerHandle {
                 && parked_turns[index]
                     .condition
                     .admits_replacement_view_settlement(vm_creation_id))
-                || parked_turns[index]
-                    .reply_tx
-                    .as_ref()
-                    .is_some_and(|tx| tx.is_closed());
+                || parked_turns[index].reply_observer_cancelled();
             if should_wake {
                 let Some(parked_turn) = parked_turns.remove(index) else {
                     break;
@@ -845,10 +832,7 @@ impl RendererOwnerHandle {
         let mut index = 0;
         while index < parked_turns.len() {
             let should_wake = parked_turns[index].wake_token == token
-                || parked_turns[index]
-                    .reply_tx
-                    .as_ref()
-                    .is_some_and(|tx| tx.is_closed());
+                || parked_turns[index].reply_observer_cancelled();
             if should_wake {
                 let Some(parked_turn) = parked_turns.remove(index) else {
                     break;
@@ -1299,10 +1283,7 @@ pub(super) fn drain_parked_page_activity_turns(
     }
     let mut index = 0;
     while index < parked_turns.len() {
-        let closed = parked_turns[index]
-            .reply_tx
-            .as_ref()
-            .is_some_and(|tx| tx.is_closed());
+        let closed = parked_turns[index].reply_observer_cancelled();
         let deferred_for_parser = has_committed_document_parser_continuation
             && parked_turns[index]
                 .turn

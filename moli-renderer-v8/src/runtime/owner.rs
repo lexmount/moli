@@ -586,6 +586,12 @@ struct RenderRuntimeParkedTurn {
     command_admission_output_predecessor: Option<RendererOutputFence>,
 }
 
+impl RenderRuntimeParkedTurn {
+    fn reply_observer_cancelled(&self) -> bool {
+        self.turn.reply_observer_cancelled(self.reply_tx.as_ref())
+    }
+}
+
 fn take_parked_runtime_evaluate(
     parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
     token: RendererPageToken,
@@ -866,6 +872,28 @@ enum RenderRuntimeTurn {
 }
 
 impl RenderRuntimeTurn {
+    fn reply_observer_cancelled(
+        &self,
+        reply_tx: Option<&oneshot::Sender<Result<RendererOwnerReply>>>,
+    ) -> bool {
+        if !reply_tx.is_some_and(oneshot::Sender::is_closed) {
+            return false;
+        }
+        // An admitted browser policy update must finish even after its command
+        // observer has gone away. The exact Page residence still gates dispatch.
+        match self {
+            #[cfg(feature = "devtools")]
+            Self::RunDevToolsMainCommand { first_dispatch, .. } => {
+                !first_dispatch.is_target_owned()
+            }
+            Self::RunLivePageCommand {
+                command: RendererPageCommand::SetPermissionOverrides(_),
+                ..
+            } => false,
+            _ => true,
+        }
+    }
+
     fn page_turn_should_yield_to_ready_command(&self) -> bool {
         !matches!(
             self,
