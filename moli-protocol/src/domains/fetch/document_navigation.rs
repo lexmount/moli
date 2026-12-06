@@ -99,7 +99,6 @@ pub(crate) fn prepare_document_navigation_request(
     mut pending: crate::conn::PendingFetchNavigation,
     auth: Option<moli_core::page::SubresourceAuthCredentials>,
     prior_journal: Option<moli_fetch::NetworkObservationJournal>,
-    transferred: super::navigation::NavigationResponseTransfer,
 ) -> DocumentNavigationResponse {
     let scheme = pending.navigation.requested_url.scheme();
     let handle_auth = scheme != "data"
@@ -118,7 +117,6 @@ pub(crate) fn prepare_document_navigation_request(
                 pending,
                 auth,
                 prior_journal,
-                transferred,
             ),
         ));
     }
@@ -142,7 +140,6 @@ pub(crate) fn prepare_document_navigation_request(
             pending,
             handler,
         );
-        transferred.mark_transferred();
         return DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Transferred(
             output.into_plan(),
         ));

@@ -389,7 +389,7 @@ mod navigation_commit;
 mod navigation_completion;
 mod session_disposal;
 pub use navigation_commit::BackgroundPreparedNavigationCommit;
-pub(crate) use navigation_commit::PreparedDocumentCommitState;
+pub(crate) use navigation_commit::{NavigationTermination, PreparedDocumentCommitState};
 
 #[cfg(test)]
 mod tests {

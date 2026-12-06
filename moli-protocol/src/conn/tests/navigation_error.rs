@@ -607,14 +607,13 @@ fn streaming_response_job(
         unreachable!()
     };
     let cancellation = response.cancellation_handle();
-    let job = conn.background_streaming_response_navigation_load_job_for_navigation(
+    let job = conn.prepare_streaming_navigation_response(
         token,
         navigation,
-        response,
+        moli_fetch::NetworkFetchResult::without_request_observation(response),
         Default::default(),
         None,
         Vec::new(),
-        Default::default(),
     );
     (job, cancellation)
 }

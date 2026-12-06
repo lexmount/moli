@@ -124,6 +124,73 @@ impl PreparedDocumentCommitState {
     }
 }
 
+/// Publishes cancellation for the exact target navigation if its current work
+/// is dropped before publishing a result or registering another Fetch pause.
+pub(crate) struct NavigationTermination {
+    pending: Option<
+        Box<(
+            tokio::sync::mpsc::UnboundedSender<BackgroundNavigationCompletion>,
+            DocumentNavigationToken,
+            NavigationDispatchState,
+        )>,
+    >,
+    prepared_commit: Option<PreparedDocumentCommitState>,
+}
+
+impl NavigationTermination {
+    pub(crate) fn new(
+        conn: &CdpConnection,
+        token: Option<&DocumentNavigationToken>,
+        navigation: &NavigationDispatchState,
+    ) -> Option<Self> {
+        Some(Self::with_sender(
+            conn.background_navigation_completion_sender_for_owner(navigation.owner())?,
+            token?.clone(),
+            navigation.clone(),
+        ))
+    }
+
+    pub(crate) fn with_sender(
+        sender: tokio::sync::mpsc::UnboundedSender<BackgroundNavigationCompletion>,
+        token: DocumentNavigationToken,
+        state: NavigationDispatchState,
+    ) -> Self {
+        Self {
+            pending: Some(Box::new((sender, token, state))),
+            prepared_commit: None,
+        }
+    }
+
+    pub(crate) fn with_prepared_commit(mut self, commit: PreparedDocumentCommitState) -> Self {
+        self.prepared_commit = Some(commit);
+        self
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.pending.take();
+    }
+}
+
+impl Drop for NavigationTermination {
+    fn drop(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let (sender, token, state) = *pending;
+        let completion = match self.prepared_commit.take() {
+            Some(commit) => BackgroundNavigationCompletion::PreparedDocument(Box::new(
+                commit.cancel(token, state),
+            )),
+            None => BackgroundNavigationCompletion::new(
+                token,
+                state,
+                Err(moli_fetch::FetchCancelled.into()),
+            ),
+        };
+        let _ = sender.send(completion);
+    }
+}
+
 enum NativeDocumentCommit {
     New(Pin<Box<dyn Future<Output = Result<BuiltDocumentPage>>>>),
     Replacement(PendingDocumentPageReplacement),
