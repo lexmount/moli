@@ -961,6 +961,16 @@ mod tests {
             unsafe { &*self.host }.child_handles(node_id).collect()
         }
 
+        fn document_element_handle_for_document(
+            &mut self,
+            document_handle: NativeNodeId,
+        ) -> Option<NativeNodeId> {
+            // SAFETY: the test keeps the DomHost alive for this parser operation.
+            unsafe { &*self.host }
+                .dom()
+                .document_element_handle_for_document(document_handle)
+        }
+
         fn document_body_handle_for_document(
             &mut self,
             document_handle: NativeNodeId,
