@@ -3949,6 +3949,14 @@ impl ParserStreamHtmlTreeSinkTarget {
             sanitizer.note_action(node_id, action);
         }
         if has_null_custom_element_registry_attribute {
+            if self.runtime_dom_sinks.is_none()
+                && let Some(element) = self
+                    .dom_host_mut()
+                    .node_mut(node_id)
+                    .and_then(|node| node.data_mut().as_element_mut())
+            {
+                element.mark_keep_custom_element_registry_null();
+            }
             self.record_parser_registry_association(ParserCustomElementRegistryAssociation::Null(
                 node_id,
             ));

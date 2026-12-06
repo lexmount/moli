@@ -39,7 +39,21 @@ pub(crate) fn registry_association_retargets_for_import_clone(
             };
             retargets.push(RegistryAssociationRetarget { handle: clone, association });
         }
-        stack.extend(dom.child_handles_reversed(clone).map(|child| (child, fallback_registry)));
+        let child_fallback_registry = if fallback_registry != CustomElementRegistryAssociation::Null
+            && sources.get(&clone).is_some_and(|&source| {
+                dom.node_keeps_custom_element_registry_null(source)
+                    && host.effective_custom_element_registry_association(source)
+                        == CustomElementRegistryAssociation::Null
+            })
+        {
+            CustomElementRegistryAssociation::Null
+        } else {
+            fallback_registry
+        };
+        stack.extend(
+            dom.child_handles_reversed(clone)
+                .map(|child| (child, child_fallback_registry)),
+        );
         // Shadow descendants are cloned without the light tree's fallback registry.
         stack.extend(dom.shadow_root_handle(clone).map(|shadow| {
             (shadow, CustomElementRegistryAssociation::Null)

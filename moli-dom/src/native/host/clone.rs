@@ -745,6 +745,9 @@ impl DomHost {
             clone_element.set_cryptographic_nonce(element.cryptographic_nonce().map(str::to_owned));
         let _ = clone_element.set_custom_element_is_name(element.custom_element_is_name().cloned());
         let _ = clone_element.mark_undefined_custom_element_candidate_from_identity();
+        if element.keeps_custom_element_registry_null() {
+            clone_element.mark_keep_custom_element_registry_null();
+        }
         clone_element.copy_input_or_textarea_state_from(element);
         let _ = clone_element.set_selected(element.selected());
         let _ = clone_element.set_script_force_async(element.script_async());
