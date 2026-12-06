@@ -518,6 +518,17 @@ impl ParserDomMutationConsumer for ContextDocumentParserOwner<'_, '_, '_> {
         }
     }
 
+    fn apply_parser_registry_association(
+        &mut self,
+        association: crate::parser::ParserCustomElementRegistryAssociation,
+    ) -> bool {
+        if !self.targets_current_document() {
+            return false;
+        }
+        custom_elements::apply_parser_created_registry_associations(self.host, &[association]);
+        true
+    }
+
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
         self.host
             .dom_host_mut()
