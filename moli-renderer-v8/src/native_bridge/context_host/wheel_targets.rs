@@ -125,25 +125,25 @@ impl PageScriptHost {
 }
 
 fn scroll_box_path(tree: &FrozenLayoutTree<DomHandle>, source: DomHandle) -> Option<ScrollBoxPath> {
-    let (tree, scroller) = tree.principal_box_for_source(source)?;
-    if source != tree.source_root() && !scroller.scroll_extent.is_scroll_container {
+    let view = tree.source_view(source);
+    let (owner, scroller) = view.principal_box()?;
+    if source != owner.source_root() && !scroller.scroll_extent.is_scroll_container {
         return None;
     }
     // Each publication numbers its boxes again. Compare the source-backed
     // boxes that establish this scroller's structure using published styles.
-    let boxes = std::iter::successors(Some(scroller), |layout_box| {
-        tree.boxes.get(layout_box.structural_parent?.index())
-    })
-    .filter_map(|layout_box| {
-        Some(ScrollBoxShape {
-            source: layout_box.principal_source?,
-            display: layout_box.display,
-            list_marker_position: layout_box.list_marker_position,
+    let boxes = view
+        .structural_boxes()
+        .filter_map(|layout_box| {
+            Some(ScrollBoxShape {
+                source: layout_box.principal_source?,
+                display: layout_box.display,
+                list_marker_position: layout_box.list_marker_position,
+            })
         })
-    })
-    .collect();
+        .collect();
     Some(ScrollBoxPath {
-        css_root: tree.source_root(),
+        css_root: owner.source_root(),
         boxes,
     })
 }

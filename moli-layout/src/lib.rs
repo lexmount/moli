@@ -66,9 +66,9 @@ pub use layout_tree::{
     LayoutQueryBatch, LayoutRect, LayoutResizeObserverMetrics, LayoutResizeObserverSize,
     LayoutResolvedGridTrackList, LayoutResolvedGridTracks, LayoutScrollContainerMetrics,
     LayoutScrollExtent, LayoutScrollInput, LayoutScrollIntoViewGeometry, LayoutScrollbarControls,
-    LayoutSize, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize, LayoutViewport,
-    MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS, MAX_RETAINED_LAYOUT_TREE_BYTES,
-    ScrollProjectionRefresh,
+    LayoutSize, LayoutSourceView, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize,
+    LayoutViewport, MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
+    MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh,
 };
 pub use list::{ListCounter, list_marker_text};
 pub use normalize::{NormalizedBoxNode, NormalizedBoxTree, NormalizedFormattingContext};

@@ -114,11 +114,12 @@ fn image_is_near_live_viewport(
         return false;
     }
 
-    let target_is_fixed = output
-        .source_output(handle)
-        .and_then(|source| source.principal_box)
-        .and_then(|box_id| output.box_geometry(box_id))
-        .is_some_and(|geometry| geometry.position == LayoutPosition::Fixed);
+    let target_is_fixed =
+        output
+            .principal_box_for_source(handle)
+            .is_some_and(|(owner, layout_box)| {
+                std::ptr::eq(owner, output) && layout_box.position == LayoutPosition::Fixed
+            });
     let (translate_x, translate_y) = if target_is_fixed {
         (0.0, 0.0)
     } else {

@@ -264,6 +264,17 @@ pub enum SvgClip {
 }
 
 impl SvgClip {
+    /// Bounds of the resolved clip in the caller's coordinate space. A
+    /// compound clip uses the region shared by its mask and paint commands.
+    fn bounds_quad(&self, parent: LayoutTransform2D) -> LayoutQuad {
+        match self {
+            Self::Path { shape, transform } => {
+                parent.concatenate(*transform).map_rect(shape.bounds())
+            }
+            Self::Mask(mask) => parent.map_rect(mask.region),
+        }
+    }
+
     fn retained_bytes(&self) -> usize {
         match self {
             Self::Path {
@@ -831,6 +842,43 @@ impl SvgSceneNode {
         }
     }
 
+    fn local_transform(&self) -> LayoutTransform2D {
+        match self {
+            Self::Shape(shape) => shape.transform,
+            Self::Text { transform, .. }
+            | Self::Embedded { transform, .. }
+            | Self::Container { transform, .. } => *transform,
+        }
+    }
+
+    fn clips(&self, parent: LayoutTransform2D, to_viewport: LayoutTransform2D) -> SvgNodeClips<'_> {
+        let (viewport, effects) = match self {
+            Self::Shape(shape) => (None, shape.effects.as_deref()),
+            Self::Text { effects, .. } => (None, effects.as_deref()),
+            Self::Container { clip, effects, .. } => (
+                clip.map(|(rect, placement)| (rect, parent.concatenate(placement))),
+                effects.as_deref(),
+            ),
+            Self::Embedded { content, .. } => {
+                return SvgNodeClips {
+                    viewport: content
+                        .clips_overflow
+                        .then_some((content.bounds, to_viewport)),
+                    path: content.clip.as_deref().map(|clip| SvgClipPlacement {
+                        clip: &clip.clip,
+                        to_viewport: to_viewport.concatenate(clip.to_content),
+                    }),
+                };
+            }
+        };
+        SvgNodeClips {
+            viewport,
+            path: effects
+                .and_then(|effects| effects.clip.as_ref())
+                .map(|clip| SvgClipPlacement { clip, to_viewport }),
+        }
+    }
+
     pub(crate) fn retained_payload_bytes(&self) -> usize {
         match self {
             Self::Shape(shape) => shape.retained_bytes(),
@@ -869,9 +917,16 @@ pub struct SvgTextSpanGeometry {
 pub struct SvgEmbeddedContent {
     pub bounds: LayoutRect,
     pub clips_overflow: bool,
+    pub clip: Option<Arc<SvgEmbeddedClip>>,
     pub snapshot: Arc<PaintSnapshot>,
     pub opacity: f32,
     pub blend: PaintBlendMode,
+}
+
+/// A clip resolved in SVG user units and placed in embedded CSS coordinates.
+pub struct SvgEmbeddedClip {
+    pub clip: SvgClip,
+    pub to_content: LayoutTransform2D,
 }
 
 impl SvgEmbeddedContent {
@@ -882,12 +937,34 @@ impl SvgEmbeddedContent {
             + self.snapshot.fonts.capacity() * size_of::<crate::PaintFontResource>()
             + self.snapshot.images.capacity() * size_of::<crate::PaintImageResource>()
             + self.snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
+            + self.clip.as_deref().map_or(0, |clip| {
+                size_of::<SvgEmbeddedClip>() + clip.clip.retained_bytes()
+            })
     }
 }
 
 #[derive(Default)]
 pub struct SvgSceneGeometry {
     pub(crate) objects: Vec<(usize, LayoutQuad)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SvgAncestorClip {
+    pub(crate) rect: LayoutQuad,
+    pub(crate) is_svg_root: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SvgClipPlacement<'a> {
+    clip: &'a SvgClip,
+    to_viewport: LayoutTransform2D,
+}
+
+/// Paint and spatial queries read the same clip geometry and placement.
+#[derive(Default)]
+struct SvgNodeClips<'a> {
+    viewport: Option<(LayoutRect, LayoutTransform2D)>,
+    path: Option<SvgClipPlacement<'a>>,
 }
 
 impl SvgSceneInput {
@@ -899,49 +976,48 @@ impl SvgSceneInput {
 
     pub(crate) fn try_for_each_embedded_placement(
         &self,
-        mut visit: impl FnMut(usize, LayoutTransform2D, &[LayoutQuad]) -> Option<()>,
+        mut visit: impl FnMut(usize, LayoutTransform2D, &[SvgAncestorClip]) -> Option<()>,
     ) -> Option<()> {
         fn walk(
             nodes: &[SvgSceneNode],
             index_offset: isize,
             transform: LayoutTransform2D,
-            clips: &mut Vec<LayoutQuad>,
-            visit: &mut impl FnMut(usize, LayoutTransform2D, &[LayoutQuad]) -> Option<()>,
+            clips: &mut Vec<SvgAncestorClip>,
+            visit: &mut impl FnMut(usize, LayoutTransform2D, &[SvgAncestorClip]) -> Option<()>,
         ) -> Option<()> {
             for node in nodes {
-                match node {
-                    SvgSceneNode::Container {
-                        transform: local,
-                        clip,
-                        children,
-                        ..
-                    } => {
-                        let previous_clip_count = clips.len();
-                        if let Some((rect, placement)) = clip {
-                            clips.push(transform.concatenate(*placement).map_rect(*rect));
-                        }
-                        walk(
-                            children.nodes(),
-                            index_offset + children.index_offset,
-                            transform.concatenate(*local),
-                            clips,
-                            visit,
-                        )?;
-                        clips.truncate(previous_clip_count);
-                    }
-                    SvgSceneNode::Embedded {
-                        element_index,
-                        transform: local,
-                        ..
-                    } => {
-                        visit(
-                            element_index.saturating_add_signed(index_offset),
-                            transform.concatenate(*local),
-                            clips,
-                        )?;
-                    }
-                    _ => {}
+                if matches!(node, SvgSceneNode::Shape(_) | SvgSceneNode::Text { .. }) {
+                    continue;
                 }
+                let index = node.element_index().saturating_add_signed(index_offset);
+                let is_svg_root = index == 0;
+                let local_to_viewport = transform.concatenate(node.local_transform());
+                let placed = node.clips(transform, local_to_viewport);
+                let previous_clip_count = clips.len();
+                if let Some(path) = placed.path {
+                    clips.push(SvgAncestorClip {
+                        rect: path.clip.bounds_quad(path.to_viewport),
+                        is_svg_root,
+                    });
+                }
+                if let Some((rect, placement)) = placed.viewport {
+                    clips.push(SvgAncestorClip {
+                        rect: placement.map_rect(rect),
+                        is_svg_root,
+                    });
+                }
+                if let SvgSceneNode::Container { children, .. } = node {
+                    walk(
+                        children.nodes(),
+                        index_offset + children.index_offset,
+                        local_to_viewport,
+                        clips,
+                        visit,
+                    )?;
+                } else {
+                    visit(index, local_to_viewport, clips)?;
+                }
+                clips.truncate(previous_clip_count);
             }
             Some(())
         }
@@ -1072,69 +1148,66 @@ impl SvgProjection {
         index_offset: isize,
         parent: LayoutTransform2D,
     ) -> Option<LayoutRect> {
-        let (index, local, bounds) = match child {
+        let local = child.local_transform();
+        let to_viewport = parent.concatenate(local);
+        let clips = self
+            .paint
+            .as_ref()
+            .map_or_else(SvgNodeClips::default, |_| child.clips(parent, to_viewport));
+        let bounds = match child {
             SvgSceneNode::Shape(shape) => {
                 let bounds = geometry_bounds(&shape.geometry)?;
                 if let Some(paint) = &mut self.paint {
-                    let transform = parent.concatenate(shape.transform);
                     let layer = paint.begin_opacity_group(shape.opacity, shape.blend);
                     if let Some(effects) = shape.effects.as_deref() {
-                        paint.begin_effects(effects, transform);
+                        paint.begin_effects(effects, to_viewport, clips.path);
                     }
-                    paint.add_shape(shape, bounds, transform);
+                    paint.add_shape(shape, bounds, to_viewport);
                     if let Some(effects) = shape.effects.as_deref() {
-                        paint.end_effects(effects, transform);
+                        paint.end_effects(effects, to_viewport, clips.path);
                     }
                     paint.end_opacity_group(layer);
                 }
-                (shape.element_index, shape.transform, bounds)
+                bounds
             }
             SvgSceneNode::Text {
-                element_index,
-                transform,
                 text,
                 brushes,
                 spans,
                 opacity,
                 blend,
                 effects,
+                ..
             } => {
-                let local_to_viewport = parent.concatenate(*transform);
                 if let Some(geometry) = &mut self.geometry {
                     for span in spans {
-                        let quad = local_to_viewport.map_rect(span.bounds);
+                        let quad = to_viewport.map_rect(span.bounds);
                         geometry
                             .objects
                             .push((span.element_index.saturating_add_signed(index_offset), quad));
                     }
                 }
                 if let Some(paint) = &mut self.paint {
-                    let transform = local_to_viewport;
                     let layer = paint.begin_opacity_group(*opacity, *blend);
                     if let Some(effects) = effects.as_deref() {
-                        paint.begin_effects(effects, transform);
+                        paint.begin_effects(effects, to_viewport, clips.path);
                     }
-                    paint.note_paint_bounds(text.ink_bounds(), transform);
+                    paint.note_paint_bounds(text.ink_bounds(), to_viewport);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
                         brushes: brushes.clone(),
-                        transform,
+                        transform: to_viewport,
                     });
                     if let Some(effects) = effects.as_deref() {
-                        paint.end_effects(effects, transform);
+                        paint.end_effects(effects, to_viewport, clips.path);
                     }
                     paint.end_opacity_group(layer);
                 }
-                (*element_index, *transform, text.bounds())
+                text.bounds()
             }
-            SvgSceneNode::Embedded {
-                element_index,
-                transform,
-                content,
-            } => {
-                let local_to_viewport = parent.concatenate(*transform);
+            SvgSceneNode::Embedded { content, .. } => {
                 if let Some(paint) = &mut self.paint {
-                    let clip = content.clips_overflow.then_some(content.bounds);
+                    let clip = clips.viewport.map(|(rect, _)| rect);
                     let ink_bounds = clip.unwrap_or_else(|| {
                         let size = content.snapshot.content_size;
                         LayoutRect::new(
@@ -1144,28 +1217,31 @@ impl SvgProjection {
                             size.height.max(content.bounds.height),
                         )
                     });
-                    paint.note_paint_bounds(ink_bounds, local_to_viewport);
+                    paint.note_paint_bounds(ink_bounds, to_viewport);
+                    if let Some(path) = clips.path {
+                        paint.begin_clip(path);
+                    }
                     paint.commands.push(SvgPaintCommand::Embedded {
                         snapshot: content.snapshot.clone(),
-                        transform: local_to_viewport,
+                        transform: to_viewport,
                         clip,
                         ink_bounds,
                         opacity: content.opacity,
                         blend: content.blend,
                     });
+                    if let Some(path) = clips.path {
+                        paint.end_clip(path);
+                    }
                 }
-                (*element_index, *transform, content.bounds)
+                content.bounds
             }
             SvgSceneNode::Container {
-                element_index,
-                transform,
-                clip,
                 opacity,
                 blend,
                 effects,
                 children,
+                ..
             } => {
-                let local_to_viewport = parent.concatenate(*transform);
                 let layer = self
                     .paint
                     .as_mut()
@@ -1173,39 +1249,39 @@ impl SvgProjection {
                 if let Some(paint) = &mut self.paint
                     && let Some(effects) = effects.as_deref()
                 {
-                    paint.begin_effects(effects, local_to_viewport);
+                    paint.begin_effects(effects, to_viewport, clips.path);
                 }
                 if let Some(paint) = &mut self.paint
-                    && let Some((rect, local)) = clip
+                    && let Some((rect, transform)) = clips.viewport
                 {
                     paint.commands.push(SvgPaintCommand::PushClip {
-                        shape: PaintShape::rect(*rect),
-                        transform: parent.concatenate(*local),
+                        shape: PaintShape::rect(rect),
+                        transform,
                     });
                 }
                 let bounds = self.project_children(
                     children.nodes(),
                     index_offset + children.index_offset,
-                    local_to_viewport,
+                    to_viewport,
                 );
                 if let Some(paint) = &mut self.paint
-                    && clip.is_some()
+                    && clips.viewport.is_some()
                 {
                     paint.commands.push(SvgPaintCommand::PopClip);
                 }
                 if let Some(paint) = &mut self.paint {
                     if let Some(effects) = effects.as_deref() {
-                        paint.end_effects(effects, local_to_viewport);
+                        paint.end_effects(effects, to_viewport, clips.path);
                     }
                     paint.end_opacity_group(layer);
                 }
-                (*element_index, *transform, bounds?)
+                bounds?
             }
         };
         if let Some(geometry) = &mut self.geometry {
             geometry.objects.push((
-                index.saturating_add_signed(index_offset),
-                parent.concatenate(local).map_rect(bounds),
+                child.element_index().saturating_add_signed(index_offset),
+                to_viewport.map_rect(bounds),
             ));
         }
         Some(local.map_rect(bounds).bounding_rect())
@@ -1441,27 +1517,20 @@ impl SvgPaintScene {
         }
     }
 
-    fn begin_effects(&mut self, effects: &SvgEffects, transform: LayoutTransform2D) {
+    fn begin_effects(
+        &mut self,
+        effects: &SvgEffects,
+        transform: LayoutTransform2D,
+        clip: Option<SvgClipPlacement<'_>>,
+    ) {
         if let Some(mask) = &effects.mask {
             self.commands.push(SvgPaintCommand::PushMask {
                 region: mask.region,
                 transform,
             });
         }
-        if let Some(clip) = &effects.clip {
-            self.commands.push(match clip {
-                SvgClip::Path {
-                    shape,
-                    transform: clip_transform,
-                } => SvgPaintCommand::PushClip {
-                    shape: shape.clone(),
-                    transform: transform.concatenate(*clip_transform),
-                },
-                SvgClip::Mask(mask) => SvgPaintCommand::PushMask {
-                    region: mask.region,
-                    transform,
-                },
-            });
+        if let Some(clip) = clip {
+            self.begin_clip(clip);
         }
         if let Some(filter) = &effects.filter {
             self.note_paint_bounds(filter.region, transform);
@@ -1472,20 +1541,19 @@ impl SvgPaintScene {
         }
     }
 
-    fn end_effects(&mut self, effects: &SvgEffects, transform: LayoutTransform2D) {
+    fn end_effects(
+        &mut self,
+        effects: &SvgEffects,
+        transform: LayoutTransform2D,
+        clip: Option<SvgClipPlacement<'_>>,
+    ) {
         if let Some(filter) = &effects.filter {
             self.commands.push(SvgPaintCommand::PopFilter {
                 effects: filter.effects.len(),
             });
         }
-        if let Some(clip) = &effects.clip {
-            self.commands.push(match clip {
-                SvgClip::Path { .. } => SvgPaintCommand::PopClip,
-                SvgClip::Mask(mask) => SvgPaintCommand::ApplyMask {
-                    mask: mask.clone(),
-                    transform,
-                },
-            });
+        if let Some(clip) = clip {
+            self.end_clip(clip);
         }
         if let Some(mask) = &effects.mask {
             self.commands.push(SvgPaintCommand::ApplyMask {
@@ -1493,6 +1561,32 @@ impl SvgPaintScene {
                 transform,
             });
         }
+    }
+
+    fn begin_clip(&mut self, clip: SvgClipPlacement<'_>) {
+        self.commands.push(match clip.clip {
+            SvgClip::Path {
+                shape,
+                transform: clip_transform,
+            } => SvgPaintCommand::PushClip {
+                shape: shape.clone(),
+                transform: clip.to_viewport.concatenate(*clip_transform),
+            },
+            SvgClip::Mask(mask) => SvgPaintCommand::PushMask {
+                region: mask.region,
+                transform: clip.to_viewport,
+            },
+        });
+    }
+
+    fn end_clip(&mut self, clip: SvgClipPlacement<'_>) {
+        self.commands.push(match clip.clip {
+            SvgClip::Path { .. } => SvgPaintCommand::PopClip,
+            SvgClip::Mask(mask) => SvgPaintCommand::ApplyMask {
+                mask: mask.clone(),
+                transform: clip.to_viewport,
+            },
+        });
     }
 
     fn begin_opacity_group(&mut self, opacity: f32, blend: PaintBlendMode) -> Option<OpacityGroup> {

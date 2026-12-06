@@ -290,32 +290,22 @@ where
     }
 
     pub fn svg_dom_metrics(&self, source: N) -> Option<crate::SvgDomMetrics> {
-        let frozen = self.frozen_inline_svg.as_ref()?;
+        let view = self.source_view(source);
+        let frozen = view.tree.frozen_inline_svg.as_ref()?;
         if let Some(input) = frozen.input(source) {
             return input.dom_metrics(0);
         }
         let &(root, index) = frozen.owners.get(&source)?;
-        let input = frozen.input(root)?;
-        input.dom_metrics(index).or_else(|| {
-            input
-                .embedded_layout_for_slot(index)?
-                .tree
-                .svg_dom_metrics(source)
-        })
+        frozen.input(root)?.dom_metrics(index)
     }
 
     /// The used CSS viewport of an outer SVG and its placement in this
     /// publication. Embedded CSS layouts contribute their local transforms.
     pub fn svg_viewport_coordinates(&self, source: N) -> Option<(LayoutSize, LayoutTransform2D)> {
-        if let Some((size, space)) = self.local_svg_viewport_space(source) {
-            return Some((size, space.local_to_viewport));
-        }
-        let (root, subtree) = self.embedded_svg_css_layout(source)?;
-        let (size, local) = subtree.tree.svg_viewport_coordinates(source)?;
-        let outer = self
-            .embedded_svg_css_space(root, subtree)?
-            .local_to_viewport;
-        Some((size, outer.concatenate(local)))
+        let view = self.source_view(source);
+        let (size, local) = view.tree.local_svg_viewport_space(source)?;
+        let to_viewport = view.viewport_space()?.local_to_viewport;
+        Some((size, to_viewport.concatenate(local.local_to_viewport)))
     }
 
     /// Whether a published CSS subtree inside SVG owns this source.
@@ -332,31 +322,21 @@ where
         Some((root, frozen.input(root)?.embedded_layout_for_slot(index)?))
     }
 
-    /// Outer-to-inner embeddings on the way to a source's owning CSS tree.
-    pub(super) fn embedded_svg_css_ancestry<'tree>(
-        &'tree self,
-        source: N,
-    ) -> impl Iterator<Item = (&'tree Self, N, &'tree crate::InlineSvgEmbeddedLayout<N>)> {
-        let embedding = move |tree: &'tree Self| {
-            let (root, subtree) = tree.embedded_svg_css_layout(source)?;
-            Some((tree, root, subtree))
-        };
-        std::iter::successors(embedding(self), move |&(_, _, subtree)| {
-            embedding(&subtree.tree)
+    pub(super) fn css_layout_trees(&self) -> impl Iterator<Item = &Self> {
+        let mut first = Some(self);
+        let mut pending = Vec::new();
+        std::iter::from_fn(move || {
+            let tree = first.take().or_else(|| pending.pop())?;
+            if let Some(svg) = &tree.frozen_inline_svg {
+                pending.extend(svg.inputs.values().flat_map(|input| {
+                    input
+                        .embedded
+                        .iter()
+                        .map(|embedding| embedding.tree.as_ref())
+                }));
+            }
+            Some(tree)
         })
-    }
-
-    pub(super) fn embedded_svg_css_space(
-        &self,
-        root: N,
-        subtree: &crate::InlineSvgEmbeddedLayout<N>,
-    ) -> Option<FrozenCoordinateSpace> {
-        let (_, mut space) = self.local_svg_viewport_space(root)?;
-        space.local_to_viewport = space.local_to_viewport.concatenate(subtree.to_svg_viewport);
-        space.local_to_viewport_ignoring_css_transforms = space
-            .local_to_viewport_ignoring_css_transforms
-            .concatenate(subtree.to_svg_viewport);
-        Some(space)
     }
 
     pub(super) fn local_svg_viewport_space(

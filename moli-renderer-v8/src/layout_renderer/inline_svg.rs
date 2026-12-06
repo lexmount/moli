@@ -391,19 +391,30 @@ pub(crate) fn pending_svg_geometry(
     let mut seen = HashSet::new();
     sources
         .filter_map(|source| {
-            // Object quads belong to elements. Nested SVGs use the nearest
-            // ancestor that acquired a measured CSS viewport of its own.
-            host.element(source)?;
+            // Nested SVGs use the nearest ancestor that acquired a measured
+            // CSS viewport of its own. Text nodes only have CSS fragments
+            // when their nearest SVG ancestor is a foreignObject.
+            let source_node = host.node(source)?;
+            let mut needs_css_owner = source_node.is_text();
+            if !needs_css_owner && !source_node.is_element() {
+                return None;
+            }
             let mut node = source;
             while let Some(parent) =
                 crate::dom_presentation::flat_parent(host, tree.source_root(), node)
             {
-                if host
-                    .element(parent)
-                    .is_some_and(|element| element.is_svg_element("svg"))
-                    && let Some(size) = tree.pending_svg_viewport(parent)
-                {
-                    return Some((parent, size));
+                if let Some(element) = host.element(parent) {
+                    if needs_css_owner && element.namespace() == moli_svg::SVG_NAMESPACE {
+                        if !element.is_svg_element("foreignObject") {
+                            return None;
+                        }
+                        needs_css_owner = false;
+                    }
+                    if element.is_svg_element("svg")
+                        && let Some(size) = tree.pending_svg_viewport(parent)
+                    {
+                        return Some((parent, size));
+                    }
                 }
                 node = parent;
             }

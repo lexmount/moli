@@ -279,23 +279,17 @@ where
         mut specialize: impl FnMut(&LayoutQuery<N>) -> Option<LayoutQueryAnswer<N>>,
     ) -> LayoutAnswers<N> {
         let mut outputs = HashMap::new();
-        // Tiny batches keep the allocation-free direct source lookup. Count
-        // eligible queries, including repeats of a source used by many ranges.
-        if batch
-            .queries
-            .iter()
-            .filter_map(LayoutQuery::fragment_source)
-            .take(4)
-            .count()
-            == 4
-        {
-            outputs.extend(
-                batch
-                    .queries
-                    .iter()
-                    .filter_map(LayoutQuery::fragment_source)
-                    .map(|source| (source, None)),
-            );
+        // The local batch scan keeps its allocation-free small-query path.
+        // Embedded sources take the same owner-aware route as direct queries.
+        let local_sources = || {
+            batch
+                .queries
+                .iter()
+                .filter_map(LayoutQuery::fragment_source)
+                .filter(|&source| !self.contains_embedded_svg_css_source(source))
+        };
+        if local_sources().take(4).count() == 4 {
+            outputs.extend(local_sources().map(|source| (source, None)));
             self.source_outputs(&mut outputs);
         }
         let answers = batch
