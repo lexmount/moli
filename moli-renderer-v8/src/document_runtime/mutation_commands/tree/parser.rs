@@ -23,7 +23,7 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         mutation: ParserDomMutation,
-        upgrade_connected_subtrees: bool,
+        live_fragment: bool,
     ) {
         self.apply_parser_dom_mutation_to_live_dom_host_with_options(
             scope,
@@ -31,7 +31,8 @@ impl DocumentRuntime {
             mutation,
             RuntimeMutationOptions::parser_tree_sink(),
             TreeMutationSourceProfile {
-                upgrade_connected_subtrees,
+                preserve_connection: !live_fragment,
+                upgrade_connected_subtrees: live_fragment,
                 ..TreeMutationSourceProfile::parser_tree_sink()
             },
         );
@@ -252,7 +253,7 @@ impl DocumentRuntime {
             scope,
             host_ptr,
             insertion_plan,
-            profile.upgrade_connected_subtrees,
+            profile,
         );
         self.enforce_details_exclusivity_after_insertion(
             scope,
@@ -278,12 +279,13 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         insertion_plan: &TreeInsertionPlan<'_>,
-        upgrade_connected_subtrees: bool,
+        profile: TreeMutationSourceProfile,
     ) {
         let lifecycle_quiescent =
             unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent();
         let adopted_across_documents = insertion_plan.adoption.crosses_documents();
         let mut connected_roots = Vec::new();
+        let mut reinserted_roots = Vec::new();
         let mut removed_from_lifecycle_roots = Vec::new();
         let mut form_state_roots = Vec::new();
         let mut form_owner_roots = Vec::new();
@@ -300,6 +302,13 @@ impl DocumentRuntime {
                     connected_roots.push(root);
                 }
                 (true, true) if !lifecycle_quiescent && adopted_across_documents => {
+                    connected_roots.push(root);
+                }
+                (true, true) if !lifecycle_quiescent && !profile.preserve_connection => {
+                    // The adoption agency can reinsert a connected subtree
+                    // during streaming fragment parsing. Its removal and
+                    // insertion reactions both belong to this insertion step.
+                    reinserted_roots.push(root);
                     connected_roots.push(root);
                 }
                 (true, true)
@@ -335,6 +344,9 @@ impl DocumentRuntime {
                 insertion_plan.adoption.custom_elements(),
             );
         }
+        for root in reinserted_roots {
+            custom_elements::enqueue_disconnected_callbacks_for_subtree(scope, host_ptr, root);
+        }
         self.enqueue_parser_form_state_custom_element_reactions(scope, host_ptr, &form_state_roots);
         self.enqueue_custom_element_form_association_callbacks_for_form_owner_subtrees(
             scope,
@@ -345,7 +357,7 @@ impl DocumentRuntime {
             scope,
             host_ptr,
             &connected_roots,
-            upgrade_connected_subtrees,
+            profile.upgrade_connected_subtrees,
         );
         self.enqueue_tree_removed_lifecycle_reactions(
             scope,
