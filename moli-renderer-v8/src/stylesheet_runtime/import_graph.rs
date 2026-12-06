@@ -4,11 +4,12 @@
 //! inline stylesheet code decide where to install the graph and take its parses.
 
 use super::*;
-use crate::live_stylesheet::import_url_identity;
+use crate::live_stylesheet::{
+    MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS, MAX_DATA_STYLESHEET_IMPORT_URL_BYTES,
+    decode_data_stylesheet, import_url_identity,
+};
 use crate::stylesheet_blocking::{StylesheetFetchOptions, StylesheetFetcher};
 use futures_util::future::{BoxFuture, join_all};
-use moli_encoding::decode_css_stylesheet;
-use moli_web_mime::{data_url_body_and_mime_type, mime_charset};
 use style::context::QuirksMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,9 +23,6 @@ pub(in crate::document_runtime) enum ConnectedStyleImportReadiness {
     Ready(bool),
     Pending(Vec<Url>),
 }
-
-const MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS: usize = 16;
-const MAX_DATA_STYLESHEET_IMPORT_URL_BYTES: usize = 16 * 1024;
 
 #[derive(Default)]
 struct ConnectedNetworkStyleImportGraph {
@@ -226,10 +224,9 @@ fn fetch_data_stylesheet_import(
     {
         return StylesheetFetchTerminal::network_error("data stylesheet import expansion limit");
     }
-    let Some((body, mime_type)) = data_url_body_and_mime_type(url.as_str()) else {
+    let Some(css_text) = decode_data_stylesheet(url) else {
         return StylesheetFetchTerminal::network_error("invalid data stylesheet import");
     };
-    let (css_text, _) = decode_css_stylesheet(&body, mime_charset(&mime_type).as_deref(), None);
     StylesheetFetchTerminal::ready(
         crate::protocol_types::NavigationResponse::from_text_body(
             url.clone(),
@@ -247,17 +244,9 @@ pub(in crate::document_runtime) fn data_stylesheet_import_readiness(
     if stylesheet_url.scheme() != "data" {
         return DataStylesheetImportReadiness::NoImports;
     }
-    if stylesheet_url.as_str().len() > MAX_DATA_STYLESHEET_IMPORT_URL_BYTES {
-        return DataStylesheetImportReadiness::Failed;
-    }
-    let Some((body, mime_type)) = data_url_body_and_mime_type(stylesheet_url.as_str()) else {
+    let Some(css_text) = decode_data_stylesheet(stylesheet_url) else {
         return DataStylesheetImportReadiness::Failed;
     };
-    // Chromium treats a data: URL selected by a stylesheet request as CSS even
-    // when its media type is omitted or is not text/css. HTTP response MIME
-    // enforcement belongs to the network stylesheet response validator and
-    // must not be reused for this local-scheme path.
-    let (css_text, _) = decode_css_stylesheet(&body, mime_charset(&mime_type).as_deref(), None);
     let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
         &css_text,
         stylesheet_url,
@@ -288,9 +277,6 @@ pub(in crate::document_runtime) fn connected_style_import_readiness(
         if url.scheme() != "data" {
             pending.push(url);
             continue;
-        }
-        if url.as_str().len() > MAX_DATA_STYLESHEET_IMPORT_URL_BYTES {
-            return ConnectedStyleImportReadiness::Ready(false);
         }
         data_expansions += 1;
         if data_expansions > MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS {
