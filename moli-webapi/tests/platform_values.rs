@@ -591,7 +591,7 @@ fn audio_data_copies_native_ranges_after_conversion_and_detaches_only_valid_tran
             const bytes = new Uint8Array([99, 0, 255, 128, 64, 192, 16, 99]);
             const init = {
                 format: 'u8', sampleRate: 2, numberOfFrames: 3, numberOfChannels: 2,
-                timestamp: -12, data: bytes.subarray(1, 7),
+                timestamp: -12, data: bytes.subarray(1),
                 get transfer() {
                     bytes[4] = 96;
                     return [bytes.buffer];
@@ -619,6 +619,15 @@ fn audio_data_copies_native_ranges_after_conversion_and_detaches_only_valid_tran
             throws('DataCloneError', () => new AudioData({...one, transfer: [buffer.buffer, buffer.buffer]}));
             throws('TypeError', () => new AudioData({...one, numberOfFrames: 2, transfer: [buffer.buffer]}));
             check(buffer.byteLength === 1);
+
+            const shared = new Uint8Array(new SharedArrayBuffer(8));
+            shared.set([99, 99, 17, 34, 51, 99, 99, 99]);
+            const pcm = new AudioData({...one, numberOfFrames: 2, data: shared.subarray(2)});
+            shared.fill(0);
+            const copied = new Uint8Array(2);
+            pcm.copyTo(copied, {planeIndex: 0});
+            check(copied.join() === '17,34');
+
             throws('InvalidStateError', () => clone.copyTo(out, {
                 get planeIndex() { clone.close(); return 0; }
             }));
