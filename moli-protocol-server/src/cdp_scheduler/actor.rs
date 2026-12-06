@@ -2832,12 +2832,37 @@ mod tests {
                     "patterns": [{"urlPattern": "*held", "requestStage": "Request"}],
                 }});
                 let _ = handle.process_message_for_test(&enable.to_string()).await.unwrap();
-                let (paused, _, predecessor) = handle.process_message_for_test(&json!({
+                let navigate = json!({
                     "id": 3, "sessionId": session_id, "method": "Page.navigate",
                     "params": {"url": "http://unused.example/held"},
-                }).to_string()).await.unwrap().into_protocol_event_parts();
-                assert!(predecessor.is_empty());
-                let request_id = paused.into_iter().map(BackgroundProtocolEvent::into_protocol_message)
+                }).to_string();
+                let paused = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    let mut output = ProtocolOutputSequence::empty();
+                    let navigation = handle.process_message_for_test(&navigate);
+                    tokio::pin!(navigation);
+                    let outcome = loop {
+                        while let Some(ready) = scheduler.try_advance_ready_turn() {
+                            output.append(ready);
+                        }
+                        tokio::select! {
+                            outcome = &mut navigation => break outcome.unwrap(),
+                            input = receivers.recv_interleaved_input() => {
+                                let input = input.expect("navigation scheduler input");
+                                let events = Box::pin(scheduler.complete_interleaved_scheduler_input(&mut receivers, input))
+                                    .await
+                                    .unwrap_or_else(|failure| panic!("navigation scheduler input failed: {:?}", failure.into_parts().1));
+                                output.append(events);
+                            }
+                        }
+                    };
+                    let events = Box::pin(scheduler.apply_renderer_owner_turn_outcome(&mut receivers, outcome))
+                        .await
+                        .unwrap_or_else(|failure| panic!("navigation output failed: {:?}", failure.into_parts().1));
+                    output.append(events);
+                    output
+                }).await.expect("the navigation reaches its Fetch pause while scheduler inputs are driven");
+                let request_id = paused.into_background_events().into_iter()
+                    .map(BackgroundProtocolEvent::into_protocol_message)
                     .find(|message| message["method"] == "Fetch.requestPaused")
                     .unwrap()["params"]["requestId"].clone();
                 let mut command = json!({

@@ -2956,9 +2956,11 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     };
     if beforeunload == BeforeUnloadCheck::Required
         && requested_url.scheme() != "javascript"
-        && let Some(source) = conn.target_page_residence_identity_for_owner(owner)
-        && let Some(page) = conn.loaded_page_mut_for_owner(owner)
+        && let Some(source) = conn.target_page_residence_identity_for_owner(&owner)
+        && let Some(page) = conn.loaded_page_mut_for_owner(command_owner)
     {
+        // Dispatch the source Document's check through the active inspector
+        // binding. The pending navigation itself belongs to the page target.
         let pending = page.start_check_main_document_beforeunload();
         return NavigateCommandStart::PendingBeforeUnload(Box::new(
             PendingBeforeUnloadNavigationCommand::new(conn, source, navigation, pending, out),
@@ -2979,7 +2981,6 @@ fn start_prepared_main_document_navigation(
         fetch_request_stage,
         allow_background_navigation,
     } = navigation;
-    let owner = &navigation_state.owner.clone();
     if let Some(mut pending) = pending_fetch_navigation {
         let request_pause = fetch::prepare_navigation_request_pause(conn, &mut pending);
         if fetch_request_stage == FetchRequestStage::Request && request_pause {
