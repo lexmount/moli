@@ -348,6 +348,9 @@ impl DocumentRuntime {
                     .option_nearest_ancestor_select(handle)
                     .filter(|&select| {
                         if self.is_multiple_select(select) {
+                            if !connected && !is_atomic_move {
+                                return false;
+                            }
                             // Reordering existing options changes the order of the clones.
                             return previous_select != Some(select)
                                 || insertion_plan.parent == select
