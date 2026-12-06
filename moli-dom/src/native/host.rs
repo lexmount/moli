@@ -16,6 +16,7 @@ mod clone;
 mod collections;
 mod content_patch;
 mod document;
+mod element_reference;
 mod flat_tree;
 mod focus;
 #[cfg(test)]
@@ -36,6 +37,7 @@ mod types;
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
 pub(super) use content_patch::ContentPatchMarkers;
 pub use content_patch::HtmlContentPatchPlan;
+pub use element_reference::ElementReference;
 pub use focus::DomFocusStateChange;
 pub use html_serialization::{
     ShadowRootInclusion, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
