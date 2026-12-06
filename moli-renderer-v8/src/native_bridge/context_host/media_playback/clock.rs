@@ -90,15 +90,21 @@ impl PageScriptHost {
     }
 
     pub(crate) fn synchronize_media_clock(&mut self, media: DomHandle) {
+        if self.sample_media_clock(media) {
+            self.queue_media_boundary_event(media);
+        }
+    }
+
+    fn sample_media_clock(&mut self, media: DomHandle) -> bool {
         let duration = self.media_duration(media);
         let Some((_, rate, running)) = self.media_clock_controls(media) else {
-            return;
+            return false;
         };
         let Some(state) = self.media_playback.elements.get_mut(&media) else {
-            return;
+            return false;
         };
         let Some(clock) = state.clock.as_mut() else {
-            return;
+            return false;
         };
         let now = Instant::now();
         let was_running = clock.running;
@@ -121,12 +127,10 @@ impl PageScriptHost {
         {
             clock.running = running;
         }
-        if was_running {
-            self.queue_media_boundary_event(media);
-        }
         if !running || rate == 0.0 {
             self.cancel_media_clock_tick(media);
         }
+        was_running
     }
 
     pub(crate) fn rebase_media_clock_from_element(&mut self, media: DomHandle) {
@@ -289,7 +293,7 @@ pub(super) fn dispatch_media_clock_tick(
         let previous_position = clock.position;
         clock.pending_task = None;
         clock.wakeup = None;
-        runtime.synchronize_media_clock(media);
+        runtime.sample_media_clock(media);
         let changed = runtime
             .dom_host()
             .node(media)
@@ -314,7 +318,7 @@ pub(super) fn dispatch_media_clock_tick(
     // Author callbacks can reenter the host, so no mutable host reference may
     // span cue or timeupdate dispatch.
     if changed {
-        element::refresh_media_active_text_track_cues(scope, host, media);
+        element::advance_media_text_track_cues(scope, host, media);
     }
     if unsafe { &*host }.playback_is_current(media, document, epoch) {
         PageScriptHost::process_media_playback_boundary(scope, host, media);

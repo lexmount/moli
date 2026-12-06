@@ -5,7 +5,7 @@ use crate::webidl;
 use moli_web_mime::media_mime_support;
 
 use super::super::{
-    apply_default_text_track_modes_for_media, html_media_element_method_receiver,
+    advance_media_text_track_cues, html_media_element_method_receiver,
     refresh_media_active_text_track_cues,
 };
 use super::attributes::queue_media_load_for_explicit_request;
@@ -109,7 +109,6 @@ fn play<'s>(
 ) {
     let _ = unsafe { &mut *runtime_ptr }.bind_media_playback_global(scope, handle, receiver);
     PageScriptHost::request_media_play(scope, runtime_ptr, handle, resolver);
-    apply_default_text_track_modes_for_media(scope, runtime_ptr, handle);
     refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
 }
 
@@ -143,7 +142,9 @@ fn pause<'s>(
     if empty {
         queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     }
-    unsafe { &mut *runtime_ptr }.pause_media_playback(scope, handle);
+    if unsafe { &mut *runtime_ptr }.pause_media_playback(scope, handle) {
+        advance_media_text_track_cues(scope, runtime_ptr, handle);
+    }
 }
 
 pub(in crate::native_bridge) fn media_load_callback<'s>(

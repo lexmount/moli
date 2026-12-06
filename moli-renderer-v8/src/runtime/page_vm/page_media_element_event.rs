@@ -10,6 +10,11 @@ use super::{IntoPageTaskCompletion, PageTaskCompletion, PageVm};
 impl IntoPageTaskCompletion for PageMediaElementEventTurnAction {
     fn into_page_task_completion(self) -> PageTaskCompletion {
         match self.target_effect {
+            PageMediaElementEventTargetEffect::DispatchedToCurrentOwner
+                if self.kind == RendererPageMediaElementEventTaskKind::TextTrackSelection =>
+            {
+                PageTaskCompletion::CheckpointOnly
+            }
             PageMediaElementEventTargetEffect::DispatchedToCurrentOwner => {
                 PageTaskCompletion::CallbackCompletion
             }

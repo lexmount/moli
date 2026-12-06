@@ -14,8 +14,8 @@ use super::{MediaLoadSequenceId, PageScriptHost, WindowTaskTarget};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
 use crate::native_bridge::element::{
-    dispatch_text_control_event, queue_media_load_network_terminal_followup,
-    refresh_media_active_text_track_cues,
+    advance_media_text_track_cues, dispatch_text_control_event,
+    queue_media_load_network_terminal_followup,
 };
 use crate::page_task_queue::{
     RendererPageMediaElementEventSender, RendererPageMediaElementEventTaskId,
@@ -991,12 +991,12 @@ fn present_video(
     }
     host.set_media_current_time(media, position);
     host.pump_video(scope, media);
-    if timeupdate {
-        refresh_media_active_text_track_cues(scope, host_ptr, media);
-        dispatch_text_control_event(scope, host_ptr, media, "timeupdate");
-    }
+    advance_media_text_track_cues(scope, host_ptr, media);
     if ended && unsafe { &*host_ptr }.video_ended(media) {
-        dispatch_text_control_event(scope, host_ptr, media, "ended");
+        unsafe { &mut *host_ptr }.queue_video_ended(scope, media);
+    }
+    if timeupdate {
+        dispatch_text_control_event(scope, host_ptr, media, "timeupdate");
     }
 }
 

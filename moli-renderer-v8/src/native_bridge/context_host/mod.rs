@@ -234,7 +234,6 @@ mod stylesheet_subresource_loads;
 mod svg_load;
 mod svg_use;
 pub(crate) use svg_use::SvgUseLoad;
-mod text_track_default_modes;
 mod traversal_state;
 mod user_activation;
 mod user_interaction_tasks;
@@ -756,6 +755,10 @@ impl PendingMediaLoadSequence {
 
     pub(crate) fn selection_id(self) -> MediaLoadSequenceId {
         self.selection_id
+    }
+
+    pub(crate) fn loadstart_dispatched(self) -> bool {
+        self.event_state != PendingMediaLoadEventState::BeforeLoadStart
     }
 
     pub(crate) fn child_sources(self) -> Option<MediaSourceCursor> {
@@ -1321,7 +1324,6 @@ pub(crate) struct PageScriptHost {
     webtransport_tasks: webtransport_tasks::WebTransportTaskState,
     element_toggle_events: element_toggle_events::ElementToggleEventState,
     form_navigations: form_navigations::FormNavigationState,
-    text_track_default_modes: text_track_default_modes::TextTrackDefaultModeState,
     child_document_script_ready_tasks:
         document_script_ready_inputs::ChildDocumentScriptReadyTaskLedger,
     pending_child_external_classic_document_scripts:
