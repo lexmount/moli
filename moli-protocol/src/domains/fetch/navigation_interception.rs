@@ -229,7 +229,7 @@ impl PausedNavigation {
     pub(super) fn resume(self, conn: &mut CdpConnection) -> Option<CommandOutputPlan> {
         match self {
             Self::Request(pending) => resume_navigation_request(conn, *pending),
-            Self::Auth(mut pending) => {
+            Self::Auth(pending) => {
                 let token = pending.document_navigation_token.as_ref()?;
                 if !conn.accepts_pending_document_navigation_for_owner(
                     pending.navigation.owner(),
@@ -237,14 +237,7 @@ impl PausedNavigation {
                 ) {
                     return None;
                 }
-                if let Some(event) =
-                    super::auth::forward_navigation_auth_challenge(conn, &mut pending)
-                {
-                    let mut plan = CommandOutputPlan::default();
-                    plan.push_background_event(event);
-                    return Some(plan);
-                }
-                Some(super::document_navigation::cancel_navigation_auth(
+                Some(super::document_navigation::default_navigation_auth(
                     conn, *pending,
                 ))
             }

@@ -1,9 +1,14 @@
 use anyhow::Result;
 
-use crate::conn::{CdpConnection, Cmd, CommandOwnerScope};
+use crate::conn::{
+    CdpConnection, CdpSessionRoute, Cmd, CommandOwnerScope, CompletedDocumentBodyRead,
+    NavigationTargetOwner, PendingDocumentBodyRead, PendingProtocolSchedulerWork,
+    PreparedCommandWorkflow,
+};
 use crate::domains::command_output::CommandOutputPlan;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::json;
+use tokio::sync::oneshot;
 
 use super::params::RequestIdParam;
 use super::state::{
@@ -75,29 +80,15 @@ fn response_body_source(
 }
 
 pub(super) enum PreparedFetchBodyRead {
-    Transfer {
-        request_id: String,
-        read: Box<crate::conn::PendingDocumentBodyRead>,
-        fallback: Result<Option<FetchResponseBodySource>, CommandOutputPlan>,
-        limit: usize,
-    },
+    DocumentReply(oneshot::Receiver<CommandOutputPlan>),
     ResponseBody {
         body: FetchResponseBodySource,
         limit: usize,
     },
 }
 
-pub(super) enum MaterializedFetchBody {
-    Transfer(serde_json::Value),
-    ResponseBody(serde_json::Value),
-}
-
 pub(super) enum CompletedFetchBodyRead {
-    Transfer {
-        request_id: String,
-        completed: Box<crate::conn::CompletedDocumentBodyRead<Option<MaterializedFetchBody>>>,
-        fallback: Result<Option<FetchResponseBodySource>, CommandOutputPlan>,
-    },
+    DocumentReply(CommandOutputPlan),
     ResponseBody {
         body: FetchResponseBodySource,
         result: Result<serde_json::Value>,
@@ -107,39 +98,10 @@ pub(super) enum CompletedFetchBodyRead {
 impl PreparedFetchBodyRead {
     pub(super) async fn run(self) -> CompletedFetchBodyRead {
         match self {
-            Self::Transfer {
-                request_id,
-                read,
-                fallback,
-                limit,
-            } => {
-                let fallback_body = fallback
-                    .as_ref()
-                    .ok()
-                    .and_then(|body| body.as_ref())
-                    .and_then(|body| body.body.captured().cloned());
-                let completed = read
-                    .materialize(limit)
-                    .await
-                    .map_result_in_worker(move |bytes| {
-                        Ok(match bytes {
-                            Some(bytes) => {
-                                Some(MaterializedFetchBody::Transfer(response_body_result(bytes)))
-                            }
-                            None => match fallback_body {
-                                Some(body) => Some(MaterializedFetchBody::ResponseBody(
-                                    response_body_result(body.materialize_bytes_limited(limit)?),
-                                )),
-                                None => None,
-                            },
-                        })
-                    })
-                    .await;
-                CompletedFetchBodyRead::Transfer {
-                    request_id,
-                    completed: Box::new(completed),
-                    fallback,
-                }
+            Self::DocumentReply(reply) => {
+                CompletedFetchBodyRead::DocumentReply(reply.await.unwrap_or_else(|_| {
+                    CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound)
+                }))
             }
             Self::ResponseBody { body, limit } => {
                 let result = match body.body.clone().materialize(limit).await {
@@ -164,36 +126,7 @@ impl CompletedFetchBodyRead {
         owner: &CommandOwnerScope,
     ) -> CommandOutputPlan {
         match self {
-            Self::Transfer {
-                request_id,
-                completed,
-                fallback,
-            } => {
-                let Some(result) =
-                    conn.finish_pending_fetch_response_body_read_for_owner(owner, *completed)
-                else {
-                    return CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound);
-                };
-                match result {
-                    Ok(Some(MaterializedFetchBody::Transfer(value))) => {
-                        CommandOutputPlan::result(value)
-                    }
-                    Ok(Some(MaterializedFetchBody::ResponseBody(value))) => match fallback {
-                        Ok(Some(body)) if body.is_current(conn, owner) => {
-                            CommandOutputPlan::result(value)
-                        }
-                        _ => CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound),
-                    },
-                    Ok(None) => match fallback {
-                        Err(plan) => plan,
-                        Ok(None) => pending_request_action_output_plan(conn, owner, &request_id),
-                        Ok(Some(_)) => {
-                            CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound)
-                        }
-                    },
-                    Err(error) => CommandOutputPlan::error(-32000, format!("{error:#}")),
-                }
-            }
+            Self::DocumentReply(reply) => reply,
             Self::ResponseBody { body, result } => {
                 if !body.is_current(conn, owner) {
                     return CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound);
@@ -221,33 +154,102 @@ pub(super) fn start_get_response_body_command(
             ));
         }
     };
-    let read = conn.start_pending_fetch_response_body_read_for_owner(&owner, &params.request_id);
-    let fallback = FetchResponseBodySource::capture(conn, &owner, &params.request_id);
     let limit = conn.response_body_materialize_limit();
-    let prepared = match read {
-        Some(read) => PreparedFetchBodyRead::Transfer {
-            request_id: params.request_id.clone(),
-            read: Box::new(read),
-            fallback,
-            limit,
-        },
-        None => match fallback {
-            Ok(Some(body)) => PreparedFetchBodyRead::ResponseBody { body, limit },
-            Ok(None) => {
-                return FetchCommandTaskStep::Complete(pending_request_action_output_plan(
-                    conn,
-                    &owner,
-                    &params.request_id,
-                ));
-            }
-            Err(plan) => return FetchCommandTaskStep::Complete(plan),
-        },
-    };
+    let prepared =
+        match conn.start_pending_fetch_response_body_read_for_owner(&owner, &params.request_id) {
+            Some((read, target)) => start_document_body_read(conn, target, read, limit),
+            None => match FetchResponseBodySource::capture(conn, &owner, &params.request_id) {
+                Ok(Some(body)) => PreparedFetchBodyRead::ResponseBody { body, limit },
+                Ok(None) => {
+                    return FetchCommandTaskStep::Complete(pending_request_action_output_plan(
+                        conn,
+                        &owner,
+                        &params.request_id,
+                    ));
+                }
+                Err(plan) => return FetchCommandTaskStep::Complete(plan),
+            },
+        };
     FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
         cmd.id,
         owner,
         PendingFetchCommandOperation::MaterializeResponseBody(Box::new(prepared)),
     ))
+}
+
+fn start_document_body_read(
+    conn: &mut CdpConnection,
+    target: NavigationTargetOwner,
+    read: PendingDocumentBodyRead,
+    limit: usize,
+) -> PreparedFetchBodyRead {
+    let (respond, reply) = oneshot::channel();
+    let target_id = target
+        .scope()
+        .explicit_route()
+        .and_then(CdpSessionRoute::target_id)
+        .map(str::to_owned);
+    let workflow = PreparedCommandWorkflow::new(move |context| async move {
+        let completed = read
+            .materialize(limit)
+            .await
+            .map_result_in_worker(|bytes| Ok(response_body_result(bytes)))
+            .await;
+        context.complete_in_owner_turn(CommandOutputPlan::default(), move |state, _| {
+            let (response, navigation) = state.finish_fetch_document_body_read(&target, completed);
+            let _ = respond.send(response);
+            navigation
+        })
+    });
+    PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target_id);
+    PreparedFetchBodyRead::DocumentReply(reply)
+}
+
+pub(crate) fn finish_document_body_read(
+    conn: &mut CdpConnection,
+    target: &NavigationTargetOwner,
+    completed: CompletedDocumentBodyRead<serde_json::Value>,
+) -> (CommandOutputPlan, CommandOutputPlan) {
+    let capture_failed = completed.capture_failed();
+    let Some(finished) =
+        conn.finish_pending_fetch_response_body_read_for_owner(target.scope(), completed)
+    else {
+        return (
+            CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound),
+            CommandOutputPlan::default(),
+        );
+    };
+    let (reply, failure) = match finished.result {
+        Ok(value) => (CommandOutputPlan::result(value), None),
+        Err(error) => (
+            CommandOutputPlan::error(-32000, format!("{error:#}")),
+            capture_failed.then_some(error),
+        ),
+    };
+    let mut navigation = CommandOutputPlan::default();
+    if let Some(mut transfer) = finished.released {
+        let (token, source) = transfer.navigation_parts_mut();
+        if source
+            .reply_session_id()
+            .is_some_and(|id| !conn.has_attached_devtools_session(id))
+        {
+            source.reply_to = None;
+        }
+        navigation = if let Some(error) = failure {
+            super::document_navigation::resume_response(
+                conn,
+                token.cloned(),
+                source.clone(),
+                super::PreparedFetchNavigationResponse::Result(Err(error)),
+                Vec::new(),
+            )
+        } else {
+            super::navigation_interception::PausedNavigation::Response(Box::new(transfer))
+                .resume(conn)
+                .unwrap_or_default()
+        };
+    }
+    (reply, navigation)
 }
 
 fn response_body_result(bytes: Vec<u8>) -> serde_json::Value {

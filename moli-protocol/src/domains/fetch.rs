@@ -3,6 +3,7 @@ use anyhow::Result;
 
 mod auth;
 mod body_stream;
+pub(crate) use body_stream::finish_document_body_read;
 mod cleanup;
 mod commands;
 pub(crate) use cleanup::CompletedSubresourceCleanup;

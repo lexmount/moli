@@ -384,6 +384,7 @@ struct InFlightDocumentBodyRead {
     id: u64,
     handle: Option<String>,
     cancellation: Option<moli_fetch::FetchCancelHandle>,
+    resume_after_read: bool,
 }
 
 impl Drop for InFlightDocumentBodyRead {
@@ -419,13 +420,16 @@ pub struct PausedDocumentTransfers {
 #[error("failed to materialize captured response body")]
 struct CapturedResponseBodyMaterializationFailed;
 
+#[derive(Debug, thiserror::Error)]
+#[error("failed to capture streaming document body")]
+struct StreamingDocumentBodyCaptureFailed;
+
 /// Carries only response data, never a navigation or its terminal reply.
 #[derive(Debug)]
 pub(crate) struct PendingDocumentBodyRead {
     request_id: String,
     id: u64,
     body: PausedDocumentBody,
-    response_body_taken_as_stream: bool,
 }
 
 #[derive(Debug)]
@@ -436,7 +440,18 @@ pub(crate) struct CompletedDocumentBodyRead<T> {
     result: Result<T>,
 }
 
+pub(crate) struct FinishedDocumentBodyRead<T> {
+    pub(crate) result: Result<T>,
+    pub(crate) released: Option<PausedDocumentTransfer>,
+}
+
 impl<T: Send + 'static> CompletedDocumentBodyRead<T> {
+    pub(crate) fn capture_failed(&self) -> bool {
+        self.result
+            .as_ref()
+            .is_err_and(|error| error.is::<StreamingDocumentBodyCaptureFailed>())
+    }
+
     pub(crate) async fn map_result_in_worker<U: Send + 'static>(
         self,
         operation: impl FnOnce(T) -> Result<U> + Send + 'static,
@@ -477,7 +492,7 @@ impl PausedDocumentTransfers {
     ) -> bool {
         self.transfers
             .get(request_id)
-            .is_some_and(|transfer| transfer.interception_session_id.as_deref() == session_id)
+            .is_some_and(|transfer| transfer.matches_action_session(session_id))
     }
 
     #[cfg(test)]
@@ -522,12 +537,17 @@ impl PausedDocumentTransfers {
     ) -> Vec<PausedDocumentTransfer> {
         let request_ids = self
             .transfers
-            .iter()
-            .filter(|(_, transfer)| {
-                transfer.interception_owner_kind.drains_on_fetch_disable()
-                    && transfer.interception_session_id.as_deref() == session_id
+            .iter_mut()
+            .filter_map(|(request_id, transfer)| {
+                if transfer.interception_owner_kind.drains_on_fetch_disable()
+                    && transfer.matches_action_session(session_id)
+                    && !transfer.release_handler_during_body_read()
+                {
+                    Some(request_id.clone())
+                } else {
+                    None
+                }
             })
-            .map(|(request_id, _)| request_id.clone())
             .collect::<Vec<_>>();
         request_ids
             .into_iter()
@@ -609,7 +629,21 @@ impl PausedDocumentTransfers {
             .map(|transfer| (request_id, transfer))
     }
 
-    pub(crate) fn start_body_read(&mut self, request_id: &str) -> Option<PendingDocumentBodyRead> {
+    pub(crate) fn start_body_materialization(
+        &mut self,
+        request_id: &str,
+    ) -> Option<PendingDocumentBodyRead> {
+        if self
+            .transfers
+            .get(request_id)?
+            .response_body_taken_as_stream
+        {
+            return None;
+        }
+        self.start_body_read(request_id)
+    }
+
+    fn start_body_read(&mut self, request_id: &str) -> Option<PendingDocumentBodyRead> {
         let transfer = self.transfers.get_mut(request_id)?;
         let PausedDocumentTransferState::Available(body) = &transfer.state else {
             return None;
@@ -631,6 +665,7 @@ impl PausedDocumentTransfers {
             id,
             handle: transfer.active_body_stream_handle().map(str::to_owned),
             cancellation,
+            resume_after_read: false,
         };
         let PausedDocumentTransferState::Available(body) = std::mem::replace(
             &mut transfer.state,
@@ -642,7 +677,6 @@ impl PausedDocumentTransfers {
             request_id: request_id.to_owned(),
             id,
             body,
-            response_body_taken_as_stream: transfer.response_body_taken_as_stream,
         })
     }
 
@@ -651,7 +685,7 @@ impl PausedDocumentTransfers {
     pub(crate) fn finish_body_read<T>(
         &mut self,
         completed: CompletedDocumentBodyRead<T>,
-    ) -> Option<Result<T>> {
+    ) -> Option<FinishedDocumentBodyRead<T>> {
         let CompletedDocumentBodyRead {
             request_id,
             id,
@@ -667,13 +701,23 @@ impl PausedDocumentTransfers {
         }
         // The body is returning to its owner, not being cancelled.
         reading.cancellation = None;
+        let resume_after_read = reading.resume_after_read;
         transfer.state = PausedDocumentTransferState::Available(body);
+        if resume_after_read {
+            return Some(FinishedDocumentBodyRead {
+                result,
+                released: self.take(&request_id),
+            });
+        }
         let handle = transfer.active_body_stream_handle().map(str::to_owned);
         self.clear_body_stream_handle_owner(&request_id);
         if let Some(handle) = handle {
             self.body_stream_handles.insert(handle, request_id);
         }
-        Some(result)
+        Some(FinishedDocumentBodyRead {
+            result,
+            released: None,
+        })
     }
 
     pub(crate) fn start_body_stream_read(
@@ -760,25 +804,18 @@ impl PendingFetchResponseBodyStreamReadDispatch {
 }
 
 impl PendingDocumentBodyRead {
-    pub(crate) async fn materialize(
-        self,
-        limit: usize,
-    ) -> CompletedDocumentBodyRead<Option<Vec<u8>>> {
-        let (body, result) = match self.body {
-            PausedDocumentBody::Pending(body) if !self.response_body_taken_as_stream => {
-                match body.materialize_body_limited_async(limit).await {
-                    Ok((bytes, body)) => {
-                        (PausedDocumentBody::Pending(Box::new(body)), Ok(Some(bytes)))
-                    }
-                    Err((error, body)) => (PausedDocumentBody::Pending(Box::new(body)), Err(error)),
-                }
-            }
-            body => (body, Ok(None)),
+    pub(crate) async fn materialize(self, limit: usize) -> CompletedDocumentBodyRead<Vec<u8>> {
+        let PausedDocumentBody::Pending(body) = self.body else {
+            unreachable!("a taken body has its own stream reader");
+        };
+        let (body, result) = match body.materialize_body_limited_async(limit).await {
+            Ok((bytes, body)) => (body, Ok(bytes)),
+            Err((error, body)) => (body, Err(error)),
         };
         CompletedDocumentBodyRead {
             request_id: self.request_id,
             id: self.id,
-            body,
+            body: PausedDocumentBody::Pending(Box::new(body)),
             result,
         }
     }
@@ -810,6 +847,22 @@ impl PendingDocumentBodyRead {
 }
 
 impl PausedDocumentTransfer {
+    fn matches_action_session(&self, session_id: Option<&str>) -> bool {
+        self.interception_session_id.as_deref() == session_id
+            && !matches!(&self.state, PausedDocumentTransferState::Reading(read) if read.resume_after_read)
+    }
+
+    fn release_handler_during_body_read(&mut self) -> bool {
+        if self.response_body_taken_as_stream || self.document_navigation_token.is_none() {
+            return false;
+        }
+        let PausedDocumentTransferState::Reading(read) = &mut self.state else {
+            return false;
+        };
+        read.resume_after_read = true;
+        true
+    }
+
     pub(crate) fn with_service_worker_client(
         mut self,
         client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
@@ -1356,7 +1409,7 @@ impl DocumentBodySource {
                     Ok(captured) => captured,
                     Err(message) => {
                         return Err((
-                            message,
+                            message.context(StreamingDocumentBodyCaptureFailed),
                             Self::CapturedRaw {
                                 requested_url,
                                 request_method,
