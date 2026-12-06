@@ -152,6 +152,15 @@ impl Page {
         &self,
         overrides: &[PermissionOverrideRegistration],
     ) -> Result<PendingPageCommand> {
+        #[cfg(feature = "devtools")]
+        if self.renderer_agent_attachment_id.is_some() {
+            return Ok(PendingPageCommand {
+                pending: self
+                    .handle
+                    .enqueue_permission_override_update(overrides.to_vec()),
+                renderer_agent_attachment_id: self.renderer_agent_attachment_id,
+            });
+        }
         self.start_page_command(RendererPageCommand::SetPermissionOverrides(
             overrides.to_vec(),
         ))

@@ -910,6 +910,27 @@ impl RendererPageHandle {
         )
     }
 
+    /// Applies browser policy in the Page's Main receiver, including during
+    /// a DevTools pause, independently of any frontend session.
+    #[cfg(feature = "devtools")]
+    pub fn enqueue_permission_override_update(
+        &self,
+        overrides: Vec<crate::protocol_types::PermissionOverrideRegistration>,
+    ) -> RendererPageCommandPending {
+        let route = self.devtools_target.main_ref().enqueue_target_command(
+            self.token(),
+            self.devtools_agent_token,
+            RendererPageCommand::SetPermissionOverrides(overrides),
+        );
+        RendererPageCommandPending {
+            cleanup_control: None,
+            dispatch: RendererPageCommandPendingDispatch::InspectorMain(Box::pin(
+                route.wait_for_completion(),
+            )),
+            javascript_dialog_watch: None,
+        }
+    }
+
     #[doc(hidden)]
     pub fn enqueue_protocol_command_in_inspector_session(
         &self,

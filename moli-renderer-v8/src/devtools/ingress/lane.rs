@@ -13,7 +13,7 @@ pub(crate) trait RendererDevToolsIngressCommand {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct RendererDevToolsSessionLaneKey {
     agent_token: RendererDevToolsAgentToken,
-    session: DevToolsSessionKey,
+    session: Option<DevToolsSessionKey>,
 }
 
 impl RendererDevToolsSessionLaneKey {
@@ -27,8 +27,23 @@ impl RendererDevToolsSessionLaneKey {
     ) -> Self {
         Self {
             agent_token,
-            session,
+            session: Some(session),
         }
+    }
+
+    pub(crate) fn for_target(agent_token: RendererDevToolsAgentToken) -> Self {
+        Self {
+            agent_token,
+            session: None,
+        }
+    }
+
+    pub(crate) fn agent_token(&self) -> RendererDevToolsAgentToken {
+        self.agent_token
+    }
+
+    pub(crate) fn is_target(&self) -> bool {
+        self.session.is_none()
     }
 }
 

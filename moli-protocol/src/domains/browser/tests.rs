@@ -192,3 +192,144 @@ async fn download_task_retains_join_error() {
             .is_panic()
     );
 }
+
+#[tokio::test]
+async fn browser_permission_update_survives_page_detach_and_reply_loss() {
+    use crate::conn::{CdpCommandTaskStep, CommandDispatchContext, ParsedCdpCommand};
+    use crate::testing::TestContext;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().route(
+                "/",
+                axum::routing::get(|| async {
+                    axum::response::Html("<main>permission policy</main>")
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    for keep_reply in [true, false] {
+        let mut ctx = TestContext::new();
+        ctx.process_async(json!({"id": 69, "method": "Target.createBrowserContext"}))
+            .await;
+        let context_id = ctx.take_response_by_id(69)["result"]["browserContextId"].clone();
+        assert!(context_id.is_string(), "{context_id}");
+        ctx.process_async(
+            json!({"id": 70, "method": "Target.createTarget", "params": {
+                "browserContextId": context_id, "url": origin,
+            }}),
+        )
+        .await;
+        let target_id = ctx.take_response_by_id(70)["result"]["targetId"].clone();
+        assert!(target_id.is_string(), "{target_id}");
+        ctx.process_async(
+            json!({"id": 71, "method": "Target.attachToTarget", "params": {
+                "targetId": target_id, "flatten": true,
+            }}),
+        )
+        .await;
+        let page_session = ctx.take_response_by_id(71)["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (gate, guard) = ctx.with_fixture(|conn| {
+            conn.loaded_page_mut_for_protocol_access(Some(&page_session))
+                .unwrap()
+                .start_cdp_call(
+                    72,
+                    None,
+                    moli_core::RendererNativeOperation::then(
+                        moli_core::RendererPageCommand::ChildFrameTreeSnapshot,
+                        move |_| {
+                            let _ = entered.send(());
+                            let _ = held.recv();
+                            moli_core::RendererNativeOperationStep::Complete(
+                                moli_core::RendererNativeProtocolResponse::success(json!({})),
+                            )
+                        },
+                    ),
+                )
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let update = ParsedCdpCommand::from_serializable(
+            json!({"id": 73, "method": "Browser.setPermission", "params": {
+                "permission": {"name": "geolocation"}, "setting": "granted", "origin": origin,
+                "browserContextId": context_id,
+            }}),
+        )
+        .unwrap();
+        let mut update_context = CommandDispatchContext::default();
+        let update = ctx.with_fixture(|conn| {
+            let step =
+                conn.start_parsed_command_dispatch_with_context(&update, &mut update_context);
+            assert_eq!(conn.permission_overrides.len(), 1);
+            step
+        });
+        assert!(matches!(update, CdpCommandTaskStep::Pending(_)));
+        let update = keep_reply.then_some(update);
+
+        let detach = ParsedCdpCommand::from_serializable(
+            json!({"id": 74, "method": "Target.detachFromTarget", "params": {
+                "sessionId": page_session,
+            }}),
+        )
+        .unwrap();
+        let mut detach_context = CommandDispatchContext::default();
+        let detach = ctx.with_fixture(|conn| {
+            conn.start_parsed_command_dispatch_with_context(&detach, &mut detach_context)
+        });
+        assert!(ctx.with_fixture(|conn| !conn.has_attached_devtools_session(&page_session)));
+        drop(release);
+        gate.wait().await.unwrap();
+        drop(guard);
+        let (messages, events) = ctx
+            .complete_command_task_step_with_context_for_test(detach, &mut detach_context)
+            .await;
+        assert!(
+            messages.contains(&json!({"id": 74, "result": {}})),
+            "{messages:?}"
+        );
+        ctx.route_direct_command_output_for_test(Vec::new(), events)
+            .await;
+        if let Some(update) = update {
+            let (messages, events) = ctx
+                .complete_command_task_step_with_context_for_test(update, &mut update_context)
+                .await;
+            assert!(
+                messages.contains(&json!({"id": 73, "result": {}})),
+                "{messages:?}"
+            );
+            ctx.route_direct_command_output_for_test(Vec::new(), events)
+                .await;
+        }
+        ctx.process_async(
+            json!({"id": 75, "method": "Target.attachToTarget", "params": {
+                "targetId": target_id, "flatten": true,
+            }}),
+        )
+        .await;
+        let observer = ctx.take_response_by_id(75)["result"]["sessionId"].clone();
+        ctx.process_and_wait_for_response_async(json!({"id": 76, "sessionId": observer, "method": "Runtime.evaluate", "params": {
+            "expression": "navigator.permissions.query({name:'geolocation'}).then(status => ({state: status.state, origin: location.origin}))",
+            "awaitPromise": true, "returnByValue": true,
+        }})).await;
+        assert_eq!(
+            ctx.take_response_by_id(76)["result"]["result"]["value"],
+            json!({"state": "granted", "origin": origin}),
+            "keep_reply={keep_reply}"
+        );
+    }
+    server.abort();
+}

@@ -206,9 +206,8 @@ impl RendererOwnerHandle {
                         }
                     }
                     if pending_turn
-                        .reply_tx
-                        .as_ref()
-                        .is_some_and(|tx| tx.is_closed())
+                        .turn
+                        .reply_observer_cancelled(pending_turn.reply_tx.as_ref())
                     {
                         self.detach_navigation_or_cancel_pending_turn(
                             pending_turn.turn,
@@ -412,11 +411,7 @@ impl RendererOwnerHandle {
                             );
                         }
                         RenderRuntimeDispatchOutcome::ContinueNextTurn(turn) => {
-                            if pending_turn
-                                .reply_tx
-                                .as_ref()
-                                .is_some_and(|tx| tx.is_closed())
-                            {
+                            if turn.reply_observer_cancelled(pending_turn.reply_tx.as_ref()) {
                                 self.detach_navigation_or_cancel_pending_turn(
                                     *turn,
                                     &mut pending_turns,
@@ -743,7 +738,7 @@ impl RendererOwnerHandle {
                 self.enqueue_parked_turns_for_wake(token, parked_turns, pending_turns);
             }
             RenderRuntimeDispatchOutcome::ContinueNextTurn(turn) => {
-                if reply_tx.is_closed() {
+                if turn.reply_observer_cancelled(Some(&reply_tx)) {
                     self.detach_navigation_or_cancel_pending_turn(*turn, pending_turns);
                 } else {
                     pending_turns.push_back(RenderRuntimePendingTurn {

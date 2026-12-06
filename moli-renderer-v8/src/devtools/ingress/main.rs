@@ -59,6 +59,7 @@ pub enum RendererRuntimeInspectorMainCommandCompletion {
 
 pub(crate) struct RendererInspectorMainCommand {
     command_id: u64,
+    lane_key: RendererDevToolsSessionLaneKey,
     page_token: RendererPageToken,
     pub(crate) agent_token: RendererDevToolsAgentToken,
     capture_policy: RendererPageStateCapturePolicy,
@@ -173,6 +174,7 @@ pub struct RendererRuntimeInspectorMainCommandRoute {
     session_response_settlement_rx:
         Option<tokio::sync::oneshot::Receiver<RendererRuntimeInspectorSessionResponseSettlement>>,
     ingress: RendererInspectorMainIngress,
+    cancel_on_drop: bool,
 }
 
 impl RendererRuntimeInspectorMainCommandRoute {
@@ -320,10 +322,12 @@ impl RendererRuntimeInspectorMainCommandRoute {
 
 impl Drop for RendererRuntimeInspectorMainCommandRoute {
     fn drop(&mut self) {
-        self.ingress.cancel_queued_command(
-            self.command_id,
-            "Runtime inspector Main route was canceled before dispatch",
-        );
+        if self.cancel_on_drop {
+            self.ingress.cancel_queued_command(
+                self.command_id,
+                "Runtime inspector Main route was canceled before dispatch",
+            );
+        }
     }
 }
 
@@ -414,6 +418,12 @@ impl Drop for RendererInspectorMainFirstDispatchGuard {
 }
 
 impl RendererInspectorMainFirstDispatchGuard {
+    pub(crate) fn is_target_owned(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(lane, _)| lane.is_target())
+    }
+
     /// Release Main admission at backend entry. A wake only queues an owner
     /// turn or signals the pause loop; it cannot dispatch another command
     /// inline, so no separate post-dispatch wake capability is needed.
@@ -536,6 +546,20 @@ impl RendererInspectorMainIngress {
         )
     }
 
+    pub(crate) fn enqueue_target_command(
+        &self,
+        page_token: RendererPageToken,
+        agent_token: RendererDevToolsAgentToken,
+        command: RendererPageCommand,
+    ) -> RendererRuntimeInspectorMainCommandRoute {
+        self.enqueue_for_lane(
+            page_token,
+            RendererDevToolsSessionLaneKey::for_target(agent_token),
+            RendererDevToolsMainCommandEnvelope::from_protocol_command(command),
+            RendererPageStateCapturePolicy::ProtocolTurn,
+        )
+    }
+
     pub(crate) fn enqueue_session_initialization(
         &self,
         page_token: RendererPageToken,
@@ -544,13 +568,16 @@ impl RendererInspectorMainIngress {
         inspector_session_id: Option<String>,
     ) {
         // Target-owned work has no claim/reply observer, including while parked.
+        let envelope = RendererDevToolsMainCommandEnvelope::from_protocol_command_in_session(
+            command,
+            inspector_session_id,
+        );
+        let lane_key =
+            RendererDevToolsSessionLaneKey::new(agent_token, envelope.ticket().session().clone());
         self.admit_command(
             page_token,
-            agent_token,
-            RendererDevToolsMainCommandEnvelope::from_protocol_command_in_session(
-                command,
-                inspector_session_id,
-            ),
+            lane_key,
+            envelope,
             RendererPageStateCapturePolicy::BackgroundInitialization,
             None,
             None,
@@ -564,6 +591,18 @@ impl RendererInspectorMainIngress {
         envelope: RendererDevToolsMainCommandEnvelope,
         capture_policy: RendererPageStateCapturePolicy,
     ) -> RendererRuntimeInspectorMainCommandRoute {
+        let lane_key =
+            RendererDevToolsSessionLaneKey::new(agent_token, envelope.ticket().session().clone());
+        self.enqueue_for_lane(page_token, lane_key, envelope, capture_policy)
+    }
+
+    fn enqueue_for_lane(
+        &self,
+        page_token: RendererPageToken,
+        lane_key: RendererDevToolsSessionLaneKey,
+        envelope: RendererDevToolsMainCommandEnvelope,
+        capture_policy: RendererPageStateCapturePolicy,
+    ) -> RendererRuntimeInspectorMainCommandRoute {
         let (claim_tx, claim_rx) = tokio::sync::oneshot::channel();
         let (owner_reply_tx, owner_reply_rx) = tokio::sync::oneshot::channel();
         let session_response_settlement_rx = envelope.response().and_then(
@@ -571,9 +610,10 @@ impl RendererInspectorMainIngress {
         );
         let ticket = envelope.ticket().clone();
         let command_id = ticket.sequence();
+        let cancel_on_drop = !lane_key.is_target();
         self.admit_command(
             page_token,
-            agent_token,
+            lane_key,
             envelope,
             capture_policy,
             Some(claim_tx),
@@ -586,13 +626,14 @@ impl RendererInspectorMainIngress {
             owner_reply_rx: Some(owner_reply_rx),
             session_response_settlement_rx,
             ingress: self.clone(),
+            cancel_on_drop,
         }
     }
 
     fn admit_command(
         &self,
         page_token: RendererPageToken,
-        agent_token: RendererDevToolsAgentToken,
+        lane_key: RendererDevToolsSessionLaneKey,
         envelope: RendererDevToolsMainCommandEnvelope,
         capture_policy: RendererPageStateCapturePolicy,
         claim_tx: Option<tokio::sync::oneshot::Sender<RendererInspectorMainCommandClaim>>,
@@ -604,12 +645,11 @@ impl RendererInspectorMainIngress {
             "only MainThread DevTools commands may enter RendererInspectorMainIngress"
         );
         let mut state = self.shared.state.lock();
-        let lane_key =
-            RendererDevToolsSessionLaneKey::new(agent_token, envelope.ticket().session().clone());
         let command = RendererInspectorMainCommand {
             command_id: envelope.ticket().sequence(),
+            lane_key: lane_key.clone(),
             page_token,
-            agent_token,
+            agent_token: lane_key.agent_token(),
             capture_policy,
             envelope,
             claim_tx,
@@ -689,10 +729,7 @@ impl RendererInspectorMainIngress {
         &self,
         command: &mut RendererInspectorMainCommand,
     ) -> RendererInspectorMainFirstDispatchGuard {
-        let lane_key = RendererDevToolsSessionLaneKey::new(
-            command.agent_token,
-            command.ticket().session().clone(),
-        );
+        let lane_key = command.lane_key.clone();
         let state = self.shared.state.lock();
         state.lanes.assert_active(
             &lane_key,
