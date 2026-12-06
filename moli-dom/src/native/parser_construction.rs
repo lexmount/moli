@@ -1,4 +1,11 @@
-use std::{cell::Cell, cell::RefCell, collections::HashSet};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use super::{DomHost, DomMutationEffects, NativeNodeId};
 
@@ -19,6 +26,7 @@ pub struct ParserConstruction {
     pending: RefCell<HashSet<NativeNodeId>>,
     state: Cell<ConstructionState>,
     inert: bool,
+    aborted: Arc<AtomicBool>,
 }
 
 impl ParserConstruction {
@@ -29,6 +37,7 @@ impl ParserConstruction {
             pending: RefCell::default(),
             state: Cell::default(),
             inert: true,
+            aborted: Arc::default(),
         }
     }
 
@@ -57,7 +66,7 @@ impl ParserConstruction {
     ) -> NativeNodeId {
         assert_eq!(self.state.get(), ConstructionState::Parsing);
         let mut element = super::Element::parser_token(name);
-        let pending = element.begin_parsing_children();
+        let pending = element.begin_parsing_children(&self.aborted);
         let node = host.allocate_element_for_document(document, element, !self.inert);
         if pending {
             assert!(self.pending.borrow_mut().insert(node));
@@ -77,6 +86,13 @@ impl ParserConstruction {
         host.finish_parsing_children_effects(node)
     }
 
+    pub fn finish_children_without_runtime(&self, host: &mut DomHost, node: NativeNodeId) {
+        let effects = self.finish_children(host, node);
+        for &select in effects.selectedcontent_updates() {
+            let _ = host.populate_parsed_multiselect_without_runtime(select);
+        }
+    }
+
     /// Called after the tree builder has processed normal EOF. Missing close
     /// callbacks are bugs, not implicit permission to publish unfinished text.
     pub fn finish(&self) {
@@ -93,6 +109,7 @@ impl ParserConstruction {
     /// In particular, dropping a parser must not publish a partial stylesheet.
     pub fn abort(&self) {
         self.pending.borrow_mut().clear();
+        self.aborted.store(true, Ordering::Relaxed);
         self.state.set(ConstructionState::Aborted);
     }
 }
