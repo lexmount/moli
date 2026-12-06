@@ -2417,6 +2417,16 @@ impl DomHost {
             .map(|state| state.init.null_custom_element_registry())
     }
 
+    pub fn node_keeps_custom_element_registry_null(&self, handle: DomHandle) -> bool {
+        self.node(handle).and_then(Node::as_element).map_or_else(
+            || {
+                self.shadow_root_uses_null_custom_element_registry(handle)
+                    .unwrap_or(false)
+            },
+            Element::keeps_custom_element_registry_null,
+        )
+    }
+
     pub fn shadow_root_is_declarative(&self, root: DomHandle) -> Option<bool> {
         let host = self.shadow_hosts_by_root.borrow().get(&root).copied()?;
         self.shadow_roots_by_host

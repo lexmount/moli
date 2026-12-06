@@ -576,6 +576,7 @@ struct CloneElementMetadata {
     prefix: Option<String>,
     local_name: String,
     is_name: Option<moli_dom::native::DomStringValue>,
+    keep_custom_element_registry_null: bool,
 }
 
 fn clone_native_element_metadata<'s>(
@@ -591,6 +592,7 @@ fn clone_native_element_metadata<'s>(
         prefix: element.prefix().map(str::to_owned),
         local_name: element.local_name().to_owned(),
         is_name: element.custom_element_is_name().cloned(),
+        keep_custom_element_registry_null: element.keeps_custom_element_registry_null(),
     })
 }
 
@@ -608,6 +610,7 @@ fn clone_element_metadata<'s>(
             .or_else(|| object_string_property(scope, node, "tagName"))
             .or_else(|| object_string_property(scope, node, "nodeName"))?,
         is_name: None,
+        keep_custom_element_registry_null: false,
     })
 }
 
@@ -629,13 +632,19 @@ fn clone_explicit_custom_element_registry_association<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<custom_elements::CustomElementRegistryAssociation> {
-    if let Some((runtime_ptr, handle)) = clone_native_handle_for_registry_source(scope, node)
-        && let Some(association) =
-            unsafe { &*runtime_ptr }.custom_element_registry_association(handle)
-    {
-        return association
-            .is_null_or_scoped_registry()
-            .then_some(association);
+    if let Some((runtime_ptr, handle)) = clone_native_handle_for_registry_source(scope, node) {
+        let host = unsafe { &*runtime_ptr };
+        if let Some(association) = host.custom_element_registry_association(handle) {
+            return association
+                .is_null_or_scoped_registry()
+                .then_some(association);
+        }
+        if host
+            .dom_host()
+            .node_keeps_custom_element_registry_null(handle)
+        {
+            return Some(custom_elements::CustomElementRegistryAssociation::Null);
+        }
     }
     if clone_source_has_null_registry_attribute(scope, node) {
         return Some(custom_elements::CustomElementRegistryAssociation::Null);
@@ -861,6 +870,7 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
                 prefix,
                 local_name,
                 is_name,
+                keep_custom_element_registry_null,
             } = clone_element_metadata(scope, node)?;
             let qualified_name = match prefix.as_deref() {
                 Some(prefix) if !prefix.is_empty() => format!("{prefix}:{local_name}"),
@@ -933,6 +943,16 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
                 }
                 .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?
             };
+            if keep_custom_element_registry_null
+                && let Some((runtime_ptr, handle)) =
+                    clone_native_handle_for_registry_source(scope, cloned)
+                && let Some(element) = unsafe { &mut *runtime_ptr }
+                    .dom_host_mut()
+                    .node_mut(handle)
+                    .and_then(|node| node.data_mut().as_element_mut())
+            {
+                element.mark_keep_custom_element_registry_null();
+            }
             clone_element_attributes(scope, node, cloned);
             copy_native_text_control_value_to_clone(scope, node, cloned);
             copy_live_script_already_started_to_clone(scope, node, cloned);
@@ -946,7 +966,16 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
                     fallback_registry,
                 )? {
                     return Some(cloned);
-                } else if document_kind.is_some() {
+                }
+                let fallback_registry = if keep_custom_element_registry_null
+                    && registry_association
+                        == Some(custom_elements::CustomElementRegistryAssociation::Null)
+                {
+                    Some(v8::null(scope).into())
+                } else {
+                    fallback_registry
+                };
+                if document_kind.is_some() {
                     for child in clone_source_child_nodes(scope, node) {
                         let cloned_child = clone_js_node_like_into_document_object_with_registry(
                             scope,

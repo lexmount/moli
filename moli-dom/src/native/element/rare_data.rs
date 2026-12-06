@@ -30,6 +30,7 @@ struct ElementRareDataPayload {
     control_state: Option<ElementControlState>,
     custom_element_state: Option<CustomElementState>,
     custom_element_is_name: Option<DomStringValue>,
+    keep_custom_element_registry_null: bool,
     parser_associated_form_owner: Option<NativeNodeId>,
     template_contents: Option<NativeNodeId>,
     svg_user_transform: Option<SvgUserTransform>,
@@ -43,6 +44,7 @@ impl ElementRareDataPayload {
         self.control_state.is_none()
             && self.custom_element_state.is_none()
             && self.custom_element_is_name.is_none()
+            && !self.keep_custom_element_registry_null
             && self.parser_associated_form_owner.is_none()
             && self.template_contents.is_none()
             && self.svg_user_transform.is_none()
@@ -119,6 +121,7 @@ impl ElementRareData {
                 control_state,
                 custom_element_state,
                 custom_element_is_name: None,
+                keep_custom_element_registry_null: false,
                 parser_associated_form_owner: None,
                 template_contents: None,
                 svg_user_transform: None,
@@ -248,6 +251,16 @@ impl ElementRareData {
             .as_deref()
             .and_then(|payload| payload.custom_element_state)
             .unwrap_or(CustomElementState::Uncustomized)
+    }
+
+    pub(super) fn keeps_custom_element_registry_null(&self) -> bool {
+        self.payload
+            .as_deref()
+            .is_some_and(|payload| payload.keep_custom_element_registry_null)
+    }
+
+    pub(super) fn mark_keep_custom_element_registry_null(&mut self) {
+        self.payload_mut().keep_custom_element_registry_null = true;
     }
 
     pub(super) fn set_custom_element_state(&mut self, state: CustomElementState) -> bool {

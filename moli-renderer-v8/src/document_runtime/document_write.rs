@@ -708,6 +708,9 @@ impl DocumentRuntime {
             // Preserve a registry opt-out when the node leaves the parser's synthetic root.
             if host.custom_element_registry_association(root)
                 != Some(custom_elements::CustomElementRegistryAssociation::Null)
+                && !host
+                    .dom_host()
+                    .node_keeps_custom_element_registry_null(root)
                 && host.effective_custom_element_registry_association(root) != association
             {
                 host.set_custom_element_registry_association(root, association);
