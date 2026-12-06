@@ -3404,7 +3404,7 @@ async fn continue_with_auth_success_clears_pending_auth_navigation() {
         );
     });
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 84,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3518,7 +3518,7 @@ async fn continue_with_auth_retries_navigation_with_basic_proxy_credentials() {
         "proxy-area"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 87,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3618,7 +3618,7 @@ async fn continue_with_auth_retries_navigation_with_digest_proxy_credentials() {
         "proxy-digest"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 873,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3928,7 +3928,7 @@ async fn continue_with_auth_handles_multi_round_basic_navigation_challenge() {
     assert!(auth_required["params"].get("networkId").is_none());
     assert_eq!(auth_required["params"]["authChallenge"]["realm"], "round-1");
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 693,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3953,7 +3953,7 @@ async fn continue_with_auth_handles_multi_round_basic_navigation_challenge() {
         "round-2"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 694,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -4064,7 +4064,7 @@ async fn continue_with_auth_handles_digest_navigation_challenge() {
         "digest-area"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 706,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -4195,7 +4195,7 @@ async fn continue_with_auth_handles_multi_round_digest_navigation_challenge() {
         "digest-round-1"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 710,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -4220,7 +4220,7 @@ async fn continue_with_auth_handles_multi_round_digest_navigation_challenge() {
         "digest-round-2"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 711,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",

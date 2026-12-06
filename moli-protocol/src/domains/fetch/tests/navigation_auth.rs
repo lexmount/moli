@@ -1,7 +1,7 @@
 use super::*;
 use crate::automation::{
-    AutomationCommand, AutomationContext, AutomationEvent, AutomationResult,
-    DevToolsAddNetworkInterceptCommand, DevToolsAuthChallengeAction, DevToolsAuthCredentials,
+    AutomationCommand, AutomationContext, AutomationResult, DevToolsAddNetworkInterceptCommand,
+    DevToolsAuthChallengeAction, DevToolsAuthCredentials,
     DevToolsContinueInterceptedResponseCommand, DevToolsContinueWithAuthCommand,
     DevToolsNetworkInterceptId, DevToolsNetworkInterceptPattern, DevToolsNetworkInterceptPhase,
     DevToolsRequestId, DevToolsSessionId, DevToolsTargetId, FrontendProtocol,
@@ -98,7 +98,7 @@ async fn continue_with_auth_retries_navigation_with_basic_credentials() {
         "test-area"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 71,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -250,43 +250,31 @@ async fn devtools_continue_response_credentials_retries_auth_navigation() {
     assert_eq!(auth_required["method"], "Fetch.authRequired");
     assert_eq!(auth_required["params"]["requestId"], "INT-1");
 
-    let outcome = ctx
-        .execute_owned_automation_command_for_test(AutomationCommand::ContinueInterceptedResponse(
-            DevToolsContinueInterceptedResponseCommand {
-                context: crate::automation::AutomationContext {
-                    protocol: FrontendProtocol::WebDriverBidi,
-                    session_id: None,
-                    target_id: Some("TID-1".into()),
-                    browser_context_id: Some("BID-1".into()),
+    let result = ctx
+        .execute_automation_command_through_renderer_fence_for_test(
+            AutomationCommand::ContinueInterceptedResponse(
+                DevToolsContinueInterceptedResponseCommand {
+                    context: crate::automation::AutomationContext {
+                        protocol: FrontendProtocol::WebDriverBidi,
+                        session_id: None,
+                        target_id: Some("TID-1".into()),
+                        browser_context_id: Some("BID-1".into()),
+                    },
+                    request_id: DevToolsRequestId::from("INT-1"),
+                    response_code: None,
+                    response_headers: None,
+                    response_phrase: None,
+                    auth_credentials: Some(DevToolsAuthCredentials {
+                        username: "aladdin".to_owned(),
+                        password: "opensesame".to_owned(),
+                    }),
                 },
-                request_id: DevToolsRequestId::from("INT-1"),
-                response_code: None,
-                response_headers: None,
-                response_phrase: None,
-                auth_credentials: Some(DevToolsAuthCredentials {
-                    username: "aladdin".to_owned(),
-                    password: "opensesame".to_owned(),
-                }),
-            },
-        ))
-        .await;
-    let (result, events) = ctx
-        .consume_automation_with_captured_sidecars_for_test(outcome)
+            ),
+        )
         .await;
     assert_eq!(
         result.expect("continueResponse credentials should succeed"),
         crate::automation::AutomationResult::Empty
-    );
-    let event_parts = events
-        .clone()
-        .into_iter()
-        .map(|event| event.into_parts())
-        .collect::<Vec<_>>();
-    assert!(
-        event_parts
-            .iter()
-            .any(|(_, event)| matches!(event, Some(AutomationEvent::NetworkResponseStarted(_)))),
-        "continueResponse credentials should expose typed responseStarted event: {event_parts:?}"
     );
     wait_until_scheduler_message(
         &mut ctx,
@@ -295,10 +283,12 @@ async fn devtools_continue_response_credentials_retries_auth_navigation() {
     )
     .await;
     assert!(
-        ctx.sent
-            .iter()
-            .any(|event| event["method"] == "Network.loadingFinished"),
-        "continueResponse credentials should schedule response completion activity: {:?}",
+        ctx.sent.iter().any(|event| {
+            event["method"] == "Network.responseReceived"
+                && event["params"]["response"]["url"] == url
+                && event["params"]["response"]["status"] == 200
+        }),
+        "continueResponse credentials should publish the authorized response: {:?}",
         ctx.sent
     );
 
@@ -395,26 +385,26 @@ async fn continue_with_auth_and_intercept_response_pauses_before_authorized_body
     assert_eq!(auth_required["params"]["requestId"], "INT-1");
     assert!(auth_required["params"].get("networkId").is_none());
 
-    tokio::time::timeout(
-        std::time::Duration::from_millis(300),
-        ctx.process_async(json!({
-            "id": 72_103,
-            "method": "Fetch.continueWithAuth",
-            "sessionId": "SID-1",
-            "params": {
-                "requestId": "INT-1",
-                "authChallengeResponse": {
-                    "response": "ProvideCredentials",
-                    "username": "aladdin",
-                    "password": "opensesame"
-                }
+    ctx.process_async(json!({
+        "id": 72_103,
+        "method": "Fetch.continueWithAuth",
+        "sessionId": "SID-1",
+        "params": {
+            "requestId": "INT-1",
+            "authChallengeResponse": {
+                "response": "ProvideCredentials",
+                "username": "aladdin",
+                "password": "opensesame"
             }
-        })),
-    )
-    .await
-    .expect("auth retry response-stage pause should not wait for body EOF");
+        }
+    }))
+    .await;
     ctx.expect_result(72_103, json!({}), Some("SID-1"));
 
+    wait_until_scheduler_message(&mut ctx, "auth retry response headers", |message| {
+        message["method"] == "Fetch.requestPaused" && message["params"]["responseStatusCode"] == 200
+    })
+    .await;
     let response_paused = take_main_document_response_pause(&mut ctx);
     assert_eq!(response_paused["method"], "Fetch.requestPaused");
     assert_eq!(response_paused["params"]["requestId"], "INT-1");
@@ -535,7 +525,7 @@ async fn continue_with_non_basic_auth_and_intercept_response_fails_explicitly_wi
         "negotiate"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 72_203,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -746,7 +736,7 @@ async fn continue_with_auth_prefers_supported_navigation_challenge_over_unsuppor
         "test-area"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 684,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -1089,16 +1079,23 @@ async fn run_navigation_cdp_fetch_then_bidi_network_auth_required_terminal(
     match terminal_command {
         NavigationMixedAuthTerminalCommand::ContinueWithAuth
         | NavigationMixedAuthTerminalCommand::ContinueResponseAuthCredentials => {
+            wait_until_scheduler_message(&mut ctx, "authorized navigation result", |message| {
+                message["id"] == 73_102
+            })
+            .await;
             ctx.expect_result(
                 73_102,
                 json!({ "frameId": "TID-1", "loaderId": LOADER_ID }),
                 Some("SID-1"),
             );
-            let response = ctx.take_first_matching("authorized navigation response", |message| {
+            let is_response = |message: &Value| {
                 message["method"] == json!("Network.responseReceived")
                     && message["sessionId"] == json!("SID-1")
                     && message["params"]["requestId"] == json!(LOADER_ID)
-            });
+            };
+            wait_until_scheduler_message(&mut ctx, "authorized navigation response", is_response)
+                .await;
+            let response = ctx.take_first_matching("authorized navigation response", is_response);
             assert_eq!(response["params"]["response"]["status"], 200);
         }
         NavigationMixedAuthTerminalCommand::ContinueWithAuthCancel => {

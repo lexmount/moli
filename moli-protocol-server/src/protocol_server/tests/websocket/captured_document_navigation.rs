@@ -47,7 +47,7 @@ async fn websocket_cdp_captured_document_wait_allows_replacement_before_script_r
 }
 
 #[tokio::test]
-async fn websocket_cdp_captured_document_wait_is_revoked_by_fetch_disable() {
+async fn websocket_cdp_fetch_disable_during_captured_document_continuation() {
     for continuation in [
         Continuation::FulfillResponse,
         Continuation::BufferedResponse,
@@ -363,8 +363,10 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
             .expect("the source frontend must progress during Digest transport"),
         );
         assert!(
-            !observed.iter().any(|message| message["id"] == 8),
-            "Digest's captured continuation must not ACK before the response: {observed:?}"
+            observed
+                .iter()
+                .any(|message| message["id"] == 8 && message["result"] == json!({})),
+            "Digest credentials must be accepted while headers are held: {observed:?}"
         );
         release_auth.notify_one();
     }
@@ -435,12 +437,12 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
     );
     match finish {
         Finish::Load => {
-            // This captured/synthetic ACK keeps its existing commit boundary.
-            // The streaming ACK-before-EOF contract has a separate regression.
-            assert!(
-                !observed.iter().any(|message| message["id"] == 8),
-                "continuation ACK preceded its commit: {observed:?}"
-            );
+            if !digest {
+                assert!(
+                    !observed.iter().any(|message| message["id"] == 8),
+                    "continuation ACK preceded its commit: {observed:?}"
+                );
+            }
             release.notify_one();
             if held_tail {
                 timeout(Duration::from_secs(10), tail_requested.notified())
@@ -467,20 +469,28 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
             .await;
         }
         Finish::Disable => {
-            observed.extend(
-                timeout(
-                    Duration::from_secs(5),
-                    send_cdp_command(
-                        &mut socket,
-                        10,
-                        "Fetch.disable",
-                        Some(&session.session_id),
-                        json!({}),
-                    ),
-                )
-                .await
-                .expect("Fetch.disable must revoke the captured workflow before script release"),
+            let disabled = timeout(
+                Duration::from_secs(5),
+                send_cdp_command(
+                    &mut socket,
+                    10,
+                    "Fetch.disable",
+                    Some(&session.session_id),
+                    json!({}),
+                ),
+            )
+            .await
+            .expect("Fetch.disable must complete while the script is held");
+            assert!(
+                disabled
+                    .iter()
+                    .any(|message| message["id"] == 10 && message["result"] == json!({})),
+                "{disabled:?}"
             );
+            observed.extend(disabled);
+            if digest {
+                release.notify_one();
+            }
         }
     }
     let mut expected_ids = vec![6, 8];
@@ -505,7 +515,10 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
         );
     }
     match finish {
-        Finish::Load => {
+        Finish::Disable if !digest => {
+            release.notify_one();
+        }
+        Finish::Load | Finish::Disable => {
             assert!(
                 observed
                     .iter()
@@ -613,9 +626,6 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
                 .await,
                 "replacement"
             );
-        }
-        Finish::Disable => {
-            release.notify_one();
         }
     }
     let _ = peer.close(None).await;

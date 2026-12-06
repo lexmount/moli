@@ -222,6 +222,7 @@ enum PendingFetchCommandOperation {
     DocumentNavigation {
         pending: Box<document_navigation::PendingDocumentNavigation>,
         termination: Option<navigation::NavigationTermination>,
+        wait_lifetime: Option<crate::conn::CommandWaitLifetime>,
     },
     Resource {
         pending: moli_core::page::PendingResourceCommand,
@@ -308,9 +309,9 @@ impl FetchCommandOutput {
 impl PendingFetchCommandDispatch {
     pub(crate) fn wait_lifetime(&self) -> Option<crate::conn::CommandWaitLifetime> {
         match &self.pending {
-            PendingFetchCommandOperation::DocumentNavigation { termination, .. } => termination
-                .as_ref()
-                .and_then(|termination| termination.wait_lifetime.clone()),
+            PendingFetchCommandOperation::DocumentNavigation { wait_lifetime, .. } => {
+                wait_lifetime.clone()
+            }
             _ => None,
         }
     }
@@ -346,6 +347,7 @@ impl PendingFetchCommandDispatch {
             PendingFetchCommandOperation::DocumentNavigation {
                 pending,
                 termination,
+                ..
             } => {
                 let completed = Box::pin(pending.wait()).await;
                 CompletedFetchCommandOperation::DocumentNavigation {

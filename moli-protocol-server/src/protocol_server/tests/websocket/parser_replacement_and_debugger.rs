@@ -1283,7 +1283,7 @@ async fn websocket_cdp_fetch_transport_waits_allow_target_close_without_releasin
 }
 
 #[tokio::test]
-async fn websocket_cdp_fetch_disable_revokes_auth_wait_and_preserves_accepted_request() {
+async fn websocket_cdp_fetch_disable_preserves_accepted_navigation_until_replaced() {
     for phase in ["headers", "challenge-body", "auth-retry"] {
         verify_fetch_document_transport_wait(phase, true, FetchTransportFinish::Disable).await;
     }
@@ -1442,18 +1442,48 @@ async fn assert_document_response_handler_ownership(renderer_initiated: bool) {
 
 #[tokio::test]
 async fn websocket_cdp_accepted_fetch_continue_survives_frontend_disconnect() {
-    verify_accepted_fetch_continue(true, false).await;
+    verify_accepted_fetch_navigation(true, AcceptedFetchNavigation::Request).await;
 }
 
 #[tokio::test]
 async fn websocket_cdp_accepted_fetch_continue_survives_disable_and_reenable() {
-    verify_accepted_fetch_continue(false, false).await;
-    verify_accepted_fetch_continue(false, true).await;
+    verify_accepted_fetch_navigation(false, AcceptedFetchNavigation::Request).await;
+    verify_accepted_fetch_navigation(false, AcceptedFetchNavigation::Challenge).await;
 }
 
-async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) {
+#[tokio::test]
+async fn websocket_cdp_accepted_fetch_auth_retry_survives_handler_removal() {
+    for disconnect in [true, false] {
+        verify_accepted_fetch_navigation(disconnect, AcceptedFetchNavigation::AuthRetry).await;
+    }
+}
+
+#[tokio::test]
+async fn websocket_cdp_accepted_fetch_fulfilled_redirect_survives_handler_removal() {
+    for disconnect in [true, false] {
+        verify_accepted_fetch_navigation(disconnect, AcceptedFetchNavigation::FulfilledRedirect)
+            .await;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AcceptedFetchNavigation {
+    Request,
+    Challenge,
+    AuthRetry,
+    FulfilledRedirect,
+}
+
+async fn verify_accepted_fetch_navigation(disconnect: bool, action: AcceptedFetchNavigation) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    let handle_auth = matches!(
+        action,
+        AcceptedFetchNavigation::Challenge | AcceptedFetchNavigation::AuthRetry
+    );
+    let auth_retry = action == AcceptedFetchNavigation::AuthRetry;
+    let fulfilled_redirect = action == AcceptedFetchNavigation::FulfilledRedirect;
+    let expected_requests = if auth_retry { 2 } else { 1 };
     let requests = Arc::new(AtomicUsize::new(0));
     let requested = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -1463,27 +1493,41 @@ async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) 
             let requests = requests.clone();
             let requested = requested.clone();
             let release = release.clone();
-            move || async move {
-                requests.fetch_add(1, Ordering::SeqCst);
-                requested.notify_one();
-                release.notified().await;
+            move |headers: axum::http::HeaderMap| async move {
+                let attempt = requests.fetch_add(1, Ordering::SeqCst);
                 let page = axum::response::Html("<!doctype html><p>original response</p>");
-                if auth_challenge {
-                    (
+                if auth_retry && attempt == 0 {
+                    assert!(!headers.contains_key(axum::http::header::AUTHORIZATION));
+                } else {
+                    if auth_retry {
+                        assert_eq!(
+                            headers[axum::http::header::AUTHORIZATION],
+                            "Basic dXNlcjpwYXNz"
+                        );
+                    }
+                    requested.notify_one();
+                    release.notified().await;
+                }
+                if action == AcceptedFetchNavigation::Challenge || (auth_retry && attempt == 0) {
+                    return (
                         axum::http::StatusCode::UNAUTHORIZED,
                         [("www-authenticate", "Basic realm=\"held-navigation\"")],
                         page,
                     )
-                        .into_response()
-                } else {
-                    page.into_response()
+                        .into_response();
                 }
+                page.into_response()
             }
         }),
     );
     let (fixture_addr, _fixture_server) =
         spawn_dedicated_fixture_server(fixture, "accepted-fetch-continue");
     let url = format!("http://{fixture_addr}/held");
+    let (navigation_url, pattern) = if fulfilled_redirect {
+        (format!("http://{fixture_addr}/source"), "*source")
+    } else {
+        (url.clone(), "*held")
+    };
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
     let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
     let (mut driver, _) = connect_async(&endpoint).await.unwrap();
@@ -1516,8 +1560,8 @@ async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) 
         "Fetch.enable",
         Some(fetch_session),
         json!({
-            "handleAuthRequests": auth_challenge,
-            "patterns": [{"urlPattern": "*held", "requestStage": "Request"}]
+            "handleAuthRequests": handle_auth,
+            "patterns": [{"urlPattern": pattern, "requestStage": "Request"}]
         }),
     )
     .await;
@@ -1527,33 +1571,69 @@ async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) 
         6,
         "Page.navigate",
         Some(&target.session_id),
-        json!({"url": url}),
+        json!({"url": navigation_url}),
     )
     .await;
     let paused = recv_until_match(&mut interceptor, |message| {
         message["method"] == "Fetch.requestPaused"
             && message["sessionId"] == fetch_session
-            && message["params"]["request"]["url"] == url
+            && message["params"]["request"]["url"] == navigation_url
     })
     .await;
     let pause = &paused.last().unwrap()["params"];
-    let continued = send_cdp_command(
-        &mut interceptor,
-        3,
-        "Fetch.continueRequest",
-        Some(fetch_session),
-        json!({"requestId": pause["requestId"], "interceptResponse": true}),
-    )
-    .await;
+    let (method, params) = if fulfilled_redirect {
+        (
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId": pause["requestId"],
+                "responseCode": 302,
+                "responseHeaders": [{"name": "Location", "value": url}]
+            }),
+        )
+    } else {
+        (
+            "Fetch.continueRequest",
+            json!({"requestId": pause["requestId"], "interceptResponse": true}),
+        )
+    };
+    let continued =
+        send_cdp_command(&mut interceptor, 3, method, Some(fetch_session), params).await;
     assert_eq!(
         continued.last().unwrap()["result"],
         json!({}),
         "{continued:?}"
     );
+    if auth_retry {
+        let is_auth_challenge = |message: &serde_json::Value| {
+            message["method"] == "Fetch.authRequired" && message["sessionId"] == fetch_session
+        };
+        let challenge = match continued.iter().find(|message| is_auth_challenge(message)) {
+            Some(challenge) => challenge.clone(),
+            None => recv_until_match(&mut interceptor, is_auth_challenge)
+                .await
+                .pop()
+                .unwrap(),
+        };
+        let accepted = send_cdp_command(
+            &mut interceptor,
+            9,
+            "Fetch.continueWithAuth",
+            Some(fetch_session),
+            json!({
+                "requestId": challenge["params"]["requestId"],
+                "authChallengeResponse": {"response": "ProvideCredentials", "username": "user", "password": "pass"},
+            }),
+        ).await;
+        assert_eq!(
+            accepted.last().unwrap()["result"],
+            json!({}),
+            "{accepted:?}"
+        );
+    }
     timeout(Duration::from_secs(10), requested.notified())
         .await
         .expect("the accepted request must arrive while headers are held");
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
 
     if disconnect {
         super::navigation_and_load_progress::close_navigation_socket(&mut interceptor).await;
@@ -1590,13 +1670,16 @@ async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) 
             7,
             "Runtime.evaluate",
             Some(&target.session_id),
-            json!({"expression": "document.querySelector('p').textContent"}),
+            json!({
+                "expression": "[location.href, document.querySelector('p').textContent]",
+                "returnByValue": true,
+            }),
         )
         .await,
     );
     assert_eq!(
         observed.last().unwrap()["result"]["result"]["value"],
-        "original response"
+        json!([url, "original response"])
     );
     let replies: Vec<_> = observed
         .iter()
@@ -1620,7 +1703,7 @@ async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) 
         .collect();
     assert_eq!(terminal.len(), 1, "{observed:?}");
     assert_eq!(terminal[0]["method"], "Network.loadingFinished");
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
 
     if !disconnect {
         let messages =
@@ -1734,10 +1817,15 @@ async fn verify_fetch_document_transport_wait(
             .await,
         );
         let request_id = observed.last().unwrap()["params"]["requestId"].clone();
-        send_cdp_command_without_wait(&mut socket, 10, "Fetch.continueWithAuth", Some(&session.session_id), json!({
+        observed.extend(send_cdp_command(&mut socket, 10, "Fetch.continueWithAuth", Some(&session.session_id), json!({
             "requestId": request_id,
             "authChallengeResponse": {"response": "ProvideCredentials", "username": "user", "password": "pass"},
-        })).await;
+        })).await);
+        assert_eq!(
+            observed.last().unwrap()["result"],
+            json!({}),
+            "{observed:?}"
+        );
     }
     timeout(Duration::from_secs(30), requested.notified())
         .await
@@ -1775,7 +1863,6 @@ async fn verify_fetch_document_transport_wait(
         );
     } else {
         let disabled = finish == FetchTransportFinish::Disable;
-        let revoked_auth_command = disabled && phase == "auth-retry";
         if disabled {
             let reply = send_cdp_command(
                 &mut socket,
@@ -1805,18 +1892,10 @@ async fn verify_fetch_document_transport_wait(
                 )
                 .await,
             );
-            let replies: &[u64] = if revoked_auth_command { &[6, 10] } else { &[7] };
-            for &id in replies {
-                if !observed.iter().any(|message| message["id"] == id) {
-                    observed.extend(recv_until_id(&mut socket, id).await);
-                }
-            }
-            if !revoked_auth_command {
-                assert!(
-                    observed.iter().all(|message| message["id"] != 6),
-                    "{observed:?}"
-                );
-            }
+            assert!(
+                observed.iter().all(|message| message["id"] != 6),
+                "{observed:?}"
+            );
         }
         send_cdp_command_without_wait(
             &mut socket,
@@ -1857,17 +1936,7 @@ async fn verify_fetch_document_transport_wait(
                 "{observed:#?}"
             );
             let response = observed.iter().find(|message| message["id"] == id).unwrap();
-            if revoked_auth_command && id == 10 {
-                assert_eq!(
-                    response["error"]["message"], "CommandWaitCancelled",
-                    "{observed:#?}"
-                );
-            } else if revoked_auth_command && id == 6 {
-                assert!(
-                    response.get("error").is_some() || response["result"]["errorText"].is_string(),
-                    "{observed:#?}"
-                );
-            } else if id == 6 {
+            if id == 6 {
                 assert_eq!(
                     response["result"]["errorText"], "net::ERR_ABORTED",
                     "{observed:#?}"
@@ -1896,11 +1965,7 @@ async fn verify_fetch_document_transport_wait(
             })
             .collect();
         assert_eq!(failures.len(), 1, "{observed:#?}");
-        if revoked_auth_command {
-            assert!(failures[0]["params"]["errorText"].is_string());
-        } else {
-            assert_eq!(failures[0]["params"]["errorText"], "net::ERR_ABORTED");
-        }
+        assert_eq!(failures[0]["params"]["errorText"], "net::ERR_ABORTED");
         let current = cdp_runtime_evaluate_string(&mut socket, &session.session_id, 9,
             "JSON.stringify([globalThis.headerWaitMarker, document.querySelector('p').textContent])").await;
         assert_eq!(current, r#"["replacement","replacement"]"#);

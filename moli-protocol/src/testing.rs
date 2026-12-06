@@ -1137,7 +1137,10 @@ impl TestContext {
 
     #[cfg(test)]
     pub(crate) async fn continue_request_and_wait_for_navigation(&mut self, message: Value) {
-        assert_eq!(message["method"], "Fetch.continueRequest");
+        assert!(matches!(
+            message["method"].as_str(),
+            Some("Fetch.continueRequest" | "Fetch.continueWithAuth")
+        ));
         self.process_async(message).await;
         self.wait_for_direct_command_work_completion_for_test("Fetch navigation continuation")
             .await;

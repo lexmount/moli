@@ -2697,10 +2697,16 @@ impl CdpConnection {
     pub(crate) fn resume_fetch_navigation_in_background(
         &mut self,
         pending: PendingFetchNavigation,
+        auth: Option<moli_core::page::SubresourceAuthCredentials>,
+        prior_journal: Option<moli_fetch::NetworkObservationJournal>,
     ) {
         let target_id = pending.navigation.frame_id.clone();
-        let prepared =
-            crate::domains::page::PreparedRendererNavigation::prepare_fetch_request(self, pending);
+        let prepared = crate::domains::page::PreparedRendererNavigation::prepare_fetch_request(
+            self,
+            pending,
+            auth,
+            prior_journal,
+        );
         self.publish_navigation_request_continuation(prepared, target_id);
     }
 

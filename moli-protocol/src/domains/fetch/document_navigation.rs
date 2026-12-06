@@ -33,7 +33,7 @@ pub(super) struct PendingDocumentNavigation {
     access: ProtocolStateHandle,
     token: DocumentNavigationToken,
     state: NavigationDispatchState,
-    response: DocumentNavigationResponse,
+    response: PreparedFetchNavigationResponse,
     commit: PreparedDocumentCommitState,
     prefix: Vec<crate::conn::BackgroundProtocolEvent>,
 }
@@ -193,7 +193,6 @@ pub(crate) enum DocumentNavigationResponse {
     Prepared(PreparedFetchNavigationResponse),
     Request(Box<super::document_request::PreparedInterceptedNavigationRequest>),
     Load(Option<Box<crate::conn::BackgroundNavigationLoadJob>>),
-    Failure(anyhow::Error),
 }
 
 impl DocumentNavigationResponse {
@@ -202,9 +201,6 @@ impl DocumentNavigationResponse {
         driver: &mut ProtocolWorkflowDriver,
     ) -> PreparedFetchNavigationResponse {
         match self {
-            DocumentNavigationResponse::Failure(error) => {
-                PreparedFetchNavigationResponse::Result(Err(error))
-            }
             DocumentNavigationResponse::Prepared(response) => response,
             DocumentNavigationResponse::Request(request) => request.prepare(driver).await,
             DocumentNavigationResponse::Load(job) => {
@@ -230,9 +226,7 @@ impl PendingDocumentNavigation {
         self,
         driver: &mut ProtocolWorkflowDriver,
     ) -> CompletedDocumentNavigation {
-        let is_request = matches!(&self.response, DocumentNavigationResponse::Request(_));
-        let response = self.response.prepare(driver).await;
-        let response = match response {
+        let response = match self.response {
             PreparedFetchNavigationResponse::Captured(response) => match response {
                 Ok(response) => response.run().await,
                 Err(error) => Err(error),
@@ -261,13 +255,6 @@ impl PendingDocumentNavigation {
                 };
             }
         };
-        let response = response.map_err(|error| {
-            if is_request {
-                error.context("failed to continue intercepted navigation")
-            } else {
-                error
-            }
-        });
         let response = match response {
             Err(error) => {
                 let token = self.token.clone();
@@ -302,12 +289,12 @@ impl PendingDocumentNavigation {
 }
 
 fn start(
+    conn: &CdpConnection,
     command_id: Option<u64>,
     owner: &CommandOwnerScope,
-    access: ProtocolStateHandle,
     token: DocumentNavigationToken,
     state: NavigationDispatchState,
-    response: DocumentNavigationResponse,
+    response: PreparedFetchNavigationResponse,
     prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     mut termination: Option<NavigationTermination>,
 ) -> FetchCommandTaskStep {
@@ -315,12 +302,15 @@ fn start(
         .as_mut()
         .map(NavigationTermination::prepare_document_commit)
         .unwrap_or_else(PreparedDocumentCommitState::new);
+    let wait_lifetime = termination
+        .as_ref()
+        .and_then(|_| conn.fetch_command_wait_lifetime_for_owner(owner));
     FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
         command_id,
         owner.clone(),
         PendingFetchCommandOperation::DocumentNavigation {
             pending: Box::new(PendingDocumentNavigation {
-                access,
+                access: conn.protocol_state_access(),
                 token,
                 state,
                 response,
@@ -328,6 +318,7 @@ fn start(
                 prefix,
             }),
             termination,
+            wait_lifetime,
         },
     ))
 }
@@ -360,86 +351,17 @@ pub(super) fn start_failure(
     state: NavigationDispatchState,
     error: anyhow::Error,
 ) -> FetchCommandTaskStep {
-    let termination = NavigationTermination::new(conn, owner, Some(&token), &state);
+    let termination = NavigationTermination::new(conn, Some(&token), &state);
     start(
+        conn,
         command_id,
         owner,
-        conn.protocol_state_access(),
         token,
         state,
-        DocumentNavigationResponse::Failure(error),
+        PreparedFetchNavigationResponse::Result(Err(error)),
         Vec::new(),
         termination,
     )
-}
-
-pub(super) fn can_start_request(token: Option<&DocumentNavigationToken>) -> bool {
-    token.is_some()
-}
-
-pub(super) fn start_request(
-    conn: &mut CdpConnection,
-    command_id: Option<u64>,
-    owner: &CommandOwnerScope,
-    pending: crate::conn::PendingFetchNavigation,
-    auth: Option<moli_core::page::SubresourceAuthCredentials>,
-    prior_journal: Option<moli_fetch::NetworkObservationJournal>,
-    mut termination: Option<NavigationTermination>,
-) -> FetchCommandTaskStep {
-    let access = conn.protocol_state_access();
-    let token = pending
-        .document_navigation_token
-        .as_ref()
-        .expect("a prepared request has a navigation token")
-        .clone();
-    let state = pending.navigation.clone();
-    let commit = termination
-        .as_mut()
-        .map(NavigationTermination::prepare_document_commit)
-        .unwrap_or_else(PreparedDocumentCommitState::new);
-    let transferred = termination
-        .as_ref()
-        .map(NavigationTermination::response_transfer)
-        .unwrap_or_default();
-    let response = match prepare_document_navigation_request(
-        conn,
-        pending,
-        auth,
-        prior_journal,
-        transferred,
-    ) {
-        DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Transferred(
-            plan,
-        )) => {
-            if let Some(termination) = termination.as_mut() {
-                termination.disarm();
-            }
-            let mut out = FetchCommandOutput::default();
-            out.push_success();
-            out.extend_plan_as_background_events(
-                plan,
-                state.reply_command_id(),
-                state.reply_session_id(),
-            );
-            return FetchCommandTaskStep::Complete(out.into_output_plan());
-        }
-        response => response,
-    };
-    FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
-        command_id,
-        owner.clone(),
-        PendingFetchCommandOperation::DocumentNavigation {
-            pending: Box::new(PendingDocumentNavigation {
-                access,
-                token,
-                state,
-                response,
-                commit,
-                prefix: Vec::new(),
-            }),
-            termination,
-        },
-    ))
 }
 
 pub(crate) fn prepare_document_navigation_request(
@@ -524,8 +446,7 @@ pub(super) fn start_fulfill(
             (transfer.navigation_token(), transfer.navigation())
         }
     };
-    let access = conn.protocol_state_access();
-    let mut termination = NavigationTermination::new(conn, owner, token, navigation);
+    let mut termination = NavigationTermination::new(conn, token, navigation);
     let Some(token) = token.cloned() else {
         return finish_untracked_navigation(navigation, Vec::new());
     };
@@ -548,14 +469,12 @@ pub(super) fn start_fulfill(
                 Ok(PreparedFulfilledNavigation::Redirect(RedirectNavigation::Continue(next))) => {
                     let (mut pending, executor) = *next;
                     pending.interception = Some(executor);
-                    return start_request(
-                        conn,
-                        command_id,
-                        owner,
-                        pending,
-                        None,
-                        None,
-                        termination,
+                    if let Some(termination) = termination.as_mut() {
+                        termination.disarm();
+                    }
+                    conn.resume_fetch_navigation_in_background(pending, None, None);
+                    return FetchCommandTaskStep::Complete(
+                        crate::domains::command_output::CommandOutputPlan::success(),
                     );
                 }
                 Ok(PreparedFulfilledNavigation::Redirect(RedirectNavigation::Paused(plan))) => {
@@ -598,12 +517,12 @@ pub(super) fn start_fulfill(
             .map(Box::new),
     };
     start(
+        conn,
         command_id,
         owner,
-        access,
         token,
         navigation,
-        DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Captured(response)),
+        PreparedFetchNavigationResponse::Captured(response),
         Vec::new(),
         termination,
     )
@@ -618,13 +537,8 @@ pub(super) fn start_continue_response(
     response_code: Option<u16>,
     response_headers: Vec<(String, Vec<u8>)>,
 ) -> FetchCommandTaskStep {
-    let access = conn.protocol_state_access();
-    let mut termination = NavigationTermination::new(
-        conn,
-        owner,
-        transfer.navigation_token(),
-        transfer.navigation(),
-    );
+    let mut termination =
+        NavigationTermination::new(conn, transfer.navigation_token(), transfer.navigation());
     let token = transfer.navigation_token().cloned();
     let navigation = transfer.navigation().clone();
     let response = match transfer.prepare_response(conn, response_code, response_headers) {
@@ -648,12 +562,12 @@ pub(super) fn start_continue_response(
         return finish_untracked_navigation(&navigation, Vec::new());
     };
     start(
+        conn,
         command_id,
         owner,
-        access,
         token,
         navigation,
-        DocumentNavigationResponse::Prepared(response),
+        response,
         Vec::new(),
         termination,
     )
@@ -742,10 +656,9 @@ pub(super) fn start_cancel_auth(
     owner: &CommandOwnerScope,
     pending: crate::conn::PendingFetchAuthNavigation,
 ) -> FetchCommandTaskStep {
-    let access = conn.protocol_state_access();
     let token = pending.document_navigation_token.clone();
     let state = pending.navigation.clone();
-    let mut termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
+    let mut termination = NavigationTermination::new(conn, token.as_ref(), &state);
     let (response, prefix) = prepare_auth_challenge_response(conn, pending);
     if let PreparedFetchNavigationResponse::Transferred(plan) = response {
         let mut out = FetchCommandOutput::default();
@@ -764,12 +677,12 @@ pub(super) fn start_cancel_auth(
         return finish_untracked_navigation(&state, prefix);
     };
     start(
+        conn,
         command_id,
         owner,
-        access,
         token,
         state,
-        DocumentNavigationResponse::Prepared(response),
+        response,
         prefix,
         termination,
     )

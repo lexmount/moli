@@ -186,7 +186,7 @@ pub(super) fn resume_navigation_request(
         conn.register_pending_fetch_navigation_request_for_owner(&owner, pending)?;
         plan.push_background_event(event);
     } else {
-        conn.resume_fetch_navigation_in_background(pending);
+        conn.resume_fetch_navigation_in_background(pending, None, None);
     }
     Some(plan)
 }

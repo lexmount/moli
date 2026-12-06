@@ -382,16 +382,12 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
                 plan.push_background_event(event);
                 return Some(FetchCommandTaskStep::Complete(plan));
             }
-            if super::document_navigation::can_start_request(
-                pending.document_navigation_token.as_ref(),
-            ) {
+            if let Some(token) = pending.document_navigation_token {
                 return Some(super::document_navigation::start_failure(
                     conn,
                     command_id,
                     owner,
-                    pending
-                        .document_navigation_token
-                        .expect("checked navigation token"),
+                    token,
                     pending.navigation,
                     NavigationAuthAborted.into(),
                 ));
@@ -417,27 +413,28 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
                     "NotImplemented",
                 )));
             };
-            let termination = super::navigation::NavigationTermination::new(
-                conn,
-                owner,
-                pending.document_navigation_token.as_ref(),
-                &pending.navigation,
-            );
-            if super::document_navigation::can_start_request(
-                pending.document_navigation_token.as_ref(),
-            ) {
-                let prior_journal = pending.auth_response.observation_journal().clone();
-                return Some(super::document_navigation::start_request(
-                    conn,
-                    command_id,
-                    owner,
-                    navigation_for_auth_retry(pending),
-                    Some(auth),
-                    Some(prior_journal),
-                    termination,
+            if !pending
+                .document_navigation_token
+                .as_ref()
+                .is_some_and(|token| {
+                    conn.accepts_pending_document_navigation_for_owner(
+                        pending.navigation.owner(),
+                        token,
+                    )
+                })
+            {
+                return Some(super::document_navigation::finish_untracked_navigation(
+                    &pending.navigation,
+                    Vec::new(),
                 ));
             }
-            super::document_navigation::finish_untracked_navigation(&pending.navigation, Vec::new())
+            let prior_journal = pending.auth_response.observation_journal().clone();
+            conn.resume_fetch_navigation_in_background(
+                navigation_for_auth_retry(pending),
+                Some(auth),
+                Some(prior_journal),
+            );
+            FetchCommandTaskStep::Complete(CommandOutputPlan::success())
         }
     })
 }

@@ -566,15 +566,12 @@ fn start_devtools_fail_intercepted_request_command(
     );
 
     if let Some(pending) = take_pending_navigation(conn, owner, action_session_id, &request_id) {
-        if super::document_navigation::can_start_request(pending.document_navigation_token.as_ref())
-        {
+        if let Some(token) = pending.document_navigation_token {
             return super::document_navigation::start_failure(
                 conn,
                 command_id,
                 owner,
-                pending
-                    .document_navigation_token
-                    .expect("checked navigation token"),
+                token,
                 pending.navigation,
                 failure.into(),
             );
@@ -673,18 +670,17 @@ fn start_devtools_fail_intercepted_request_command(
         action_session_id,
         &request_id,
     ) {
-        if super::document_navigation::can_start_request(transfer.navigation_token()) {
-            let (token, state, response) = transfer.fail(failure.into());
+        let (token, state, response) = transfer.fail(failure.into());
+        if let Some(token) = token {
             return super::document_navigation::start_failure(
                 conn,
                 command_id,
                 owner,
-                token.expect("checked navigation token"),
+                token,
                 state,
                 response.expect_err("failed transfer"),
             );
         }
-        let (_, state, _) = transfer.fail(failure.into());
         return super::document_navigation::finish_untracked_navigation(&state, Vec::new());
     }
 

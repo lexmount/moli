@@ -189,12 +189,12 @@ impl PreparedFetchCleanup {
                 {
                     state.reply_to = None;
                 }
-                let termination = NavigationTermination::new_for_target(conn, Some(token), state);
+                let termination = NavigationTermination::new(conn, Some(token), state);
                 resumptions.push((pending, termination));
                 continue;
             }
             let (token, state) = pending.into_navigation();
-            let termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
+            let termination = NavigationTermination::new(conn, token.as_ref(), &state);
             let command_id = state.reply_command_id();
             let session = state.reply_session_id().map(str::to_owned);
             let mut output = CommandOutputBuffer::default();

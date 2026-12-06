@@ -1201,7 +1201,7 @@ async fn same_context_background_session_can_stage_its_own_fetch_auth_handling_b
         "stage-area"
     );
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 104194961,
         "method": "Fetch.continueWithAuth",
         "sessionId": second_session_id,
