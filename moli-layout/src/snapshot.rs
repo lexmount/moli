@@ -1449,12 +1449,29 @@ mod tests {
             PaintViewport::new(100, 50, 1.0),
             PaintColor::new(0.1, 0.2, 0.3, 1.0),
         );
+        let svg = crate::svg::SvgSceneInput {
+            transform: PaintTransform2D::IDENTITY,
+            clips_overflow: false,
+            root_mask: None,
+            children: Vec::new(),
+        };
+        let svg_scene = |size| std::sync::Arc::new(svg.project(Some(size), false).0.unwrap());
+        let parent_image = svg_scene(PaintSize::new(20.0, 10.0));
+        let child_image = svg_scene(PaintSize::new(10.0, 5.0));
+        let parent_image_id = parent.add_svg_image(parent_image.clone());
+        let child_image_id = child.add_svg_image(child_image.clone());
+        assert_eq!(child_image_id, parent_image_id);
         child.push_fragment(PaintFragment::Fill {
             fill_rule: crate::PaintFillRule::NonZero,
             shape: PaintShape::Rect(PaintRect::new(0.0, 0.0, 10.0, 5.0)),
             brush: PaintBrush::Solid(PaintColor::BLACK),
             transform: PaintTransform2D::translation(1.0, 2.0),
         });
+        child.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+            image: child_image_id,
+            destination: PaintRect::new(0.0, 0.0, 10.0, 5.0),
+            transform: PaintTransform2D::translation(3.0, 4.0),
+        }));
 
         parent.append_embedded_snapshot(
             child,
@@ -1462,7 +1479,7 @@ mod tests {
             PaintTransform2D::translation(20.0, 30.0),
         );
 
-        assert_eq!(parent.fragments.len(), 4);
+        assert_eq!(parent.fragments.len(), 5);
         assert!(matches!(
             parent.fragments[0],
             PaintFragment::PushClip {
@@ -1491,6 +1508,16 @@ mod tests {
             panic!("child fill was not retained");
         };
         assert_eq!(transform, PaintTransform2D::translation(21.0, 32.0));
-        assert_eq!(parent.fragments[3], PaintFragment::PopLayer);
+        let PaintFragment::SvgImage(image) = &parent.fragments[3] else {
+            panic!("child SVG image was not retained");
+        };
+        assert_ne!(image.image, parent_image_id);
+        assert_eq!(parent.svg_image(image.image).unwrap().image, child_image);
+        assert_eq!(
+            parent.svg_image(parent_image_id).unwrap().image,
+            parent_image
+        );
+        assert_eq!(image.transform, PaintTransform2D::translation(23.0, 34.0));
+        assert_eq!(parent.fragments[4], PaintFragment::PopLayer);
     }
 }
