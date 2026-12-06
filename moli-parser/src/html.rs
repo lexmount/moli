@@ -77,6 +77,12 @@ impl HtmlFragmentContext {
         self
     }
 
+    /// Allow scripts parsed in this fragment to be prepared when connected.
+    pub fn with_script_execution(mut self, run_scripts: bool) -> Self {
+        self.runs_scripts = run_scripts;
+        self
+    }
+
     pub(super) fn into_parse_handle(self) -> ParseHandle {
         let name = Rc::new(self.name);
         match self.element {
@@ -766,7 +772,7 @@ impl HtmlParser {
         final_url: Url,
         fragment_handle: NativeNodeId,
         owner_document_handle: NativeNodeId,
-        mut context: HtmlFragmentContext,
+        context: HtmlFragmentContext,
         target: NativeNodeId,
         reference_child: Option<NativeNodeId>,
         run_scripts: bool,
@@ -776,12 +782,11 @@ impl HtmlParser {
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
         let runs_scripts = run_scripts && self.scripting_enabled;
-        context.runs_scripts = runs_scripts;
         let mut stream = self.start_fragment(
             final_url,
             fragment_handle,
             owner_document_handle,
-            context,
+            context.with_script_execution(runs_scripts),
             consumer,
             true,
         );
