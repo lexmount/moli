@@ -29,7 +29,6 @@ pub(crate) enum PageDomManipulationTestFamily {
     PopupDocumentLifecycle,
     ConnectedStyleEvent,
     FormNavigation,
-    TextTrackDefaultMode,
     TextTrackLoad,
     ViewTransitionUpdate,
 }
@@ -83,9 +82,6 @@ impl PageDomManipulationTestFamily {
             ) | (
                 Self::FormNavigation,
                 RendererPageDomManipulationOwner::FormNavigation(_)
-            ) | (
-                Self::TextTrackDefaultMode,
-                RendererPageDomManipulationOwner::TextTrackDefaultMode(_)
             ) | (
                 Self::TextTrackLoad,
                 RendererPageDomManipulationOwner::TextTrackLoad(_)

@@ -736,6 +736,24 @@ impl PageVm {
         })
     }
 
+    pub(crate) fn run_next_media_element_event_of_kind_for_test<'a>(
+        &'a mut self,
+        kind: crate::page_task_queue::RendererPageMediaElementEventTaskKind,
+        loader: &'a crate::network::ResourceRequestClient,
+    ) -> SelectedPageTaskTestFuture<'a, bool> {
+        Box::pin(async move {
+            let Some(claimed) = self.claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MediaElementEvent,
+            ) else {
+                return Ok(false);
+            };
+            assert_eq!(claimed.media_element_event_kind(), Some(kind));
+            self.run_claimed_selected_page_task_for_test(claimed, loader)
+                .await?;
+            Ok(true)
+        })
+    }
+
     pub(crate) async fn drain_content_security_policy_violation_tasks_for_test(
         &mut self,
     ) -> anyhow::Result<usize> {

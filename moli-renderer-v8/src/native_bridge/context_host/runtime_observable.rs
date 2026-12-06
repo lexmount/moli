@@ -262,7 +262,6 @@ impl PageScriptHost {
         drop(std::mem::take(&mut self.view_transition_updates));
         drop(std::mem::take(&mut self.media_element_events));
         drop(std::mem::take(&mut self.element_toggle_events));
-        drop(std::mem::take(&mut self.text_track_default_modes));
         self.child_window_event_listeners.clear();
         drop(std::mem::take(&mut self.event_callbacks));
         self.bridge.abort.clear_for_context_teardown();

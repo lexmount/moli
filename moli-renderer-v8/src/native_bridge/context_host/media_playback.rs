@@ -77,6 +77,9 @@ struct PlaybackElementState {
     task_document: Option<DomHandle>,
     epoch: u64,
     can_autoplay: bool,
+    show_poster: bool,
+    text_track_position: Option<TextTrackPosition>,
+    pending_text_track_change: Weak<()>,
     pending: Vec<Rc<PlayPromise>>,
     outstanding: Vec<Weak<PlayPromise>>,
     selection: Option<u64>,
@@ -95,6 +98,9 @@ impl PlaybackElementState {
             task_document: None,
             epoch,
             can_autoplay: true,
+            show_poster: true,
+            text_track_position: None,
+            pending_text_track_change: Weak::new(),
             pending: Vec::new(),
             outstanding: Vec::new(),
             selection: None,
@@ -105,6 +111,12 @@ impl PlaybackElementState {
             video: None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct TextTrackPosition {
+    seconds: f64,
+    reached_during_playback: bool,
 }
 
 #[derive(Default)]
@@ -138,6 +150,18 @@ enum PlaybackOperation {
     TimeUpdate,
     DownloadComplete,
     VolumeChange,
+    TextTrackEvent {
+        target: v8::Global<v8::Object>,
+        name: &'static str,
+        track_element: Option<DomHandle>,
+        pending_change: Option<Rc<()>>,
+    },
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    VideoEnded,
     Play,
     Waiting,
     Playing,
@@ -239,6 +263,47 @@ impl PageScriptHost {
         Some(state.duration.unwrap_or(f64::INFINITY))
     }
 
+    pub(crate) fn media_show_poster(&self, media: DomHandle) -> bool {
+        self.media_playback
+            .elements
+            .get(&media)
+            .is_none_or(|state| state.show_poster)
+    }
+
+    pub(crate) fn hide_media_poster(&mut self, media: DomHandle) {
+        if let Some(state) = self.media_playback_state_for(media) {
+            state.show_poster = false;
+        }
+    }
+
+    pub(crate) fn reset_media_text_track_position(&mut self, media: DomHandle) {
+        if let Some(state) = self.media_playback.elements.get_mut(&media) {
+            state.text_track_position = None;
+        }
+    }
+
+    pub(crate) fn sample_media_text_track_position(
+        &mut self,
+        media: DomHandle,
+        seconds: f64,
+        advancing: bool,
+    ) -> Option<(f64, bool)> {
+        let state = self.media_playback.elements.get_mut(&media)?;
+        let previous = state.text_track_position;
+        if previous.is_none_or(|position| position.seconds != seconds) {
+            state.text_track_position = Some(TextTrackPosition {
+                seconds,
+                reached_during_playback: advancing,
+            });
+        }
+        // A zero-length cue at the starting position can be missed on the
+        // first advance. A later advance from that same boundary must not
+        // send its events again.
+        previous
+            .filter(|position| advancing && position.seconds < seconds)
+            .map(|position| (position.seconds, !position.reached_during_playback))
+    }
+
     fn media_playback_state_for(&mut self, media: DomHandle) -> Option<&mut PlaybackElementState> {
         let document = self.dom_host().node(media)?.owner_document()?;
         if self
@@ -310,6 +375,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
     ) {
+        let poster_was_hidden = !self.media_show_poster(media);
         self.clear_presented_video_frame(media);
         self.stop_media_clock(media);
         self.cancel_media_video_resource(media);
@@ -336,7 +402,13 @@ impl PageScriptHost {
         state.played.clear();
         state.video = None;
         state.can_autoplay = true;
+        state.show_poster = true;
+        state.text_track_position = None;
+        state.pending_text_track_change = Weak::new();
         state.epoch = state.epoch.checked_add(1).expect("media epoch overflow");
+        if poster_was_hidden {
+            element::refresh_media_active_text_track_cues(scope, self, media);
+        }
         for promise in promises {
             // Complete settlements already queued by play or pause before
             // discarding their tasks. Requests still pending receive AbortError.
@@ -596,6 +668,7 @@ impl PageScriptHost {
         }
         let runtime = unsafe { &mut *host };
         let changed = runtime.set_media_paused(media, false);
+        runtime.hide_media_poster(media);
         let ready = runtime
             .dom_host()
             .node(media)
@@ -626,20 +699,82 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
-    ) {
+    ) -> bool {
         if let Some(state) = self.media_playback_state_for(media) {
             state.can_autoplay = false;
         }
-        if self.set_media_paused(media, true) {
-            #[cfg(all(
-                feature = "media-ext",
-                any(target_os = "linux", target_os = "macos"),
-                target_pointer_width = "64"
-            ))]
-            self.stop_video_clock(media);
-            let promises = self.take_media_play_promises(media);
-            self.queue_playback(scope, media, PlaybackOperation::Pause, promises);
+        if !self.set_media_paused(media, true) {
+            return false;
         }
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        self.stop_video_clock(media);
+        let promises = self.take_media_play_promises(media);
+        self.queue_playback(scope, media, PlaybackOperation::Pause, promises);
+        true
+    }
+
+    pub(crate) fn queue_text_track_event<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        media: DomHandle,
+        target: v8::Local<'s, v8::Object>,
+        name: &'static str,
+        track_element: Option<DomHandle>,
+    ) {
+        let target = v8::Global::new(scope, target);
+        self.queue_playback(
+            scope,
+            media,
+            PlaybackOperation::TextTrackEvent {
+                target,
+                name,
+                track_element,
+                pending_change: None,
+            },
+            Vec::new(),
+        );
+    }
+
+    pub(crate) fn queue_text_track_list_change<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        media: DomHandle,
+        list: v8::Local<'s, v8::Object>,
+    ) {
+        let Some(state) = self.media_playback_state_for(media) else {
+            return;
+        };
+        if state.pending_text_track_change.strong_count() != 0 {
+            return;
+        }
+        // The task keeps the notification pending until dispatch or cancellation.
+        let pending = Rc::new(());
+        state.pending_text_track_change = Rc::downgrade(&pending);
+        let target = v8::Global::new(scope, list);
+        self.queue_playback(
+            scope,
+            media,
+            PlaybackOperation::TextTrackEvent {
+                target,
+                name: "change",
+                track_element: None,
+                pending_change: Some(pending),
+            },
+            Vec::new(),
+        );
+    }
+
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn queue_video_ended(&mut self, scope: &mut v8::PinScope<'_, '_>, media: DomHandle) {
+        self.queue_playback(scope, media, PlaybackOperation::VideoEnded, Vec::new());
     }
 
     pub(crate) fn queue_media_download_complete(
@@ -717,6 +852,10 @@ impl PageScriptHost {
                 return;
             }
             self.update_video_clock(scope, media);
+        }
+        if self.media_show_poster(media) {
+            self.hide_media_poster(media);
+            element::refresh_media_active_text_track_cues(scope, self, media);
         }
         if !uses_decoder_clock {
             self.start_media_clock(media);
@@ -870,8 +1009,9 @@ impl PageScriptHost {
                     .dom_host()
                     .node(work.media)
                     .is_some_and(|node| !node.is_connected())
+                    && self.pause_media_playback(scope, work.media)
                 {
-                    self.pause_media_playback(scope, work.media);
+                    element::advance_media_text_track_cues(scope, self, work.media);
                 }
             }
         }
@@ -935,6 +1075,45 @@ impl MediaPlaybackTask {
             }
             PlaybackOperation::VolumeChange => {
                 fire(scope, host, self.media, "volumechange");
+                None
+            }
+            PlaybackOperation::TextTrackEvent {
+                target,
+                name,
+                track_element,
+                pending_change,
+            } => {
+                drop(pending_change);
+                let target = v8::Local::new(scope, &target);
+                if let Some(context) = target.get_creation_context(scope) {
+                    let scope = &mut v8::ContextScope::new(scope, context);
+                    if let Some(event) =
+                        element::construct_simple_event(scope, name, false, false, false)
+                    {
+                        crate::context_bootstrap::dispatch_simple_event_target_event(
+                            scope, target, name, event,
+                        );
+                    }
+                }
+                if let Some(track) = track_element
+                    && unsafe { &*host }.playback_is_current(self.media, self.document, self.epoch)
+                    && let Some(event) = element::construct_simple_event_for_target(
+                        scope, host, track, name, false, false, false,
+                    )
+                {
+                    let _ = element::dispatch_public_event(scope, host, track, event);
+                }
+                None
+            }
+            #[cfg(all(
+                feature = "media-ext",
+                any(target_os = "linux", target_os = "macos"),
+                target_pointer_width = "64"
+            ))]
+            PlaybackOperation::VideoEnded => {
+                if unsafe { &*host }.video_ended(self.media) {
+                    fire(scope, host, self.media, "ended");
+                }
                 None
             }
             PlaybackOperation::Play => {
