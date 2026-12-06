@@ -158,6 +158,10 @@ async fn dom_initiator_server() -> DomInitiatorServer {
                     import_started.notify_one();
                     import_gate.notified().await;
                 }
+                if path == "/same-origin-redirect-image" {
+                    let _ = socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /image.gif\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").await;
+                    return;
+                }
                 if path.starts_with("/redirect-image") {
                     let head = format!("HTTP/1.1 302 Found\r\nLocation: {redirect_url}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
                     let _ = socket.write_all(head.as_bytes()).await;
@@ -385,6 +389,50 @@ async fn assert_dom_resource_initiator(path: &str, source: &str) {
         format!("{}/caller.js", server.origin),
         "{path}: capture the triggering caller before deferred resource loading, not the library or later script"
     );
+}
+
+#[tokio::test]
+async fn image_resource_timing_publishes_redirect_phases_before_load() {
+    let server = dom_initiator_server().await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        &format!("{}/document.html", server.origin),
+        &loader,
+    );
+    page.eval(
+        r#"
+        globalThis.imageTiming = null;
+        const image = new Image();
+        image.onload = () => {
+          const entry = performance.getEntriesByName(image.src)[0];
+          imageTiming = entry ? entry.toJSON() : {};
+        };
+        image.src = '/same-origin-redirect-image';
+        document.body.appendChild(image);
+        "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "String(imageTiming !== null)",
+        "true",
+        "same-origin redirected image load",
+    )
+    .await;
+    let entry: serde_json::Value =
+        serde_json::from_str(&page.eval("JSON.stringify(imageTiming)").unwrap()).unwrap();
+    assert_eq!(entry["initiatorType"], "img", "{entry}");
+    assert_eq!(entry["responseStatus"], 200, "{entry}");
+    let time = |name: &str| entry[name].as_f64().unwrap();
+    assert!(time("redirectStart") > 0.0, "{entry}");
+    assert_eq!(time("redirectStart"), time("startTime"), "{entry}");
+    assert!(time("redirectEnd") >= time("redirectStart"), "{entry}");
+    assert!(time("fetchStart") >= time("redirectEnd"), "{entry}");
+    assert!(time("requestStart") >= time("connectEnd"), "{entry}");
+    assert!(time("responseEnd") >= time("responseStart"), "{entry}");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
