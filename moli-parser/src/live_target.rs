@@ -3388,7 +3388,7 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .dom_mutation_sink()
                 .finish_parsing_children(&self.construction, node_id);
         } else {
-            let _ = self.construction.finish_children(
+            self.construction.finish_children_without_runtime(
                 self.owned_dom_host.as_mut().expect("owned parser DOM"),
                 node_id,
             );

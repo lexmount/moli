@@ -1220,6 +1220,17 @@ impl DomHost {
             self.finish_parsing_script_children(handle);
         } else if self.is_html_element_named(handle, "link") {
             self.finish_parsing_link_children(handle);
+        } else if let Some(select) = self
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .filter(|element| element.is_html_select())
+        {
+            select.finish_parsing_select_children();
+            let mut effects = DomMutationEffects::default();
+            if select.has_attribute_ns("", "multiple") {
+                effects.mark_selectedcontent_update(handle);
+            }
+            return effects;
         } else {
             return self.finish_parsing_style_children_effects(handle);
         }

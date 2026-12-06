@@ -737,18 +737,21 @@ impl DomHost {
             .node(select)?
             .as_element()?
             .has_attribute_ns("", "multiple");
-        if was_multiple && local_name != "multiple" {
-            return None;
-        }
+        let option_selectedness =
+            (local_name == "selected" && !element.selected_dirty()).then_some((handle, is_present));
+        let previous_selection = if was_multiple && local_name != "multiple" {
+            option_selectedness?;
+            None
+        } else {
+            self.select_selected_option_elements(select)
+                .first()
+                .copied()
+        };
         Some(SelectAttributeChange {
             select,
-            previous_selection: self
-                .select_selected_option_elements(select)
-                .first()
-                .copied(),
+            previous_selection,
             was_multiple,
-            option_selectedness: (local_name == "selected" && !element.selected_dirty())
-                .then_some((handle, is_present)),
+            option_selectedness,
         })
     }
 
@@ -787,6 +790,11 @@ impl DomHost {
             }
         }
         if is_multiple {
+            if !change.was_multiple {
+                effects.mark_selectedcontent_update(select);
+            } else if let Some((option, _)) = change.option_selectedness {
+                effects.mark_option_selectedness_change(option);
+            }
             return;
         }
 

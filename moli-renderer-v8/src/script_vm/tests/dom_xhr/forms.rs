@@ -65,6 +65,82 @@ fn selectedcontent_captures_option_children_at_parser_stack_removal() {
 }
 
 #[test]
+fn multiselect_selectedcontent_waits_for_the_parser_and_keeps_option_clones() {
+    let mut vm = new_parsed_test_vm(
+        "https://multiselect-selectedcontent.test/",
+        "<!doctype html>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.open();
+  document.write('<select multiple><button><selectedcontent>fallback</selectedcontent></button>' +
+    '<option selected value="one"><b>one</b></option>');
+  const content = document.querySelector('selectedcontent');
+  const beforeClose = content.textContent;
+  document.write('<option value="two">two</option>');
+  document.close();
+  const select = document.querySelector('select');
+  const [one, two] = select.options;
+  const [first, second] = content.children;
+  const initial = [content.innerHTML, first.selected, second.selected, first !== one];
+  two.setAttribute('selected', '');
+  const selectedByAttribute = second.selected;
+  one.selected = false;
+  const selectedByProperty = first.selected;
+  select.value = 'one';
+  return JSON.stringify([beforeClose, ...initial, selectedByAttribute, selectedByProperty,
+    first.selected, second.selected, first === content.firstElementChild, select.options.length]);
+})()
+"#,
+        )
+        .expect(
+            "multiselect selectedcontent should evaluate after parser EOF and selection changes",
+        );
+    assert_eq!(
+        result,
+        r#"["fallback","<option selected=\"\" value=\"one\"><b>one</b></option><option value=\"two\">two</option>",true,false,true,true,false,true,false,true,2]"#
+    );
+}
+
+#[test]
+fn multiselect_selectedcontent_rebuilds_after_unselected_options_move() {
+    let mut vm = new_parsed_test_vm("https://multiselect-option-move.test/", "<!doctype html>");
+    vm.eval(
+        r#"
+const select = document.createElement('select');
+select.innerHTML = '<button><selectedcontent></selectedcontent></button>' +
+  '<option selected>one</option><option>two</option>';
+document.body.append(select);
+select.multiple = true;
+const content = select.querySelector('selectedcontent');
+const [one, two] = select.options;
+const snapshot = () => [...content.children].map(option => option.textContent).join(',');
+const before = snapshot();
+select.moveBefore(two, one);
+const reorderedSynchronously = snapshot();
+queueMicrotask(() => {
+  const reordered = snapshot();
+  two.remove();
+  const removedSynchronously = snapshot();
+  queueMicrotask(() => {
+    const removed = snapshot();
+    select.multiple = false;
+    globalThis.optionMoveTrace = [before, reorderedSynchronously, reordered,
+      removedSynchronously, removed, content.innerHTML].join('|');
+  });
+});
+"#,
+    )
+    .expect("multiselect option moves should schedule a refresh");
+    let result = vm
+        .eval("globalThis.optionMoveTrace")
+        .expect("multiselect option move trace should evaluate");
+    assert_eq!(result, "one,two|one,two|two,one|two,one|one|one");
+}
+
+#[test]
 fn selectedcontent_clones_upgrade_in_the_selection_reaction_scope() {
     let mut vm = new_parsed_test_vm("https://selectedcontent-reactions.test/", "<!doctype html>");
     let result = vm

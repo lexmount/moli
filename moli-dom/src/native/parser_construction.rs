@@ -1,4 +1,11 @@
-use std::{cell::Cell, cell::RefCell, collections::HashSet};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use super::{DomHost, DomMutationEffects, NativeNodeId};
 
@@ -18,6 +25,7 @@ enum ConstructionState {
 pub struct ParserConstruction {
     pending: RefCell<HashSet<NativeNodeId>>,
     state: Cell<ConstructionState>,
+    aborted: Arc<AtomicBool>,
 }
 
 impl ParserConstruction {
@@ -33,7 +41,7 @@ impl ParserConstruction {
         let node = host.create_parser_element_without_attributes_for_document(
             document, local_name, namespace, prefix,
         );
-        if host.begin_parsing_children(node) {
+        if host.begin_parsing_children(node, &self.aborted) {
             assert!(self.pending.borrow_mut().insert(node));
         }
         node
@@ -49,6 +57,13 @@ impl ParserConstruction {
             return DomMutationEffects::default();
         }
         host.finish_parsing_children_effects(node)
+    }
+
+    pub fn finish_children_without_runtime(&self, host: &mut DomHost, node: NativeNodeId) {
+        let effects = self.finish_children(host, node);
+        for &select in effects.selectedcontent_updates() {
+            let _ = host.populate_parsed_multiselect_without_runtime(select);
+        }
     }
 
     /// Called after the tree builder has processed normal EOF. Missing close
@@ -67,6 +82,7 @@ impl ParserConstruction {
     /// In particular, dropping a parser must not publish a partial stylesheet.
     pub fn abort(&self) {
         self.pending.borrow_mut().clear();
+        self.aborted.store(true, Ordering::Relaxed);
         self.state.set(ConstructionState::Aborted);
     }
 }
