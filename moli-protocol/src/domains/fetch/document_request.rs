@@ -59,7 +59,7 @@ impl PreparedFetchNavigationResponse {
         response: NetworkFetchResult<StreamingRawResponse>,
         progress: network::MainDocumentBodyProgressSource,
         response_code: Option<u16>,
-        response_headers: Vec<(String, Vec<u8>)>,
+        response_headers: Option<Vec<(String, Vec<u8>)>>,
         service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
     ) -> Self {
         let Some(token) = token else {
@@ -105,7 +105,7 @@ impl PreparedInterceptedNavigationRequest {
         } else if handle_auth
             && buffered
             && (pending.intercept_response
-                || navigation::navigation_response_handler(
+                || navigation::navigation_response_handlers(
                     conn,
                     &pending,
                     &pending.navigation.requested_url,
@@ -339,14 +339,14 @@ pub(crate) fn accept_navigation_response(
                     auth_sessions.into_iter(),
                 );
                 output.extend_background_events_after_messages([event]);
-            } else if let Some(handler) =
-                navigation::navigation_response_handler(conn, &pending, &head.final_url)
+            } else if let Some(handlers) =
+                navigation::navigation_response_handlers(conn, &pending, &head.final_url)
             {
                 navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
                     conn,
                     &mut output,
                     pending,
-                    handler,
+                    handlers,
                     response,
                 );
             } else {
@@ -381,7 +381,7 @@ pub(crate) fn accept_navigation_response(
         }
         FetchNavigationResponse::Streaming(response) => {
             let response = navigation::append_prior_network_observations(response, prior_journal);
-            if let Some(handler) = navigation::navigation_response_handler(
+            if let Some(handlers) = navigation::navigation_response_handlers(
                 conn,
                 &pending,
                 &response.response().final_url,
@@ -390,7 +390,7 @@ pub(crate) fn accept_navigation_response(
                     conn,
                     &mut output,
                     pending,
-                    handler,
+                    handlers,
                     response,
                 );
             } else {
@@ -407,7 +407,7 @@ pub(crate) fn accept_navigation_response(
                     response,
                     progress,
                     None,
-                    Vec::new(),
+                    None,
                     pending.reserved_service_worker_client,
                 );
             }
@@ -445,7 +445,7 @@ fn prepare_request_executor(
 
 pub(super) enum PreparedFulfilledNavigation {
     Redirect(RedirectNavigation),
-    Response(Box<PreparedCapturedNavigationResponse>),
+    Response(PreparedFetchNavigationResponse),
 }
 
 pub(super) fn prepare_fulfilled_navigation(
@@ -455,30 +455,66 @@ pub(super) fn prepare_fulfilled_navigation(
     headers: Vec<(String, Vec<u8>)>,
     body: Option<moli_core::page::RendererSyntheticResponseBody>,
 ) -> Result<PreparedFulfilledNavigation> {
-    let (load_inputs, head) = conn.prepare_synthetic_navigation_head(
-        pending.document_navigation_token.as_ref(),
+    let mut head = CdpConnection::synthetic_navigation_head(
         &pending.navigation,
-        pending.navigation.requested_url.clone(),
         status,
         headers,
         pending.request_cookie_report.clone(),
-    )?;
+    );
     let destination = if matches!(head.final_url.scheme(), "http" | "https") {
         NavigationInterception::redirect_destination(&head, head.url_list().redirect_count())?
     } else {
         None
     };
     let Some(destination) = destination else {
+        let body = crate::conn::CapturedBody::from_optional_renderer_synthetic_response_body(body);
+        if let Some(mut handlers) =
+            navigation::navigation_response_handlers(conn, &pending, &head.final_url)
+        {
+            handlers.retain(|handler| handler.session_id != pending.interception_session_id);
+            if !handlers.is_empty() {
+                pending.fetch_request_id = conn
+                    .allocate_fetch_navigation_request_id_for_owner(pending.navigation.owner())
+                    .context("synthetic response lost its navigation target")?;
+                let mut out = CommandOutputBuffer::default();
+                navigation::pause_captured_navigation_response_into_buffer(
+                    conn,
+                    &mut out,
+                    pending,
+                    handlers,
+                    NetworkFetchResult::without_request_observation((head, body)),
+                    true,
+                );
+                return Ok(PreparedFulfilledNavigation::Response(
+                    PreparedFetchNavigationResponse::Transferred(out.into_plan()),
+                ));
+            }
+        }
         let response = conn
-            .prepare_synthetic_navigation_response(
+            .prepare_captured_navigation_response(
+                pending.document_navigation_token.as_ref(),
                 &pending.navigation,
-                load_inputs,
                 head,
-                crate::conn::CapturedBody::from_optional_renderer_synthetic_response_body(body),
+                body,
+                NetworkObservationJournal::default(),
+                network::MainDocumentBodyProgressSource::default(),
+                Some(moli_fetch::InterceptedResponseKind::Fulfill),
             )
-            .with_service_worker_client(pending.reserved_service_worker_client);
-        return Ok(PreparedFulfilledNavigation::Response(Box::new(response)));
+            .map(|response| {
+                Box::new(
+                    response.with_service_worker_client(pending.reserved_service_worker_client),
+                )
+            });
+        return Ok(PreparedFulfilledNavigation::Response(
+            PreparedFetchNavigationResponse::Captured(response),
+        ));
     };
+    conn.prepare_navigation_response_head(
+        pending.document_navigation_token.as_ref(),
+        &pending.navigation,
+        &mut head,
+        Some(moli_fetch::InterceptedResponseKind::Fulfill),
+    )?;
     let mut request = prepare_request_executor(conn, &mut pending, None)?;
     request.follow_external_redirect(head, destination)?;
     Ok(PreparedFulfilledNavigation::Redirect(

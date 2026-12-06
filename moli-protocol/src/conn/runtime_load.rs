@@ -1021,7 +1021,7 @@ pub(crate) struct PreparedStreamingNavigationResponse {
     response: StreamingRawResponse,
     network_observation_journal: NetworkObservationJournal,
     response_code: Option<u16>,
-    response_headers_override: Vec<(String, Vec<u8>)>,
+    response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     body_progress_source: MainDocumentBodyProgressSource,
     shared_resource_runtime: Option<moli_core::network::BrowserResourceRuntime>,
 }
@@ -1295,7 +1295,7 @@ impl BackgroundNavigationLoadJob {
                 response,
                 network_observation_journal,
                 None,
-                Vec::new(),
+                None,
                 self.body_progress_source,
                 body_completion_sink,
                 reserved_service_worker_client,
@@ -1589,7 +1589,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     mut response: StreamingRawResponse,
     network_observation_journal: NetworkObservationJournal,
     response_code: Option<u16>,
-    response_headers_override: Vec<(String, Vec<u8>)>,
+    response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     body_progress_source: MainDocumentBodyProgressSource,
     body_completion_sink: Option<BackgroundNavigationBodyCompletionSink>,
     reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
@@ -1601,12 +1601,8 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let network_extra_info_available = network_observation_journal
         .has_response_observation_for_redirect_hop(response.redirect_chain.len());
     let response_status = response_code.unwrap_or(response.status);
-    let has_header_override = !response_headers_override.is_empty();
-    let response_headers = if has_header_override {
-        response_headers_override
-    } else {
-        response.headers.clone()
-    };
+    let has_header_override = response_headers_override.is_some();
+    let response_headers = response_headers_override.unwrap_or_else(|| response.headers.clone());
     let mut response_cookie_reports = response.cookie_set_reports.clone();
     if has_header_override {
         engine.ensure_resource_runtime_ready_for_navigation_storage(
@@ -2649,7 +2645,7 @@ impl CdpConnection {
             request_headers,
             response,
             None,
-            Vec::new(),
+            None,
             body_progress_source,
         )
         .await
@@ -2734,7 +2730,7 @@ impl CdpConnection {
         response: NetworkFetchResult<StreamingRawResponse>,
         body_progress_source: MainDocumentBodyProgressSource,
         response_code: Option<u16>,
-        response_headers_override: Vec<(String, Vec<u8>)>,
+        response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     ) -> Result<PreparedStreamingNavigationResponse, BackgroundNavigationClaimError> {
         // Reject stale or duplicate work before reserving a renderer Page.
         // Dropping the rejected response cancels only its own transport.
@@ -3433,7 +3429,7 @@ impl CdpConnection {
         request_headers: moli_fetch::RequestHeaders,
         response: NetworkFetchResult<StreamingRawResponse>,
         response_code: Option<u16>,
-        response_headers_override: Vec<(String, Vec<u8>)>,
+        response_headers_override: Option<Vec<(String, Vec<u8>)>>,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<NavigationLoadOutcome> {
         let (response, network_observation_journal) =

@@ -246,16 +246,24 @@ async fn verify_auth_retry_limit(endpoint: AuthEndpoint, intercept_response: boo
     } else {
         answer_auth(&mut ctx, chained, Some("pass")).await;
         if intercept_response {
-            let paused = ctx.take_first_matching("authenticated response pause", |message| {
-                message["method"] == json!("Fetch.requestPaused")
-                    && message["params"]["responseStatusCode"] == json!(200)
-            });
-            ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
-                "id": 2004, "method": "Fetch.continueResponse", "sessionId": paused["sessionId"],
-                "params": { "requestId": paused["params"]["requestId"] }
-            }))
-            .await;
-            ctx.expect_result(2004, json!({}), paused["sessionId"].as_str());
+            let handlers: &[&str] = if chained {
+                &["SID-1", "SID-auth"]
+            } else {
+                &["SID-1"]
+            };
+            for handler in handlers {
+                let paused = ctx.take_first_matching("authenticated response pause", |message| {
+                    message["method"] == "Fetch.requestPaused"
+                        && message["params"]["responseStatusCode"] == 200
+                });
+                assert_eq!(paused["sessionId"], *handler);
+                ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
+                    "id": 2004, "method": "Fetch.continueResponse", "sessionId": handler,
+                    "params": { "requestId": paused["params"]["requestId"] }
+                }))
+                .await;
+                ctx.expect_result(2004, json!({}), Some(handler));
+            }
         }
         assert!(
             take_response_by_id(&mut ctx, 2000)["result"]
