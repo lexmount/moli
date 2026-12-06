@@ -83,13 +83,11 @@ pub(super) fn start_devtools_close_target_command(
         return TargetCommandTaskStep::Pending(PendingTargetCommandDispatch {
             command_id,
             session_id: command_session_id.map(str::to_owned),
-            kind: Box::new(PendingTargetCommandKind::ClosePageTarget {
-                closing,
-                response: CommandOutputPlan::from_devtools_result(AutomationResult::CloseTarget(
-                    DevToolsCloseTargetResult { success: true },
-                )),
-                access,
-            }),
+            closing,
+            response: CommandOutputPlan::from_devtools_result(AutomationResult::CloseTarget(
+                DevToolsCloseTargetResult { success: true },
+            )),
+            access,
         });
     }
 

@@ -185,7 +185,7 @@ impl CompletedCdpCommandDispatchKind {
 impl PendingCdpCommandDispatch {
     /// Cleanup retains its supervision when its initiating session disappears.
     pub fn owns_session_disposal(&self) -> bool {
-        matches!(&self.inner, PendingCdpCommandDispatchKind::Target(pending) if pending.owns_session_disposal())
+        matches!(&self.inner, PendingCdpCommandDispatchKind::Target(_))
     }
 
     pub fn continues_after_session_detachment(&self) -> bool {
@@ -684,10 +684,9 @@ impl CdpConnection {
                 context
                     .protocol_events_mut()
                     .extend(pending.take_start_protocol_events());
-                if let Some(cleanup) = pending.failure_cleanup() {
-                    context
-                        .register_command_failure_cleanup(CommandFailureCleanup::Target(cleanup));
-                }
+                context.register_command_failure_cleanup(CommandFailureCleanup::Target(
+                    pending.failure_cleanup(),
+                ));
                 self.pending_step(PendingCdpCommandDispatchKind::Target(pending))
             }
             TargetCommandTaskStep::Complete(plan) => {
@@ -1103,9 +1102,7 @@ impl CdpConnection {
                     match step {
                         crate::domains::target::TargetCommandTaskStep::Pending(pending) => {
                             command_context.protocol_events_mut().extend(pending.take_start_protocol_events());
-                            if let Some(cleanup) = pending.failure_cleanup() {
-                                command_context.register_command_failure_cleanup(CommandFailureCleanup::Target(cleanup));
-                            }
+                            command_context.register_command_failure_cleanup(CommandFailureCleanup::Target(pending.failure_cleanup()));
                             self.pending_step(PendingCdpCommandDispatchKind::Target(pending))
                         }
                         crate::domains::target::TargetCommandTaskStep::Complete(plan) => {
@@ -1340,32 +1337,6 @@ impl CdpConnection {
                 }
                 Err(page) => CompletedCdpCommandDispatch {
                     inner: Box::new(CompletedCdpCommandDispatchKind::Page(page)),
-                },
-            }
-        } else {
-            completed
-        };
-        let completed = if matches!(
-            completed.inner.as_ref(),
-            CompletedCdpCommandDispatchKind::Target(_)
-        ) {
-            let access = self.protocol_state_access();
-            let CompletedCdpCommandDispatchKind::Target(target) = *completed.inner else {
-                unreachable!();
-            };
-            let command_id = target.command_id();
-            let session_id = target.session_id().map(str::to_owned);
-            match target.try_into_opening_workflow(access) {
-                Ok(workflow) => {
-                    return self.start_command_workflow(
-                        workflow,
-                        command_id,
-                        session_id.as_deref(),
-                        command_context,
-                    );
-                }
-                Err(target) => CompletedCdpCommandDispatch {
-                    inner: Box::new(CompletedCdpCommandDispatchKind::Target(target)),
                 },
             }
         } else {

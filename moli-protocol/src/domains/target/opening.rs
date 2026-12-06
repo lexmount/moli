@@ -30,9 +30,7 @@ pub(super) async fn complete_creation(
     driver: &mut ProtocolWorkflowDriver,
     response: CommandOutputPlan,
     commit: TargetCreationCommit,
-    initial_document: Option<
-        Result<Box<CompletedInitialDocumentPageBuild>, FailedInitialDocumentPageBuild>,
-    >,
+    initial_document: Result<CompletedInitialDocumentPageBuild, FailedInitialDocumentPageBuild>,
     context: &mut CommandWorkflowContext,
 ) -> Result<CommandOutputPlan> {
     let activation_events = match commit.activation() {
@@ -40,7 +38,7 @@ pub(super) async fn complete_creation(
         None => Vec::new(),
     };
     match initial_document {
-        Some(Ok(completed)) => {
+        Ok(completed) => {
             let diagnostics = match completed.install_using(driver).await {
                 Ok(diagnostics) => diagnostics,
                 Err(error) => return Ok(CommandOutputPlan::error(-32000, error)),
@@ -51,12 +49,11 @@ pub(super) async fn complete_creation(
                     .set_renderer_output_predecessor(predecessor);
             }
         }
-        Some(Err(failed)) => {
+        Err(failed) => {
             let error =
                 driver.with_state(move |state| state.reset_failed_initial_document(failed))?;
             return Ok(CommandOutputPlan::error(-32000, error));
         }
-        None => {}
     }
     let navigation = context.with_state(driver, move |state, context| {
         state.prepare_target_creation_outputs(commit, activation_events, context)

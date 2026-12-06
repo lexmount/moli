@@ -107,13 +107,17 @@ fn browser_level_auto_attach_owner_session_allowed(
 pub(crate) struct PendingTargetCommandDispatch {
     command_id: Option<u64>,
     session_id: Option<String>,
-    kind: Box<PendingTargetCommandKind>,
+    closing: closing::PreparedPageTargetCloseCommand,
+    response: CommandOutputPlan,
+    access: crate::conn::ProtocolStateHandle,
 }
 
 pub(crate) struct CompletedTargetCommandDispatch {
     command_id: Option<u64>,
     session_id: Option<String>,
-    kind: Box<CompletedTargetCommandKind>,
+    closing: closing::PreparedPageTargetCloseCommand,
+    completed: Option<Box<crate::domains::page::CompletedTargetTermination>>,
+    response: CommandOutputPlan,
 }
 
 pub(crate) enum TargetCommandTaskStep {
@@ -240,167 +244,39 @@ pub(in crate::domains) fn dispose_session_handler(conn: &mut CdpConnection, sess
     set_dedicated_worker_pause_on_start_owner(conn, Some(session_id), false);
 }
 
-enum PendingTargetCommandKind {
-    ActivateTarget {
-        activation: activation::PreparedTargetActivation,
-        access: crate::conn::ProtocolStateHandle,
-    },
-
-    CreateTarget {
-        response_plan: CommandOutputPlan,
-        creation_commit: creation::TargetCreationCommit,
-        initial_document: Option<Box<crate::conn::PendingInitialDocumentPageBuild>>,
-    },
-    ClosePageTarget {
-        closing: closing::PreparedPageTargetCloseCommand,
-        response: CommandOutputPlan,
-        access: crate::conn::ProtocolStateHandle,
-    },
-}
-
-enum CompletedTargetCommandKind {
-    ActivateTarget(Result<activation::TargetActivationOutput>),
-
-    CreateTarget {
-        response_plan: CommandOutputPlan,
-        creation_commit: creation::TargetCreationCommit,
-        initial_document: Option<
-            Result<
-                Box<crate::conn::CompletedInitialDocumentPageBuild>,
-                crate::conn::FailedInitialDocumentPageBuild,
-            >,
-        >,
-    },
-
-    ClosePageTarget {
-        closing: closing::PreparedPageTargetCloseCommand,
-        completed: Option<Box<crate::domains::page::CompletedTargetTermination>>,
-        response: CommandOutputPlan,
-    },
-}
-
 impl PendingTargetCommandDispatch {
-    pub(crate) fn owns_session_disposal(&self) -> bool {
-        matches!(*self.kind, PendingTargetCommandKind::ClosePageTarget { .. })
-    }
-
-    pub(crate) fn failure_cleanup(&self) -> Option<TargetCommandFailureCleanup> {
-        match self.kind.as_ref() {
-            PendingTargetCommandKind::ClosePageTarget { closing, .. } => {
-                Some(TargetCommandFailureCleanup::PageClose(closing.clone()))
-            }
-            _ => None,
-        }
+    pub(crate) fn failure_cleanup(&self) -> TargetCommandFailureCleanup {
+        TargetCommandFailureCleanup::PageClose(self.closing.clone())
     }
 
     pub(crate) fn take_start_protocol_events(&self) -> Vec<BackgroundProtocolEvent> {
-        match self.kind.as_ref() {
-            PendingTargetCommandKind::ClosePageTarget { closing, .. } => {
-                closing.take_protocol_events()
-            }
-            _ => Vec::new(),
-        }
+        self.closing.take_protocol_events()
     }
 
     pub(crate) async fn wait(self) -> CompletedTargetCommandDispatch {
-        let kind = match *self.kind {
-            PendingTargetCommandKind::ActivateTarget { activation, access } => {
-                CompletedTargetCommandKind::ActivateTarget(
-                    activation
-                        .run(&mut crate::conn::ProtocolWorkflowDriver::new(access))
-                        .await,
-                )
-            }
-
-            PendingTargetCommandKind::CreateTarget {
-                response_plan,
-                creation_commit,
-                initial_document,
-            } => CompletedTargetCommandKind::CreateTarget {
-                response_plan,
-                creation_commit,
-                initial_document: match initial_document {
-                    Some(pending) => Some(pending.wait().await.map(Box::new)),
-                    None => None,
-                },
-            },
-            PendingTargetCommandKind::ClosePageTarget {
-                closing,
-                response,
-                access,
-            } => {
-                let completed = closing
-                    .wait(&mut crate::conn::ProtocolWorkflowDriver::new(access))
-                    .await;
-                CompletedTargetCommandKind::ClosePageTarget {
-                    closing,
-                    completed,
-                    response,
-                }
-            }
-        };
+        let completed = self
+            .closing
+            .wait(&mut crate::conn::ProtocolWorkflowDriver::new(self.access))
+            .await;
         CompletedTargetCommandDispatch {
             command_id: self.command_id,
             session_id: self.session_id,
-            kind: Box::new(kind),
+            closing: self.closing,
+            completed,
+            response: self.response,
         }
     }
 }
 
 impl CompletedTargetCommandDispatch {
-    pub(crate) fn try_into_opening_workflow(
-        self,
-        access: crate::conn::ProtocolStateHandle,
-    ) -> Result<crate::conn::PreparedCommandWorkflow, Self> {
-        match *self.kind {
-            CompletedTargetCommandKind::CreateTarget {
-                response_plan,
-                creation_commit,
-                initial_document,
-            } => Ok(crate::conn::PreparedCommandWorkflow::new(
-                move |mut context| async move {
-                    let result = Box::pin(opening::complete_creation(
-                        &mut crate::conn::ProtocolWorkflowDriver::new(access),
-                        response_plan,
-                        creation_commit,
-                        initial_document,
-                        &mut context,
-                    ))
-                    .await;
-                    match result {
-                        Ok(plan) => context.complete(plan),
-                        Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
-                    }
-                },
-            )),
-            kind => Err(Self {
-                kind: Box::new(kind),
-                ..self
-            }),
-        }
-    }
-
     pub(crate) fn finish_ready(
         self,
         conn: &mut CdpConnection,
         context: &mut crate::conn::CommandDispatchContext,
     ) -> CommandOutputPlan {
-        match *self.kind {
-            CompletedTargetCommandKind::ClosePageTarget {
-                closing,
-                completed,
-                response,
-            } => {
-                context.take_command_failure_cleanup();
-                closing.finish(conn, context, completed, response)
-            }
-            CompletedTargetCommandKind::ActivateTarget(output) => {
-                activation::activation_result_plan(conn, output)
-            }
-            CompletedTargetCommandKind::CreateTarget { .. } => {
-                unreachable!("Target opening owns its prepared workflow")
-            }
-        }
+        context.take_command_failure_cleanup();
+        self.closing
+            .finish(conn, context, self.completed, self.response)
     }
 
     pub(crate) fn command_id(&self) -> Option<u64> {
@@ -476,21 +352,16 @@ fn start_devtools_target_command(
     command: AutomationCommand,
 ) -> TargetCommandTaskStep {
     match command {
-        AutomationCommand::CreateTarget(command) => creation::start_devtools_create_target_command(
-            conn,
-            command_id,
-            command_session_id,
-            command,
-        ),
+        AutomationCommand::CreateTarget(command) => {
+            creation::start_devtools_create_target_command(conn, command)
+        }
         AutomationCommand::CloseTarget(command) => closing::start_devtools_close_target_command(
             conn,
             command_id,
             command_session_id,
             command,
         ),
-        AutomationCommand::ActivateTarget(command) => {
-            pending_activate_target_command(conn, command_id, command_session_id, command)
-        }
+        AutomationCommand::ActivateTarget(command) => start_devtools_activation(conn, command),
         AutomationCommand::GetTargets(command) => TargetCommandTaskStep::Complete(
             browser_context::start_devtools_get_targets_command(conn, command),
         ),
@@ -596,26 +467,18 @@ pub(crate) fn recover_failed_target_command(
     session_id: Option<&str>,
     response: CommandOutputPlan,
 ) -> PendingTargetCommandDispatch {
-    let kind = match cleanup {
-        TargetCommandFailureCleanup::PageClose(closing) => {
-            PendingTargetCommandKind::ClosePageTarget {
-                closing,
-                response,
-                access: conn.protocol_state_access(),
-            }
-        }
-    };
+    let TargetCommandFailureCleanup::PageClose(closing) = cleanup;
     PendingTargetCommandDispatch {
         command_id,
         session_id: session_id.map(str::to_owned),
-        kind: Box::new(kind),
+        closing,
+        response,
+        access: conn.protocol_state_access(),
     }
 }
 
-fn pending_activate_target_command(
+fn start_devtools_activation(
     conn: &mut CdpConnection,
-    command_id: Option<u64>,
-    session_id: Option<&str>,
     command: DevToolsActivateTargetCommand,
 ) -> TargetCommandTaskStep {
     let activation = match activation::prepare_target_activation(conn, command) {
@@ -629,14 +492,17 @@ fn pending_activate_target_command(
             return TargetCommandTaskStep::Complete(CommandOutputPlan::from_devtools_error(error));
         }
     };
-    TargetCommandTaskStep::Pending(PendingTargetCommandDispatch {
-        command_id,
-        session_id: session_id.map(str::to_owned),
-        kind: Box::new(PendingTargetCommandKind::ActivateTarget {
-            activation,
-            access: conn.protocol_state_access(),
-        }),
-    })
+    let access = conn.protocol_state_access();
+    TargetCommandTaskStep::Workflow(crate::conn::PreparedCommandWorkflow::new(
+        move |context| async move {
+            let result = activation
+                .run(&mut crate::conn::ProtocolWorkflowDriver::new(access))
+                .await;
+            context.complete_in_owner_turn(CommandOutputPlan::default(), move |state, _| {
+                state.finish_target_command_activation(result)
+            })
+        },
+    ))
 }
 
 #[derive(Deserialize)]
@@ -821,14 +687,10 @@ mod devtools_runtime_entry_tests {
                 }
                 TargetCommandTaskStep::Pending(pending) => {
                     let completed = ctx.drive_owned_wait(pending.wait()).await;
-                    step = match completed.try_into_opening_workflow(ctx.handle()) {
-                        Ok(workflow) => TargetCommandTaskStep::Workflow(workflow),
-                        Err(completed) => {
-                            TargetCommandTaskStep::Complete(ctx.with_fixture(|conn| {
-                                completed.finish_ready(conn, &mut command_context)
-                            }))
-                        }
-                    };
+                    step =
+                        TargetCommandTaskStep::Complete(ctx.with_fixture(|conn| {
+                            completed.finish_ready(conn, &mut command_context)
+                        }));
                 }
                 TargetCommandTaskStep::Workflow(workflow) => {
                     let pending = workflow.start(&mut command_context, Some(command_id), None);
@@ -858,29 +720,11 @@ mod devtools_runtime_entry_tests {
             )
         });
 
-        let TargetCommandTaskStep::Pending(pending) = step else {
-            panic!("Target.createTarget should enter target lifecycle pending work");
-        };
-        assert_eq!(pending.command_id, Some(41));
-        assert_eq!(pending.session_id.as_deref(), None);
-        match &*pending.kind {
-            PendingTargetCommandKind::CreateTarget {
-                initial_document, ..
-            } => {
-                assert!(
-                    initial_document.is_some(),
-                    "Target.createTarget should start initial document page ensure"
-                );
-            }
-            _ => panic!("Target.createTarget should preserve create-target lifecycle work"),
-        }
-
-        let out = complete_messages_for_target_step_for_test(
-            &mut ctx,
-            TargetCommandTaskStep::Pending(pending),
-            41,
-        )
-        .await;
+        assert!(
+            matches!(step, TargetCommandTaskStep::Workflow(_)),
+            "initial document build belongs to the target lifecycle"
+        );
+        let out = complete_messages_for_target_step_for_test(&mut ctx, step, 41).await;
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["id"], json!(41));
         assert!(out[0]["result"]["targetId"].as_str().is_some());

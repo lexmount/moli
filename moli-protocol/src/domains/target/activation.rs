@@ -298,7 +298,7 @@ pub(crate) async fn wait_for_surface_updates(
     Ok(())
 }
 
-pub(super) fn activation_result_plan(
+pub(crate) fn activation_result_plan(
     conn: &mut CdpConnection,
     result: Result<TargetActivationOutput>,
 ) -> CommandOutputPlan {

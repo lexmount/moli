@@ -169,14 +169,7 @@ pub(super) fn start_create_target_command(
         Ok(command) => command,
         Err(message) => return super::target_command_error(-32602, message),
     };
-    start_devtools_create_target_command_with_result_host(
-        conn,
-        cmd.id,
-        cmd.session_id,
-        command,
-        result_host,
-        new_window,
-    )
+    start_devtools_create_target_command_with_result_host(conn, command, result_host, new_window)
 }
 
 pub(super) fn build_cdp_create_target_command(
@@ -206,14 +199,10 @@ pub(super) fn build_cdp_create_target_command(
 
 pub(super) fn start_devtools_create_target_command(
     conn: &mut CdpConnection,
-    command_id: Option<u64>,
-    command_session_id: Option<&str>,
     command: DevToolsCreateTargetCommand,
 ) -> TargetCommandTaskStep {
     start_devtools_create_target_command_with_result_host(
         conn,
-        command_id,
-        command_session_id,
         command,
         CreateTargetResultHost::Page,
         false,
@@ -222,8 +211,6 @@ pub(super) fn start_devtools_create_target_command(
 
 fn start_devtools_create_target_command_with_result_host(
     conn: &mut CdpConnection,
-    command_id: Option<u64>,
-    command_session_id: Option<&str>,
     command: DevToolsCreateTargetCommand,
     result_host: CreateTargetResultHost,
     new_window: bool,
@@ -261,15 +248,24 @@ fn start_devtools_create_target_command_with_result_host(
     };
     match pending_initial_document {
         Ok(Some(initial_document)) => {
-            TargetCommandTaskStep::Pending(PendingTargetCommandDispatch {
-                command_id,
-                session_id: command_session_id.map(str::to_owned),
-                kind: Box::new(PendingTargetCommandKind::CreateTarget {
-                    response_plan: plan,
-                    creation_commit,
-                    initial_document: Some(Box::new(initial_document)),
-                }),
-            })
+            let access = conn.protocol_state_access();
+            TargetCommandTaskStep::Workflow(crate::conn::PreparedCommandWorkflow::new(
+                move |mut context| async move {
+                    let document = Box::pin(initial_document.wait()).await;
+                    let result = Box::pin(super::opening::complete_creation(
+                        &mut crate::conn::ProtocolWorkflowDriver::new(access),
+                        plan,
+                        creation_commit,
+                        document,
+                        &mut context,
+                    ))
+                    .await;
+                    match result {
+                        Ok(plan) => context.complete(plan),
+                        Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
+                    }
+                },
+            ))
         }
         Ok(None) => {
             let mut output_plan = CommandOutputPlan::default();
