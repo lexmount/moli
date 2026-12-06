@@ -605,18 +605,15 @@ impl DocumentRuntime {
         options: &[DomHandle],
         multiple: bool,
     ) -> bool {
-        let Some((fragment, source_pairs)) =
+        let Some((fragment, sources)) =
             self.dom_host
                 .clone_selectedcontent_options(selectedcontent, options, multiple)
         else {
             return false;
         };
         self.initialize_cloned_event_handler_content_attributes(scope, host_ptr, fragment);
-        let registry_retargets = custom_elements::registry_association_retargets_for_clone(
-            host_ptr,
-            fragment,
-            &source_pairs,
-        );
+        let registry_retargets =
+            custom_elements::registry_association_retargets_for_clone(host_ptr, fragment, &sources);
         custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
 
         // Cloning enqueues upgrades before replace-all enqueues reactions for

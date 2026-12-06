@@ -8,24 +8,31 @@ pub(super) fn follow_intercepted_redirect(
     web_security_disabled: bool,
 ) -> Result<Option<(Request, RedirectInfo)>, String> {
     let head = response.head();
-    // An intercepted error-mode snapshot without Location is final. Preserve
-    // main's admission behavior, including checking CORS before accepting it.
-    if matches!(head.status, 301 | 302 | 303 | 307 | 308)
-        && request.redirect_mode() == moli_fetch::RequestRedirectMode::Error
-        && !head
-            .headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("location"))
-    {
-        if !web_security_disabled {
+    let source = response.redirect_source();
+    if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+        let mode = request.redirect_mode();
+        let final_without_location = mode == moli_fetch::RequestRedirectMode::Error
+            && !head
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("location"));
+        // A fulfilled response must pass the same check as the underlying
+        // network response before redirect-mode handling.
+        if !web_security_disabled
+            && (final_without_location
+                || (source == moli_fetch::RedirectSource::SyntheticResponse
+                    && mode != moli_fetch::RequestRedirectMode::Manual))
+        {
             request.validate_cors_response_for_url(&head.final_url, &head.headers)?;
         }
-        return Ok(None);
+        if final_without_location {
+            return Ok(None);
+        }
     }
     let transition = crate::network_host::advance_subresource_response(
         &mut request,
         head,
-        response.redirect_source(),
+        source,
         response.network_response_extra_info().cloned(),
         web_security_disabled,
     )?;

@@ -144,7 +144,9 @@ async fn bitmap_snapshots_pixels_crops_resizes_and_rejects_closed_sources() {
             try { destCtx.drawImage(bitmap, 0, 0); } catch(error) { results.push(error.name); }
             await createImageBitmap(bitmap).catch(error => results.push(error.name));
             const copy = await copyPromise;
-            results.push([copy.width, copy.height]);
+            destCtx.clearRect(0, 0, dest.width, dest.height);
+            destCtx.drawImage(copy, 0, 0);
+            results.push([copy.width, copy.height, Array.from(destCtx.getImageData(0, 0, 1, 1).data)]);
         });
         const data = new ImageData(new Uint8ClampedArray([0, 255, 0, 255]), 1, 1);
         createImageBitmap(data, -1, 0, 2, 1, {resizeQuality: 'pixelated'}).then(bitmap => {
@@ -161,7 +163,7 @@ async fn bitmap_snapshots_pixels_crops_resizes_and_rejects_closed_sources() {
         'scheduled'
         "#)?;
         for _ in 0..4 { run_ready_bitmap_task(&mut page_vm).await?; }
-        assert_eq!(page_vm.vm_mut().eval("JSON.stringify(results)")?, r#"[[4,2,[255,0,0,255]],"InvalidStateError","InvalidStateError",[4,2]]"#);
+        assert_eq!(page_vm.vm_mut().eval("JSON.stringify(results)")?, r#"[[4,2,[255,0,0,255]],"InvalidStateError","InvalidStateError",[4,2,[255,0,0,255]]]"#);
         assert_eq!(page_vm.vm_mut().eval("JSON.stringify(cropPixels)")?, "[0,0,0,0,0,255,0,255]");
         assert_eq!(page_vm.vm_mut().eval("JSON.stringify(htmlDimensions)")?, "[5,3]");
         Ok::<_, anyhow::Error>(())

@@ -173,7 +173,8 @@ impl PreparedNavigationProtocolCompletion {
             // Release only that adopted Document; beforeunload for the next
             // navigation must not wait for an abandoned publication.
             if let (Some(expected), Some(transaction)) = (expected.as_ref(), transaction.as_ref())
-                && conn.target_page_residence_identity(target).as_ref() == Some(&expected.target_page)
+                && conn.target_page_residence_identity(target).as_ref()
+                    == Some(&expected.target_page)
                 && conn.renderer_page_residence_identity_for_target(target)
                     == Some(expected.renderer_page)
                 && let Some(page) = conn
