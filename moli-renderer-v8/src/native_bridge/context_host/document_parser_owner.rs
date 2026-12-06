@@ -232,6 +232,7 @@ impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
             // script, using the same path as script-created declarations.
             let host_ptr = self.host as *mut PageScriptHost;
             let runtime = unsafe { &mut *self.host.document_runtime };
+            runtime.apply_parser_default_style_pragmas(self.host, &effects);
             runtime.note_parser_meta_refresh_mutation(self.scope, host_ptr, &effects);
             runtime.apply_parser_style_policy(host_ptr, &effects);
 
