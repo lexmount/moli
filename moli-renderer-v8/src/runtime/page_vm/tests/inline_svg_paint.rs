@@ -661,13 +661,24 @@ async fn lazy_svg_viewport_queries_share_one_document_measurement() {
                 <foreignObject x="5" y="3" width="40" height="30">
                   <div id="host" style="padding-left:3px;padding-top:2px"></div>
                 </foreignObject>
-              </svg>`;
+              </svg>
+              <div id="slotted-host" style="margin-left:7px">
+                <svg width="20" height="10" style="display:block;width:24px">
+                  <rect id="slotted" width="50%" height="10"/>
+                </svg>
+              </div>`;
             const byId = id => document.getElementById(id);
             const shadow = byId('host').attachShadow({mode:'closed'});
             shadow.innerHTML = `<svg width="20" height="10" style="display:block">
                 <rect id="inner" width="50%" height="10"/>
               </svg>`;
-            const nodes = [byId('left'), byId('right'), shadow.getElementById('inner')];
+            const slottedShadow = byId('slotted-host').attachShadow({mode:'closed'});
+            slottedShadow.innerHTML = `<svg width="200" height="100" viewBox="0 0 100 50" style="display:block">
+                <foreignObject x="10" y="5" width="30" height="20">
+                  <div style="padding-left:3px;padding-top:2px"><slot></slot></div>
+                </foreignObject>
+              </svg>`;
+            const nodes = [byId('left'), byId('right'), shadow.getElementById('inner'), byId('slotted')];
             const query = () => JSON.stringify(nodes.map(node => {
                 const matrix = node.getScreenCTM();
                 return [node.width.baseVal.value, matrix.e, matrix.f];
@@ -676,7 +687,7 @@ async fn lazy_svg_viewport_queries_share_one_document_measurement() {
         )?;
         assert_eq!(vm.eval("byId('a').getBoundingClientRect().width")?, "120");
         let before = vm.layout_pass_observability_for_test().1;
-        let initial = "[[60,0,0],[40,12,40],[10,20,45]]";
+        let initial = "[[60,0,0],[40,12,40],[10,20,45],[12,33,94]]";
         assert_eq!(vm.eval("query()")?, initial);
         assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
         assert_eq!(
@@ -689,7 +700,7 @@ async fn lazy_svg_viewport_queries_share_one_document_measurement() {
 
         vm.eval("byId('a').style.width = '200px'")?;
         let before = vm.layout_pass_observability_for_test().1;
-        let updated = "[[100,0,0],[40,12,40],[10,20,45]]";
+        let updated = "[[100,0,0],[40,12,40],[10,20,45],[12,33,94]]";
         assert_eq!(
             vm.eval("query()")?,
             updated
