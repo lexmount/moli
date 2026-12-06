@@ -1127,15 +1127,13 @@ fn navigate_location_object_with_options<'s>(
                             moli_fetch::BrowserNavigationRequestKind::Navigate
                         },
                         initiator_url,
-                        navigation_source
-                            .as_ref()
-                            .and_then(|source| match source {
-                                LocationNavigationSource::Document { initiator, .. } => {
-                                    Some(initiator.clone())
-                                }
-                                #[cfg(feature = "molio")]
-                                LocationNavigationSource::AddressBar => None,
-                            }),
+                        navigation_source.as_ref().and_then(|source| match source {
+                            LocationNavigationSource::Document { initiator, .. } => {
+                                Some(initiator.clone())
+                            }
+                            #[cfg(feature = "molio")]
+                            LocationNavigationSource::AddressBar => None,
+                        }),
                         Some(initiator),
                     )
                 } else {

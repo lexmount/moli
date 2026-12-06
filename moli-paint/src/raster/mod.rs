@@ -139,7 +139,7 @@ pub fn raster_canvas_clip_mask(
             actual: rgba.len(),
         });
     }
-    unpremultiply_rgba(&mut rgba);
+    unpremultiply::<false>(&mut rgba);
     Ok(RasterImage {
         width,
         height,

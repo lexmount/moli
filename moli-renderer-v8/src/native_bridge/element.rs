@@ -101,7 +101,6 @@ mod rendered_state;
 pub(crate) use rendered_state::{
     ElementRenderedStyle, element_is_being_rendered, rendered_element_ignores_dom_children,
     rendered_style_for_animation_commit, rendered_text_sources,
-    svg_local_name_is_non_rendered_container,
 };
 mod script_execution;
 mod shadow_dom;
@@ -190,7 +189,6 @@ pub(crate) use shadow_dom::{
     ensure_shadow_root_adopted_style_sheets_initialized,
     initialize_declarative_adopted_style_sheets, mark_css_module_sheet_fetch_failed,
 };
-#[cfg(test)]
 pub(crate) use styles::ComputedStyleRead;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_properties_for_inspector_handle;

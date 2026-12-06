@@ -4,14 +4,15 @@ use moli_svg::{
 };
 use thin_vec::ThinVec;
 
-use super::Element;
+use super::{Element, SvgUserTransform};
 use crate::native::{DomHost, DomMutationEffects, NativeDom, NativeNodeId};
 
-/// SVG properties materialized by a live API. The authored attributes stay on
-/// Element, and the attribute mutation path invalidates the corresponding entry.
+/// SVG properties materialized by a live API and the root's user transform.
+/// Authored attributes stay on Element and mutations invalidate cached properties.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SvgDomState {
     properties: ThinVec<(SvgPropertyId, SvgAttributeState)>,
+    pub(super) user_transform: Option<Box<SvgUserTransform>>,
 }
 
 impl SvgDomState {
@@ -34,7 +35,11 @@ impl SvgDomState {
 
     pub(super) fn remove(&mut self, index: usize) -> bool {
         self.properties.remove(index);
-        self.properties.is_empty()
+        self.is_empty()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.properties.is_empty() && self.user_transform.is_none()
     }
 }
 

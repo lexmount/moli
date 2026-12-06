@@ -15,7 +15,7 @@ use moli_layout::{
         },
     },
 };
-use moli_svg::{SvgAttributeState, SvgElementDescriptor, SvgPropertyId};
+use moli_svg::{SvgAttributeState, SvgElementDescriptor, SvgLength, SvgPropertyId};
 use moli_svg_dom::{
     native_svg_hit_target, native_svg_reference_target, native_svg_text, native_svg_use_instance,
 };
@@ -25,6 +25,7 @@ use style::{
 };
 
 use crate::{
+    context_bootstrap::svg_runtime::sampled_svg_geometry_length,
     document_runtime::DomHandle,
     dom::native::{DomHost, Element},
     native_bridge::{PageScriptHost, element::StyleObservation},
@@ -35,6 +36,7 @@ pub(crate) struct PageSvgLayoutSource<'a, 'host> {
     reads: &'a RefCell<StyleObservation<'host>>,
     references: RefCell<ReferenceObservation>,
     embedded: RefCell<Option<SvgEmbeddedLayoutPass<'a, DomHandle>>>,
+    sample_geometry_lengths: bool,
 }
 
 #[derive(Default)]
@@ -89,6 +91,18 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
             reads,
             references: RefCell::default(),
             embedded: RefCell::default(),
+            sample_geometry_lengths: false,
+        }
+    }
+
+    pub(crate) fn for_geometry_query(
+        runtime: &'host PageScriptHost,
+        reads: &'a RefCell<StyleObservation<'host>>,
+        handle: DomHandle,
+    ) -> Self {
+        Self {
+            sample_geometry_lengths: runtime.has_svg_geometry_length_animations(handle),
+            ..Self::new(runtime, reads)
         }
     }
 
@@ -116,6 +130,10 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         prepare_scene: bool,
     ) -> Option<moli_layout::SvgDomMetrics> {
         self.runtime.retained_svg_dom_metrics(node, prepare_scene)
+    }
+
+    pub(crate) fn samples_geometry_lengths(&self) -> bool {
+        self.sample_geometry_lengths
     }
 
     pub(crate) fn element_bounds(
@@ -168,6 +186,18 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
 
     fn property(&self, node: DomHandle, property: SvgPropertyId) -> Option<SvgAttributeState> {
         self.dom_host().svg_element(node)?.base_value(property)
+    }
+
+    fn sampled_geometry_length(
+        &self,
+        node: DomHandle,
+        property: SvgPropertyId,
+    ) -> Option<SvgLength> {
+        if self.sample_geometry_lengths {
+            sampled_svg_geometry_length(self.runtime, node, property)
+        } else {
+            None
+        }
     }
 
     fn root_style(&self, node: DomHandle) -> Option<ServoArc<ComputedValues>> {

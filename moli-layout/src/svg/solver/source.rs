@@ -2,8 +2,8 @@ use std::{borrow::Cow, fmt::Debug, hash::Hash, sync::Arc};
 
 use moli_css_parse::CssNumericContext;
 use moli_svg::{
-    SvgAttributeState, SvgCapabilities, SvgElementDescriptor, SvgLengthUnit, SvgPropertyId,
-    SvgValue,
+    SvgAttributeState, SvgCapabilities, SvgElementDescriptor, SvgLength, SvgLengthUnit,
+    SvgPropertyId, SvgValue,
 };
 use style::{
     properties::{ComputedValues, LonghandId},
@@ -35,6 +35,14 @@ pub trait SvgLayoutSource {
         let spec = self.descriptor(node)?.attribute(property)?;
         let name = spec.name();
         Some(spec.parse(self.attribute(node, name.namespace, name.local_name)))
+    }
+
+    fn sampled_geometry_length(
+        &self,
+        _node: Self::NodeId,
+        _property: SvgPropertyId,
+    ) -> Option<SvgLength> {
+        None
     }
 
     fn svg_computed_values(&self, node: Self::NodeId) -> Option<ServoArc<ComputedValues>>;

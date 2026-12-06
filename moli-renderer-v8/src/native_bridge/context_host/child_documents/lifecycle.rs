@@ -573,7 +573,7 @@ impl PageScriptHost {
         if let Some(loader) = self.document_resource_loader_for_owner(owner) {
             loader.cancel_loads_of_kind(crate::network::loads::ResourceLoadKind::Stylesheet);
         }
-        self.cancel_stylesheet_subresource_fetches_for_document_owner(owner);
+        self.cancel_document_visual_subresource_fetches(owner);
         if let Some(document) = self.child_browsing_context_document_handle(child_handle) {
             self.clear_document_render_blockers(document);
         }
