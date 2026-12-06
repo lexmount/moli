@@ -179,6 +179,58 @@ fn inert_modal_dialog_clears_focus_outside_its_subtree() {
     assert_eq!(result, r#"{"focusedBody":true,"dialogOpen":true}"#);
 }
 
+#[tokio::test]
+async fn closing_dialog_without_previous_focus_waits_for_rendering_to_blur() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    for show in ["showModal", "show"] {
+        let mut vm = new_parsed_page_task_executor_test_vm(
+            "https://dialog-close-without-previous-focus.test/",
+            "<!doctype html><button>Outside</button><dialog><input></dialog>",
+            &loader,
+        );
+        vm.eval(
+            r#"
+const dialog = document.querySelector('dialog');
+const input = dialog.querySelector('input');
+const outside = document.querySelector('button');
+let blurs = 0;
+input.addEventListener('blur', () => ++blurs);
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement === document.body").unwrap(),
+            "true"
+        );
+        vm.eval(&format!("dialog.{show}(); input.focus(); dialog.close()"))
+            .unwrap();
+        assert_eq!(
+            vm.eval("[document.activeElement === input, blurs].join('|')")
+                .unwrap(),
+            "true|0",
+            "{show} should keep focus during close"
+        );
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        assert_eq!(
+            vm.eval("[document.activeElement === document.body, blurs].join('|')")
+                .unwrap(),
+            "true|1",
+            "{show} should blur once during rendering"
+        );
+        vm.eval("dialog.show(); outside.focus(); dialog.close()")
+            .unwrap();
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement === outside").unwrap(),
+            "true"
+        );
+    }
+}
+
 #[test]
 fn closing_dialog_restores_its_previously_focused_element() {
     let mut vm = new_storage_test_vm("https://dialog-focus-restoration.test/");
