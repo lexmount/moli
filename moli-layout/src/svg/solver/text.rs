@@ -312,7 +312,7 @@ fn baseline_shift(style: &ComputedValues, parent_size: f32) -> f32 {
     match style.clone_baseline_shift() {
         BaselineShift::Keyword(BaselineShiftKeyword::Sub) => -parent_size / 5.0,
         BaselineShift::Keyword(BaselineShiftKeyword::Super) => parent_size / 3.0,
-        BaselineShift::Keyword(_) => 0.0,
+        BaselineShift::Keyword(_) | BaselineShift::Initial => 0.0,
         BaselineShift::Length(length) => {
             let size = style.clone_font_size().computed_size().px();
             let line_height = match style.clone_line_height() {

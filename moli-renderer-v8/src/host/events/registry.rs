@@ -1,6 +1,9 @@
 //! A registration owns its position and world. Its callback may be replaced
 //! or compiled in place. Only the callback registry owns V8 references.
+use super::UncompiledEventHandler;
 use super::{DomHandle, EventTargetHandle, IsolatedWindowWorldId};
+use crate::event_type::{EventType, EventTypeKey};
+use crate::native_bridge::svg_smil::{SvgEventInstance, SvgEventbaseListener};
 use crate::{frame_owner_model::LocalWindowId, native_bridge::EventCallbackId};
 use indexmap::IndexMap;
 use smallvec::SmallVec;
@@ -11,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ListenerTarget {
     Window,
+    PopupWindow(crate::host::PopupWindowEventTarget),
     ChildWindow(DomHandle, LocalWindowId),
     Node(DomHandle),
 }
@@ -19,6 +23,7 @@ impl From<EventTargetHandle> for ListenerTarget {
     fn from(target: EventTargetHandle) -> Self {
         match target {
             EventTargetHandle::Window => Self::Window,
+            EventTargetHandle::PopupWindow(popup) => Self::PopupWindow(popup),
             EventTargetHandle::Node(node) => Self::Node(node),
             EventTargetHandle::ChildWindow(child) => {
                 Self::ChildWindow(child.child_handle(), child.owner().local_window_id)
@@ -27,23 +32,29 @@ impl From<EventTargetHandle> for ListenerTarget {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum HandlerValue {
-    // The live attribute holds the source. Mutating it resets this state.
-    Uncompiled(DomHandle),
-    // A reentrant getter and a failed compilation both expose null. An
-    // explicit null assignment removes the registration altogether.
+    // Keep the source captured at the attribute change, including when its
+    // element is subsequently adopted into a different Document.
+    Uncompiled(UncompiledEventHandler),
+    // A reentrant read during compilation sees null. A syntax error leaves
+    // this slot in place for a replacement. An explicit null assignment
+    // removes the registration instead.
     Null,
     Compiled(EventCallbackId),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum ListenerKind {
     Listener(EventCallbackId),
     Handler(HandlerValue),
+    SvgEventbase {
+        document: DomHandle,
+        instance: SvgEventInstance,
+    },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Registration {
     pub id: u64,
     pub world: Option<IsolatedWindowWorldId>,
@@ -71,7 +82,7 @@ impl Registration {
 #[derive(Debug, Default)]
 pub(crate) struct TargetListeners {
     // Removing the last listener drops the type, so re-adding it appends it.
-    types: IndexMap<String, SmallVec<[Registration; 1]>>,
+    types: IndexMap<EventType, SmallVec<[Registration; 1]>>,
     // Even an empty list is authoritative after e.g. onclick = null. The HTML
     // attribute can still exist and must not be imported a second time.
     has_inline_source: bool,
@@ -96,14 +107,105 @@ impl TargetListeners {
 pub(crate) struct HostEventTargetRegistry {
     targets: HashMap<ListenerTarget, TargetListeners>,
     next_id: u64,
+    svg_eventbase_documents: HashSet<DomHandle>,
 }
 
 impl HostEventTargetRegistry {
+    pub(crate) fn watches_svg_eventbase_references(&self, document: DomHandle) -> bool {
+        self.svg_eventbase_documents.contains(&document)
+    }
+
+    pub(crate) fn replace_svg_eventbase_listeners(
+        &mut self,
+        document: DomHandle,
+        listeners: Vec<SvgEventbaseListener>,
+        watches_references: bool,
+    ) {
+        if watches_references {
+            self.svg_eventbase_documents.insert(document);
+        } else if !self.svg_eventbase_documents.remove(&document) {
+            return;
+        }
+        // Keep surviving bindings in place relative to author callbacks.
+        let mut pending = listeners.into_iter().collect::<indexmap::IndexSet<_>>();
+        self.targets.retain(|target, listeners| {
+            let ListenerTarget::Node(node) = *target else {
+                return true;
+            };
+            listeners.types.retain(|name, entries| {
+                entries.retain(|entry| {
+                    let ListenerKind::SvgEventbase {
+                        document: owner,
+                        instance,
+                    } = entry.kind
+                    else {
+                        return true;
+                    };
+                    owner != document
+                        || pending.shift_remove(&SvgEventbaseListener {
+                            target: node,
+                            name: name.clone(),
+                            instance,
+                        })
+                });
+                !entries.is_empty()
+            });
+            listeners.has_inline_source || !listeners.types.is_empty()
+        });
+        for listener in pending {
+            self.append(
+                EventTargetHandle::Node(listener.target),
+                &listener.name,
+                |id| Registration {
+                    id,
+                    world: None,
+                    kind: ListenerKind::SvgEventbase {
+                        document,
+                        instance: listener.instance,
+                    },
+                    capture: false,
+                    once: false,
+                    passive: false,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn set_event_handler_content_attribute(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+        handler: Option<UncompiledEventHandler>,
+    ) -> Option<EventCallbackId> {
+        self.set_handler(
+            target,
+            event_type,
+            None,
+            handler.map(HandlerValue::Uncompiled),
+        )
+    }
+
+    pub(crate) fn uncompiled_event_handler_content_attribute(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> Option<UncompiledEventHandler> {
+        if let Some(HandlerValue::Uncompiled(handler)) = self.handler(target, event_type, None) {
+            Some(handler)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn contains_target(&self, target: EventTargetHandle) -> bool {
         self.targets.contains_key(&target.into())
     }
 
-    pub(super) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
+    pub(super) fn entries(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> &[Registration] {
         self.targets
             .get(&target.into())
             .and_then(|listeners| listeners.types.get(event_type))
@@ -113,24 +215,28 @@ impl HostEventTargetRegistry {
     pub(crate) fn registration(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         id: u64,
     ) -> Option<Registration> {
         let entries = self.entries(target, event_type);
         entries
             .binary_search_by_key(&id, |entry| entry.id)
             .ok()
-            .map(|index| entries[index])
+            .map(|index| entries[index].clone())
     }
 
-    pub(crate) fn has_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {
+    pub(crate) fn has_listener(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl EventTypeKey + ?Sized),
+    ) -> bool {
         !self.entries(target, event_type).is_empty()
     }
 
     pub(crate) fn has_listener_in_dispatch_path(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         include_bubbling: bool,
     ) -> bool {
         self.entries(target, event_type)
@@ -151,12 +257,7 @@ impl HostEventTargetRegistry {
 
     // Only the native handle changed. Preserve ordering, including a cleared
     // handler whose content attribute was copied onto the fresh handle.
-    pub(crate) fn install_adopted_node(&mut self, node: DomHandle, mut listeners: TargetListeners) {
-        for entry in listeners.types.values_mut().flatten() {
-            if let ListenerKind::Handler(HandlerValue::Uncompiled(_)) = entry.kind {
-                entry.kind = ListenerKind::Handler(HandlerValue::Uncompiled(node));
-            }
-        }
+    pub(crate) fn install_adopted_node(&mut self, node: DomHandle, listeners: TargetListeners) {
         let previous = self.targets.insert(ListenerTarget::Node(node), listeners);
         debug_assert!(previous.is_none_or(|old| {
             old.types
@@ -177,14 +278,14 @@ impl HostEventTargetRegistry {
     fn append(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         new_entry: impl FnOnce(u64) -> Registration,
     ) -> u64 {
         let id = self.allocate_id();
         let listeners = self.targets.entry(target.into()).or_default();
         listeners
             .types
-            .entry(event_type.to_owned())
+            .entry(event_type.to_event_type())
             .or_default()
             .push(new_entry(id));
         id
@@ -193,7 +294,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn listener_callback_ids(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         capture: bool,
     ) -> impl Iterator<Item = EventCallbackId> {
         self.entries(target, event_type)
@@ -207,7 +308,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn insert_listener(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         callback_id: EventCallbackId,
         world: Option<IsolatedWindowWorldId>,
         capture: bool,
@@ -227,7 +328,7 @@ impl HostEventTargetRegistry {
     fn remove(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         matches: impl Fn(&Registration) -> bool,
     ) -> Option<Registration> {
         let key = target.into();
@@ -247,7 +348,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn remove_listener_by_id(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         id: EventCallbackId,
         capture: bool,
     ) -> bool {
@@ -260,7 +361,7 @@ impl HostEventTargetRegistry {
     pub(super) fn remove_registration(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         id: u64,
     ) {
         self.remove(target, event_type, |entry| entry.id == id);
@@ -269,13 +370,13 @@ impl HostEventTargetRegistry {
     pub(crate) fn handler(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         world: Option<IsolatedWindowWorldId>,
     ) -> Option<HandlerValue> {
         self.entries(target, event_type)
             .iter()
-            .find_map(|entry| match entry.kind {
-                ListenerKind::Handler(value) if entry.world == world => Some(value),
+            .find_map(|entry| match &entry.kind {
+                ListenerKind::Handler(value) if entry.world == world => Some(value.clone()),
                 _ => None,
             })
     }
@@ -283,11 +384,17 @@ impl HostEventTargetRegistry {
     pub(crate) fn set_handler(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
         world: Option<IsolatedWindowWorldId>,
         value: Option<HandlerValue>,
     ) -> Option<EventCallbackId> {
         let Some(value) = value else {
+            if world.is_none() {
+                self.targets
+                    .entry(target.into())
+                    .or_default()
+                    .has_inline_source = true;
+            }
             return self
                 .remove(target, event_type, |entry| entry.is_handler(world))?
                 .callback_id();
@@ -315,7 +422,7 @@ impl HostEventTargetRegistry {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn uncompiled_handlers(&self, target: EventTargetHandle) -> Vec<String> {
+    pub(crate) fn uncompiled_handlers(&self, target: EventTargetHandle) -> Vec<EventType> {
         self.targets
             .get(&target.into())
             .into_iter()
@@ -333,7 +440,10 @@ impl HostEventTargetRegistry {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn inspector_listener_ids(&self, target: EventTargetHandle) -> Vec<(String, u64)> {
+    pub(crate) fn inspector_listener_ids(
+        &self,
+        target: EventTargetHandle,
+    ) -> Vec<(EventType, u64)> {
         let mut ids = Vec::new();
         if let Some(listeners) = self.targets.get(&target.into()) {
             for (event_type, entries) in &listeners.types {
@@ -347,7 +457,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn callback_ids(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl EventTypeKey + ?Sized),
     ) -> impl Iterator<Item = EventCallbackId> {
         self.entries(target, event_type)
             .iter()

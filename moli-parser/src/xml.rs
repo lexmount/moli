@@ -168,7 +168,7 @@ impl XmlParser {
         }
         // The streaming XML tokenizer does not expand internal DTD entities.
         // Inert documents can resolve them up front through the same tree sink.
-        if let Some((name, external_id)) = xmlparser::Tokenizer::from(xml)
+        if let Some((name, external_id)) = xmlparser::Tokenizer::from(xml.as_ref())
             .map_while(Result::ok)
             .take_while(|token| !matches!(token, xmlparser::Token::ElementStart { .. }))
             .find_map(|token| match token {
@@ -178,7 +178,7 @@ impl XmlParser {
                 _ => None,
             })
         {
-            sink.parse_internal_subset(xml, name.as_str(), external_id);
+            sink.parse_internal_subset(&xml, name.as_str(), external_id);
             sink.finish().finish_live_tree();
             return Some(());
         }

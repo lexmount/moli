@@ -21,9 +21,10 @@ pub(super) fn graphics_bounds(
             descriptor.kind,
             SvgElementKind::Image | SvgElementKind::ForeignObject
         );
-    if let Some(bounds) = reads
-        .retained_metrics(handle, prepare_scene)
-        .and_then(|metrics| metrics.object_bounds)
+    if !reads.samples_geometry_lengths()
+        && let Some(bounds) = reads
+            .retained_metrics(handle, prepare_scene)
+            .and_then(|metrics| metrics.object_bounds)
     {
         return Some(bounds);
     }

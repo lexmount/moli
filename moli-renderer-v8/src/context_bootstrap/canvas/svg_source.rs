@@ -4,14 +4,17 @@ use super::pixels::CanvasImage;
 use std::sync::Arc;
 
 pub(super) struct SvgSource {
-    image: Arc<moli_svg_dom::SvgImageDocument>,
+    image: Arc<crate::resource::Resident<moli_svg_dom::SvgImageDocument>>,
     viewport: (f32, f32),
     pub(super) origin_clean: bool,
 }
 
 impl SvgSource {
-    pub(super) fn new(image: Arc<moli_svg_dom::SvgImageDocument>, origin_clean: bool) -> Self {
-        let metadata = image.metadata();
+    pub(super) fn new(
+        image: Arc<crate::resource::Resident<moli_svg_dom::SvgImageDocument>>,
+        origin_clean: bool,
+    ) -> Self {
+        let metadata = image.data.metadata();
         Self {
             image,
             viewport: (metadata.concrete_width, metadata.concrete_height),
@@ -64,7 +67,7 @@ impl SvgSource {
     }
 
     pub(super) fn has_natural_dimensions(&self) -> bool {
-        let metadata = self.image.metadata();
+        let metadata = self.image.data.metadata();
         metadata.intrinsic_width.is_some() && metadata.intrinsic_height.is_some()
     }
 
@@ -73,7 +76,11 @@ impl SvgSource {
     }
 
     pub(super) fn with_default_size(self, width: f32, height: f32) -> Result<Self, String> {
-        let (width, height) = self.image.metadata().concrete_size_for((width, height));
+        let (width, height) = self
+            .image
+            .data
+            .metadata()
+            .concrete_size_for((width, height));
         self.with_viewport(width, height)
     }
 
@@ -96,7 +103,11 @@ impl SvgSource {
         let sy = f64::from(output_height) / height;
         let scene = self
             .image
-            .layout(moli_layout::LayoutSize::new(self.viewport.0, self.viewport.1))
+            .data
+            .layout(moli_layout::LayoutSize::new(
+                self.viewport.0,
+                self.viewport.1,
+            ))
             .ok_or_else(|| "Unable to resolve the SVG image viewport.".to_owned())?;
         let size = scene.size();
         let transform = moli_layout::LayoutTransform2D {

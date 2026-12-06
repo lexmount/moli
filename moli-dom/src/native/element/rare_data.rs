@@ -1,6 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
 use html5ever::{LocalName, Namespace};
+use thin_vec::ThinVec;
 
 use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState, SvgUserTransform};
@@ -25,16 +26,20 @@ struct ElementRareDataPayload {
     control_state: Option<Arc<ElementControlState>>,
     svg_state: Option<Arc<SvgDomState>>,
     custom_element_state: Option<CustomElementState>,
-    reference: Option<ElementReference>,
-    internals_labelled_by: Option<Box<[ElementReference]>>,
-    custom_element_is_name: Option<DomStringValue>,
+    references: Option<Box<ElementReferences>>,
+    custom_element_is_name: Option<Arc<DomStringValue>>,
     keep_custom_element_registry_null: bool,
     parser_associated_form_owner: Option<NativeNodeId>,
     template_contents: Option<NativeNodeId>,
-    svg_user_transform: Option<SvgUserTransform>,
     // Different namespaces can use the same qualified name on one element.
-    attribute_utf16_units: Vec<(Namespace, LocalName, Box<[u16]>)>,
-    attribute_source_locations: Vec<(Namespace, LocalName, Arc<SourceLocation>)>,
+    attribute_utf16_units: ThinVec<(Namespace, LocalName, Box<[u16]>)>,
+    attribute_source_locations: ThinVec<(Namespace, LocalName, Arc<SourceLocation>)>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ElementReferences {
+    reference: Option<ElementReference>,
+    internals_labelled_by: Option<Box<[ElementReference]>>,
 }
 
 impl ElementRareDataPayload {
@@ -42,13 +47,11 @@ impl ElementRareDataPayload {
         self.control_state.is_none()
             && self.svg_state.is_none()
             && self.custom_element_state.is_none()
-            && self.reference.is_none()
-            && self.internals_labelled_by.is_none()
+            && self.references.is_none()
             && self.custom_element_is_name.is_none()
             && !self.keep_custom_element_registry_null
             && self.parser_associated_form_owner.is_none()
             && self.template_contents.is_none()
-            && self.svg_user_transform.is_none()
             && self.attribute_utf16_units.is_empty()
             && self.attribute_source_locations.is_empty()
     }
@@ -56,25 +59,40 @@ impl ElementRareDataPayload {
 
 impl ElementRareData {
     pub(super) fn reference(&self) -> Option<ElementReference> {
-        self.payload.as_deref()?.reference
+        self.payload.as_deref()?.references.as_deref()?.reference
     }
 
     pub(super) fn ensure_reference(&mut self) -> ElementReference {
         *self
             .payload_mut()
+            .references
+            .get_or_insert_with(Box::default)
             .reference
             .get_or_insert_with(ElementReference::new)
     }
 
     pub(super) fn internals_labelled_by(&self) -> Option<&[ElementReference]> {
-        self.payload.as_deref()?.internals_labelled_by.as_deref()
+        self.payload
+            .as_deref()?
+            .references
+            .as_deref()?
+            .internals_labelled_by
+            .as_deref()
     }
 
     pub(super) fn set_internals_labelled_by(&mut self, references: Option<Vec<ElementReference>>) {
         if let Some(references) = references {
-            self.payload_mut().internals_labelled_by = Some(references.into_boxed_slice());
-        } else if let Some(payload) = &mut self.payload {
-            payload.internals_labelled_by = None;
+            self.payload_mut()
+                .references
+                .get_or_insert_with(Box::default)
+                .internals_labelled_by = Some(references.into_boxed_slice());
+        } else if let Some(payload) = self.payload.as_deref_mut()
+            && let Some(references) = payload.references.as_deref_mut()
+        {
+            references.internals_labelled_by = None;
+            if references.reference.is_none() {
+                payload.references = None;
+            }
             self.release_empty_payload();
         }
     }
@@ -106,26 +124,42 @@ impl ElementRareData {
             *contents = handles[contents];
         }
         if let Some(control) = payload.control_state.as_mut() {
-            control.remap_native_node_references(handles);
+            Arc::make_mut(control).remap_native_node_references(handles);
         }
     }
 
     pub(super) fn svg_user_transform(&self) -> SvgUserTransform {
-        self.payload
-            .as_deref()
-            .and_then(|payload| payload.svg_user_transform)
+        self.svg_state()
+            .and_then(|state| state.user_transform.as_deref())
+            .copied()
             .unwrap_or_default()
     }
 
     pub(super) fn set_svg_user_transform(&mut self, value: SvgUserTransform) {
-        if value.is_default() {
-            if let Some(payload) = self.payload.as_deref_mut() {
-                payload.svg_user_transform = None;
-            }
-            self.release_empty_payload();
-        } else {
-            self.payload_mut().svg_user_transform = Some(value);
+        if !value.is_default() {
+            let transform = self
+                .svg_state_mut()
+                .user_transform
+                .get_or_insert_with(Box::default);
+            **transform = value;
+            return;
         }
+        let Some(payload) = self.payload.as_deref_mut() else {
+            return;
+        };
+        let Some(state) = payload
+            .svg_state
+            .as_mut()
+            .filter(|state| state.user_transform.is_some())
+        else {
+            return;
+        };
+        let state = Arc::make_mut(state);
+        state.user_transform = None;
+        if state.is_empty() {
+            payload.svg_state = None;
+        }
+        self.release_empty_payload();
     }
 
     pub(super) fn from_element_parts(
@@ -332,7 +366,7 @@ impl ElementRareData {
     pub(super) fn custom_element_is_name(&self) -> Option<&DomStringValue> {
         self.payload
             .as_deref()
-            .and_then(|payload| payload.custom_element_is_name.as_ref())
+            .and_then(|payload| payload.custom_element_is_name.as_deref())
     }
 
     pub(super) fn set_custom_element_is_name(&mut self, is_name: Option<DomStringValue>) -> bool {
@@ -341,7 +375,7 @@ impl ElementRareData {
         }
 
         if let Some(is_name) = is_name {
-            self.payload_mut().custom_element_is_name = Some(is_name);
+            self.payload_mut().custom_element_is_name = Some(Arc::new(is_name));
         } else if let Some(payload) = self.payload.as_deref_mut() {
             payload.custom_element_is_name = None;
         }

@@ -9,8 +9,8 @@ use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleO
 use moli_layout::svg::solver::{SvgLayoutSource, SvgQueryViewport};
 use moli_layout::svg::{SvgViewport, resolve_absolute_svg_length, resolve_svg_length};
 use moli_svg::{
-    SvgAlign, SvgAspectRatio, SvgAttributeSpec, SvgAttributeState, SvgPropertyId as SvgProperty,
-    SvgValue, SvgViewBox,
+    SvgAlign, SvgAspectRatio, SvgAttributeSpec, SvgAttributeState, SvgElementKind,
+    SvgPropertyId as SvgProperty, SvgValue, SvgViewBox,
 };
 pub(super) use moli_webapi::svg_values::{
     SvgAngleObjectDeclaration, SvgAnimatedAngleObjectDeclaration,
@@ -955,7 +955,7 @@ pub(super) fn svg_geometry_stroke_contains<'s>(
     };
     let runtime = unsafe { &*runtime_ptr };
     let reads = RefCell::new(StyleObservation::new(runtime));
-    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let source = PageSvgLayoutSource::for_geometry_query(runtime, &reads, handle);
     let Some(computed) = source.svg_computed_values(handle) else {
         return false;
     };
@@ -993,7 +993,7 @@ pub(super) fn svg_geometry_element_for_handle(
     handle: crate::document_runtime::DomHandle,
 ) -> Option<SvgGeometryElement> {
     let reads = RefCell::new(StyleObservation::new(runtime));
-    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let source = PageSvgLayoutSource::for_geometry_query(runtime, &reads, handle);
     let style = source.svg_computed_values(handle);
     svg_geometry_for_viewport(
         &source,
@@ -1021,7 +1021,7 @@ pub(super) fn svg_graphics_bounding_box<'s>(
             .ok()?;
     let runtime = unsafe { &*runtime };
     let reads = RefCell::new(StyleObservation::new(runtime));
-    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let source = PageSvgLayoutSource::for_geometry_query(runtime, &reads, handle);
     super::geometry::graphics_bounds(&source, handle, || {
         svg_geometry_viewport(runtime, &source, handle)
     })
@@ -1041,7 +1041,7 @@ pub(super) fn svg_geometry_contains_fill<'s>(
     };
     let runtime = unsafe { &*runtime };
     let reads = RefCell::new(StyleObservation::new(runtime));
-    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let source = PageSvgLayoutSource::for_geometry_query(runtime, &reads, handle);
     let style = source.svg_computed_values(handle);
     let fill_rule = if style
         .as_ref()
@@ -2171,6 +2171,41 @@ fn sampled_svg_length_for_handle(
             resolve_svg_length_for_handle(runtime, handle, attribute, length.value, length.unit)
         },
     )
+}
+
+pub(crate) fn sampled_svg_geometry_length(
+    runtime: &crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    property: SvgProperty,
+) -> Option<SvgLength> {
+    let element = runtime.dom_host().svg_element(handle)?;
+    let attribute = property.name().local_name;
+    sampled_svg_length_for_handle(runtime, handle, attribute, |parse| {
+        element.raw_attribute(property).and_then(parse).or_else(|| {
+            if element.descriptor().kind == SvgElementKind::Rect {
+                let fallback = match property {
+                    SvgProperty::Rx => Some(SvgProperty::Ry),
+                    SvgProperty::Ry => Some(SvgProperty::Rx),
+                    _ => None,
+                };
+                if let Some(fallback) = fallback
+                    && let Some(length) = element
+                        .raw_attribute(fallback)
+                        .and_then(svg_geometry::parse_length)
+                    && let Some(value) = resolve_svg_length_for_handle(
+                        runtime,
+                        handle,
+                        fallback.name().local_name,
+                        length.value,
+                        length.unit,
+                    )
+                {
+                    return Some(SvgLength::new(value, SvgLengthUnit::Number));
+                }
+            }
+            Some(SvgLength::new(0.0, SvgLengthUnit::Number))
+        })
+    })
 }
 
 fn svg_animated_length_attribute_value<'s>(
