@@ -144,7 +144,7 @@ fn visit_dependencies<N: Copy + Debug + Eq + Hash>(
         // A descendant SVG reached through embedded CSS contributes to
         // the foreignObject that retains the CSS layout and its paint.
         let consumer = embedded_owner.unwrap_or(result.elements[embedded.element_index]);
-        for &root in embedded.tree.svg_viewports.keys() {
+        for (root, _) in embedded.tree.svg_viewports() {
             if let Some(svg) = embedded.tree.svg_layout_result(root) {
                 visit_dependencies(svg, Some(consumer), visit);
             } else {

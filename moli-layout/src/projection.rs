@@ -259,7 +259,7 @@ where
         embedded_frames,
         scroll_projection,
     );
-    tree.published_svg_layouts = published_svg_layouts;
+    tree.install_svg_layouts(published_svg_layouts);
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         world.native_grid_details = HashMap::new();
         if let Some(boundaries) = &mut world.relayout_boundaries {
@@ -433,16 +433,15 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let metadata = include_paint.then(|| std::mem::take(&mut projection.paint_metadata));
             let diagnostics = include_paint.then(|| projection.diagnostics.clone());
             let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
-            tree.svg_viewports.clone_from(&old.svg_viewports);
-            for (&source, viewport) in &mut tree.svg_viewports {
+            let mut svg = old.published_svg_layouts.clone();
+            for layout in svg.iter_mut().flat_map(|svg| &mut svg.layouts) {
+                let viewport = &mut layout.viewport;
                 viewport.geometry_projected = false;
-                if let Some(id) = world.source_box(source) {
-                    viewport.clips_overflow =
-                        !world.boxes[id].style.overflow_is_visible_along_both_axes();
-                }
+                viewport.clips_overflow = !world.boxes[viewport.owner.index()]
+                    .style
+                    .overflow_is_visible_along_both_axes();
             }
-            tree.published_svg_layouts
-                .clone_from(&old.published_svg_layouts);
+            tree.install_svg_layouts(svg);
             tree.refresh_scroll_projection(scroll_offset).ok()?;
             Some((tree, diagnostics, metadata))
         })?;
@@ -1691,6 +1690,7 @@ where
                         #[cfg(feature = "molio")]
                         pseudo: layout_box.pseudo,
                         css_sizing,
+                        svg_layout: None,
                         resolved_grid_tracks,
                     }
                 },

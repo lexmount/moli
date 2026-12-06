@@ -8,7 +8,7 @@ use super::{
         LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
         LayoutRect, LayoutSize, LayoutTransform2D,
     },
-    tree::FrozenLayoutTree,
+    tree::{FrozenLayoutTree, InlineSvgLayoutId},
 };
 
 /// One point-resolved surface in the exact front-to-back paint stack.
@@ -36,6 +36,7 @@ struct LayoutHitTestEntry<N> {
     clip_chain: Option<LayoutClipChainId>,
     local_rect: LayoutRect,
     paint_order: u32,
+    svg_layout: Option<InlineSvgLayoutId>,
     is_text: bool,
     visible: bool,
     pointer_events: bool,
@@ -79,24 +80,20 @@ where
         &self,
         point: LayoutPoint,
     ) -> impl Iterator<Item = (N, LayoutSize)> + '_ {
-        self.svg_viewports
-            .iter()
-            .filter_map(move |(&source, viewport)| {
-                if !self.viewport.contains(point) || viewport.geometry_projected {
-                    return None;
-                }
-                let geometry = self.box_geometry(viewport.owner)?;
-                let inverse = self
-                    .local_to_viewport(geometry.coordinate_space)?
-                    .inverse()?;
-                if viewport.clips_overflow
-                    && !geometry.content_box.contains(inverse.map_point(point))
-                {
-                    return None;
-                }
-                self.point_passes_clip_chain(point, geometry.clip_chain)
-                    .then_some((source, viewport.size))
-            })
+        self.svg_viewports().filter_map(move |(source, viewport)| {
+            if !self.viewport.contains(point) || viewport.geometry_projected {
+                return None;
+            }
+            let geometry = self.box_geometry(viewport.owner)?;
+            let inverse = self
+                .local_to_viewport(geometry.coordinate_space)?
+                .inverse()?;
+            if viewport.clips_overflow && !geometry.content_box.contains(inverse.map_point(point)) {
+                return None;
+            }
+            self.point_passes_clip_chain(point, geometry.clip_chain)
+                .then_some((source, viewport.size))
+        })
     }
 
     /// Resolve the placement when the hit is inside the frame's content box.
@@ -119,15 +116,11 @@ where
         if !self.viewport.contains(viewport_point) {
             return None;
         }
-        // Select the CSS-only scan before walking the fragments.
-        if self.published_svg_layouts.is_none() {
-            self.frontmost_dom_hit::<false>(viewport_point, ignore_pointer_events_none)
-        } else {
-            self.frontmost_dom_hit::<true>(viewport_point, ignore_pointer_events_none)
-        }
+        self.hit_test_in_subtree(viewport_point, ignore_pointer_events_none)
     }
 
-    fn frontmost_dom_hit<const INCLUDE_SVG: bool>(
+    /// The embedding node enforces its own overflow and clip policy.
+    pub(crate) fn hit_test_in_subtree(
         &self,
         point: LayoutPoint,
         ignore_pointer_events_none: bool,
@@ -138,13 +131,12 @@ where
             if foremost.is_some_and(|hit| hit.paint_order >= Some(entry.paint_order)) {
                 continue;
             }
-            let svg_hit = if INCLUDE_SVG {
-                self.svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips)
-                    .into_iter()
-                    .next()
-            } else {
-                None
-            };
+            let svg_hit = entry.svg_layout.and_then(|id| {
+                let (layout, size, point) = self.svg_hit_context(id, &entry, &mut clips)?;
+                let mut hit = layout.first_hit_at(size, point, ignore_pointer_events_none)?;
+                hit.paint_order = Some(entry.paint_order);
+                Some(hit)
+            });
             let hit = svg_hit
                 .or_else(|| self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
             if let Some(hit) = hit {
@@ -184,18 +176,20 @@ where
         ignore_pointer_events_none: bool,
     ) -> Vec<LayoutHit<N>> {
         let mut clips = PointClipQuery::new(self, point);
-        if self.published_svg_layouts.is_none() {
-            return self
-                .hit_test_entries()
-                .filter_map(|entry| {
-                    self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips)
-                })
-                .collect();
-        }
         let mut hits = Vec::new();
         for entry in self.hit_test_entries() {
-            hits.extend(self.svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips));
-            hits.extend(self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
+            if let Some(id) = entry.svg_layout
+                && let Some((layout, size, point)) = self.svg_hit_context(id, &entry, &mut clips)
+            {
+                let start = hits.len();
+                layout.append_hits_at(size, point, ignore_pointer_events_none, &mut hits);
+                for hit in &mut hits[start..] {
+                    hit.paint_order = Some(entry.paint_order);
+                }
+            }
+            if let Some(hit) = self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips) {
+                hits.push(hit);
+            }
         }
         hits
     }
@@ -361,7 +355,7 @@ where
             };
             let layout_box = self.boxes.get(box_id.index())?;
             let source = layout_box.hit_source?;
-            if !layout_box.visible && !self.svg_viewports.contains_key(&source) {
+            if !layout_box.visible && layout_box.svg_layout.is_none() {
                 return None;
             }
             Some(LayoutHitTestEntry {
@@ -371,6 +365,7 @@ where
                 clip_chain: fragment.clip_chain,
                 local_rect: fragment.rect,
                 paint_order,
+                svg_layout: layout_box.svg_layout,
                 is_text,
                 visible: layout_box.visible,
                 pointer_events: layout_box.pointer_events,
@@ -523,40 +518,26 @@ where
         })
     }
 
-    fn svg_hits_for_entry(
+    fn svg_hit_context(
         &self,
+        id: InlineSvgLayoutId,
         entry: &LayoutHitTestEntry<N>,
-        ignore_pointer_events_none: bool,
         clips: &mut PointClipQuery<'_, N>,
-    ) -> Vec<LayoutHit<N>> {
-        let resolve = || {
-            let viewport = self.svg_viewports.get(&entry.source)?;
-            if self.fragment_box_id(entry.fragment) != Some(viewport.owner) {
-                return None;
-            }
-            let input = self.published_svg_layouts.as_ref()?.result(entry.source)?;
-            let geometry = self.box_geometry(viewport.owner)?;
-            let inverse = self
-                .local_to_viewport(geometry.coordinate_space)?
-                .inverse()?;
-            let local = inverse.map_point(clips.point);
-            let point = LayoutPoint::new(
-                (local.x - geometry.content_box.x) / geometry.effective_zoom,
-                (local.y - geometry.content_box.y) / geometry.effective_zoom,
-            );
-            Some((viewport.size, input, point))
-        };
-        let Some((size, input, point)) = resolve() else {
-            return Vec::new();
-        };
-        if !clips.passes(entry.clip_chain) {
-            return Vec::new();
-        }
-        let mut hits = input.hits_at(size, point, ignore_pointer_events_none);
-        for hit in &mut hits {
-            hit.paint_order = Some(entry.paint_order);
-        }
-        hits
+    ) -> Option<(&crate::SvgLayoutResult<N>, LayoutSize, LayoutPoint)> {
+        let svg = self.published_svg_layouts.as_ref()?.at(id);
+        let input = svg.result.as_deref()?;
+        let geometry = self.box_geometry(svg.viewport.owner)?;
+        let inverse = self
+            .local_to_viewport(geometry.coordinate_space)?
+            .inverse()?;
+        let local = inverse.map_point(clips.point);
+        let point = LayoutPoint::new(
+            (local.x - geometry.content_box.x) / geometry.effective_zoom,
+            (local.y - geometry.content_box.y) / geometry.effective_zoom,
+        );
+        clips
+            .passes(entry.clip_chain)
+            .then_some((input, svg.viewport.size, point))
     }
 }
 

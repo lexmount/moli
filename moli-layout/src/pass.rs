@@ -918,7 +918,6 @@ where
         print_breaks,
     } = measured;
     let mut embedded_viewports = HashMap::new();
-    let mut svg_viewports = HashMap::new();
     let mut published_svg_layouts = None;
     let layout_root = source.root();
     world.inline_svg_layouts.borrow_mut().retain(|id, input| {
@@ -942,17 +941,20 @@ where
         };
         if kind == crate::LayoutReplacedKind::Svg {
             let size = svg_viewport_size(layout_box);
-            if size.width > 0.0
-                && size.height > 0.0
-                && let std::collections::hash_map::Entry::Vacant(entry) =
-                    svg_viewports.entry(source)
-            {
-                entry.insert(InlineSvgViewport {
-                    owner: crate::LayoutOutputBoxId::from_index(index),
-                    size,
-                    clips_overflow: !layout_box.style.overflow_is_visible_along_both_axes(),
-                    geometry_projected: false,
-                });
+            if size.width > 0.0 && size.height > 0.0 {
+                let published = published_svg_layouts
+                    .get_or_insert_with(|| Box::new(PublishedSvgLayouts::new()));
+                let Some(slot) = published.measure(
+                    source,
+                    InlineSvgViewport {
+                        owner: crate::LayoutOutputBoxId::from_index(index),
+                        size,
+                        clips_overflow: !layout_box.style.overflow_is_visible_along_both_axes(),
+                        geometry_projected: false,
+                    },
+                ) else {
+                    continue;
+                };
                 let mut layouts = world.inline_svg_layouts.borrow_mut();
                 if !(layouts.contains(id) || svg.solve.is_some() && (svg.freeze)(source)) {
                     continue;
@@ -972,9 +974,7 @@ where
                     })
                 });
                 if let Some(input) = input {
-                    published_svg_layouts
-                        .get_or_insert_with(|| Box::new(PublishedSvgLayouts::new()))
-                        .insert(source, input);
+                    published.insert(slot, input);
                 }
             }
         }
@@ -1005,7 +1005,7 @@ where
         );
         embedded_viewports.insert(id, (source, viewport));
     }
-    let mut result = finish_layout_pass(
+    let result = finish_layout_pass(
         world,
         source,
         request.viewport,
@@ -1049,7 +1049,6 @@ where
             inline_preparation_us = inline_preparation_elapsed.as_micros(),
             publication_us = result.metrics.projection_elapsed.as_micros());
     }
-    result.tree.svg_viewports = svg_viewports;
     Ok(result)
 }
 

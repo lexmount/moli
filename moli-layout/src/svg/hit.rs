@@ -1,4 +1,4 @@
-use std::{fmt::Debug, hash::Hash};
+use std::{convert::Infallible, fmt::Debug, hash::Hash, ops::ControlFlow};
 
 use moli_svg::{SvgFillRule, SvgGeometryElement, SvgGeometryPoint, is_point_in_fill_with_rule};
 use style::{
@@ -8,8 +8,8 @@ use style::{
 };
 
 use crate::{
-    LayoutHit, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D, PaintFillRule,
-    PaintPathElement, PaintShape, SvgLayoutResult,
+    FrozenLayoutTree, LayoutHit, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
+    PaintFillRule, PaintPathElement, PaintShape, SvgLayoutResult,
 };
 
 use super::{SvgClip, SvgMaskShape, SvgMaskSource, SvgSceneNode, svg_stroke_contains};
@@ -72,38 +72,58 @@ impl<N> SvgHitTarget<N> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
-    pub(crate) fn hits_at(
+    pub(crate) fn first_hit_at(
         &self,
         viewport: LayoutSize,
         point: LayoutPoint,
         ignore_none: bool,
-    ) -> Vec<LayoutHit<N>> {
-        let mut hits = Vec::new();
+    ) -> Option<LayoutHit<N>> {
+        self.visit_hits(viewport, point, ignore_none, &mut FirstSvgHit)
+            .break_value()
+    }
+
+    pub(crate) fn append_hits_at(
+        &self,
+        viewport: LayoutSize,
+        point: LayoutPoint,
+        ignore_none: bool,
+        hits: &mut Vec<LayoutHit<N>>,
+    ) {
+        let _ = self.visit_hits(viewport, point, ignore_none, hits);
+    }
+
+    fn visit_hits<V: SvgHitVisitor<N>>(
+        &self,
+        viewport: LayoutSize,
+        point: LayoutPoint,
+        ignore_none: bool,
+        hits: &mut V,
+    ) -> ControlFlow<V::Stop> {
         if !self.hit_targets.is_empty()
             && (!self.scene.clips_overflow
                 || LayoutRect::new(0.0, 0.0, viewport.width, viewport.height).contains(point))
         {
-            self.hit_children(
+            return self.hit_children(
                 &self.scene.children,
                 0,
                 self.scene.transform,
                 point,
                 ignore_none,
-                &mut hits,
+                hits,
             );
         }
-        hits
+        ControlFlow::Continue(())
     }
 
-    fn hit_children(
+    fn hit_children<V: SvgHitVisitor<N>>(
         &self,
         children: &[SvgSceneNode],
         index_offset: isize,
         parent: LayoutTransform2D,
         point: LayoutPoint,
         ignore_none: bool,
-        hits: &mut Vec<LayoutHit<N>>,
-    ) {
+        hits: &mut V,
+    ) -> ControlFlow<V::Stop> {
         for node in children.iter().rev() {
             let index = node.element_index().saturating_add_signed(index_offset);
             let transform = parent.concatenate(node.local_transform());
@@ -135,7 +155,7 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                         point,
                         ignore_none,
                         hits,
-                    );
+                    )?;
                 }
                 SvgSceneNode::Embedded { content, .. } => {
                     let inside = content.bounds.contains(local);
@@ -143,21 +163,12 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                         .embedded
                         .binary_search_by_key(&index, |subtree| subtree.element_index)
                     {
-                        let subtree = &self.embedded[index].tree;
-                        hits.extend(
-                            subtree
-                                .hit_test_all_in_subtree(local, ignore_none)
-                                .into_iter()
-                                .map(|hit| LayoutHit {
-                                    fragment: None,
-                                    ..hit
-                                }),
-                        );
+                        hits.record_embedded(&self.embedded[index].tree, local, ignore_none)?;
                     } else if let Some(target) = target
                         && inside
                         && target.image_hit(ignore_none)
                     {
-                        hits.push(svg_hit(target.source, local));
+                        hits.record(svg_hit(target.source, local))?;
                     }
                 }
                 SvgSceneNode::Shape(shape) => {
@@ -185,7 +196,7 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                                     )
                                 }))
                     {
-                        hits.push(svg_hit(target.source, local));
+                        hits.record(svg_hit(target.source, local))?;
                     }
                 }
                 SvgSceneNode::Text { text, spans, .. } => {
@@ -203,12 +214,78 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                         };
                         let (fill, stroke) = target.coverage(ignore_none);
                         if fill || stroke {
-                            hits.push(svg_hit(target.source, local));
+                            hits.record(svg_hit(target.source, local))?;
                         }
                     }
                 }
             }
         }
+        ControlFlow::Continue(())
+    }
+}
+
+trait SvgHitVisitor<N: Copy + Debug + Eq + Hash> {
+    type Stop;
+
+    fn record(&mut self, hit: LayoutHit<N>) -> ControlFlow<Self::Stop>;
+
+    fn record_embedded(
+        &mut self,
+        tree: &FrozenLayoutTree<N>,
+        point: LayoutPoint,
+        ignore_none: bool,
+    ) -> ControlFlow<Self::Stop>;
+}
+
+struct FirstSvgHit;
+
+impl<N: Copy + Debug + Eq + Hash> SvgHitVisitor<N> for FirstSvgHit {
+    type Stop = LayoutHit<N>;
+
+    fn record(&mut self, hit: LayoutHit<N>) -> ControlFlow<Self::Stop> {
+        ControlFlow::Break(hit)
+    }
+
+    fn record_embedded(
+        &mut self,
+        tree: &FrozenLayoutTree<N>,
+        point: LayoutPoint,
+        ignore_none: bool,
+    ) -> ControlFlow<Self::Stop> {
+        match tree.hit_test_in_subtree(point, ignore_none) {
+            Some(hit) => self.record(embedded_hit(hit)),
+            None => ControlFlow::Continue(()),
+        }
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> SvgHitVisitor<N> for Vec<LayoutHit<N>> {
+    type Stop = Infallible;
+
+    fn record(&mut self, hit: LayoutHit<N>) -> ControlFlow<Self::Stop> {
+        self.push(hit);
+        ControlFlow::Continue(())
+    }
+
+    fn record_embedded(
+        &mut self,
+        tree: &FrozenLayoutTree<N>,
+        point: LayoutPoint,
+        ignore_none: bool,
+    ) -> ControlFlow<Self::Stop> {
+        self.extend(
+            tree.hit_test_all_in_subtree(point, ignore_none)
+                .into_iter()
+                .map(embedded_hit),
+        );
+        ControlFlow::Continue(())
+    }
+}
+
+fn embedded_hit<N>(hit: LayoutHit<N>) -> LayoutHit<N> {
+    LayoutHit {
+        fragment: None,
+        ..hit
     }
 }
 
