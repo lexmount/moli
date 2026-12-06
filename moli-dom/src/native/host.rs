@@ -20,6 +20,7 @@ mod focus;
 #[cfg(test)]
 mod frame_candidate_tests;
 mod html_serialization;
+mod layout_tracking;
 mod mutation;
 mod parser;
 mod query_index;
@@ -44,11 +45,13 @@ pub use self::mutation::{
     ScriptPrepareTriggerKind,
 };
 
+pub use self::layout_tracking::LayoutUpdateScope;
+use self::layout_tracking::{LayoutInputChange, TrackedLayoutChanges};
 use self::query_index::ElementQueryIndex;
 use self::types::{
     CachedConnectedShadowRoots, CachedLiveCollection, LiveCollectionCacheKey,
     LiveCollectionCacheKind, MutationScope, NamedElementHandles, NamedElementIndex,
-    ShadowRootState, ShadowSlotNameIndex, ThinArcStr, TrackedLayoutChanges,
+    ShadowRootState, ShadowSlotNameIndex, ThinArcStr,
 };
 pub use self::types::{ConnectedShadowRootSnapshot, DomHandle, DomHost};
 pub use self::types::{HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInit};

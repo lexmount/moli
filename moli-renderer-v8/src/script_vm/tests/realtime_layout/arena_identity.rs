@@ -195,6 +195,28 @@ fn retained_container_display_switches_match_fresh_after_warming_numeric_layout(
     }
 }
 
+#[test]
+fn retained_contents_streams_match_fresh_through_formatting_changes() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0;overflow:hidden;font:16px sans-serif}",
+        "#switcher{width:240px}p{margin:0}.flat{display:contents}</style>",
+        "<div id=switcher><div class=flat>Anonymous item <p id=first>first paragraph</p>",
+        "<p id=second>second paragraph</p></div></div>",
+        "<aside id=side>unmodified sibling content</aside>",
+    ));
+    vm.publish_layout_for_test().unwrap();
+
+    for display in ["flex", "grid", "table", "block"] {
+        vm.eval(&format!("switcher.style.display='{display}'"))
+            .unwrap();
+        assert_published_layout_matches_fresh(
+            &mut vm,
+            &["switcher", "first", "second", "side"],
+            display,
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn reordered_box_storage_preserves_the_nested_scroll_projection() {
     tokio::task::LocalSet::new()

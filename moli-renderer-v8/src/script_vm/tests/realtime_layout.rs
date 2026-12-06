@@ -177,6 +177,17 @@ fn retained_layout_world_belongs_to_realtime_screen_publication() {
         let host = host.borrow();
         assert_eq!(host.has_retained_layout_for_test(), mode.is_realtime());
         let document = host.document_handle();
+        let root = host
+            .dom_host()
+            .dom()
+            .document_element_handle_for_document(document)
+            .unwrap();
+        assert_eq!(
+            host.dom_host()
+                .tracked_layout_updates(document, root)
+                .is_some(),
+            mode.is_realtime()
+        );
         let viewport = host.layout_viewport_for_document(document);
         let mut capture = host
             .build_layout_pass_for_document(
@@ -190,6 +201,12 @@ fn retained_layout_world_belongs_to_realtime_screen_publication() {
             .unwrap();
         assert!(capture.take_retained_layout().is_none());
         assert_eq!(host.has_retained_layout_for_test(), mode.is_realtime());
+        host.reset_document_layout_state();
+        assert!(
+            host.dom_host()
+                .tracked_layout_updates(document, root)
+                .is_none()
+        );
     }
 }
 
@@ -1085,11 +1102,12 @@ fn realtime_dirty_box_tree_skips_clean_sources_and_matches_fresh_layout() {
            #scroller {{ width: 100px; height: 20px; overflow: scroll }}
            #scrolled {{ height: 80px; background: red }}
            article div {{ height: 8px }}
+           .flattened {{ display: contents }}
          </style>
          <div id=scroller><div id=scrolled></div></div>
          <div id=trigger></div><div id=edited></div><section id=local></section>
          <main>{}</main>",
-        "<article><div><div></div></div></article>".repeat(1_024)
+        "<article><section class=flattened><span class=flattened><div><div></div></div></span></section></article>".repeat(1_024)
     );
     let mut vm = realtime_vm(&markup);
     let host = vm.context_host_weak_for_test().upgrade().unwrap();
@@ -1165,7 +1183,8 @@ fn realtime_retains_layout_children_of_dirty_display_contents() {
         "<!doctype html><style>
            body {{ margin: 0; font: 16px/20px sans-serif }}
            #flattened, #inside {{ display: contents }}
-           #flattened.large {{ font-size: 21px }}
+           #flattened.large {{ font-size: 21px; white-space: pre-wrap }}
+           #flattened.large::before {{ content: '  changed  ' }}
            #flattened::before {{ content: 'before '; color: teal }}
            #inside::after {{ content: ' after'; color: purple }}
            #stable > div {{ width: 100px; height: 8px; background: blue }}
@@ -1186,6 +1205,7 @@ fn realtime_retains_layout_children_of_dirty_display_contents() {
         "document.getElementById('edit').append(document.createElement('br'), 'New line')",
         "document.getElementById('flattened').className='large'",
         "document.getElementById('flattened').firstChild.data='Updated wrapper text'",
+        "document.getElementById('inside').style.display='none'",
         "document.getElementById('inside').style.display='block'",
         "document.getElementById('inside').style.display='contents'",
     ]
@@ -1224,6 +1244,91 @@ fn realtime_retains_layout_children_of_dirty_display_contents() {
             );
         }
     }
+}
+
+#[test]
+fn realtime_display_contents_keeps_scroll_proxies_only_while_the_wrapper_exists() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}#scroller{height:40px;width:100px;overflow:auto}",
+        "#spacer{height:90px}#wrapper{display:contents}#child{width:50px;height:20px}</style>",
+        "<a href=#wrapper>Jump</a><div id=edited style='width:20px'></div>",
+        "<section id=scroller><div id=spacer></div>",
+        "<div id=wrapper><div id=child></div></div></section>",
+    ));
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    let wrapper = vm.document_runtime.get_element_by_id("wrapper").unwrap();
+    let child = vm.document_runtime.get_element_by_id("child").unwrap();
+
+    for (edit, expected) in [
+        ("String(edited.offsetWidth)", "20"),
+        ("edited.style.width='21px';String(edited.offsetWidth)", "21"),
+    ] {
+        assert_eq!(vm.eval(edit).unwrap(), expected);
+        host.borrow()
+            .with_latest_layout_tree_for_document(document, |tree| {
+                assert!(tree.client_rects_for_source(wrapper).is_empty());
+                let proxy = tree.scroll_into_view_geometry_for_source(wrapper).unwrap();
+                assert_eq!(proxy.target_rects, tree.client_rects_for_source(child));
+            })
+            .unwrap();
+    }
+
+    let print =
+        moli_layout::LayoutPassRequest::with_paint(viewport, moli_layout::LayoutFlushReason::Print);
+    vm.with_fresh_layout_pass(
+        print,
+        crate::native_bridge::LayoutPublicationRequest::Screen,
+        |pass| {
+            assert!(pass.paint_snapshot().unwrap().links.iter().any(|link| {
+                link.target.url.ends_with("#wrapper") && link.target.destination.is_some()
+            }));
+            Ok(())
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(
+        vm.eval("wrapper.replaceWith(child);String(child.offsetWidth)")
+            .unwrap(),
+        "50",
+    );
+    host.borrow()
+        .with_latest_layout_tree_for_document(document, |tree| {
+            assert!(tree.scroll_into_view_geometry_for_source(wrapper).is_none());
+            assert!(tree.scroll_into_view_geometry_for_source(child).is_some());
+        })
+        .unwrap();
+}
+
+#[test]
+fn realtime_display_contents_rechecks_old_and_new_slot_fallbacks() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}</style>",
+        "<main id=container><div id=assigned slot=a style='height:10px'></div></main>",
+    ));
+    vm.eval(concat!(
+        "const shadow=container.attachShadow({mode:'open'});",
+        "shadow.innerHTML='<section style=height:40px><slot name=a style=display:contents>",
+        "<div id=fallbackA style=height:10px></div></slot></section><section>",
+        "<slot name=b style=display:contents><div id=fallbackB style=height:10px></div>",
+        "</slot></section>';",
+        "const fallbackA=shadow.getElementById('fallbackA'),fallbackB=shadow.getElementById('fallbackB');",
+        "const slotGeometry=()=>JSON.stringify([assigned.getBoundingClientRect().top,",
+        "fallbackA.getClientRects().length,fallbackB.getClientRects().length]);",
+    ))
+    .unwrap();
+    assert_eq!(vm.eval("slotGeometry()").unwrap(), "[0,0,1]");
+    assert_eq!(
+        vm.eval("assigned.slot='b';slotGeometry()").unwrap(),
+        "[40,1,0]"
+    );
+    assert_eq!(
+        vm.eval("assigned.slot='a';slotGeometry()").unwrap(),
+        "[0,0,1]"
+    );
 }
 
 #[test]
