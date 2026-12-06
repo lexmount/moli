@@ -31,8 +31,8 @@ pub(crate) enum RendererPageMediaElementEventTaskKind {
     RateChange,
     SeekCompletion,
     LoadEventPhase,
-    TextTrackListChange,
     TextTrackListEvent,
+    TextTrackSelection,
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
@@ -297,6 +297,7 @@ mod tests {
             (1, RendererPageMediaElementEventTaskKind::Seeking),
             (2, RendererPageMediaElementEventTaskKind::LoadEventPhase),
             (3, RendererPageMediaElementEventTaskKind::TextTrackListEvent),
+            (4, RendererPageMediaElementEventTaskKind::TextTrackSelection),
         ] {
             sender
                 .send(
@@ -315,7 +316,7 @@ mod tests {
             })
         ));
         assert!(wake_rx.try_recv().is_err());
-        for expected in 1..=3 {
+        for expected in 1..=4 {
             let (_, task) = source.pop_front().expect("media task should remain queued");
             assert_eq!(
                 task.task_id(),
@@ -342,7 +343,7 @@ mod tests {
                 .send(
                     target(9),
                     RendererPageMediaElementEventTaskId::from_raw(9),
-                    RendererPageMediaElementEventTaskKind::SeekCompletion,
+                    RendererPageMediaElementEventTaskKind::TextTrackSelection,
                 )
                 .is_err()
         );
