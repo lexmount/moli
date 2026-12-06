@@ -114,6 +114,35 @@ impl DocumentRuntime {
         )
     }
 
+    pub(crate) fn remove_children_for_replacement(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+        children: &[DomHandle],
+    ) {
+        if children.len() > 1
+            && self.observes_svg_use_source_content(parent)
+            // These paths can synchronously observe each intermediate removal.
+            && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
+            && self
+                .focus_reset_handle_before_tree_change(children, children)
+                .is_none()
+            && self
+                .dom_host
+                .child_browsing_context_host_candidate_handles_in_subtree_in_document_order(parent)
+                .is_empty()
+        {
+            self.remove_children_with_combined_effects(scope, host_ptr, parent, children);
+        } else {
+            for &child in children {
+                self.remove_child_appending_to_current_reaction_queue(
+                    scope, host_ptr, parent, child,
+                );
+            }
+        }
+    }
+
     /// Implements the DOM all-children removal used by `Document::open()`.
     ///
     /// The structural work still runs through the ordinary removal owner so
@@ -128,26 +157,43 @@ impl DocumentRuntime {
         parent: DomHandle,
     ) -> bool {
         let removed_children = self.dom_host.child_handles(parent).collect::<Vec<_>>();
-        if removed_children.is_empty() {
-            return false;
-        }
+        self.remove_children_with_combined_effects(scope, host_ptr, parent, &removed_children)
+    }
 
-        let mut removal_plans = Vec::with_capacity(removed_children.len());
+    fn remove_children_with_combined_effects(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+        children: &[DomHandle],
+    ) -> bool {
+        let mut removal_plans = Vec::with_capacity(children.len());
+        let mut removed_children = Vec::with_capacity(children.len());
         let mut combined_effects = DomMutationEffects::default();
         let mut prepublished_removals = Vec::new();
-        for &child in &removed_children {
+        for &child in children {
+            if self.dom_host.parent_node(child) != Some(parent) {
+                continue;
+            }
             let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
             prepublished_removals
                 .extend(self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, child));
             let mut effects = self.remove_child_effects_in_structural_scope(parent, child);
+            if !effects.did_change() {
+                continue;
+            }
             self.apply_tree_removal_node_iterator_plan_if_changed(
                 host_ptr,
                 &removal_plan,
                 &effects,
             );
             unsafe { &mut *host_ptr }.note_focus_state_changes(&effects.take_focus_state_changes());
-            combined_effects.merge(effects);
+            combined_effects.merge_distinct_child_removal(effects);
+            removed_children.push(child);
             removal_plans.push(removal_plan);
+        }
+        if removed_children.is_empty() {
+            return false;
         }
         combined_effects.coalesce_child_list_removals(parent, &removed_children);
 

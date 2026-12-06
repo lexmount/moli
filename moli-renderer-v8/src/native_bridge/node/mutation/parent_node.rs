@@ -233,14 +233,7 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
                 .mutation_records_enabled();
             let runtime = unsafe { &mut *runtime_ptr };
             let removes_existing_children = !existing_children.is_empty();
-            for &child in &existing_children {
-                let _ = runtime.remove_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    parent,
-                    child,
-                );
-            }
+            runtime.remove_children_for_replacement(scope, runtime_ptr, parent, &existing_children);
             let changed = runtime.append_child_appending_to_current_reaction_queue(
                 scope,
                 runtime_ptr,
