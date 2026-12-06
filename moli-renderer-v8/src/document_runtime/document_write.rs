@@ -413,6 +413,13 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         construction: &moli_dom::native::ParserConstruction,
         node_id: DomHandle,
     ) {
+        if matches!(
+            self.target,
+            DocumentWriteParserMutationTarget::DetachedFragment
+        ) {
+            construction.finish_children_without_runtime(self.runtime.dom_host_mut(), node_id);
+            return;
+        }
         let effects = construction.finish_children(self.runtime.dom_host_mut(), node_id);
         self.consume_parser_mutation_effects(effects);
         if matches!(

@@ -40,7 +40,7 @@ impl TreeInsertionPostConnectionStep {
 }
 
 pub(in crate::document_runtime::mutation_commands) struct TreeInsertionPlan<'a> {
-    pub(super) parent: DomHandle,
+    pub(in crate::document_runtime::mutation_commands) parent: DomHandle,
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
     pub(super) disabled_fieldset_legends: Vec<DisabledFieldsetLegend>,

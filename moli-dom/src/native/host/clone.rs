@@ -94,6 +94,84 @@ impl DomHost {
         self.clone_node_for_document_with_sources(document_handle, handle, deep, exclude_descendant)
     }
 
+    pub fn clone_selectedcontent_options(
+        &mut self,
+        selectedcontent: DomHandle,
+        options: &[DomHandle],
+        multiple: bool,
+    ) -> Option<(DomHandle, Vec<(DomHandle, DomHandle)>)> {
+        let document = self.owner_document_handle(selectedcontent)?;
+        let fragment = self.create_document_fragment_for_document(document);
+        let mut source_pairs = Vec::new();
+        for &option in options {
+            let target = if multiple {
+                let clone =
+                    self.clone_node_for_document(document, option, false, None, |source, copy| {
+                        source_pairs.push((source, copy));
+                    })?;
+                self.node_mut(clone)?
+                    .data_mut()
+                    .as_element_mut()?
+                    .set_source_option(option);
+                self.append_child_without_mutation_effects(fragment, clone)
+                    .then_some(())?;
+                clone
+            } else {
+                fragment
+            };
+            for child in self.child_handles(option).collect::<Vec<_>>() {
+                if self.node(child).is_some_and(excluded_from_selectedcontent) {
+                    continue;
+                }
+                let clone = self.clone_node_for_document(
+                    document,
+                    child,
+                    true,
+                    Some(excluded_from_selectedcontent),
+                    |source, copy| source_pairs.push((source, copy)),
+                )?;
+                self.append_child_without_mutation_effects(target, clone)
+                    .then_some(())?;
+            }
+        }
+        Some((fragment, source_pairs))
+    }
+
+    pub fn populate_parsed_multiselect_without_runtime(
+        &mut self,
+        select: DomHandle,
+    ) -> DomMutationEffects {
+        let mut effects = DomMutationEffects::default();
+        let ready = self
+            .node(select)
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.is_html_select()
+                    && element.has_attribute_ns("", "multiple")
+                    && !element.select_children_parsing()
+            });
+        if !ready {
+            return effects;
+        }
+        let selectedcontents = self.select_selectedcontent_elements(select);
+        if selectedcontents.is_empty() {
+            return effects;
+        }
+        let options = self.select_option_elements(select);
+        for selectedcontent in selectedcontents {
+            let Some((fragment, _)) =
+                self.clone_selectedcontent_options(selectedcontent, &options, true)
+            else {
+                continue;
+            };
+            for child in self.child_handles(selectedcontent).collect::<Vec<_>>() {
+                effects.merge(self.remove_child_effects(selectedcontent, child));
+            }
+            effects.merge(self.append_child_effects(selectedcontent, fragment));
+        }
+        effects
+    }
+
     pub fn import_node(
         &mut self,
         document_handle: DomHandle,
@@ -762,6 +840,17 @@ impl DomHost {
         // Detached clones must be queryable before any tree insertion refreshes them.
         self.record_named_index_candidate(clone);
     }
+}
+
+fn excluded_from_selectedcontent(node: &Node) -> bool {
+    node.as_element().is_some_and(|element| {
+        element.is_svg_element("script")
+            || (element.namespace() == "http://www.w3.org/1999/xhtml"
+                && matches!(
+                    element.local_name(),
+                    "script" | "frame" | "iframe" | "embed" | "object"
+                ))
+    })
 }
 
 #[cfg(test)]

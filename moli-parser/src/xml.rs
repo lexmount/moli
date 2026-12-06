@@ -1042,9 +1042,9 @@ impl<'host> XmlTreeSinkBase for XmlDocumentSink<'host> {
 
     fn pop(&self, node: &Self::Handle) {
         let target = &mut *self.target.borrow_mut();
-        let _ = target
+        target
             .construction
-            .finish_children(&mut target.dom_host, node.node_id);
+            .finish_children_without_runtime(&mut target.dom_host, node.node_id);
     }
 
     fn set_quirks_mode(&self, mode: XmlQuirksMode) {
