@@ -36,7 +36,7 @@ use std::{
 use taffy::ResolveOrZero;
 
 use crate::layout_tree::{
-    CssSizing, CssSizingBox, FrozenInlineSvgInputs, LayoutCoordinateSpace, LayoutScrollbarControls,
+    CssSizing, CssSizingBox, LayoutCoordinateSpace, LayoutScrollbarControls, PublishedSvgLayouts,
 };
 use crate::overflow::{OverflowProjection, inset_rect, offset_rect, outset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
@@ -84,7 +84,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     retain_screen_paint: bool,
     retain_published_paint: bool,
     retain_layout_world: bool,
-    frozen_inline_svg: Option<Box<FrozenInlineSvgInputs<N>>>,
+    published_svg_layouts: Option<Box<PublishedSvgLayouts<N>>>,
     svg: crate::InlineSvgConsumers<'_, N>,
     mut embedded_viewports: HashMap<LayoutBoxId, (N, LayoutViewport)>,
     frames: &mut F,
@@ -120,7 +120,7 @@ where
             .zip(svg.paint)
             .map(|(solve, paint)| InlineSvgPaint {
                 root: source.root(),
-                frozen: frozen_inline_svg.as_deref(),
+                frozen: published_svg_layouts.as_deref(),
                 solve,
                 paint,
                 retain_world: retain_layout_world,
@@ -259,7 +259,7 @@ where
         embedded_frames,
         scroll_projection,
     );
-    tree.frozen_inline_svg = frozen_inline_svg;
+    tree.published_svg_layouts = published_svg_layouts;
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         world.native_grid_details = HashMap::new();
         if let Some(boundaries) = &mut world.relayout_boundaries {
@@ -339,53 +339,56 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             &crate::ResolvedLayoutStyle,
             crate::LayoutSize,
             crate::InlineSvgSolveOptions<'_, N>,
-        ) -> Option<std::sync::Arc<crate::InlineSvgInput<N>>>,
-    ) -> Option<std::sync::Arc<crate::InlineSvgInput<N>>> {
+        ) -> Option<std::sync::Arc<crate::SvgLayoutResult<N>>>,
+    ) -> Option<std::sync::Arc<crate::SvgLayoutResult<N>>> {
         let id = self.world.source_box(root)?;
         let layout_box = &self.world.boxes[id];
         let size = crate::pass::svg_viewport_size(layout_box);
         self.world
             .inline_svg_layouts
             .borrow_mut()
-            .entry(id)
-            .or_insert_with(|| crate::world::InlineSvgLayout::new(size))
-            .resolve(self.reusable_layout, |options| {
-                solve(&layout_box.style, size, options)
+            .update(id, size, |layout| {
+                layout.resolve(self.reusable_layout, |options| {
+                    solve(&layout_box.style, size, options)
+                })
             })
     }
 
     pub fn bind_inline_svg_layout(
         &mut self,
         root: N,
-        input: Option<&std::sync::Arc<crate::InlineSvgInput<N>>>,
+        input: Option<&std::sync::Arc<crate::SvgLayoutResult<N>>>,
     ) {
         let Some(id) = self.world.source_box(root) else {
             return;
         };
         let Some(input) = input else {
-            self.world.inline_svg_layouts.get_mut().remove(&id);
+            self.world.inline_svg_layouts.get_mut().remove(id);
             return;
         };
         let size = crate::pass::svg_viewport_size(&self.world.boxes[id]);
-        let layout = self
-            .world
+        self.world
             .inline_svg_layouts
             .get_mut()
-            .entry(id)
-            .or_insert_with(|| crate::world::InlineSvgLayout::new(size));
-        if layout.input.is_none() {
-            layout.input = Some(input.clone());
-            layout.image = None;
-        }
+            .update(id, size, |layout| {
+                if layout
+                    .input
+                    .as_ref()
+                    .is_none_or(|current| !std::sync::Arc::ptr_eq(current, input))
+                {
+                    layout.input = Some(input.clone());
+                    layout.image = None;
+                }
+            });
     }
 
     pub fn prune_inline_svg_layouts(&mut self, publication: &FrozenLayoutTree<N>) {
-        self.world.inline_svg_layouts.get_mut().retain(|&id, _| {
+        self.world.inline_svg_layouts.get_mut().retain(|id, _| {
             self.world
                 .boxes
                 .get(id)
                 .and_then(|item| item.source())
-                .is_some_and(|source| publication.inline_svg_input(source).is_some())
+                .is_some_and(|source| publication.svg_layout_result(source).is_some())
         });
     }
 
@@ -432,13 +435,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
             tree.svg_viewports.clone_from(&old.svg_viewports);
             for (&source, viewport) in &mut tree.svg_viewports {
-                viewport.prepared = false;
+                viewport.geometry_projected = false;
                 if let Some(id) = world.source_box(source) {
                     viewport.clips_overflow =
                         !world.boxes[id].style.overflow_is_visible_along_both_axes();
                 }
             }
-            tree.frozen_inline_svg.clone_from(&old.frozen_inline_svg);
+            tree.published_svg_layouts
+                .clone_from(&old.published_svg_layouts);
             tree.refresh_scroll_projection(scroll_offset).ok()?;
             Some((tree, diagnostics, metadata))
         })?;
@@ -589,7 +593,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         cull_rect: Option<LayoutRect>,
         css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
         live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
-        svg_input_lookup: &crate::InlineSvgInputLookup<'_, N>,
+        svg_input_lookup: &crate::SvgLayoutLookup<'_, N>,
         svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
         paint_embedded_frame: &mut dyn FnMut(
             &crate::FrozenEmbeddedFrame<N>,
@@ -634,7 +638,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             live_replaced_images,
             InlineSvgPaint {
                 root: tree.source_root(),
-                frozen: tree.frozen_inline_svg.as_deref(),
+                frozen: tree.published_svg_layouts.as_deref(),
                 solve: svg_input_lookup,
                 paint: svg_image_lookup,
                 retain_world: self.reusable_layout,

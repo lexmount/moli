@@ -1,8 +1,12 @@
 use std::cell::RefCell;
 
-use moli_layout::svg::solver::{SvgLayoutSource, svg_nested_viewport, svg_viewport_mapping};
-use moli_layout::{LayoutTransform2D, svg::SvgViewport};
-use moli_svg::{SvgAttributeState, SvgElementKind, SvgPropertyId, SvgValue};
+use moli_layout::{
+    LayoutTransform2D,
+    svg::{
+        SvgViewport,
+        solver::{SvgBoundsKind, SvgQueryPath, SvgQueryViewport, SvgTransformSpace},
+    },
+};
 
 use crate::{
     document_runtime::DomHandle,
@@ -10,50 +14,38 @@ use crate::{
     native_bridge::{PageScriptHost, element::StyleObservation},
 };
 
-pub(super) fn used_svg_viewport(
-    runtime: &PageScriptHost,
-    reads: &PageSvgLayoutSource<'_, '_>,
+fn query_path(
+    source: &PageSvgLayoutSource<'_, '_>,
     handle: DomHandle,
-) -> Option<SvgViewport> {
-    let dom = runtime.dom_host();
-    let mut ancestors = Vec::new();
-    let mut current = Some(handle);
-    let mut view_box = None;
-    while let Some(node) = current {
-        let element = dom.svg_element(node)?;
-        if element.descriptor().kind == SvgElementKind::Svg {
-            if let Some(SvgAttributeState::Valid(SvgValue::ViewBox(value))) =
-                element.base_value(SvgPropertyId::ViewBox)
-            {
-                view_box = SvgViewport::from_view_box(value);
-                break;
-            }
-            ancestors.push(node);
-        }
-        current = dom
-            .node(node)?
-            .parent_node_id()
-            .map(|parent| dom.shadow_root_host(parent).unwrap_or(parent));
-        if current.is_some_and(|parent| dom.svg_element(parent).is_none()) {
-            break;
-        }
-    }
-    let mut viewport = if let Some(viewport) = view_box {
-        viewport
-    } else {
-        layout_root_viewport(runtime, ancestors.pop()?)?.0
-    };
-    for node in ancestors.into_iter().rev() {
-        viewport = svg_nested_viewport(reads, node, viewport)?.0;
-    }
-    Some(viewport)
+) -> Option<SvgQueryPath<DomHandle>> {
+    let dom = source.dom_host();
+    SvgQueryPath::new(source, handle, |node| {
+        let parent = dom.parent_node(node)?;
+        Some(dom.shadow_root_host(parent).unwrap_or(parent))
+    })
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum SvgTransformSpace {
-    NearestViewport,
-    RootViewport,
-    Screen,
+pub(super) fn viewport(
+    runtime: &PageScriptHost,
+    source: &PageSvgLayoutSource<'_, '_>,
+    handle: DomHandle,
+    usage: SvgQueryViewport,
+) -> SvgViewport {
+    let environment = runtime.style_viewport();
+    let fallback = SvgViewport::new(
+        environment.width.unwrap_or(100.0),
+        environment.height.unwrap_or(100.0),
+    );
+    query_path(source, handle)
+        .and_then(|path| {
+            path.viewport(
+                source,
+                usage,
+                || layout_root_viewport(runtime, path.root()).map(|pair| pair.0),
+                fallback,
+            )
+        })
+        .unwrap_or(fallback)
 }
 
 pub(super) fn graphics_transform(
@@ -89,87 +81,60 @@ fn graphics_transform_in_space(
     if !dom.is_connected(handle) {
         return None;
     }
-    let mut ancestors = vec![handle];
-    let mut current = handle;
-    while let Some(parent) = dom.node(current)?.parent_node_id() {
-        let parent = dom.shadow_root_host(parent).unwrap_or(parent);
-        if dom.svg_element(parent).is_none() {
-            break;
-        }
-        ancestors.push(parent);
-        current = parent;
-    }
-    let root = ancestors.pop()?;
-    let root_element = dom.svg_element(root)?;
-    if root_element.descriptor().kind != SvgElementKind::Svg {
-        return None;
-    }
-    let has_retained_transform = runtime.retained_svg_dom_metrics(handle, true).is_some();
-    let (viewport, screen_transform) = layout_root_viewport(runtime, root)?;
-    if has_retained_transform
-        && let Some(document) = dom.owner_document_handle(root)
+    let path = query_path(source, handle)?;
+    let retained = runtime.retained_svg_dom_metrics(handle, true).is_some();
+    let (viewport, placement) = layout_root_viewport(runtime, path.root())?;
+    if retained
+        && let Some(document) = dom.owner_document_handle(handle)
         && let Some(Some(transform)) =
             runtime.with_latest_layout_tree_for_document(document, |tree| {
-                let outer = tree.svg_dom_metrics(root)?.local_transform?;
-                let mut transform = if space == SvgTransformSpace::Screen {
-                    screen_transform.concatenate(outer)
-                } else {
-                    outer
-                };
-                for &node in ancestors.iter().rev() {
-                    if space == SvgTransformSpace::NearestViewport
-                        && node != handle
-                        && dom
-                            .element(node)
-                            .is_some_and(|element| element.is_svg_element("svg"))
-                    {
-                        transform = LayoutTransform2D::IDENTITY;
-                    }
-                    transform = transform.concatenate(tree.svg_dom_metrics(node)?.local_transform?);
-                }
-                transform.is_finite().then_some(transform)
+                path.compose_transform(space, placement, |node, _| {
+                    tree.svg_dom_metrics(node)?.local_transform
+                })
             })
     {
         return Some(transform);
     }
-    let (mut viewport, outer) = svg_viewport_mapping(source, root, viewport)?;
-    let mut transform = if space == SvgTransformSpace::Screen {
-        screen_transform.concatenate(outer)
-    } else {
-        outer
-    };
-    for node in ancestors.into_iter().rev() {
-        let element = dom.svg_element(node)?;
-        let style = source.svg_computed_values(node)?;
-        if style.clone_display().is_none() {
-            return None;
-        }
-        let (child_viewport, mapping) = if element.descriptor().kind == SvgElementKind::Svg {
-            let (child_viewport, mapping, _) = svg_nested_viewport(source, node, viewport)?;
-            if space == SvgTransformSpace::NearestViewport && node != handle {
-                transform = LayoutTransform2D::IDENTITY;
-            }
-            (child_viewport, mapping)
-        } else {
-            (viewport, LayoutTransform2D::IDENTITY)
-        };
-        let local =
-            super::geometry::local_transform(source, node, &style, viewport, child_viewport)?;
-        transform = transform.concatenate(local).concatenate(mapping);
-        viewport = child_viewport;
-    }
-    transform.is_finite().then_some(transform)
+    path.live_transform(
+        source,
+        space,
+        viewport,
+        placement,
+        |node, style, viewport| {
+            source.element_bounds(node, style, viewport, SvgBoundsKind::TransformReference)
+        },
+    )
 }
 
 fn layout_root_viewport(
     runtime: &PageScriptHost,
-    source: DomHandle,
+    root: DomHandle,
 ) -> Option<(SvgViewport, LayoutTransform2D)> {
-    let document = runtime.dom_host().owner_document_handle(source)?;
-    runtime.ensure_observable_document_layout(document).ok()?;
-    let (size, transform) = runtime.with_latest_layout_tree_for_document(document, |tree| {
-        tree.svg_viewport_coordinates(source)
-    })??;
+    let dom = runtime.dom_host();
+    if !runtime.layout_policy().uses_real_layout() || !dom.is_connected(root) {
+        return None;
+    }
+    let document = dom.owner_document_handle(root)?;
+    let (size, transform) = if runtime.layout_policy().is_realtime() {
+        runtime.ensure_observable_document_layout(document).ok()?;
+        let read = || {
+            runtime
+                .with_latest_layout_tree_for_document(document, |tree| {
+                    tree.svg_viewport_coordinates(root)
+                })
+                .flatten()
+        };
+        if let Some(viewport) = read() {
+            viewport
+        } else {
+            runtime
+                .prepare_svg_query_geometry(document, &[], Some(root))
+                .ok()?;
+            read()?
+        }
+    } else {
+        runtime.lazy_svg_viewport_coordinates(document, root)?
+    };
     Some((
         SvgViewport::new(f64::from(size.width), f64::from(size.height)),
         transform,

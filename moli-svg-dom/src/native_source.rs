@@ -1,10 +1,12 @@
-use moli_dom::native::{DomHost, NativeNodeId};
+use std::borrow::Cow;
+
+use moli_dom::native::{Document, DomHost, NativeNodeId};
 use moli_layout::svg::solver::{SvgReference, SvgUseInstance};
 use style::{
     properties::{ComputedValues, LonghandId},
     servo_arc::Arc,
 };
-use url::Url;
+use url::{Position, Url};
 
 pub fn native_svg_text(dom: &DomHost, node: NativeNodeId) -> Option<&str> {
     let node = dom.node(node)?;
@@ -86,19 +88,10 @@ fn href_target(
     href: &str,
     observe_lookup: &mut impl FnMut(NativeNodeId, &str, Option<NativeNodeId>),
 ) -> Option<NativeNodeId> {
-    let owner = dom
-        .svg_use_source_for_node(element)
-        .map(|(document, _)| document)
-        .or_else(|| dom.owner_document_handle(element))?;
-    let document = dom.node(owner)?.as_document()?;
-    let href = href.trim();
-    let base = if href.starts_with('#') {
-        document.url()
-    } else {
-        document.base_url()
-    };
-    let url = base.join(href).ok()?;
-    fragment_target(dom, element, &url, observe_lookup)
+    let (document, origin) = reference_origin(dom, element)?;
+    let document_node = dom.node(document)?.as_document()?;
+    let fragment = local_svg_href_fragment(document_node, href)?;
+    lookup_target(dom, document, origin, &fragment, observe_lookup)
 }
 
 fn fragment_target(
@@ -107,32 +100,59 @@ fn fragment_target(
     url: &Url,
     observe_lookup: &mut impl FnMut(NativeNodeId, &str, Option<NativeNodeId>),
 ) -> Option<NativeNodeId> {
-    let fragment = percent_encoding::percent_decode_str(url.fragment()?)
-        .decode_utf8()
-        .ok()?;
-    if fragment.is_empty() {
-        return None;
-    }
-    let (document, origin) = dom.svg_use_source_for_node(element).or_else(|| {
-        dom.owner_document_handle(element)
-            .map(|document| (document, element))
-    })?;
-    let document_url = dom.node(document)?.as_document()?.url();
-    let mut absolute = url.clone();
-    absolute.set_fragment(None);
-    let mut document_url = document_url.clone();
-    document_url.set_fragment(None);
-    if absolute != document_url {
-        return None;
-    }
+    let (document, origin) = reference_origin(dom, element)?;
+    let fragment = local_svg_url_fragment(dom.node(document)?.as_document()?, url)?;
+    lookup_target(dom, document, origin, &fragment, observe_lookup)
+}
+
+fn reference_origin(dom: &DomHost, node: NativeNodeId) -> Option<(NativeNodeId, NativeNodeId)> {
+    dom.svg_use_source_for_node(node)
+        .or_else(|| Some((dom.owner_document_handle(node)?, node)))
+}
+
+fn lookup_target(
+    dom: &DomHost,
+    document: NativeNodeId,
+    origin: NativeNodeId,
+    fragment: &str,
+    observe_lookup: &mut impl FnMut(NativeNodeId, &str, Option<NativeNodeId>),
+) -> Option<NativeNodeId> {
     let scope = if dom.is_svg_use_resource_document(document) {
         document
     } else {
         dom.containing_shadow_root(origin).unwrap_or(document)
     };
-    let target = svg_id_target(dom, scope, &fragment);
-    observe_lookup(scope, &fragment, target);
+    let target = svg_id_target(dom, scope, fragment);
+    observe_lookup(scope, fragment, target);
     target
+}
+
+pub(super) fn local_svg_href_fragment<'a>(
+    document: &Document,
+    href: &'a str,
+) -> Option<Cow<'a, str>> {
+    let href = href.trim();
+    if let Some(fragment) = href.strip_prefix('#') {
+        return decode_fragment(fragment);
+    }
+    let url = document.base_url().join(href).ok()?;
+    Some(Cow::Owned(
+        local_svg_url_fragment(document, &url)?.into_owned(),
+    ))
+}
+
+fn local_svg_url_fragment<'a>(document: &Document, url: &'a Url) -> Option<Cow<'a, str>> {
+    if url[..Position::BeforeFragment] != document.url()[..Position::BeforeFragment] {
+        return None;
+    }
+    decode_fragment(url.fragment()?)
+}
+
+fn decode_fragment(fragment: &str) -> Option<Cow<'_, str>> {
+    let decoded = percent_encoding::percent_decode_str(fragment)
+        .decode_utf8()
+        .ok()?;
+    (!decoded.is_empty()).then_some(decoded)
 }
 
 pub fn svg_id_target(dom: &DomHost, scope: NativeNodeId, id: &str) -> Option<NativeNodeId> {

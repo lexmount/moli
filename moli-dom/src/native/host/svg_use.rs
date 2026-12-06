@@ -247,7 +247,7 @@ impl DomHost {
                 available_to_element_internals: false,
             },
         );
-        self.record_mutation(MutationScope::QueryState, [document]);
+        self.record_mutation(MutationScope::QueryState, [self.svg_use_author_host(host)]);
         Some(root)
     }
 
@@ -339,7 +339,7 @@ impl DomHost {
             if !changed.contains(&child) {
                 changed.push(child);
             }
-            self.record_mutation(MutationScope::QueryState, [host]);
+            self.record_mutation(MutationScope::QueryState, [self.svg_use_author_host(host)]);
         }
         Some(changed)
     }
@@ -347,6 +347,7 @@ impl DomHost {
     /// Remove one private tree, including any nested instance bindings. The
     /// returned identities let the renderer release its style and task data.
     pub fn retire_svg_use_instance_root(&mut self, host: DomHandle) -> Vec<DomHandle> {
+        let author = self.svg_use_author_host(host);
         let document = self.node(host).and_then(Node::owner_document);
         let mut pending = vec![host];
         let mut retired = Vec::new();
@@ -366,7 +367,7 @@ impl DomHost {
             if let Some(document) = document {
                 self.record_document_tree_scope_mutation(document);
             }
-            self.record_mutation(MutationScope::QueryState, document);
+            self.record_mutation(MutationScope::QueryState, [author]);
         }
         retired
     }

@@ -158,6 +158,7 @@ pub(super) struct TrackedLayoutChanges {
     pub(super) document: DomHandle,
     pub(super) targets: indexmap::IndexMap<DomHandle, bool>,
     pub(super) has_native_changes: bool,
+    pub(super) svg_id_changes: Option<HashSet<(DomHandle, Arc<str>)>>,
 }
 
 #[derive(Debug, Clone)]

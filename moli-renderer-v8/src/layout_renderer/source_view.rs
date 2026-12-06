@@ -68,7 +68,7 @@ impl<'a> NativeLayoutSourceView<'a> {
         viewport: moli_layout::LayoutSize,
         text_services: &RefCell<&mut moli_layout::DocumentLayoutServices>,
         options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>,
-    ) -> Option<moli_layout::InlineSvgInput<DomHandle>> {
+    ) -> Option<moli_layout::SvgLayoutResult<DomHandle>> {
         super::inline_svg::collect_input(
             self.runtime,
             node,
@@ -172,6 +172,10 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
 
     fn flat_parent(&self, node: Self::NodeId) -> Option<Self::NodeId> {
         flat_parent(self.host(), self.root, node)
+    }
+
+    fn changed_svg_id_bindings(&self) -> Option<Vec<(DomHandle, std::sync::Arc<str>)>> {
+        self.host().tracked_svg_id_changes(self.document?)
     }
 
     fn svg_id_target(&self, scope: DomHandle, id: &str) -> Option<DomHandle> {

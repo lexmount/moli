@@ -1,12 +1,8 @@
-use moli_layout::{
-    LayoutTransform2D,
-    svg::{
-        SvgViewport, resolve_svg_transform,
-        solver::{SvgBoundsKind, SvgLayoutSource},
-    },
+use moli_layout::svg::{
+    SvgViewport,
+    solver::{SvgBoundsKind, SvgLayoutSource},
 };
 use moli_svg::{SvgCapabilities, SvgElementKind, SvgGeometryBox};
-use style::properties::ComputedValues;
 
 use crate::{document_runtime::DomHandle, layout_renderer::PageSvgLayoutSource};
 
@@ -60,21 +56,4 @@ pub(super) fn graphics_bounds(
             .map(|parent| dom.shadow_root_host(parent).unwrap_or(parent));
     }
     reads.element_bounds(handle, &style, viewport(), SvgBoundsKind::Object)
-}
-
-pub(super) fn local_transform(
-    reads: &PageSvgLayoutSource<'_, '_>,
-    handle: DomHandle,
-    style: &ComputedValues,
-    viewport: SvgViewport,
-    content_viewport: SvgViewport,
-) -> Option<LayoutTransform2D> {
-    resolve_svg_transform(style, viewport, || {
-        reads.element_bounds(
-            handle,
-            style,
-            content_viewport,
-            SvgBoundsKind::TransformReference,
-        )
-    })
 }

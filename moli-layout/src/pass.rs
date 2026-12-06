@@ -4,7 +4,7 @@ use crate::{
     PaintViewport, build_layout_world,
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
-    layout_tree::FrozenInlineSvgInputs,
+    layout_tree::PublishedSvgLayouts,
     list::prepare_list_markers,
     overflow::OverflowProjection,
     projection::{RetainedPaintData, finish_layout_pass},
@@ -398,9 +398,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
             && paint.retains_resources()
         {
             self.world.release_paint_storage();
-            for layout in self.world.inline_svg_layouts.get_mut().values_mut() {
-                layout.image = None;
-            }
+            self.world.inline_svg_layouts.get_mut().discard_paint();
         }
     }
 
@@ -429,7 +427,7 @@ pub(crate) struct InlineSvgViewport {
     pub(crate) owner: crate::LayoutOutputBoxId,
     pub(crate) size: crate::LayoutSize,
     pub(crate) clips_overflow: bool,
-    pub(crate) prepared: bool,
+    pub(crate) geometry_projected: bool,
 }
 
 pub(crate) fn svg_viewport_size<N: Copy>(layout_box: &crate::LayoutBox<N>) -> crate::LayoutSize {
@@ -921,9 +919,9 @@ where
     } = measured;
     let mut embedded_viewports = HashMap::new();
     let mut svg_viewports = HashMap::new();
-    let mut frozen_inline_svg = None;
+    let mut published_svg_layouts = None;
     let layout_root = source.root();
-    world.inline_svg_layouts.borrow_mut().retain(|&id, input| {
+    world.inline_svg_layouts.borrow_mut().retain(|id, input| {
         world.boxes.get(id).is_some_and(|layout_box| {
             layout_box
                 .element_semantics()
@@ -953,33 +951,29 @@ where
                     owner: crate::LayoutOutputBoxId::from_index(index),
                     size,
                     clips_overflow: !layout_box.style.overflow_is_visible_along_both_axes(),
-                    prepared: false,
+                    geometry_projected: false,
                 });
                 let mut layouts = world.inline_svg_layouts.borrow_mut();
-                let layout = match layouts.entry(id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry)
-                        if svg.solve.is_some() && (svg.freeze)(source) =>
-                    {
-                        entry.insert(crate::world::InlineSvgLayout::new(size))
-                    }
-                    _ => continue,
-                };
-                let input = layout.resolve(request.retains_layout_world(), |options| {
-                    svg.solve.and_then(|solve| {
-                        solve(
-                            layout_root,
-                            request.viewport,
-                            source,
-                            &layout_box.style,
-                            size,
-                            options,
-                        )
+                if !(layouts.contains(id) || svg.solve.is_some() && (svg.freeze)(source)) {
+                    continue;
+                }
+                let input = layouts.update(id, size, |layout| {
+                    layout.resolve(request.retains_layout_world(), |options| {
+                        svg.solve.and_then(|solve| {
+                            solve(
+                                layout_root,
+                                request.viewport,
+                                source,
+                                &layout_box.style,
+                                size,
+                                options,
+                            )
+                        })
                     })
                 });
                 if let Some(input) = input {
-                    frozen_inline_svg
-                        .get_or_insert_with(|| Box::new(FrozenInlineSvgInputs::new()))
+                    published_svg_layouts
+                        .get_or_insert_with(|| Box::new(PublishedSvgLayouts::new()))
                         .insert(source, input);
                 }
             }
@@ -1023,7 +1017,7 @@ where
         request.retains_screen_paint(),
         request.retains_published_paint(),
         request.retains_layout_world(),
-        frozen_inline_svg,
+        published_svg_layouts,
         svg,
         embedded_viewports,
         frames,

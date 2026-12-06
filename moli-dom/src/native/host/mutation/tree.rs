@@ -138,6 +138,7 @@ impl DomHost {
                     ),
                 );
             }
+            self.record_svg_id_subtree_change(parent, &[child]);
             self.record_mutation(MutationScope::QueryState, [parent]);
             if let Some(document) = owner_document {
                 self.update_document_target_from_url(document);
@@ -456,6 +457,10 @@ impl DomHost {
                 ),
             );
             let previous_parent = removal_record.as_ref().map(|(parent, ..)| *parent);
+            self.record_svg_id_subtree_change(parent, &inserted_roots);
+            if let Some((old_parent, removed, ..)) = &removal_record {
+                self.record_svg_id_subtree_change(*old_parent, removed);
+            }
             self.record_mutation(
                 MutationScope::QueryState,
                 [parent].into_iter().chain(previous_parent),

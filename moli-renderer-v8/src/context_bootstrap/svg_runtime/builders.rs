@@ -5,7 +5,7 @@ use super::*;
 use crate::util::serialize_v8_iter_array;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
-use moli_layout::svg::solver::SvgLayoutSource;
+use moli_layout::svg::solver::{SvgLayoutSource, SvgQueryViewport};
 use moli_layout::svg::{SvgViewport, resolve_absolute_svg_length, resolve_svg_length};
 use moli_svg::{
     SvgAttributeGrammar, SvgAttributeSpec, SvgAttributeState, SvgPropertyId as SvgProperty,
@@ -1198,25 +1198,34 @@ pub(super) fn svg_graphics_bounding_box<'s>(
     })
 }
 
-pub(super) fn svg_geometry_fill_rule<'s>(
+pub(super) fn svg_geometry_contains_fill<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
-) -> svg_geometry::SvgFillRule {
-    let Ok((runtime_ptr, handle)) =
+    point: SvgGeometryPoint,
+) -> bool {
+    use style::values::computed::FillRule;
+
+    let Ok((runtime, handle)) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, element)
     else {
-        return svg_geometry::SvgFillRule::NonZero;
+        return false;
     };
-    let rule = crate::native_bridge::element::computed_style_property_for_handle(
-        unsafe { &*runtime_ptr },
-        handle,
-        "fill-rule",
-    );
-    if rule.trim().eq_ignore_ascii_case("evenodd") {
+    let runtime = unsafe { &*runtime };
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let style = source.svg_computed_values(handle);
+    let fill_rule = if style
+        .as_ref()
+        .is_some_and(|style| style.clone_fill_rule() == FillRule::Evenodd)
+    {
         svg_geometry::SvgFillRule::EvenOdd
     } else {
         svg_geometry::SvgFillRule::NonZero
-    }
+    };
+    let viewport = svg_geometry_viewport(runtime, &source, handle);
+    svg_geometry_for_viewport(&source, handle, style.as_deref(), viewport).is_some_and(|geometry| {
+        svg_geometry::is_point_in_fill_with_rule(&geometry, point, fill_rule)
+    })
 }
 
 pub(super) fn svg_transform_value_or_throw<'s>(
@@ -3291,12 +3300,19 @@ fn resolve_svg_length_user_value_for_unit<'s>(
         .dom_host()
         .node(handle)
         .is_some_and(|node| node.is_connected());
-    let basis = if connected {
-        svg_length_percentage_basis(runtime, handle, &attribute)
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    let basis = if connected && unit == SvgLengthUnit::Percentage {
+        super::coordinates::viewport(runtime, &source, handle, SvgQueryViewport::AttributeLength)
+            .percentage_basis(&attribute)
     } else {
         100.0
     };
-    let context = svg_length_numeric_context(runtime, handle, unit, connected);
+    let context = if connected && unit != SvgLengthUnit::Percentage {
+        source.length_context(handle, unit)
+    } else {
+        Default::default()
+    };
     resolve_svg_length(value, unit, basis, context)
 }
 
@@ -3330,86 +3346,10 @@ fn svg_length_owner_attribute<'s>(
         })
 }
 
-fn svg_length_numeric_context(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    unit: SvgLengthUnit,
-    connected: bool,
-) -> moli_css_parse::CssNumericContext {
-    if !connected {
-        return moli_css_parse::CssNumericContext::default();
-    }
-    let reads = RefCell::new(StyleObservation::new(runtime));
-    PageSvgLayoutSource::new(runtime, &reads).length_context(handle, unit)
-}
-
-fn svg_length_percentage_basis(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    attribute: &str,
-) -> f64 {
-    svg_viewport(runtime, handle).percentage_basis(attribute)
-}
-
-fn svg_viewport(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) -> SvgViewport {
-    let (width, height) = svg_nearest_viewport_dimensions(runtime, handle).unwrap_or_else(|| {
-        let viewport = runtime.style_viewport();
-        (
-            viewport.width.unwrap_or(100.0),
-            viewport.height.unwrap_or(100.0),
-        )
-    });
-    SvgViewport::new(width, height)
-}
-
 pub(super) fn svg_geometry_viewport(
     runtime: &crate::native_bridge::PageScriptHost,
     source: &PageSvgLayoutSource<'_, '_>,
     handle: crate::document_runtime::DomHandle,
 ) -> SvgViewport {
-    super::coordinates::used_svg_viewport(runtime, source, handle)
-        .unwrap_or_else(|| svg_viewport(runtime, handle))
-}
-
-fn svg_nearest_viewport_dimensions(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) -> Option<(f64, f64)> {
-    let dom = runtime.dom_host();
-    let mut current = Some(handle);
-    while let Some(candidate) = current {
-        let node = dom.node(candidate)?;
-        if node
-            .as_element()
-            .is_some_and(|element| element.is_svg_element("svg"))
-        {
-            if let Some(element) = dom.svg_element(candidate)
-                && let Some(SvgAttributeState::Valid(SvgValue::ViewBox(view_box))) =
-                    element.base_value(SvgProperty::ViewBox)
-                && let Some(viewport) = SvgViewport::from_view_box(view_box)
-            {
-                return Some((viewport.width, viewport.height));
-            }
-            let width = dom
-                .get_attribute(candidate, "width")
-                .as_deref()
-                .and_then(|value| {
-                    moli_css_parse::parse_px_length(value, moli_css_parse::UnitlessLength::Any)
-                });
-            let height = dom
-                .get_attribute(candidate, "height")
-                .as_deref()
-                .and_then(|value| {
-                    moli_css_parse::parse_px_length(value, moli_css_parse::UnitlessLength::Any)
-                });
-            if let (Some(width), Some(height)) = (width, height) {
-                return Some((width, height));
-            }
-        }
-        current = node.parent_node();
-    }
-    None
+    super::coordinates::viewport(runtime, source, handle, SvgQueryViewport::Geometry)
 }

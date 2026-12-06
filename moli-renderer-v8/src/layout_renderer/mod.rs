@@ -7,7 +7,7 @@ mod screen_styles;
 pub(crate) use inline_svg::prepare_svg_geometry;
 pub(crate) use inline_svg::{
     SvgGeometry, pending_svg_geometry, prepare_svg_geometry_for_layout,
-    project_geometry as project_frozen_svg_geometry,
+    project_geometry as project_svg_geometry,
 };
 #[cfg(test)]
 pub(crate) use inline_svg::{
@@ -39,9 +39,8 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
-    LayoutPassRequest, LayoutPassResult, LayoutTreeRetentionMetrics, LayoutViewport,
-    RetainedLayoutWorld, finish_measured_layout_pass, measure_prepared_layout_pass,
-    prepare_layout_pass_reusing,
+    LayoutPassRequest, LayoutPassResult, LayoutViewport, RetainedLayoutWorld,
+    finish_measured_layout_pass, measure_prepared_layout_pass, prepare_layout_pass_reusing,
 };
 use moli_page_types::ViewportSurface;
 use moli_selector::QueryContainerSizes;
@@ -90,32 +89,15 @@ impl LayoutPassFeedback<'_> {
     }
 
     pub(crate) fn validate_geometry(
-        &mut self,
-        tree: &mut FrozenLayoutTree<DomHandle>,
+        &self,
+        tree: &FrozenLayoutTree<DomHandle>,
     ) -> Result<(), LayoutError> {
-        let metrics = |tree: &FrozenLayoutTree<_>,
-                       embedded: &HashMap<_, PublishedDocumentLayout>| {
-            embedded
-                .values()
-                .fold(tree.retention_metrics(), |total, member| {
-                    total.combined(member.retention)
-                })
-        };
-        let mut total: LayoutTreeRetentionMetrics = metrics(tree, &self.embedded);
-        if total.estimated_geometry_bytes > moli_layout::MAX_RETAINED_LAYOUT_TREE_BYTES
-            && total.box_count <= moli_layout::MAX_RETAINED_LAYOUT_BOXES
-            && total.fragment_count <= moli_layout::MAX_RETAINED_LAYOUT_FRAGMENTS
-        {
-            tree.materialize_frozen_svg_geometry(&mut inline_svg::project_geometry);
-            for member in self.embedded.values_mut() {
-                member
-                    .tree
-                    .materialize_frozen_svg_geometry(&mut inline_svg::project_geometry);
-                member.retention = member.tree.retention_metrics();
-            }
-            total = metrics(tree, &self.embedded);
-        }
-        total.validate()
+        self.embedded
+            .values()
+            .fold(tree.retention_metrics(), |total, member| {
+                total.combined(member.retention)
+            })
+            .validate()
     }
 
     pub(crate) fn commit(mut self) -> ScreenLayoutFeedback {
@@ -207,7 +189,7 @@ fn build_document_layout_pass<'host>(
     css_images: Option<&CssImagePaintSnapshot>,
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     feedback: &mut LayoutPassFeedback<'host>,
-    freeze_svg_inputs: bool,
+    retain_svg_layouts: bool,
     mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     render_frame: impl FnMut(
         &mut LayoutPassFeedback<'host>,
@@ -314,7 +296,7 @@ fn build_document_layout_pass<'host>(
                     render_frame,
                 },
                 &|svg_root| {
-                    freeze_svg_inputs
+                    retain_svg_layouts
                         || (collect_screen_styles
                             && required_svg_roots
                                 .get_or_init(|| {
@@ -324,7 +306,7 @@ fn build_document_layout_pass<'host>(
                                 })
                                 .contains(&svg_root))
                 },
-                freeze_svg_inputs || collect_screen_styles,
+                retain_svg_layouts || collect_screen_styles,
             )
         };
         if services.has_stylesheet_web_fonts() {
@@ -390,7 +372,7 @@ fn finish_layout_with_svg_sources(
     source: &source_view::NativeLayoutSourceView<'_>,
     services: &mut DocumentLayoutServices,
     frames: &mut impl EmbeddedFrameRenderer<DomHandle>,
-    freeze_svg_inputs: &dyn Fn(DomHandle) -> bool,
+    retain_svg_layouts: &dyn Fn(DomHandle) -> bool,
     publishes_geometry: bool,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     let svg_text_services = RefCell::new(services);
@@ -405,31 +387,32 @@ fn finish_layout_with_svg_sources(
             .map(std::sync::Arc::new)
     };
     let paint_geometry = RefCell::new(Vec::new());
-    let svg_image = |node, input: &std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>, size| {
-        let decoded = inline_svg::project_paint(input, size, publishes_geometry);
-        let (image, objects) = decoded.map_or_else(
-            || (None, Vec::new()),
-            |(image, objects)| (Some(image), objects),
-        );
-        // A screen geometry query can reuse the scene projected for paint.
-        if publishes_geometry {
-            paint_geometry
-                .borrow_mut()
-                .push(moli_layout::InlineSvgGeometry {
-                    root: node,
-                    objects,
-                    input: Some(input.clone()),
-                });
-        }
-        image
-    };
+    let svg_image =
+        |node, input: &std::sync::Arc<moli_layout::SvgLayoutResult<DomHandle>>, size| {
+            let decoded = inline_svg::project_paint(input, size, publishes_geometry);
+            let (image, objects) = decoded.map_or_else(
+                || (None, Vec::new()),
+                |(image, objects)| (Some(image), objects),
+            );
+            // A screen geometry query can reuse the scene projected for paint.
+            if publishes_geometry {
+                paint_geometry
+                    .borrow_mut()
+                    .push(moli_layout::SvgLayoutUpdate {
+                        root: node,
+                        objects,
+                        result: Some(input.clone()),
+                    });
+            }
+            image
+        };
     let mut pass = finish_measured_layout_pass(
         measured,
         source,
         frames,
         moli_layout::InlineSvgConsumers {
             solve: Some(&solve),
-            freeze: freeze_svg_inputs,
+            freeze: retain_svg_layouts,
             paint: Some(&svg_image),
         },
     )?;
@@ -473,7 +456,7 @@ fn build_page_document_layout<'host>(
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     document_stack: &mut Vec<DomHandle>,
     feedback: &mut LayoutPassFeedback<'host>,
-    freeze_svg_inputs: bool,
+    retain_svg_layouts: bool,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     const MAX_EMBEDDED_DOCUMENT_DEPTH: usize = 32;
@@ -491,7 +474,7 @@ fn build_page_document_layout<'host>(
         css_images,
         environment_override,
         feedback,
-        freeze_svg_inputs,
+        retain_svg_layouts,
         retained,
         |feedback, frame, viewport, paint| {
             let Some(document) = runtime.child_browsing_context_document_handle(frame) else {
@@ -565,7 +548,7 @@ fn build_page_document_layout<'host>(
                     .map(crate::style_engine::StyloStyleEnvironment::without_print_media_size),
                 document_stack,
                 feedback,
-                freeze_svg_inputs,
+                retain_svg_layouts,
                 retained,
             );
             *embedded_document_services

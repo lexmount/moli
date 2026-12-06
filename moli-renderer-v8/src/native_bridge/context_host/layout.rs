@@ -1,26 +1,29 @@
 use std::collections::{HashMap, HashSet};
 
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
-#[cfg(feature = "devtools")]
-use moli_layout::LayoutTransform2D;
 use moli_layout::{
     FramePlacement, FrozenLayoutTree, GeometryProvider, LayoutAnswers, LayoutError,
-    LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutQuery, LayoutQueryAnswer,
-    LayoutQueryBatch, LayoutSize, LayoutViewport,
+    LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutQuery,
+    LayoutQueryAnswer, LayoutQueryBatch, LayoutSize, LayoutTransform2D, LayoutViewport,
 };
 use moli_page_types::LayoutPolicy;
 use moli_selector::QueryContainerSizes;
 
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::PublishedFrameGeometry;
-use super::layout_state::InferredFrameStyleViewportCacheKey;
+use super::layout_state::{
+    InferredFrameStyleViewportCacheKey, SvgViewportSample, SvgViewportSampleKey,
+};
 use super::{LayoutPublicationRequest, PageScriptHost};
 use crate::{
     css_resource_urls::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, PublishedDocumentLayout, layout_viewport_for_surface},
+    layout_renderer::{
+        LayoutInputRetention, LayoutPassFeedback, PublishedDocumentLayout,
+        layout_viewport_for_surface,
+    },
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -572,7 +575,7 @@ impl PageScriptHost {
         } else {
             request
         };
-        let (mut pass, mut feedback) = {
+        let (pass, feedback) = {
             let mut state = self.document_layout_state.borrow_mut();
             let retained = if realtime_screen {
                 self.current_main_document_task_owner().and_then(|owner| {
@@ -607,7 +610,7 @@ impl PageScriptHost {
             )?
         };
         self.record_layout_pass(pass.metrics);
-        feedback.validate_geometry(&mut pass.tree)?;
+        feedback.validate_geometry(&pass.tree)?;
         Ok(Some((pass, feedback)))
     }
 
@@ -943,6 +946,62 @@ impl PageScriptHost {
             .then(|| inspect(&member.tree))
     }
 
+    pub(crate) fn lazy_svg_viewport_coordinates(
+        &self,
+        document: DomHandle,
+        root: DomHandle,
+    ) -> Option<(LayoutSize, LayoutTransform2D)> {
+        let dom = self.dom_host();
+        let viewport = self.layout_viewport_for_document(document);
+        let key = SvgViewportSampleKey {
+            document,
+            root,
+            viewport,
+            environment: StyloStyleEnvironment::from_emulated_media(self.emulated_media()),
+            dom: dom.dom_version(),
+            style: self
+                .style_engine
+                .target_context_epoch_for_document(document),
+            stylesheets: self
+                .style_engine
+                .source_set_generation_for_document(document),
+            visual: self.visual_state_generation(),
+            resources: self.visual_resource_generation(),
+        };
+        if let Some(sample) = &self.document_layout_state.borrow().svg_viewport_sample
+            && sample.key == key
+        {
+            return Some(sample.coordinates);
+        }
+
+        // SVG DOM queries are live in Lazy mode. Measure without replacing
+        // the publication read by ordinary CSS geometry queries.
+        let embedded = std::iter::successors(dom.parent_node(root), |&node| {
+            dom.parent_node(dom.shadow_root_host(node).unwrap_or(node))
+        })
+        .any(|node| {
+            dom.element(node)
+                .is_some_and(|element| element.is_svg_element("foreignObject"))
+        });
+        let inputs = if embedded {
+            LayoutInputRetention::Frozen
+        } else {
+            LayoutInputRetention::Transient
+        };
+        let request = LayoutPassRequest::new(viewport, LayoutFlushReason::SynchronousGeometry);
+        let (pass, feedback) = self
+            .build_layout_pass_for_document_in_environment(document, request, None, inputs)
+            .ok()??;
+        let coordinates = pass.tree.svg_viewport_coordinates(root)?;
+        drop(feedback);
+        // Resource decoding can complete independently of the layout owner.
+        if key.dom != u64::MAX && key.resources == self.visual_resource_generation() {
+            self.document_layout_state.borrow_mut().svg_viewport_sample =
+                Some(Box::new(SvgViewportSample { key, coordinates }));
+        }
+        Some(coordinates)
+    }
+
     /// SVG metrics are live, even when the ordinary Lazy layout APIs keep
     /// reporting a snapshot. Reuse an observable SVG result in Realtime.
     pub(crate) fn retained_svg_dom_metrics(
@@ -1117,13 +1176,13 @@ impl PageScriptHost {
                     }
                     let mut resolved = Vec::new();
                     pending.retain(|(root, _)| {
-                        let Some(input) = tree.inline_svg_input(*root) else {
+                        let Some(input) = tree.svg_layout_result(*root) else {
                             return true;
                         };
-                        resolved.push(moli_layout::InlineSvgGeometry {
+                        resolved.push(moli_layout::SvgLayoutUpdate {
                             root: *root,
-                            objects: crate::layout_renderer::project_frozen_svg_geometry(input),
-                            input: Some(input.clone()),
+                            objects: crate::layout_renderer::project_svg_geometry(input),
+                            result: None,
                         });
                         false
                     });
@@ -1164,12 +1223,12 @@ impl PageScriptHost {
             self.with_latest_layout_tree_for_document(document, |tree| {
                 let mut seen = std::collections::HashSet::new();
                 let geometry = sources
-                    .filter_map(|source| tree.pending_frozen_svg_input(source))
+                    .filter_map(|source| tree.pending_published_svg_layout(source))
                     .filter(|(root, _)| seen.insert(*root))
-                    .map(|(root, input)| moli_layout::InlineSvgGeometry {
+                    .map(|(root, input)| moli_layout::SvgLayoutUpdate {
                         root,
-                        objects: crate::layout_renderer::project_frozen_svg_geometry(input),
-                        input: Some(input.clone()),
+                        objects: crate::layout_renderer::project_svg_geometry(input),
+                        result: None,
                     })
                     .collect();
                 (tree.source_root(), geometry)

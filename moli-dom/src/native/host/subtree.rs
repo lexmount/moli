@@ -49,6 +49,34 @@ impl Iterator for ShadowIncludingSubtree<'_> {
 impl std::iter::FusedIterator for ShadowIncludingSubtree<'_> {}
 
 impl DomHost {
+    /// The author scope used for fragment ID lookup.
+    pub fn author_tree_scope(&self, node: DomHandle) -> Option<DomHandle> {
+        if let Some(root) = self.containing_shadow_root(node) {
+            return self.author_shadow_root_host(root).map(|_| root);
+        }
+        self.owner_document_handle(node)
+    }
+
+    /// ID keys contributed by a subtree in its old or new outer scope.
+    /// Shadow roots within the subtree keep their own scopes on a move.
+    pub fn visit_subtree_id_bindings(
+        &self,
+        root: DomHandle,
+        outer_scope: DomHandle,
+        mut visit: impl FnMut(DomHandle, &str),
+    ) {
+        let mut stack = vec![(root, outer_scope)];
+        while let Some((node, scope)) = stack.pop() {
+            if let Some(id) = self.element(node).and_then(|element| element.id()) {
+                visit(scope, id);
+            }
+            if let Some(shadow) = self.author_shadow_root_handle(node) {
+                stack.push((shadow, shadow));
+            }
+            stack.extend(self.child_handles(node).map(|child| (child, scope)));
+        }
+    }
+
     /// Iterate a subtree in shadow-including tree order, including its root.
     /// Shadow trees precede light children; template contents are separate trees.
     /// Parent links bound traversal without recursion or an allocated worklist.

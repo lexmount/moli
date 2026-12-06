@@ -1,6 +1,11 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use moli_dom::native::{DomHost, NativeNodeId, Node};
+
+use super::native_source::{local_svg_href_fragment, svg_id_target};
 
 // A shallow sprite can still multiply the number of instances exponentially.
 const MAX_USE_INSTANCE_DEPTH: usize = 128;
@@ -39,7 +44,8 @@ impl<'a> SvgUseReconciliation<'a> {
 /// stable throughout it, including misses and duplicate ID resolution.
 #[derive(Default)]
 pub struct SvgUseResolver {
-    targets: HashMap<NativeNodeId, HashMap<Box<str>, Option<NativeNodeId>>>,
+    targets: HashMap<NativeNodeId, HashMap<Arc<str>, Option<NativeNodeId>>>,
+    lookups: Option<HashSet<(NativeNodeId, Arc<str>)>>,
 }
 
 pub fn reconcile_svg_use_reference(
@@ -127,6 +133,20 @@ fn reconcile_svg_use_instance(
 }
 
 impl SvgUseResolver {
+    pub fn tracking_lookups() -> Self {
+        Self {
+            lookups: Some(HashSet::new()),
+            ..Self::default()
+        }
+    }
+
+    pub fn take_lookups(&mut self) -> HashSet<(NativeNodeId, Arc<str>)> {
+        self.lookups
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     pub fn reconcile(
         &mut self,
         dom: &mut DomHost,
@@ -146,41 +166,23 @@ impl SvgUseResolver {
         if (!node.is_connected() && !resource) || !node.as_element()?.is_svg_element("use") {
             return None;
         }
-        let href = node.as_element()?.svg_href()?.trim();
-        let fragment = if let Some(fragment) = href.strip_prefix('#') {
-            Cow::Borrowed(fragment)
-        } else {
-            let document = dom.node(document)?.as_document()?;
-            let mut url = document.base_url().join(href).ok()?;
-            let fragment = url.fragment()?.to_owned();
-            url.set_fragment(None);
-            let mut document_url = document.url().clone();
-            document_url.set_fragment(None);
-            if url != document_url {
-                return None;
-            }
-            Cow::Owned(fragment)
-        };
-        let fragment = percent_encoding::percent_decode_str(&fragment)
-            .decode_utf8()
-            .ok()?;
-        if fragment.is_empty() {
-            return None;
-        }
-        let scope = match dom.containing_shadow_root(element) {
-            Some(root) if dom.author_shadow_root_host(root).is_some() => root,
-            Some(_) => return None,
-            None => document,
-        };
+        let scope = dom.author_tree_scope(element)?;
+        let document = dom.node(document)?.as_document()?;
+        let fragment = local_svg_href_fragment(document, node.as_element()?.svg_href()?)?;
         let targets = self.targets.entry(scope).or_default();
-        let source = match targets.get(fragment.as_ref()) {
-            Some(&target) => target,
+        let (id, target) = match targets.get_key_value(fragment.as_ref()) {
+            Some((id, &target)) => (Arc::clone(id), target),
             None => {
-                let target = super::native_source::svg_id_target(dom, scope, &fragment);
-                targets.insert(fragment.into_owned().into_boxed_str(), target);
-                target
+                let target = svg_id_target(dom, scope, &fragment);
+                let id = Arc::<str>::from(fragment.as_ref());
+                targets.insert(id.clone(), target);
+                (id, target)
             }
-        }?;
+        };
+        if let Some(lookups) = &mut self.lookups {
+            lookups.insert((scope, id));
+        }
+        let source = target?;
         // Targets that contain the same <use> would recursively instantiate it.
         let mut current = Some(element);
         while let Some(handle) = current {

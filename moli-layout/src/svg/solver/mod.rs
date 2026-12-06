@@ -9,6 +9,7 @@ mod marker;
 mod mask;
 mod path;
 mod pattern;
+mod query;
 mod scene;
 mod source;
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub use geometry::{
     svg_viewport_mapping,
 };
 pub use image::svg_image_positioning_rect;
+pub use query::{SvgQueryPath, SvgQueryViewport, SvgTransformSpace};
 pub use scene::{
     SvgBoundsKind, clips_svg_overflow, collect_svg_image_scene, collect_svg_input,
     collect_svg_input_reusing, svg_element_bounds,

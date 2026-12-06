@@ -276,19 +276,18 @@ enabled by default:
 | Mode or option | Behavior |
 | --- | --- |
 | Default | `LayoutPolicy::Mock` — deterministic geometry in a compatible format, with no real layout or paint |
-| `--layout` | `LayoutPolicy::OnDemand` — real layout, geometry, hit-testing, coordinate input, screenshots, screencast |
+| `--layout` | `LayoutPolicy::Lazy` — real layout, geometry, hit-testing, coordinate input, screenshots, screencast |
+| `--realtime` | `LayoutPolicy::Realtime` — keeps observable screen geometry current and reuses valid layout work |
 | `--resource` | Fetch all optional visual/media resource families |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | Enable one specific optional resource family |
 | `--profile-dir`, `--http-cache-dir`, `--cookie` | Selectively enable the persistence required by the workload |
 
-Layout is an on-demand snapshot rather than continuously maintained state. The
-first geometry request (a cold start) builds a working layout tree from the
-current DOM/style, freezes its canonical geometry into an immutable,
-DOM-independent `FrozenLayoutTree`, and retains only that latest tree. Ordinary
-geometry reads may reuse it even if the page has changed. Screenshots always
-rebuild and replace the frozen tree. Each screencast subscription remembers
-only an opaque visual-state token: an unchanged token suppresses the poll,
-while a changed token triggers one fresh frame. Paint results are never reused.
+With on-demand layout, the first geometry request builds and publishes the
+current layout. Ordinary geometry reads use the latest publication until an
+explicit refresh, such as a screenshot. Realtime layout updates observable
+geometry as the document changes and reuses valid layout work across updates.
+A screencast subscription uses a visual-state token to skip frames whose
+inputs have stayed the same.
 
 ## Architecture
 
@@ -302,15 +301,14 @@ Rust, has its own ownership and lifecycle rules, and relies on:
 - Taffy + Parley — box and text layout
 - AnyRender/Vello CPU and the Rust image ecosystem — software rendering
 
-Document and style have a single source of truth: the native DOM and its Stylo
-integration. Every real refresh builds a temporary working tree from that
-source, optionally produces and consumes one fresh paint snapshot, freezes the
-canonical box/fragment geometry into a compact `FrozenLayoutTree`, and discards
-the working tree, style borrows, layout caches, diagnostics, and paint state.
-Screencast tokens contain generation metadata, never layout or paint data.
-Source lookup and hit-test candidates are derived from the frozen tree when
-queried. The system has no incrementally maintained layout tree, damage graph,
-retained display list, GPU compositor, or persistent window.
+Native DOM and Stylo supply each layout pass. On-demand passes release their
+working tree, and Realtime keeps a document-owned working tree and numeric
+caches for incremental layout. Each screen publication owns a
+DOM-independent `FrozenLayoutTree` with box and fragment geometry, solved SVG
+layouts, and CSS layouts embedded by SVG `foreignObject` elements. Geometry,
+scrolling, hit testing, and observers query that publication. Captures build a
+`PaintSnapshot` with the resources needed to render their output. Realtime can
+also retain paint inputs for replay of the current publication.
 
 ## Benchmark
 

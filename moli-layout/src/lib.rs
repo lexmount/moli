@@ -103,15 +103,15 @@ pub use snapshot::{
     PaintTileGrid, PaintTileSource, PaintTiles, PaintTransform2D, PaintViewport,
 };
 pub use source::{
-    ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgGeometry,
-    InlineSvgImageLookup, InlineSvgInput, InlineSvgInputLookup, InlineSvgReuse,
-    InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata,
-    LayoutElementSemantics, LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink,
-    LayoutImageContent, LayoutImageResource, LayoutInputControlKind, LayoutListData,
-    LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind,
-    LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData, LayoutTableRole,
-    LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
-    SvgDomMetrics, SvgIdLookup, SvgReferenceDependencies, html_display_contents_is_none,
+    ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgImageLookup,
+    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory,
+    LayoutElementMetadata, LayoutElementSemantics, LayoutFormControlData, LayoutFormControlKind,
+    LayoutHyperlink, LayoutImageContent, LayoutImageResource, LayoutInputControlKind,
+    LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo,
+    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData,
+    LayoutTableRole, LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles,
+    ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup, SvgLayoutLookup, SvgLayoutResult,
+    SvgLayoutUpdate, SvgReferenceDependencies, html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,

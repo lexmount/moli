@@ -25,7 +25,6 @@ struct VisualResourceState {
 }
 
 impl VisualResourceGeneration {
-    #[cfg(any(test, feature = "devtools"))]
     pub(crate) fn current(&self) -> u64 {
         self.0.generation.load(Ordering::Acquire)
     }

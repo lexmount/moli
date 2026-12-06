@@ -144,6 +144,32 @@ VIEWPORT_GEOMETRY = """(() => {
     const p = curve.getPointAtLength(15);
     return [[x, y, width, height], [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f], [p.x, p.y]];
 })()"""
+LENGTH_VIEWPORTS = """<div style="width:340px;height:120px">
+  <svg id="length-root" width="50%" height="50%" style="width:180px;height:80px">
+    <rect id="length-shape" width="50%" height="50%"/>
+    <svg id="length-inner" x="25%" width="50%" height="50%">
+      <rect id="length-inner-shape" width="50%" height="50%"/>
+    </svg>
+    <svg id="length-box" x="25%" width="50%" height="50%" viewBox="0 0 160 60">
+      <rect id="length-box-shape" width="50%" height="50%"/>
+    </svg>
+  </svg>
+</div>
+<svg id="length-page" width="50%" height="10%" viewBox="0 0 10 5">
+  <rect id="length-page-shape" width="50%" height="50%"/>
+</svg>"""
+LENGTH_GEOMETRY = """(() => {
+    const ids = ['root', 'shape', 'inner', 'inner-shape', 'box', 'box-shape', 'page', 'page-shape'];
+    const elements = ids.map(id => document.getElementById('length-' + id));
+    const read = () => elements.map(el => [
+        el.width.baseVal.value, el.height.baseVal.value, el.x.baseVal.value,
+        el.getBoundingClientRect().width,
+    ]);
+    const before = read();
+    elements[0].style.width = '240px';
+    elements[0].style.height = '100px';
+    return [before, read()];
+})()"""
 EMBEDDED_VIEWPORT = """<svg width="200" height="100" viewBox="0 0 100 50">
   <foreignObject x="10" y="5" width="30" height="20">
     <div style="padding-left:3px;padding-top:2px">
@@ -281,6 +307,7 @@ def cases():
         Case("shared definition mutation", SHARED, SHARED_MUTATION,
              {"first consumer": (35, 18), "second consumer": (135, 18), "independent scene": (235, 18)}),
         Case("CSS viewport units and rotated curve", VIEWPORT, VIEWPORT_GEOMETRY, numeric_tolerance=0.1),
+        Case("SVG attribute lengths and used viewports", LENGTH_VIEWPORTS, LENGTH_GEOMETRY),
         Case("SVG viewport inside foreignObject", EMBEDDED_VIEWPORT, EMBEDDED_GEOMETRY,
              {"rect": (32, 24), "outside rect": (40, 24)}),
         Case("foreignObject CSSOM and programmatic scroll", EMBEDDED_SCROLL, EMBEDDED_SCROLL_METRICS,
