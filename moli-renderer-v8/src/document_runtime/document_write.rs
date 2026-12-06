@@ -49,7 +49,7 @@ enum DocumentWriteParserMutationTarget {
     LiveDocument,
     LiveFragment,
     WindowlessDocument { owner_document: DomHandle },
-    DetachedFragment,
+    DetachedFragment { run_scripts: bool },
 }
 
 impl DocumentWriteParserMutationOwner<'_, '_, '_> {
@@ -83,7 +83,7 @@ impl ParserMutationEffectConsumer for DocumentWriteParserMutationOwner<'_, '_, '
     fn consume_parser_mutation_effects(&mut self, effects: DomMutationEffects) {
         if matches!(
             self.target,
-            DocumentWriteParserMutationTarget::DetachedFragment
+            DocumentWriteParserMutationTarget::DetachedFragment { .. }
         ) {
             return;
         }
@@ -235,7 +235,7 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
         if matches!(
             self.target,
-            DocumentWriteParserMutationTarget::DetachedFragment
+            DocumentWriteParserMutationTarget::DetachedFragment { .. }
         ) {
             let _ = mutation
                 .apply_to_detached_dom_host(self.runtime.dom_host_mut_for_active_parser_step());
@@ -295,7 +295,7 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         // Document's relevant global before later connection or adoption.
         let window_handlers = if matches!(
             self.target,
-            DocumentWriteParserMutationTarget::DetachedFragment
+            DocumentWriteParserMutationTarget::DetachedFragment { .. }
                 | DocumentWriteParserMutationTarget::WindowlessDocument { .. }
         ) || self.runtime.dom_host().is_connected(node_id)
         {
@@ -309,6 +309,22 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         };
         self.runtime
             .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+        if matches!(
+            self.target,
+            DocumentWriteParserMutationTarget::DetachedFragment { run_scripts: true }
+        ) {
+            let dom = self.runtime.dom_host_mut_for_active_parser_step();
+            if let Some(script) = dom
+                .node(node_id)
+                .and_then(Node::as_element)
+                .filter(|element| element.is_script_element())
+            {
+                // These scripts are prepared on insertion into the document.
+                let force_async = !script.has_attribute("async");
+                dom.set_script_parser_inserted_for_prepare(node_id, false);
+                dom.set_script_force_async(node_id, force_async);
+            }
+        }
         if let Some(handlers) = window_handlers {
             handlers.initialize(self.scope, self.host_ptr);
         }
@@ -415,7 +431,7 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
     ) {
         if matches!(
             self.target,
-            DocumentWriteParserMutationTarget::DetachedFragment
+            DocumentWriteParserMutationTarget::DetachedFragment { .. }
         ) {
             construction.finish_children_without_runtime(self.runtime.dom_host_mut(), node_id);
             return;
@@ -732,7 +748,7 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         context_handle: Option<DomHandle>,
         html: &str,
-        scripts_already_started: bool,
+        run_scripts: bool,
         custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
         allow_declarative_shadow_roots: bool,
         sanitizer: Option<HtmlSanitizer>,
@@ -758,7 +774,8 @@ impl DocumentRuntime {
             .unwrap_or("body")
             .to_owned();
         let mut context =
-            HtmlFragmentContext::new(parsing_context, &context_namespace, &context_local_name);
+            HtmlFragmentContext::new(parsing_context, &context_namespace, &context_local_name)
+                .with_script_execution(run_scripts);
         if let Some(sanitizer) = sanitizer {
             context = context.with_sanitizer(sanitizer);
         }
@@ -777,7 +794,7 @@ impl DocumentRuntime {
                 runtime,
                 scope,
                 host_ptr,
-                target: DocumentWriteParserMutationTarget::DetachedFragment,
+                target: DocumentWriteParserMutationTarget::DetachedFragment { run_scripts },
             };
             parser.parse_fragment_into_live_dom(
                 mutation_owner.runtime.document_url().clone(),
@@ -819,8 +836,10 @@ impl DocumentRuntime {
                 child,
                 registry_association,
             );
-            self.dom_host_mut()
-                .set_subtree_script_already_started(child, scripts_already_started);
+            if !run_scripts {
+                self.dom_host_mut()
+                    .set_subtree_script_already_started(child, true);
+            }
             fragment_roots.push(child);
         }
         if source_root != fragment {
@@ -883,7 +902,7 @@ impl DocumentRuntime {
             document_handle,
             context_handle,
             markup,
-            false,
+            true,
             HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment,
         )
     }
@@ -902,7 +921,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context_handle),
             markup,
-            true,
+            false,
             HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
             false,
             None,
@@ -938,7 +957,7 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         context_handle: Option<DomHandle>,
         markup: &DomStringValue,
-        scripts_already_started: bool,
+        run_scripts: bool,
         custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
     ) -> Result<Option<DomHandle>, XmlFragmentParseError> {
         let Some(is_html_document) = self
@@ -965,7 +984,7 @@ impl DocumentRuntime {
             document_handle,
             context_handle,
             markup.as_str_lossy(),
-            scripts_already_started,
+            run_scripts,
             custom_element_upgrade_timing,
             false,
             None,
@@ -1039,7 +1058,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context_handle),
             html,
-            !run_scripts,
+            run_scripts,
             HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
             true,
             sanitizer,
@@ -1119,7 +1138,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context),
             html,
-            true,
+            false,
             HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
         )?
         else {
@@ -1168,7 +1187,7 @@ impl DocumentRuntime {
                 runtime,
                 scope,
                 host_ptr,
-                target: DocumentWriteParserMutationTarget::DetachedFragment,
+                target: DocumentWriteParserMutationTarget::DetachedFragment { run_scripts: false },
             };
             parser.start_fragment_stream(
                 final_url,
@@ -1372,7 +1391,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context),
             markup,
-            true,
+            false,
             HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
         )?
         else {
@@ -1464,7 +1483,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context_handle),
             markup,
-            true,
+            false,
             HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
         )?
         else {
