@@ -334,6 +334,7 @@ enum ImageSubresourceTerminal<'a> {
         response: &'a crate::protocol_types::NavigationResponse,
         encoded: &'a moli_parkable_image::ParkableImage,
         origin_clean: bool,
+        network_timing: Option<&'a moli_fetch::FetchResponseTiming>,
     },
     Failure,
     PreloadFailure,
@@ -388,6 +389,7 @@ fn apply_image_subresource_terminal(
             response,
             encoded,
             origin_clean,
+            ..
         } => {
             let descriptor = if navigation_destination
                 == Some(moli_fetch::NavigationRequestDestination::Object)
@@ -434,10 +436,20 @@ fn apply_image_subresource_terminal(
         if let ImageSubresourceTerminal::Response {
             response,
             origin_clean,
+            network_timing,
             ..
         } = &terminal
         {
-            initiator.apply(&mut entry, &response.head(), *origin_clean);
+            let head = response.head();
+            initiator.apply(&mut entry, &head, *origin_clean);
+            if let Some(native) = network_timing {
+                crate::context_bootstrap::FetchResourceTiming::apply_buffered_network_timing(
+                    &mut entry,
+                    initiator_type,
+                    &head,
+                    **native,
+                );
+            }
         }
         crate::context_bootstrap::record_resource_performance_entry(scope, entry);
     }
