@@ -1,6 +1,9 @@
 #[path = "web_apis/locked_body.rs"]
 mod locked_body;
 
+#[path = "web_apis/body_state.rs"]
+mod body_state;
+
 #[path = "web_apis/body_utf8.rs"]
 mod body_utf8;
 
@@ -39,6 +42,9 @@ mod fetch_body_native;
 mod fetch_body_realm;
 #[path = "web_apis/request_stream.rs"]
 mod request_stream;
+
+#[path = "web_apis/response_clone.rs"]
+mod response_clone;
 fn diagnostic_global<'a>(
     page: &'a moli_core::page::Page,
     name: &str,
