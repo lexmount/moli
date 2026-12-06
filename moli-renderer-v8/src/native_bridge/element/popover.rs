@@ -1,4 +1,5 @@
 use crate::document_runtime::DomHandle;
+use crate::dom::forms::{ButtonTypeState, InputType};
 use crate::dom::native::Node;
 use crate::native_bridge::callback_value_dom_handle;
 use crate::page_task_queue::{
@@ -12,7 +13,8 @@ use super::super::node::{
     node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::throw_dom_exception;
-use super::focus::{focus_element, is_focusable, update_focus};
+use super::focus::{focus_element, is_disabled_form_control, is_focusable, update_focus};
+use super::forms::{form_associated_form_owner, is_valid_submit_button, normalized_button_command};
 use super::toggle_event::{construct_toggle_event_with_source, queue_element_toggle_event};
 use super::{
     PageScriptHost, dispatch_public_event, has_reflected_attribute, reflected_attribute,
@@ -41,6 +43,7 @@ pub(in crate::native_bridge) struct DocumentPopovers {
     auto: Vec<DomHandle>,
     hint: Vec<DomHandle>,
     hint_parent: Option<DomHandle>,
+    pointerdown_target: Option<DomHandle>,
     showing: Option<DomHandle>,
     hiding: Vec<DomHandle>,
 }
@@ -525,6 +528,7 @@ fn discard_idle_popover_state(runtime: &mut PageScriptHost, document: DomHandle)
         .is_some_and(|state| {
             state.auto.is_empty()
                 && state.hint.is_empty()
+                && state.pointerdown_target.is_none()
                 && state.showing.is_none()
                 && state.hiding.is_empty()
         })
@@ -780,22 +784,38 @@ pub(super) fn hide_popovers_for_dialog(
     let Some(document) = runtime.dom_host().owner_document_handle(dialog) else {
         return;
     };
-    let ancestor = topmost_popover_ancestor(runtime, document, dialog, None);
-    let hint_endpoint = ancestor.map(|(handle, _)| handle);
+    let endpoint =
+        topmost_popover_ancestor(runtime, document, dialog, None).map(|(handle, _)| handle);
+    dismiss_popovers_until(scope, runtime_ptr, document, endpoint);
+}
+
+fn dismiss_popovers_until(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    endpoint: Option<DomHandle>,
+) {
+    let endpoint_is_hint = endpoint.is_some_and(|handle| {
+        (unsafe { &*runtime_ptr })
+            .document_popovers
+            .get(&document)
+            .is_some_and(|state| state.kind(handle) == Some(PopoverStack::Hint))
+    });
     hide_popover_stack_until(
         scope,
         runtime_ptr,
         document,
-        hint_endpoint,
+        endpoint,
         PopoverStack::Hint,
         HidePopover::DISMISS,
     );
-    let auto_endpoint = match ancestor {
-        Some((_, PopoverStack::Hint)) => (unsafe { &*runtime_ptr })
+    let auto_endpoint = if endpoint_is_hint {
+        (unsafe { &*runtime_ptr })
             .document_popovers
             .get(&document)
-            .and_then(|state| state.hint_parent),
-        _ => hint_endpoint,
+            .and_then(|state| state.hint_parent)
+    } else {
+        endpoint
     };
     hide_popover_stack_until(
         scope,
@@ -805,6 +825,102 @@ pub(super) fn hide_popovers_for_dialog(
         PopoverStack::Auto,
         HidePopover::DISMISS,
     );
+}
+
+pub(crate) fn light_dismiss_popovers_for_pointer_event(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    event_name: &str,
+    target: DomHandle,
+) {
+    let pointerdown = match event_name {
+        "pointerdown" => true,
+        "pointerup" => false,
+        _ => return,
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(target) else {
+        return;
+    };
+    let Some(state) = runtime.document_popovers.get(&document) else {
+        return;
+    };
+    if state.hint.is_empty() && state.auto.is_empty() {
+        return;
+    }
+
+    let endpoint = topmost_clicked_popover(runtime, document, target, state);
+    let runtime = unsafe { &mut *runtime_ptr };
+    let state = runtime.document_popovers.get_mut(&document).unwrap();
+    if pointerdown {
+        state.pointerdown_target = endpoint;
+    } else if state.pointerdown_target.take() == endpoint {
+        dismiss_popovers_until(scope, runtime_ptr, document, endpoint);
+    }
+}
+
+fn topmost_clicked_popover(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    target: DomHandle,
+    state: &DocumentPopovers,
+) -> Option<DomHandle> {
+    let ancestors = || {
+        std::iter::successors(Some(target), |&handle| {
+            runtime.dom_host().flat_tree_parent(handle)
+        })
+    };
+    let showing = |handle| {
+        state.kind(handle).is_some() && popover_is_open_in_document(runtime, document, handle)
+    };
+    let clicked = ancestors().find(|&handle| showing(handle));
+    let invoked = ancestors()
+        .filter_map(|handle| popover_light_dismiss_invoker_target(runtime, handle))
+        .find(|&handle| showing(handle) && popover_stack_kind(runtime, handle).is_some());
+
+    // The hint stack is above the auto stack for light dismissal.
+    state
+        .hint
+        .iter()
+        .rev()
+        .chain(state.auto.iter().rev())
+        .copied()
+        .find(|&handle| clicked == Some(handle) || invoked == Some(handle))
+}
+
+fn popover_light_dismiss_invoker_target(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<DomHandle> {
+    let element = runtime.dom_host().element(handle)?;
+    let button = element.is_html_button();
+    let button_input = element.is_html_input()
+        && matches!(
+            element.input_type(),
+            InputType::Button | InputType::Submit | InputType::Reset | InputType::Image
+        );
+    if !(button || button_input) || is_disabled_form_control(runtime, handle) {
+        return None;
+    }
+    let form_owner = form_associated_form_owner(runtime, handle);
+    if button
+        && let Some(target) =
+            resolved_reflected_element_attribute_handle(runtime, handle, "commandfor")
+    {
+        if form_owner.is_some() && element.button_type_state() != ButtonTypeState::Button {
+            return None;
+        }
+        let command = normalized_button_command(reflected_attribute(runtime, handle, "command"));
+        return matches!(
+            command.as_str(),
+            "show-popover" | "hide-popover" | "toggle-popover"
+        )
+        .then_some(target);
+    }
+    if form_owner.is_some() && is_valid_submit_button(runtime, handle) {
+        return None;
+    }
+    resolved_reflected_element_attribute_handle(runtime, handle, "popovertarget")
 }
 
 fn parse_popover_invocation<'s>(
