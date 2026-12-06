@@ -1401,6 +1401,13 @@ impl PageScriptHost {
         false
     }
 
+    pub(crate) fn note_preferred_stylesheet_set_change(&mut self, document: DomHandle) {
+        self.style_engine
+            .mark_document_stylesheet_set_dirty(document);
+        self.request_realtime_rendering_opportunity();
+        self.clear_layout_rect_cache();
+    }
+
     pub(crate) fn note_owner_live_stylesheet_runtime_state_change(
         &mut self,
         owner: DomHandle,

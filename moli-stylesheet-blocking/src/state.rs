@@ -603,6 +603,16 @@ impl StylesheetBlockingState {
                 fetch.finish(terminal);
                 return fetch;
             }
+            crate::fetcher::PreparedStylesheetResponse::Ready(terminal) => {
+                self.apply_completion(StylesheetCompletion::fetch(StylesheetFetchCompletion {
+                    fetch: completion_fetch,
+                    terminal: (*terminal).clone(),
+                }));
+                if let Some(on_published) = prepared.on_published {
+                    on_published(&terminal);
+                }
+                return fetch;
+            }
             crate::fetcher::PreparedStylesheetResponse::Pending(response) => response,
         };
         if poll_on_admission
