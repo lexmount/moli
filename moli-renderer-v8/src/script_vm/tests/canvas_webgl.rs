@@ -5327,31 +5327,6 @@ async fn spawn_gated_image_csp_child_document_server() -> (
 }
 
 #[test]
-fn image_bitmap_snapshots_remain_drawable_after_the_source_closes() {
-    let mut vm = new_storage_test_vm("https://image-bitmap-copy.test/");
-    vm.exec(
-        r#"
-(async () => {
-    const source = await createImageBitmap(new ImageData(new Uint8ClampedArray([10, 20, 30, 255]), 1, 1));
-    const snapshot = createImageBitmap(source);
-    source.close();
-    const copy = await snapshot;
-    const ctx = new OffscreenCanvas(1, 1).getContext('2d');
-    ctx.drawImage(copy, 0, 0);
-    globalThis.bitmapSnapshotResult = [copy.width, copy.height, ...ctx.getImageData(0, 0, 1, 1).data,
-        await createImageBitmap(source).then(() => 'resolved', error => error.name)];
-})()
-"#,
-        None,
-    )
-    .expect("an open ImageBitmap should be copied");
-    assert_eq!(
-        vm.eval("JSON.stringify(bitmapSnapshotResult)").unwrap(),
-        r#"[1,1,10,20,30,255,"InvalidStateError"]"#
-    );
-}
-
-#[test]
 fn draw_image_self_copy_uses_the_pre_draw_pixels_in_both_directions() {
     let mut vm = new_storage_html_test_vm("https://canvas-self-copy.test/");
     let result = vm

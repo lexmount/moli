@@ -393,18 +393,6 @@ mod tests {
         assert_eq!(decoded.metadata.presentation_dimensions(), (2, 3));
         assert_eq!((decoded.image.width, decoded.image.height), (4, 6));
     }
-    use crate::{PngEncodeOptions, encode_jpeg, encode_png_with_options};
-
-    fn sample() -> RgbaImage {
-        RgbaImage::try_new(
-            2,
-            2,
-            vec![
-                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
-            ],
-        )
-        .unwrap()
-    }
 
     #[test]
     fn probes_and_decodes_png_through_the_common_resource_contract() {

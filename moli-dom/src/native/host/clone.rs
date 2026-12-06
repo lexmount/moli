@@ -99,15 +99,15 @@ impl DomHost {
         selectedcontent: DomHandle,
         options: &[DomHandle],
         multiple: bool,
-    ) -> Option<(DomHandle, Vec<(DomHandle, DomHandle)>)> {
+    ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
         let document = self.owner_document_handle(selectedcontent)?;
         let fragment = self.create_document_fragment_for_document(document);
-        let mut source_pairs = Vec::new();
+        let mut sources = HashMap::new();
         for &option in options {
             let target = if multiple {
                 let clone =
                     self.clone_node_for_document(document, option, false, None, |source, copy| {
-                        source_pairs.push((source, copy));
+                        sources.insert(copy, source);
                     })?;
                 self.node_mut(clone)?
                     .data_mut()
@@ -128,13 +128,15 @@ impl DomHost {
                     child,
                     true,
                     Some(excluded_from_selectedcontent),
-                    |source, copy| source_pairs.push((source, copy)),
+                    |source, copy| {
+                        sources.insert(copy, source);
+                    },
                 )?;
                 self.append_child_without_mutation_effects(target, clone)
                     .then_some(())?;
             }
         }
-        Some((fragment, source_pairs))
+        Some((fragment, sources))
     }
 
     pub fn populate_parsed_multiselect_without_runtime(
@@ -338,10 +340,15 @@ impl DomHost {
         exclude_descendant: Option<fn(&Node) -> bool>,
     ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
         let mut sources = HashMap::new();
-        let clone =
-            self.clone_node_for_document(document_handle, handle, deep, exclude_descendant, |source, copy| {
+        let clone = self.clone_node_for_document(
+            document_handle,
+            handle,
+            deep,
+            exclude_descendant,
+            |source, copy| {
                 sources.insert(copy, source);
-            })?;
+            },
+        )?;
         Some((clone, sources))
     }
 
