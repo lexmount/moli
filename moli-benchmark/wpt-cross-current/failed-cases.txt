@@ -1,16 +1,5 @@
 FileAPI/url/sandboxed-iframe.html
 FileAPI/url/url-lifetime.html
-IndexedDB/idbindex-rename.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idbindex-rename.any.js?moli-wpt-any=window
-IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=window
-IndexedDB/idlharness.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idlharness.any.js?moli-wpt-any=window
-IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=window
-IndexedDB/transaction-deactivation-timing.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/transaction-deactivation-timing.any.js?moli-wpt-any=window
-IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=window
 clear-site-data/navigation.https.html
 client-hints/service-workers/intercept-request.https.html
 compat/webkit-box-item-shrink-001.html
@@ -1926,7 +1915,6 @@ css/selectors/parsing/parse-part.html
 css/selectors/parsing/parse-slotted.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
 css/selectors/webkit-pseudo-element.html
-custom-elements/registries/scoped-registry-define-upgrade-criteria.html
 custom-elements/upgrading/upgrade-custom-element-error-event.html
 density-size-correction/density-corrected-image-in-canvas.html
 document-policy/reporting/sync-xhr-reporting.html
@@ -1941,7 +1929,6 @@ dom/events/webkit-animation-iteration-event.html
 dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
 dom/lists/DOMTokenList-coverage-for-attributes.html
-dom/nodes/ParentNode-querySelector-escapes.html
 dom/nodes/moveBefore/preserve-render-blocking-script.html
 dom/nodes/moveBefore/preserve-render-blocking-style.html
 dom/observable/tentative/idlharness.html
@@ -2392,14 +2379,10 @@ html/semantics/embedded-content/the-img-element/update-the-image-data/src-then-l
 html/semantics/embedded-content/the-object-element/object-attributes.html
 html/semantics/embedded-content/the-object-element/object-in-object-fallback-2.html
 html/semantics/embedded-content/the-object-element/usemap-casing.html
-html/semantics/forms/form-submission-0/form-double-submit-preventdefault.html
 html/semantics/forms/form-submission-0/form-double-submit-requestsubmit.html
-html/semantics/forms/form-submission-0/form-submission-algorithm.html
 html/semantics/forms/form-submission-target/rel-button-target.html
 html/semantics/forms/form-submission-target/rel-form-target.html
 html/semantics/forms/form-submission-target/rel-input-target.html
-html/semantics/forms/textfieldselection/selection.html
-html/semantics/forms/the-input-element/input-type-change-value.html
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html
 html/semantics/forms/the-select-element/customizable-select/select-value-selectedOption.html
@@ -2472,7 +2455,6 @@ html/semantics/the-button-element/command-and-commandfor/source-attribute-retarg
 html/semantics/the-button-element/command-and-commandfor/toggleevent-source-attribute-retargeting.html
 html/syntax/charset/inheritance-bogus-meta.html
 html/syntax/parsing/DOMContentLoaded-defer.html
-html/syntax/parsing/cdata-in-integration-point-fragment.html
 html/syntax/parsing/html5lib_webkit02.html?run_type=uri
 html/syntax/parsing/html5lib_webkit02.html?run_type=write
 html/syntax/parsing/html5lib_webkit02.html?run_type=write_single
