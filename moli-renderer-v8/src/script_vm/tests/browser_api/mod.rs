@@ -106,6 +106,7 @@ mod webrtc;
 mod webrtc_events;
 mod window_legacy_objects;
 mod window_onerror;
+mod window_open_empty_url;
 mod worker_listener_invocation;
 mod worker_options;
 
