@@ -60,6 +60,13 @@ pub(crate) fn apply_parser_created_registry_associations(
     for &association in associations {
         let (handle, registry) = match association {
             ParserCustomElementRegistryAssociation::Null(handle) => {
+                if let Some(element) = host
+                    .dom_host_mut()
+                    .node_mut(handle)
+                    .and_then(|node| node.data_mut().as_element_mut())
+                {
+                    element.mark_keep_custom_element_registry_null();
+                }
                 (handle, CustomElementRegistryAssociation::Null)
             }
             ParserCustomElementRegistryAssociation::DocumentDefault(root) => {

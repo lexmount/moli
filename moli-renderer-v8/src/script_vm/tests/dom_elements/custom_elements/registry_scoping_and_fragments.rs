@@ -1004,6 +1004,55 @@ fn scoped_registry_upgrade_order_follows_cross_document_shadow_tree_adoption() {
 }
 
 #[test]
+fn adoption_keeps_the_parser_registry_opt_out_after_clone_and_import() {
+    let mut vm = new_storage_html_test_vm("https://adopt-registry.test/");
+
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const frame = document.body.appendChild(document.createElement("iframe"));
+          const destination = frame.contentDocument;
+          const holder = document.createElement("div");
+          holder.innerHTML = "<registry-marker customelementregistry><registry-child></registry-child></registry-marker>";
+          const marked = holder.firstElementChild;
+          marked.removeAttribute("customelementregistry");
+          const cloned = marked.cloneNode(true);
+          const imported = document.importNode(marked, {
+            selfOnly: false,
+            customElementRegistry: new CustomElementRegistry(),
+          });
+          const importedChildKeepsNull = imported.firstElementChild.customElementRegistry === null;
+          const xml = new DOMParser().parseFromString(
+            '<registry-marker xmlns="http://www.w3.org/1999/xhtml" customelementregistry=""/>',
+            "application/xhtml+xml",
+          );
+          const xmlMarked = xml.documentElement;
+          xmlMarked.removeAttribute("customelementregistry");
+
+          const preserved = [marked, cloned, imported, xmlMarked].map(element => {
+            const before = element.customElementRegistry;
+            destination.adoptNode(element);
+            return before === null && element.customElementRegistry === null;
+          });
+
+          const lateAttribute = document.createElement("registry-marker", {
+            customElementRegistry: null,
+          });
+          lateAttribute.setAttribute("customelementregistry", "");
+          destination.adoptNode(lateAttribute);
+          return [...preserved, importedChildKeepsNull,
+            lateAttribute.customElementRegistry === frame.contentWindow.customElements,
+          ].join("|");
+        })()
+        "#,
+        )
+        .expect("registry opt-out adoption should evaluate");
+
+    assert_eq!(result, "true|true|true|true|true|true");
+}
+
+#[test]
 fn child_document_write_declarative_shadow_script_exposes_host_named_property() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
