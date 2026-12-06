@@ -1,6 +1,18 @@
 use super::*;
 use crate::forms::InputType;
 use crate::native::{CustomElementState, DomStringValue, SelectedFile};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy)]
+pub(super) struct CheckedRadioFormOwner {
+    radio: DomHandle,
+    form_owner: Option<DomHandle>,
+    connected_root: Option<DomHandle>,
+}
+
+fn is_checked_radio(element: &Element) -> bool {
+    element.is_html_input() && element.input_type() == InputType::Radio && element.checked()
+}
 
 impl DomHost {
     // The HTML parser can associate a control with its form-element pointer
@@ -823,9 +835,9 @@ impl DomHost {
             let changed = self
                 .node_mut(radio_handle)
                 .and_then(|node| node.data_mut().as_element_mut())
-                .is_some_and(|element| match dirty {
-                    Some(dirty) => element.set_checked_with_dirty(false, dirty),
-                    None => element.set_checked(false),
+                .is_some_and(|element| {
+                    let dirty = dirty.unwrap_or_else(|| element.checked_dirty());
+                    element.set_checked_with_dirty(false, dirty)
                 });
             if changed {
                 changed_handles.push(radio_handle);
@@ -834,48 +846,118 @@ impl DomHost {
         changed_handles
     }
 
-    pub(super) fn checked_radio_form_owner_snapshots_in_subtrees(
+    fn connected_radio_tree_root(&self, handle: DomHandle) -> Option<DomHandle> {
+        if self.is_connected_to_document(handle) {
+            self.root_node_handle(handle)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn checked_radio_form_owner(
         &self,
-        roots: &[DomHandle],
-    ) -> Vec<(DomHandle, Option<DomHandle>)> {
-        roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |candidate| {
-                    self.node(candidate)
+        radio: DomHandle,
+    ) -> Option<CheckedRadioFormOwner> {
+        if !self
+            .node(radio)
+            .and_then(Node::as_element)
+            .is_some_and(is_checked_radio)
+        {
+            return None;
+        }
+        Some(CheckedRadioFormOwner {
+            radio,
+            form_owner: self.form_control_owner(radio),
+            connected_root: self.connected_radio_tree_root(radio),
+        })
+    }
+
+    pub(super) fn checked_radio_form_owners_referencing<'a>(
+        &self,
+        root: DomHandle,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<CheckedRadioFormOwner> {
+        let mut snapshots = self
+            .input_handles_referencing_forms(ids)
+            .into_iter()
+            .filter(|&input| self.root_node_handle(input) == Some(root))
+            .filter_map(|input| self.checked_radio_form_owner(input))
+            .collect::<Vec<_>>();
+        snapshots.sort_unstable_by(|a, b| self.compare_handles_in_document_order(a.radio, b.radio));
+        snapshots
+    }
+
+    pub(super) fn checked_radio_form_owners_before_tree_change(
+        &self,
+        parent: DomHandle,
+        subtrees: &[DomHandle],
+        parser_form_owner_resets: &[DomHandle],
+    ) -> Vec<CheckedRadioFormOwner> {
+        let mut snapshots = Vec::new();
+        let mut ids = HashSet::new();
+        let mut scopes = Vec::new();
+        for root in std::iter::once(parent).chain(subtrees.iter().copied()) {
+            if let Some(scope) = self.connected_radio_tree_root(root)
+                && !scopes.contains(&scope)
+            {
+                scopes.push(scope);
+            }
+        }
+        for &root in subtrees {
+            let tree = self.root_node_handle(root);
+            for handle in self.shadow_including_subtree(root) {
+                if let Some(snapshot) = self.checked_radio_form_owner(handle) {
+                    snapshots.push(snapshot);
+                }
+                if !scopes.is_empty()
+                    && let Some(id) = self
+                        .node(handle)
                         .and_then(Node::as_element)
-                        .is_some_and(|element| {
-                            element.is_html_input()
-                                && element.input_type() == InputType::Radio
-                                && element.checked()
-                        })
-                })
-            })
-            .map(|radio| (radio, self.form_control_owner(radio)))
-            .collect()
+                        .and_then(Element::id)
+                    && self.root_node_handle(handle) == tree
+                {
+                    ids.insert(id);
+                }
+            }
+        }
+        snapshots.extend(
+            parser_form_owner_resets
+                .iter()
+                .filter_map(|&radio| self.checked_radio_form_owner(radio)),
+        );
+        if !ids.is_empty() {
+            let mut seen: HashSet<_> = snapshots.iter().map(|snapshot| snapshot.radio).collect();
+            for scope in scopes {
+                snapshots.extend(
+                    self.checked_radio_form_owners_referencing(scope, ids.iter().copied())
+                        .into_iter()
+                        .filter(|snapshot| seen.insert(snapshot.radio)),
+                );
+            }
+        }
+        snapshots
     }
 
     pub(super) fn normalize_checked_radio_groups_after_form_owner_changes(
         &mut self,
-        snapshots: &[(DomHandle, Option<DomHandle>)],
+        snapshots: &[CheckedRadioFormOwner],
+        effects: &mut DomMutationEffects,
     ) {
         let mut changed_handles = Vec::new();
-        for &(radio, previous_form_owner) in snapshots.iter().rev() {
-            let is_still_checked_radio =
-                self.node(radio)
-                    .and_then(Node::as_element)
-                    .is_some_and(|element| {
-                        element.is_html_input()
-                            && element.input_type() == InputType::Radio
-                            && element.checked()
-                    });
-            if !is_still_checked_radio || self.form_control_owner(radio) == previous_form_owner {
+        for previous in snapshots.iter().rev() {
+            let Some(current) = self.checked_radio_form_owner(previous.radio) else {
                 continue;
+            };
+            if current.form_owner != previous.form_owner
+                || (current.connected_root.is_some()
+                    && current.connected_root != previous.connected_root)
+            {
+                changed_handles.extend(self.uncheck_checked_radio_peers(current.radio, true, None));
             }
-            changed_handles.extend(self.uncheck_checked_radio_peers(radio, true, None));
         }
         if !changed_handles.is_empty() {
             self.record_mutation(MutationScope::LocalState, changed_handles.iter().copied());
+            effects.extend_radio_checkedness_changes(changed_handles);
         }
     }
 
