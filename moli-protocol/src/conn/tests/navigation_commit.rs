@@ -72,7 +72,7 @@ async fn prepare_commit_fixture(
                 moli_fetch::NetworkFetchResult::without_request_observation(response),
                 Default::default(),
                 None,
-                Vec::new(),
+                None,
             )
         })
         .unwrap()
@@ -85,22 +85,22 @@ async fn prepare_commit_fixture(
                 .unwrap()
                 .claim_background_navigation_completion(&token, None)
                 .unwrap();
-            let (load_inputs, head) = conn
-                .prepare_synthetic_navigation_head(
-                    Some(&token),
-                    &navigation,
-                    navigation.requested_url.clone(),
-                    200,
-                    vec![("Content-Type".into(), b"text/html".to_vec())],
-                    None,
-                )
-                .unwrap();
-            conn.prepare_synthetic_navigation_response(
+            let head = CdpConnection::synthetic_navigation_head(
                 &navigation,
-                load_inputs,
+                200,
+                vec![("Content-Type".into(), b"text/html".to_vec())],
+                None,
+            );
+            conn.prepare_captured_navigation_response(
+                Some(&token),
+                &navigation,
                 head,
                 CapturedBody::from_string("<title>prepared</title><p>first</p>".into()),
+                Default::default(),
+                Default::default(),
+                Some(moli_fetch::InterceptedResponseKind::Fulfill),
             )
+            .unwrap()
         })
         .run()
         .await

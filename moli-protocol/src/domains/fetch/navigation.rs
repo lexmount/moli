@@ -2,8 +2,9 @@ use anyhow::Result;
 
 use crate::automation::DevToolsNetworkResourceType;
 use crate::conn::{
-    CapturedBody, CdpConnection, DocumentBodySource, FetchAuthChallenge, NavigationDispatchState,
-    NavigationResponseStageOverride, PendingFetchNavigation, PendingSubresourceFetchAuthStage,
+    BackgroundProtocolEvent, CapturedBody, CdpConnection, CommandOwnerScope, DocumentBodySource,
+    FetchAuthChallenge, NavigationDispatchState, NavigationResponseStageOverride,
+    PausedDocumentTransfer, PendingFetchNavigation, PendingSubresourceFetchAuthStage,
     PendingSubresourceFetchAuthStageChain, PendingSubresourceFetchOwnerKind,
     TargetFetchAuthRequiredSession, TargetFetchResponseStageSession, decode_data_url_response,
 };
@@ -19,57 +20,156 @@ use super::helpers::{
     navigation_response_stage_request_paused_event, pending_fetch_auth_navigation_required_event,
 };
 
-pub(super) fn navigation_response_handler(
+pub(super) fn navigation_response_handlers(
     conn: &CdpConnection,
     pending: &PendingFetchNavigation,
     final_url: &Url,
-) -> Option<TargetFetchResponseStageSession> {
+) -> Option<Vec<TargetFetchResponseStageSession>> {
     if !pending.intercept_response && pending.response_stage_override.is_none() {
         return None;
     }
-    let snapshot =
-        conn.target_fetch_subresource_interception_snapshot_for_owner(pending.navigation.owner())?;
-    match &pending.response_stage_override {
-        Some(NavigationResponseStageOverride::Fetch {
+    let owner = pending.navigation.owner();
+    let mut handlers = if pending.intercept_response {
+        conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?
+            .matching_response_stage_pause_sessions(
+                None,
+                DevToolsNetworkResourceType::Document,
+                final_url,
+            )
+    } else {
+        Vec::new()
+    };
+    if let Some(handler) = pending
+        .response_stage_override
+        .as_ref()
+        .and_then(|stage| registered_response_handler(conn, owner, stage))
+    {
+        handlers.retain(|candidate| {
+            candidate.session_id != handler.session_id || candidate.owner_kind != handler.owner_kind
+        });
+        handlers.insert(0, handler);
+    }
+    (!handlers.is_empty()).then_some(handlers)
+}
+
+fn registered_response_handler(
+    conn: &CdpConnection,
+    owner: &CommandOwnerScope,
+    stage: &NavigationResponseStageOverride,
+) -> Option<TargetFetchResponseStageSession> {
+    match stage {
+        NavigationResponseStageOverride::Fetch {
             session_id,
             lifetime,
-        }) if lifetime.is_active() => {
-            return Some(TargetFetchResponseStageSession {
-                session_id: session_id.clone(),
-                owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
-                blocked_intercepts: Vec::new(),
-            });
-        }
-        Some(NavigationResponseStageOverride::NetworkOrBidi {
+        } if lifetime.is_active() => Some(TargetFetchResponseStageSession {
+            session_id: session_id.clone(),
+            owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
+            blocked_intercepts: Vec::new(),
+        }),
+        NavigationResponseStageOverride::NetworkOrBidi {
             session_id,
             intercepts,
-        }) => {
+        } => {
+            let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
             let blocked_intercepts: Vec<_> = intercepts
                 .iter()
                 .filter(|id| snapshot.network_intercept_is_registered(id, session_id.as_deref()))
                 .cloned()
                 .collect();
-            if !blocked_intercepts.is_empty() {
-                return Some(TargetFetchResponseStageSession {
+            if blocked_intercepts.is_empty() {
+                None
+            } else {
+                Some(TargetFetchResponseStageSession {
                     session_id: session_id.clone(),
                     owner_kind: PendingSubresourceFetchOwnerKind::NetworkOrBidi,
                     blocked_intercepts,
-                });
+                })
             }
         }
-        _ => {}
+        _ => None,
     }
-    if !pending.intercept_response {
-        return None;
+}
+
+pub(super) fn next_navigation_response_handler(
+    conn: &mut CdpConnection,
+    transfer: &mut PausedDocumentTransfer,
+) -> Option<TargetFetchResponseStageSession> {
+    while let Some(stage) = transfer.next_response_handler() {
+        let owner = transfer.navigation().owner();
+        if let Some(handler) = registered_response_handler(conn, owner, &stage) {
+            let request_id = conn.allocate_fetch_navigation_request_id_for_owner(owner)?;
+            transfer.set_response_handler(request_id, &handler);
+            return Some(handler);
+        }
     }
-    snapshot
-        .matching_response_stage_pause_sessions(
-            None,
-            DevToolsNetworkResourceType::Document,
-            final_url,
-        )
-        .into_iter()
-        .next()
+    None
+}
+
+pub(super) fn register_navigation_response_pause(
+    conn: &mut CdpConnection,
+    transfer: PausedDocumentTransfer,
+    handler: TargetFetchResponseStageSession,
+) -> Option<BackgroundProtocolEvent> {
+    let head = transfer.response_head_for_pause();
+    let request_id = transfer.fetch_request_id().to_owned();
+    let navigation = transfer.navigation();
+    let owner = navigation.owner().clone();
+    let event = navigation_response_stage_request_paused_event(
+        handler,
+        &request_id,
+        navigation,
+        &head.final_url,
+        head.request_cookie_report.as_ref(),
+        head.status,
+        &head.headers,
+    );
+    conn.register_pending_fetch_response_transfer_for_owner(&owner, request_id, transfer)
+        .then_some(event)
+}
+
+fn pause_with_response_handlers(
+    conn: &mut CdpConnection,
+    out: &mut CommandOutputBuffer,
+    pending: PendingFetchNavigation,
+    handlers: Vec<TargetFetchResponseStageSession>,
+    body: DocumentBodySource,
+    fulfilled: bool,
+) {
+    let mut handlers = handlers.into_iter();
+    let handler = handlers.next().expect("a response has a matching handler");
+    let remaining = handlers
+        .filter_map(|handler| match handler.owner_kind {
+            PendingSubresourceFetchOwnerKind::Fetch => {
+                let lifetime = conn.fetch_command_wait_lifetime_for_target_session(
+                    pending.navigation.owner(),
+                    handler.session_id.as_deref(),
+                )?;
+                Some(NavigationResponseStageOverride::Fetch {
+                    session_id: handler.session_id,
+                    lifetime,
+                })
+            }
+            PendingSubresourceFetchOwnerKind::NetworkOrBidi => {
+                Some(NavigationResponseStageOverride::NetworkOrBidi {
+                    session_id: handler.session_id,
+                    intercepts: handler.blocked_intercepts,
+                })
+            }
+        })
+        .collect();
+    let transfer = PausedDocumentTransfer::pending(
+        pending.fetch_request_id,
+        pending.document_navigation_token,
+        pending.navigation,
+        handler.session_id.clone(),
+        handler.owner_kind,
+        body,
+    )
+    .with_response_handlers(remaining, fulfilled)
+    .with_service_worker_client(pending.reserved_service_worker_client);
+    out.extend_background_events_after_messages(register_navigation_response_pause(
+        conn, transfer, handler,
+    ));
 }
 
 pub(super) fn navigation_response_stage_auth_can_stream(
@@ -85,14 +185,10 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     mut pending: PendingFetchNavigation,
-    handler: TargetFetchResponseStageSession,
+    handlers: Vec<TargetFetchResponseStageSession>,
     response: NetworkFetchResult<StreamingRawResponse>,
 ) {
     let response_head = response.response().head();
-    let response_status = response_head.status;
-    let final_url = response_head.final_url.clone();
-    let response_headers = response_head.headers.clone();
-    let request_cookie_report = response_head.request_cookie_report.clone();
     let body_progress_source = prepare_response_stage_navigation_progress(
         conn,
         out,
@@ -104,42 +200,22 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
     // here would wait on the old document's debugger pause before we could even
     // publish Fetch.requestPaused. Continue/fulfill owns document replacement.
     let (response, network_observation_journal) = response.into_parts_with_observation_journal();
-    conn.register_pending_fetch_response_transfer_for_owner(
-        pending.navigation.owner(),
-        pending.fetch_request_id.clone(),
-        crate::conn::PausedDocumentTransfer::pending(
-            pending.fetch_request_id.clone(),
-            pending.document_navigation_token.clone(),
-            pending.navigation.clone(),
-            handler.session_id.clone(),
-            handler.owner_kind,
-            DocumentBodySource::StreamingRaw {
-                requested_url: pending.navigation.requested_url.clone(),
-                request_method: pending.navigation.request_method.clone(),
-                request_headers: pending.navigation.request_headers.clone(),
-                response,
-                network_observation_journal,
-                body_progress_source,
-            },
-        )
-        .with_service_worker_client(pending.reserved_service_worker_client.take()),
-    );
-    out.extend_background_events_after_messages([navigation_response_stage_request_paused_event(
-        handler,
-        &pending.fetch_request_id,
-        &pending.navigation,
-        &final_url,
-        request_cookie_report.as_ref(),
-        response_status,
-        &response_headers,
-    )]);
+    let body = DocumentBodySource::StreamingRaw {
+        requested_url: pending.navigation.requested_url.clone(),
+        request_method: pending.navigation.request_method.clone(),
+        request_headers: pending.navigation.request_headers.clone(),
+        response,
+        network_observation_journal,
+        body_progress_source,
+    };
+    pause_with_response_handlers(conn, out, pending, handlers, body, false);
 }
 
 pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     pending: PendingFetchNavigation,
-    handler: TargetFetchResponseStageSession,
+    handlers: Vec<TargetFetchResponseStageSession>,
 ) {
     let (content_type, body) =
         match decode_data_url_response(pending.navigation.requested_url.as_str())
@@ -172,7 +248,7 @@ pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
         conn,
         out,
         pending,
-        handler,
+        handlers,
         NetworkFetchResult::without_request_observation(response),
     );
 }
@@ -180,19 +256,30 @@ pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
 pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
-    mut pending: PendingFetchNavigation,
-    handler: TargetFetchResponseStageSession,
+    pending: PendingFetchNavigation,
+    handlers: Vec<TargetFetchResponseStageSession>,
     response: NetworkFetchResult<RawResponse>,
 ) {
-    let (response, network_observation_journal) = response.into_parts_with_observation_journal();
-    let (head, body) = response.into_body();
-    let body = body
-        .try_into_materialized_bytes()
-        .expect("RawResponse body must remain materialized at the response pause boundary");
-    let response_status = head.status;
-    let final_url = head.final_url.clone();
-    let response_headers = head.headers.clone();
-    let request_cookie_report = head.request_cookie_report.clone();
+    let response = response.map_response(|response| {
+        let (head, body) = response.into_body();
+        let body = body
+            .try_into_materialized_bytes()
+            .expect("RawResponse body must remain materialized at the response pause boundary");
+        (head, CapturedBody::from_bytes(body))
+    });
+    pause_captured_navigation_response_into_buffer(conn, out, pending, handlers, response, false);
+}
+
+pub(super) fn pause_captured_navigation_response_into_buffer(
+    conn: &mut CdpConnection,
+    out: &mut CommandOutputBuffer,
+    mut pending: PendingFetchNavigation,
+    handlers: Vec<TargetFetchResponseStageSession>,
+    response: NetworkFetchResult<(ResponseHead, CapturedBody)>,
+    fulfilled: bool,
+) {
+    let ((head, body), network_observation_journal) =
+        response.into_parts_with_observation_journal();
     let body_progress_source = prepare_response_stage_navigation_progress(
         conn,
         out,
@@ -200,36 +287,16 @@ pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
         &head,
         &network_observation_journal,
     );
-    conn.register_pending_fetch_response_transfer_for_owner(
-        pending.navigation.owner(),
-        pending.fetch_request_id.clone(),
-        crate::conn::PausedDocumentTransfer::pending(
-            pending.fetch_request_id.clone(),
-            pending.document_navigation_token.clone(),
-            pending.navigation.clone(),
-            handler.session_id.clone(),
-            handler.owner_kind,
-            DocumentBodySource::CapturedRaw {
-                requested_url: pending.navigation.requested_url.clone(),
-                request_method: pending.navigation.request_method.clone(),
-                request_headers: pending.navigation.request_headers.clone(),
-                head,
-                body: CapturedBody::from_bytes(body),
-                network_observation_journal,
-                body_progress_source,
-            },
-        )
-        .with_service_worker_client(pending.reserved_service_worker_client.take()),
-    );
-    out.extend_background_events_after_messages([navigation_response_stage_request_paused_event(
-        handler,
-        &pending.fetch_request_id,
-        &pending.navigation,
-        &final_url,
-        request_cookie_report.as_ref(),
-        response_status,
-        &response_headers,
-    )]);
+    let body = DocumentBodySource::CapturedRaw {
+        requested_url: pending.navigation.requested_url.clone(),
+        request_method: pending.navigation.request_method.clone(),
+        request_headers: pending.navigation.request_headers.clone(),
+        head,
+        body,
+        network_observation_journal,
+        body_progress_source,
+    };
+    pause_with_response_handlers(conn, out, pending, handlers, body, fulfilled);
 }
 
 fn prepare_response_stage_navigation_progress(

@@ -1326,7 +1326,7 @@ fn start_devtools_continue_intercepted_response_command(
             conn,
             transfer,
             response_code,
-            response_headers.unwrap_or_default(),
+            response_headers,
         ) {
             Ok(plan) => super::document_navigation::accept_navigation_action(plan),
             Err(transfer) => {

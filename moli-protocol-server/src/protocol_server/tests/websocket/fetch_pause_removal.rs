@@ -426,3 +426,254 @@ async fn websocket_cdp_auth_handler_removal_forwards_challenge_then_uses_default
     let _ = driver.close(None).await;
     abort_test_cdp_server(protocol_server).await;
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DocumentResponseDecision {
+    Modify,
+    Replace,
+    FulfillRequest,
+    DisableWhileReading,
+    ReplaceNextRegistration,
+}
+
+#[tokio::test]
+async fn websocket_cdp_document_response_handlers_share_one_navigation() {
+    for decision in [
+        DocumentResponseDecision::Modify,
+        DocumentResponseDecision::Replace,
+        DocumentResponseDecision::FulfillRequest,
+        DocumentResponseDecision::DisableWhileReading,
+        DocumentResponseDecision::ReplaceNextRegistration,
+    ] {
+        verify_document_response_chain(decision).await;
+    }
+}
+
+async fn verify_document_response_chain(decision: DocumentResponseDecision) {
+    let tail = Arc::new(tokio::sync::Notify::new());
+    let (fixture_addr, fixture_server) =
+        spawn_response_stage_streaming_document_fixture_server(tail.clone()).await;
+    let url = format!("http://{fixture_addr}/page");
+    let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
+    let (mut driver, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut driver, 1).await;
+    let target = cdp_create_attached_target(&mut driver, 2, &context).await;
+    let enabled = send_cdp_command(
+        &mut driver,
+        3,
+        "Network.enable",
+        Some(&target.session_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+
+    let first_stage = if decision == DocumentResponseDecision::FulfillRequest {
+        "Request"
+    } else {
+        "Response"
+    };
+    let (mut first, first_session) = attach_fetch_handler(
+        &endpoint,
+        &target.target_id,
+        json!({"patterns": [{"urlPattern": "*page", "requestStage": first_stage}]}),
+    )
+    .await;
+    let response_filter =
+        json!({"patterns": [{"urlPattern": "*page", "requestStage": "Response"}]});
+    let (mut second, second_session) =
+        attach_fetch_handler(&endpoint, &target.target_id, response_filter.clone()).await;
+    send_cdp_command_without_wait(
+        &mut driver,
+        4,
+        "Page.navigate",
+        Some(&target.session_id),
+        json!({"url": url}),
+    )
+    .await;
+    let first_pause = recv_until_match(&mut first, |message| {
+        message["method"] == "Fetch.requestPaused"
+            && message["sessionId"] == first_session
+            && message["params"]["request"]["url"] == url
+    })
+    .await;
+    let first_pause = &first_pause.last().unwrap()["params"];
+    let request_id = &first_pause["requestId"];
+    let network_id = &first_pause["networkId"];
+    assert!(
+        request_id.is_string() && network_id.is_string(),
+        "{first_pause:?}"
+    );
+
+    let (method, params, status, expected_text) = match decision {
+        DocumentResponseDecision::Modify => (
+            "Fetch.continueResponse",
+            json!({
+                "requestId": request_id, "responseCode": 201, "responsePhrase": "Created",
+                "responseHeaders": [{"name": "Content-Type", "value": "text/html"}, {"name": "X-Chain", "value": "first"}],
+            }),
+            201,
+            "head tail",
+        ),
+        DocumentResponseDecision::Replace | DocumentResponseDecision::FulfillRequest => (
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId": request_id, "responseCode": 202,
+                "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                "body": BASE64_STANDARD.encode("<!doctype html><main>replacement</main>"),
+            }),
+            202,
+            "replacement",
+        ),
+        DocumentResponseDecision::DisableWhileReading => {
+            send_cdp_command_without_wait(
+                &mut first,
+                3,
+                "Fetch.getResponseBody",
+                Some(&first_session),
+                json!({"requestId": request_id}),
+            )
+            .await;
+            ("Fetch.disable", json!({}), 200, "head tail")
+        }
+        DocumentResponseDecision::ReplaceNextRegistration => {
+            for (id, method, params) in [
+                (3, "Fetch.disable", json!({})),
+                (4, "Fetch.enable", response_filter),
+            ] {
+                let reply =
+                    send_cdp_command(&mut second, id, method, Some(&second_session), params).await;
+                assert_eq!(reply.last().unwrap()["result"], json!({}), "{reply:?}");
+            }
+            (
+                "Fetch.continueResponse",
+                json!({"requestId": request_id}),
+                200,
+                "head tail",
+            )
+        }
+    };
+    let ack = send_cdp_command(&mut first, 4, method, Some(&first_session), params).await;
+    assert_eq!(
+        ack.last().unwrap()["result"],
+        json!({}),
+        "{decision:?} {ack:?}"
+    );
+    assert!(ack.iter().all(|message| message["id"] != 3), "{ack:?}");
+    if decision == DocumentResponseDecision::DisableWhileReading {
+        tail.notify_one();
+    }
+
+    if decision != DocumentResponseDecision::ReplaceNextRegistration {
+        let next = recv_until_match(&mut second, |message| {
+            message["method"] == "Fetch.requestPaused"
+                && message["sessionId"] == second_session
+                && message["params"]["request"]["url"] == url
+        })
+        .await;
+        let pause = &next.last().unwrap()["params"];
+        assert_eq!(pause["responseStatusCode"], status, "{decision:?} {next:?}");
+        assert_eq!(pause["networkId"], *network_id);
+        assert_ne!(pause["requestId"], *request_id, "{decision:?} {next:?}");
+        if decision == DocumentResponseDecision::Modify {
+            assert!(
+                pause["responseHeaders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|header| { header["name"] == "X-Chain" && header["value"] == "first" }),
+                "{pause:?}"
+            );
+        }
+        if decision != DocumentResponseDecision::DisableWhileReading {
+            tail.notify_one();
+        }
+        let read = send_cdp_command(
+            &mut second,
+            5,
+            "Fetch.getResponseBody",
+            Some(&second_session),
+            json!({"requestId": pause["requestId"]}),
+        )
+        .await;
+        let bytes = BASE64_STANDARD
+            .decode(read.last().unwrap()["result"]["body"].as_str().unwrap())
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains(expected_text));
+        let continued = send_cdp_command(
+            &mut second,
+            6,
+            "Fetch.continueResponse",
+            Some(&second_session),
+            json!({"requestId": pause["requestId"]}),
+        )
+        .await;
+        assert_eq!(
+            continued.last().unwrap()["result"],
+            json!({}),
+            "{continued:?}"
+        );
+    } else {
+        tail.notify_one();
+    }
+
+    let mut replied = false;
+    let mut finished = false;
+    let mut messages = recv_until_match(&mut driver, |message| {
+        replied |= message["id"] == 4;
+        finished |= matches!(
+            message["method"].as_str(),
+            Some("Network.loadingFinished" | "Network.loadingFailed")
+        ) && message["params"]["requestId"] == *network_id;
+        replied && finished
+    })
+    .await;
+    messages.extend(send_cdp_command(
+        &mut driver,
+        5,
+        "Runtime.evaluate",
+        Some(&target.session_id),
+        json!({"expression": "document.querySelector('main').textContent", "returnByValue": true}),
+    ).await);
+    assert_eq!(
+        messages.last().unwrap()["result"]["result"]["value"],
+        expected_text
+    );
+    let replies: Vec<_> = messages
+        .iter()
+        .filter(|message| message["id"] == 4)
+        .collect();
+    assert_eq!(replies.len(), 1, "{messages:?}");
+    let reply = replies[0];
+    assert!(
+        reply["result"].is_object() && reply["result"].get("errorText").is_none(),
+        "{messages:?}"
+    );
+    let responses: Vec<_> = messages
+        .iter()
+        .filter(|message| {
+            message["method"] == "Network.responseReceived"
+                && message["params"]["requestId"] == *network_id
+        })
+        .collect();
+    assert_eq!(responses.len(), 1, "{messages:?}");
+    assert_eq!(responses[0]["params"]["response"]["status"], status);
+    let terminals: Vec<_> = messages
+        .iter()
+        .filter(|message| {
+            matches!(
+                message["method"].as_str(),
+                Some("Network.loadingFinished" | "Network.loadingFailed")
+            ) && message["params"]["requestId"] == *network_id
+        })
+        .collect();
+    assert_eq!(terminals.len(), 1, "{messages:?}");
+    assert_eq!(terminals[0]["method"], "Network.loadingFinished");
+
+    let _ = first.close(None).await;
+    let _ = second.close(None).await;
+    let _ = driver.close(None).await;
+    abort_test_cdp_server(protocol_server).await;
+    fixture_server.abort();
+}

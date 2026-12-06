@@ -614,7 +614,7 @@ fn streaming_response_job(
         moli_fetch::NetworkFetchResult::without_request_observation(response),
         Default::default(),
         None,
-        Vec::new(),
+        None,
     );
     (job, cancellation)
 }
