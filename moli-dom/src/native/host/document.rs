@@ -71,6 +71,7 @@ impl DomHost {
             document_tree_scope_versions: RefCell::new(HashMap::new()),
             id_index: RefCell::new(None),
             name_index: RefCell::new(None),
+            input_form_id_index: RefCell::new(None),
             element_query_index: RefCell::new(ElementQueryIndex::default()),
             live_collection_cache: RefCell::new(HashMap::new()),
             shadow_roots_by_host: RefCell::new(HashMap::new()),
@@ -353,7 +354,10 @@ impl DomHost {
     }
 
     pub(super) fn record_named_index_candidates_in_subtree(&self, root: DomHandle) {
-        if self.id_index.borrow().is_none() && self.name_index.borrow().is_none() {
+        if self.id_index.borrow().is_none()
+            && self.name_index.borrow().is_none()
+            && self.input_form_id_index.borrow().is_none()
+        {
             return;
         }
         for handle in self.dom.light_subtree_handles(root, true) {
@@ -381,6 +385,9 @@ impl DomHost {
         }
         if let Some(index) = self.name_index.borrow_mut().as_mut() {
             Self::update_named_element_index(index, handle, element.name_attribute());
+        }
+        if let Some(index) = self.input_form_id_index.borrow_mut().as_mut() {
+            Self::update_named_element_index(index, handle, Self::input_form_id(element));
         }
     }
 
@@ -638,7 +645,7 @@ impl DomHost {
             .sort_unstable_by(|&left, &right| self.compare_handles_in_document_order(left, right));
     }
 
-    fn compare_handles_in_document_order(
+    pub(super) fn compare_handles_in_document_order(
         &self,
         left: DomHandle,
         right: DomHandle,
@@ -928,6 +935,37 @@ impl DomHost {
 
     pub fn element_handle_by_id(&self, id: &str) -> Option<DomHandle> {
         self.element_handle_by_id_in_tree_scope(self.document_handle(), id)
+    }
+
+    fn input_form_id(element: &Element) -> Option<&str> {
+        if !element.is_html_input() {
+            return None;
+        }
+        element
+            .attribute_ns("", "form")
+            .filter(|value| !value.is_empty())
+    }
+
+    pub(super) fn input_handles_referencing_forms<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<DomHandle> {
+        if self.input_form_id_index.borrow().is_none() {
+            let mut index = NamedElementIndex::default();
+            for node in self.dom.nodes() {
+                if let Some(id) = node.as_element().and_then(Self::input_form_id) {
+                    Self::update_named_element_index(&mut index, node.id(), Some(id));
+                }
+            }
+            *self.input_form_id_index.borrow_mut() = Some(index);
+        }
+
+        let index = self.input_form_id_index.borrow();
+        let index = index.as_ref().expect("input form ID index initialized");
+        ids.into_iter()
+            .filter_map(|id| index.handles_by_value.get(id))
+            .flat_map(|handles| handles.iter().copied())
+            .collect()
     }
 
     pub fn element_handle_by_name(&self, name: &str) -> Option<DomHandle> {
@@ -1899,7 +1937,9 @@ impl DomHost {
         roots: &[DomHandle],
         effects: &mut DomMutationEffects,
     ) -> Vec<DomHandle> {
-        let record_names = self.id_index.borrow().is_some() || self.name_index.borrow().is_some();
+        let record_names = self.id_index.borrow().is_some()
+            || self.name_index.borrow().is_some()
+            || self.input_form_id_index.borrow().is_some();
         let mut shadow_hosts = Vec::new();
         let mut roots = roots.iter().map(|&root| (root, true));
         let mut stack = Vec::new();
