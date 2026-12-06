@@ -1004,6 +1004,66 @@ fn scoped_registry_upgrade_order_follows_cross_document_shadow_tree_adoption() {
 }
 
 #[test]
+fn child_registry_construction_reuses_element_with_parent_html_constructor() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const frame = document.body.appendChild(document.createElement('iframe'));
+              const doc = frame.contentDocument;
+              const registry = frame.contentWindow.customElements;
+              frame.contentWindow.addEventListener('error', event => event.preventDefault());
+              const results = [];
+              for (const [localName, name, Base] of [
+                ['x-parent-base', 'x-parent-base', HTMLElement],
+                ['button', 'x-parent-button', HTMLButtonElement]
+              ]) {
+                const options = localName === name ? undefined : { is: name };
+                const existing = doc.createElement(localName, options);
+                doc.body.append(existing);
+                const constructed = [];
+                class TestElement extends Base {
+                  constructor() {
+                    super();
+                    constructed.push(this);
+                  }
+                }
+                registry.define(name, TestElement, options && { extends: localName });
+                const created = doc.createElement(localName, options);
+                results.push(
+                  existing instanceof TestElement,
+                  created instanceof TestElement,
+                  constructed.length === 2,
+                  constructed[0] === existing,
+                  constructed[1] === created,
+                  created.ownerDocument === doc
+                );
+              }
+              const wrong = doc.body.appendChild(doc.createElement('x-wrong-base'));
+              let wrongCalls = 0;
+              class WrongBase extends HTMLParagraphElement {
+                constructor() {
+                  super();
+                  ++wrongCalls;
+                }
+              }
+              registry.define('x-wrong-base', WrongBase);
+              results.push(!(wrong instanceof WrongBase), wrongCalls === 0);
+
+              const nativeBase = doc.body.appendChild(doc.createElement('x-native-base'));
+              registry.define('x-native-base', HTMLElement);
+              results.push(!nativeBase.matches(':defined'));
+              return results.every(Boolean);
+            })()
+            "#,
+        )
+        .expect("child registry construction with a parent HTML constructor should evaluate");
+
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn adoption_keeps_the_parser_registry_opt_out_after_clone_and_import() {
     let mut vm = new_storage_html_test_vm("https://adopt-registry.test/");
 

@@ -30,7 +30,14 @@ pub(super) fn upgrade_existing_custom_element_with_constructor<'s>(
     let construction_owner = unsafe { &*host_ptr }.custom_element_registry_owner_id();
     unsafe { &mut *host_ptr }
         .custom_elements_mut_for_node_handle(handle)
-        .begin_construction(scope, construction_owner, constructor, wrapper, handle);
+        .begin_construction(
+            scope,
+            construction_owner,
+            constructor,
+            wrapper,
+            handle,
+            definition_name,
+        );
     let dynamic_markup = enter_upgrade_dynamic_markup_insertion(host_ptr, handle);
     let result = match call_custom_element_constructor(scope, host_ptr, constructor) {
         CustomElementConstructorInvocation::Created(created) => {

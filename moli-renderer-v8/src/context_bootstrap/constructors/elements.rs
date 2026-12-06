@@ -396,16 +396,25 @@ fn html_element_constructor_construct_trap_callback<'s>(
         return;
     };
     let active_constructor_name = name.to_rust_string_lossy(scope);
-    let Ok(new_target) = v8::Local::<v8::Function>::try_from(args.get(2)) else {
+    let active_target = args.get(0);
+    let new_target_value = args.get(2);
+    let Ok(new_target) = v8::Local::<v8::Function>::try_from(new_target_value) else {
         throw_type_error(scope, "Invalid custom element constructor target");
         return;
     };
-    if !custom_elements::html_constructor_new_target_passes_early_sanity(
-        scope,
-        host_ptr,
-        new_target,
-        &active_constructor_name,
-    ) {
+    // The exposed interface is a proxy for this native target. Compare
+    // their identity before allowing an active custom-element construction.
+    let new_target_is_active_interface = new_target_value.strict_equals(active_target)
+        || v8::Local::<v8::Proxy>::try_from(new_target_value)
+            .is_ok_and(|proxy| proxy.get_target(scope).strict_equals(active_target));
+    if new_target_is_active_interface
+        || !custom_elements::html_constructor_new_target_passes_early_sanity(
+            scope,
+            host_ptr,
+            new_target,
+            &active_constructor_name,
+        )
+    {
         throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
         return;
     }
@@ -416,7 +425,7 @@ fn html_element_constructor_construct_trap_callback<'s>(
         );
         return;
     };
-    let forwarded = [args.get(0), args.get(1), new_target.into()];
+    let forwarded = [active_target, args.get(1), new_target.into()];
     let Ok(value) = moli_v8_util::js::pending::call(
         scope,
         reflect_construct,

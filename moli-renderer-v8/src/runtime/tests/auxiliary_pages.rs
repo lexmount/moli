@@ -210,7 +210,7 @@ async fn isolated_same_origin_pages_in_separate_groups_cannot_share_memory() {
 }
 
 #[tokio::test]
-async fn cross_owner_construction_matches_registry_window_with_implicit_associations() {
+async fn cross_owner_construction_with_implicit_registry_associations() {
     let runtime = JsRuntime::initialize();
     runtime
         .browser_context_runtime()
@@ -247,20 +247,20 @@ async fn cross_owner_construction_matches_registry_window_with_implicit_associat
         },
         {
             "case": "main-registry-popup-super",
-            "upgraded": false,
-            "created": false,
+            "upgraded": true,
+            "created": true,
             "existingOwner": true,
             "createdOwner": true,
-            "constructorCalls": 0,
+            "constructorCalls": 2,
             "exception": null
         },
         {
             "case": "popup-registry-main-super",
             "upgraded": false,
-            "created": false,
+            "created": true,
             "existingOwner": true,
             "createdOwner": true,
-            "constructorCalls": 0,
+            "constructorCalls": 1,
             "exception": null
         },
         {
@@ -278,7 +278,7 @@ async fn cross_owner_construction_matches_registry_window_with_implicit_associat
 }
 
 #[tokio::test]
-async fn cross_owner_construction_matches_registry_window_with_explicit_associations() {
+async fn cross_owner_construction_with_explicit_registry_associations() {
     let runtime = JsRuntime::initialize();
     runtime
         .browser_context_runtime()
@@ -317,21 +317,21 @@ async fn cross_owner_construction_matches_registry_window_with_explicit_associat
         },
         {
             "case": "main-registry-popup-super",
-            "upgraded": false,
-            "created": false,
+            "upgraded": true,
+            "created": true,
             "existingOwner": true,
             "createdOwner": true,
-            "constructorCalls": 0,
+            "constructorCalls": 2,
             "exception": null,
             "association": true
         },
         {
             "case": "popup-registry-main-super",
-            "upgraded": false,
-            "created": false,
+            "upgraded": true,
+            "created": true,
             "existingOwner": true,
             "createdOwner": true,
-            "constructorCalls": 0,
+            "constructorCalls": 2,
             "exception": null,
             "association": true
         },

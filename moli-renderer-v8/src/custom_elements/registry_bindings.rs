@@ -31,17 +31,26 @@ impl CustomElementRegistryBindings {
         constructions.push(Rc::downgrade(view));
     }
 
-    pub(crate) fn has_pending_construction(
+    fn pending_construction(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         constructor: v8::Local<'_, v8::Function>,
-    ) -> bool {
+    ) -> Option<Rc<super::construction::SharedPendingConstruction>> {
         self.constructions
             .borrow()
             .iter()
             .rev()
             .filter_map(Weak::upgrade)
-            .any(|view| view.matches(scope, constructor))
+            .find(|view| view.matches(scope, constructor))
+    }
+
+    pub(crate) fn pending_constructor_interface(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        constructor: v8::Local<'_, v8::Function>,
+    ) -> Option<&'static str> {
+        self.pending_construction(scope, constructor)
+            .map(|view| view.html_interface())
     }
 
     pub(crate) fn take_pending_construction<'s>(
@@ -49,14 +58,7 @@ impl CustomElementRegistryBindings {
         scope: &mut v8::PinScope<'s, '_>,
         constructor: v8::Local<'_, v8::Function>,
     ) -> Option<super::PendingCustomElementConstruction<'s>> {
-        let view = self
-            .constructions
-            .borrow()
-            .iter()
-            .rev()
-            .filter_map(Weak::upgrade)
-            .find(|view| view.matches(scope, constructor))?;
-        view.take(scope)
+        self.pending_construction(scope, constructor)?.take(scope)
     }
 
     pub(crate) fn for_isolate(scope: &mut v8::PinScope<'_, '_>) -> Rc<Self> {
