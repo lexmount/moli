@@ -105,6 +105,12 @@ impl ScriptVm {
             RendererPageStylesheetCompletion::Blocking(completion) => self
                 .document_runtime
                 .apply_blocking_stylesheet_completion(completion),
+            RendererPageStylesheetCompletion::ReusedLink(load) => {
+                if current {
+                    self.document_runtime
+                        .apply_reused_stylesheet_link_completion(load);
+                }
+            }
             RendererPageStylesheetCompletion::Connected(completion) => self
                 .document_runtime
                 .apply_connected_style_load_completion(completion),

@@ -25,6 +25,9 @@ impl DocumentRuntime {
             crate::page_task_queue::RendererPageStylesheetCompletion::Blocking(completion) => {
                 self.apply_blocking_stylesheet_completion(completion);
             }
+            crate::page_task_queue::RendererPageStylesheetCompletion::ReusedLink(load) => {
+                self.apply_reused_stylesheet_link_completion(load);
+            }
             crate::page_task_queue::RendererPageStylesheetCompletion::Connected(completion) => {
                 self.apply_connected_style_load_completion(completion);
             }
