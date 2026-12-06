@@ -1087,19 +1087,38 @@ impl DomHost {
             return self.element_handles_by_id_or_name_matching(key, accepts_name);
         }
 
-        let Some(root) = self.node(root) else {
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let Some(root_node) = self.node(root) else {
             return Vec::new();
         };
+        let mut matches_key = |element: &Element, handle| {
+            element.id() == Some(key)
+                || (element.name_attribute() == Some(key) && accepts_name(handle))
+        };
+
+        // A small subtree can be searched without building two host-wide
+        // indexes. Bound the traversal so larger subtrees still index once.
+        const SMALL_SUBTREE_NODE_LIMIT: usize = 64;
+        let indexes_cold = self.id_index.borrow().is_none() || self.name_index.borrow().is_none();
+        if indexes_cold
+            && self
+                .dom
+                .light_subtree_handles(root, true)
+                .nth(SMALL_SUBTREE_NODE_LIMIT)
+                .is_none()
+        {
+            return self.dom.collect_matching_elements(root, true, matches_key);
+        }
+
         let mut matches = Vec::new();
         let _ = self.visit_element_candidates_by_id_or_name(key, |handle| {
-            if root.contains(&self.dom, handle)
+            if root_node.contains(&self.dom, handle)
                 && self
                     .node(handle)
                     .and_then(Node::as_element)
-                    .is_some_and(|element| {
-                        element.id() == Some(key)
-                            || (element.name_attribute() == Some(key) && accepts_name(handle))
-                    })
+                    .is_some_and(|element| matches_key(element, handle))
             {
                 matches.push(handle);
             }
@@ -3337,4 +3356,49 @@ fn can_host_shadow_root(element: &Element) -> bool {
             | "section"
             | "span"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_detached_named_lookup_does_not_build_host_indexes() {
+        let url = Url::parse("https://named-subtree.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new(url));
+        host.reset_html_document_shell();
+        let outside = host.create_element("form");
+        host.set_attribute(outside, "name", "match");
+        assert!(host.append_child(host.document_body_handle().unwrap(), outside));
+
+        let detached = host.create_detached_html_document();
+        let root = host.create_element("html");
+        assert!(host.append_child(detached, root));
+        let inside = host.create_element("form");
+        host.set_attribute(inside, "id", "match");
+        host.set_attribute(inside, "name", "match");
+        assert!(host.append_child(root, inside));
+
+        assert!(
+            host.element_handles_by_id_or_name_matching_in_subtree(detached, "absent", |_| true)
+                .is_empty()
+        );
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(detached, "match", |_| true),
+            [inside]
+        );
+        assert!(host.id_index.borrow().is_none());
+        assert!(host.name_index.borrow().is_none());
+
+        for _ in 0..64 {
+            let child = host.create_element("span");
+            assert!(host.append_child(root, child));
+        }
+        assert_eq!(
+            host.element_handles_by_id_or_name_matching_in_subtree(detached, "match", |_| true),
+            [inside]
+        );
+        assert!(host.id_index.borrow().is_some());
+        assert!(host.name_index.borrow().is_some());
+    }
 }
