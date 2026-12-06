@@ -367,14 +367,18 @@ impl PageTargetHost {
         if let Some(committed_title) = self.document.title() {
             title = committed_title.to_owned();
         }
+        let changes_document_url = matches!(
+            history_update,
+            moli_core::page::SessionHistoryUpdateKind::Push
+                | moli_core::page::SessionHistoryUpdateKind::Replace
+                | moli_core::page::SessionHistoryUpdateKind::Traverse { .. }
+        );
         if self.navigation_history.record_session_history_update(
             url.to_string(),
             title,
             history_update,
-        ) && !matches!(
-            history_update,
-            moli_core::page::SessionHistoryUpdateKind::PruneAllButCurrent
-        ) {
+        ) && changes_document_url
+        {
             self.document.record_same_document_url(url);
         }
     }

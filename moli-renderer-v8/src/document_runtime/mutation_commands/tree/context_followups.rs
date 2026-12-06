@@ -48,9 +48,7 @@ impl DocumentRuntime {
         roots: &[DomHandle],
     ) {
         for &root in roots {
-            PageScriptHost::drop_child_browsing_context_subtree_with_window_realm(
-                scope, host_ptr, root,
-            );
+            PageScriptHost::drop_removed_child_browsing_context_subtree(scope, host_ptr, root);
         }
     }
 }

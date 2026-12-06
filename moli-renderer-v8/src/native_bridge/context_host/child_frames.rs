@@ -53,12 +53,18 @@ pub(in crate::native_bridge::context_host) use request_scope::{
     document_sandbox_policy_from_attribute, sandbox_attribute_forces_opaque_origin,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChildHistoryRetirement {
+    Preserve,
+    Discard,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ChildBrowsingContextEntry {
     frame_id: String,
     pub(super) pending_download_policy:
         Option<super::child_documents::ChildNavigationDownloadPolicy>,
-    retiring: bool,
+    retirement: Option<ChildHistoryRetirement>,
     history_identity: Option<ChildHistoryIdentity>,
     restored_history_positions: Option<nested_history::NavigableHistory>,
     restoring_history: bool,

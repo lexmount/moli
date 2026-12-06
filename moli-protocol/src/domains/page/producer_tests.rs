@@ -3859,7 +3859,7 @@ async fn initial_document_navigation_only_committed_root_traversal_supersedes() 
                 &moli_page_types::SessionHistoryUpdate {
                     position: moli_session_history::SessionHistoryPosition::new(index, length)
                         .unwrap(),
-                    update,
+                    update: update.clone(),
                     root_url: url.to_owned(),
                     root_entry_steps: root_steps.to_vec(),
                 },

@@ -2,7 +2,8 @@ use super::*;
 use crate::context_bootstrap::navigation_entry_public_token;
 use crate::native_bridge::OwnerDispatchScope;
 use moli_session_history::{
-    JointSessionHistory, SessionHistoryContextId, SessionHistoryEntry, SessionHistoryStepId,
+    JointSessionHistory, RemovedSessionHistoryStep, SessionHistoryContextId, SessionHistoryEntry,
+    SessionHistoryStepId,
 };
 
 #[derive(Clone, Debug)]
@@ -107,6 +108,30 @@ impl NestedHistoryStore {
 }
 
 impl PageScriptHost {
+    pub(super) fn remove_child_history(
+        &mut self,
+        handle: DomHandle,
+    ) -> Option<(Option<u64>, Vec<RemovedSessionHistoryStep>)> {
+        let (popup, removed) = self
+            .session_histories
+            .remove_child_history(OwnerDispatchScope::Child(handle))?;
+        if let Some(identity) = self
+            .child_browsing_contexts
+            .get(&handle)
+            .and_then(|entry| entry.history_identity.clone())
+        {
+            let root = popup.map_or(
+                OwnerDispatchScope::Top,
+                OwnerDispatchScope::LightweightPopup,
+            );
+            self.nested_history_store(root)
+                .records
+                .lock()
+                .remove(&identity);
+        }
+        Some((popup, removed))
+    }
+
     pub(crate) fn nested_history_store(&mut self, root: OwnerDispatchScope) -> NestedHistoryStore {
         if root == OwnerDispatchScope::Top {
             return self.top_level_navigation_history.nested_history();

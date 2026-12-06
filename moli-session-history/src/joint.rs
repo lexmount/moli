@@ -10,6 +10,14 @@ use crate::{SessionHistoryContextChange, SessionHistoryRevision, SessionHistoryT
 struct SessionHistoryStep {
     id: SessionHistoryStepId,
     entries: BTreeMap<SessionHistoryContextId, SessionHistoryEntry>,
+    child_chain: Box<[SessionHistoryContextId]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemovedSessionHistoryStep {
+    pub index: usize,
+    pub step: SessionHistoryStepId,
+    pub predecessor: SessionHistoryStepId,
 }
 
 /// Page-owned authority for joint history. No URL, Navigation API index, or
@@ -36,6 +44,7 @@ impl JointSessionHistory {
                 .map(|_| SessionHistoryStep {
                     id: SessionHistoryStepId::allocate(),
                     entries: BTreeMap::new(),
+                    child_chain: Box::default(),
                 })
                 .collect(),
             current: position.index,
@@ -90,8 +99,14 @@ impl JointSessionHistory {
     }
 
     pub fn push(&mut self, context: SessionHistoryContextId, entry: SessionHistoryEntry) {
-        let mut next = self.steps[self.current].clone();
-        next.id = SessionHistoryStepId::allocate();
+        let child_chain = std::iter::successors(Some(context), |id| self.parents.get(id).copied())
+            .take_while(|id| *id != SessionHistoryContextId::ROOT)
+            .collect();
+        let mut next = SessionHistoryStep {
+            id: SessionHistoryStepId::allocate(),
+            entries: self.steps[self.current].entries.clone(),
+            child_chain,
+        };
         self.remove_replaced_document_children(&mut next, context, &entry);
         next.entries.insert(context, entry);
         self.steps.truncate(self.current + 1);
@@ -319,6 +334,44 @@ impl JointSessionHistory {
             step.entries.retain(|id, _| !removed.contains(id));
         }
         self.parents.retain(|id, _| !removed.contains(id));
+    }
+
+    /// Remove a destroyed child navigable's history. The initiating navigable's
+    /// ancestry remains available after its Document has been retired.
+    pub fn remove_child_history(
+        &mut self,
+        context: SessionHistoryContextId,
+    ) -> Vec<RemovedSessionHistoryStep> {
+        let mut removed_contexts = self.descendants(context);
+        removed_contexts.push(context);
+        self.parents.retain(|id, _| !removed_contexts.contains(id));
+
+        let current = self.current;
+        let mut retained: Vec<SessionHistoryStep> = Vec::with_capacity(self.steps.len());
+        let mut removed_steps = Vec::new();
+        for (index, mut step) in self.steps.drain(..).enumerate() {
+            step.entries.retain(|id, _| !removed_contexts.contains(id));
+            if let Some(previous) = retained.last()
+                && step.child_chain.contains(&context)
+                && previous.entries == step.entries
+            {
+                removed_steps.push(RemovedSessionHistoryStep {
+                    index,
+                    step: step.id,
+                    predecessor: previous.id,
+                });
+            } else {
+                retained.push(step);
+            }
+            if index == current {
+                self.current = retained.len() - 1;
+            }
+        }
+        self.steps = retained;
+        if !removed_steps.is_empty() {
+            self.revision = SessionHistoryRevision::allocate();
+        }
+        removed_steps
     }
 
     fn descendants(&self, context: SessionHistoryContextId) -> Vec<SessionHistoryContextId> {
