@@ -1,12 +1,9 @@
 use anyhow::Result;
 use moli_core::RendererDevToolsPageCommand;
 
-use super::{
-    DrainedFetchRequests, navigation::NavigationTermination,
-    navigation_interception::PausedNavigation,
-};
+use super::{DrainedFetchRequests, navigation_interception::PausedNavigation};
 use crate::conn::{
-    CdpConnection, CommandOwnerScope, PendingSubresourceFetchAuthRequest,
+    CdpConnection, CommandOwnerScope, NavigationTermination, PendingSubresourceFetchAuthRequest,
     PendingSubresourceFetchRequest, PendingSubresourceFetchResponseRequest, ProtocolStateHandle,
     ProtocolWorkflowDriver, TargetRootDocumentProtocolAttachmentIdentity,
 };

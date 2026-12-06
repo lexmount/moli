@@ -3,14 +3,14 @@ use moli_core::page::PendingPageCommand;
 
 use crate::conn::{
     BackgroundNavigationLoadJob, CdpConnection, CommandOwnerScope, CommandWorkflowContext,
-    DocumentNavigationToken, NavigationDispatchState, NavigationLoadOutcome,
+    DocumentNavigationToken, NavigationDispatchState, NavigationLoadOutcome, NavigationTermination,
     PreparedDocumentCommitState, ProtocolWorkflowDriver,
     TargetRootDocumentProtocolAttachmentIdentity,
 };
 use crate::domains::{
     command_output::{CommandOutputBuffer, CommandOutputPlan},
     fetch::{
-        DocumentNavigationResponse, NavigationTermination, PreparedFetchNavigationResponse,
+        DocumentNavigationResponse, PreparedFetchNavigationResponse,
         prepare_document_navigation_request,
     },
     network,
@@ -63,17 +63,38 @@ impl RendererNavigationSource {
         token: DocumentNavigationToken,
         state: NavigationDispatchState,
     ) -> Self {
-        let mut termination = NavigationTermination::new(conn, Some(&token), &state);
-        let commit = termination
-            .as_mut()
-            .map(NavigationTermination::prepare_document_commit)
-            .unwrap_or_else(PreparedDocumentCommitState::new);
+        let commit = PreparedDocumentCommitState::new();
+        let termination = NavigationTermination::new(conn, Some(&token), &state)
+            .map(|termination| termination.with_prepared_commit(commit.clone()));
         Self {
             token,
             state,
             commit,
             termination,
         }
+    }
+
+    fn prepare_request(
+        conn: &mut CdpConnection,
+        pending: crate::conn::PendingFetchNavigation,
+        auth: Option<moli_core::page::SubresourceAuthCredentials>,
+        prior_journal: Option<moli_fetch::NetworkObservationJournal>,
+    ) -> (Self, DocumentNavigationResponse) {
+        let token = pending
+            .document_navigation_token
+            .clone()
+            .expect("request token");
+        let mut source = Self::new(conn, token, pending.navigation.clone());
+        let request = prepare_document_navigation_request(conn, pending, auth, prior_journal);
+        if matches!(
+            request,
+            DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Transferred(_))
+        ) {
+            // A synchronous pause is already registered before the scheduler
+            // receives the work that publishes it.
+            source.disarm();
+        }
+        (source, request)
     }
 
     fn disarm(&mut self) {
@@ -329,22 +350,8 @@ impl PreparedRendererNavigation {
         prior_journal: Option<moli_fetch::NetworkObservationJournal>,
     ) -> Self {
         let owner = pending.navigation.owner().clone();
-        let navigation = RendererNavigationSource::new(
-            conn,
-            pending
-                .document_navigation_token
-                .as_ref()
-                .expect("request token")
-                .clone(),
-            pending.navigation.clone(),
-        );
-        let transfer = navigation
-            .termination
-            .as_ref()
-            .map(NavigationTermination::response_transfer)
-            .unwrap_or_default();
-        let request =
-            prepare_document_navigation_request(conn, pending, auth, prior_journal, transfer);
+        let (navigation, request) =
+            RendererNavigationSource::prepare_request(conn, pending, auth, prior_journal);
         Self {
             work: RendererNavigationWork::Request(request),
             source: Some(navigation),
@@ -415,10 +422,7 @@ impl PreparedRendererNavigation {
                         Ok(response) => response.run().await,
                         Err(error) => Err(error),
                     },
-                    PreparedFetchNavigationResponse::Streaming(response) => match *response {
-                        Ok(response) => response.run().await,
-                        Err(error) => Err(error),
-                    },
+                    PreparedFetchNavigationResponse::Streaming(response) => response.run().await,
                     PreparedFetchNavigationResponse::Result(response) => response,
                     PreparedFetchNavigationResponse::Transferred(plan) => {
                         retain_background(context, plan);
@@ -637,21 +641,8 @@ impl PreparedPageNavigationCompletion {
         pending: crate::conn::PendingFetchNavigation,
         prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
-        let source = RendererNavigationSource::new(
-            conn,
-            pending
-                .document_navigation_token
-                .as_ref()
-                .expect("pending navigation owns its token")
-                .clone(),
-            pending.navigation.clone(),
-        );
-        let transfer = source
-            .termination
-            .as_ref()
-            .map(NavigationTermination::response_transfer)
-            .unwrap_or_default();
-        let request = prepare_document_navigation_request(conn, pending, None, None, transfer);
+        let (source, request) =
+            RendererNavigationSource::prepare_request(conn, pending, None, None);
         Self {
             source,
             response: PageNavigationResponse::Request(request),
@@ -672,10 +663,7 @@ impl PreparedPageNavigationCompletion {
                     Ok(response) => response.run().await,
                     Err(error) => Err(error),
                 },
-                PreparedFetchNavigationResponse::Streaming(response) => match *response {
-                    Ok(response) => response.run().await,
-                    Err(error) => Err(error),
-                },
+                PreparedFetchNavigationResponse::Streaming(response) => response.run().await,
                 PreparedFetchNavigationResponse::Result(response) => response,
                 PreparedFetchNavigationResponse::Transferred(plan) => {
                     if let Some(result) = self.source.state.result_projection.automation_result() {

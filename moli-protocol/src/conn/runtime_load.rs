@@ -1024,7 +1024,6 @@ pub(crate) struct PreparedStreamingNavigationResponse {
     response_headers_override: Vec<(String, Vec<u8>)>,
     body_progress_source: MainDocumentBodyProgressSource,
     shared_resource_runtime: Option<moli_core::network::BrowserResourceRuntime>,
-    reply_boundary: RendererReplyBoundary,
 }
 
 pub(crate) struct BackgroundNavigationEarlyResult {
@@ -1332,14 +1331,6 @@ impl PreparedStreamingNavigationResponse {
         self
     }
 
-    pub(crate) fn with_body_completion_sink(
-        mut self,
-        sink: BackgroundNavigationBodyCompletionSink,
-    ) -> Self {
-        self.body_completion_sink = Some(sink);
-        self
-    }
-
     pub(crate) async fn run(mut self) -> Result<NavigationLoadOutcome> {
         let mut engine = self.engine;
         if let Some(resource_runtime) = self.shared_resource_runtime.take()
@@ -1347,6 +1338,13 @@ impl PreparedStreamingNavigationResponse {
         {
             return Err(error);
         }
+        // A caller without a completion sink receives body settlement in the
+        // native reply. The actor can publish it separately after commit.
+        let reply_boundary = if self.body_completion_sink.is_some() {
+            RendererReplyBoundary::DocumentCommit
+        } else {
+            RendererReplyBoundary::Stage
+        };
         build_navigation_from_streaming_raw_response_with_engine_async(
             &mut engine,
             self.page_reservation,
@@ -1362,7 +1360,7 @@ impl PreparedStreamingNavigationResponse {
             self.body_completion_sink,
             self.reserved_service_worker_client,
             CommittedDocumentResourceSource::Synthetic,
-            self.reply_boundary,
+            reply_boundary,
         )
         .await
     }
@@ -2731,50 +2729,17 @@ impl CdpConnection {
 
     pub(crate) fn prepare_streaming_navigation_response(
         &mut self,
-        token: Option<&DocumentNavigationToken>,
+        token: &DocumentNavigationToken,
         navigation: &NavigationDispatchState,
         response: NetworkFetchResult<StreamingRawResponse>,
         body_progress_source: MainDocumentBodyProgressSource,
         response_code: Option<u16>,
         response_headers_override: Vec<(String, Vec<u8>)>,
-    ) -> Result<PreparedStreamingNavigationResponse> {
-        let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
-        let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
-        let page_reservation =
-            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
-        let (response, network_observation_journal) =
-            response.into_parts_with_observation_journal();
-        Ok(PreparedStreamingNavigationResponse {
-            reserved_service_worker_client: None,
-            body_completion_sink: None,
-            engine,
-            page_reservation,
-            load_inputs,
-            requested_url: navigation.requested_url.clone(),
-            request_method: navigation.request_method.clone(),
-            request_headers: navigation.request_headers.clone(),
-            response,
-            network_observation_journal,
-            response_code,
-            response_headers_override,
-            body_progress_source,
-            shared_resource_runtime: None,
-            reply_boundary: RendererReplyBoundary::Stage,
-        })
-    }
-
-    pub(crate) fn background_streaming_response_navigation_load_job_for_navigation(
-        &mut self,
-        token: &DocumentNavigationToken,
-        navigation: &NavigationDispatchState,
-        response: StreamingRawResponse,
-        network_observation_journal: NetworkObservationJournal,
-        response_code: Option<u16>,
-        response_headers_override: Vec<(String, Vec<u8>)>,
-        body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<PreparedStreamingNavigationResponse, BackgroundNavigationClaimError> {
         // Reject stale or duplicate work before reserving a renderer Page.
         // Dropping the rejected response cancels only its own transport.
+        let (response, network_observation_journal) =
+            response.into_parts_with_observation_journal();
         let BackgroundNavigationClaim { load_inputs, .. } = self.claim_background_navigation(
             token,
             navigation,
@@ -2785,9 +2750,18 @@ impl CdpConnection {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let page_reservation =
             self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
+        let body_completion_sink = self
+            .background_navigation_completion_sender_for_owner(navigation.owner())
+            .map(|sender| {
+                BackgroundNavigationBodyCompletionSink::new(
+                    sender,
+                    token.clone(),
+                    navigation.clone(),
+                )
+            });
         Ok(PreparedStreamingNavigationResponse {
             reserved_service_worker_client: None,
-            body_completion_sink: None,
+            body_completion_sink,
             engine,
             page_reservation,
             load_inputs,
@@ -2800,7 +2774,6 @@ impl CdpConnection {
             response_headers_override,
             body_progress_source,
             shared_resource_runtime,
-            reply_boundary: RendererReplyBoundary::DocumentCommit,
         })
     }
 

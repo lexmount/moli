@@ -2,13 +2,12 @@ use anyhow::Result;
 
 use crate::automation::DevToolsNetworkResourceType;
 use crate::conn::{
-    CapturedBody, CdpConnection, DocumentBodySource, DocumentNavigationToken, FetchAuthChallenge,
-    NavigationDispatchState, NavigationResponseStageOverride, PendingFetchNavigation,
-    PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
-    PendingSubresourceFetchOwnerKind, TargetFetchAuthRequiredSession,
-    TargetFetchResponseStageSession, decode_data_url_response,
+    CapturedBody, CdpConnection, DocumentBodySource, FetchAuthChallenge, NavigationDispatchState,
+    NavigationResponseStageOverride, PendingFetchNavigation, PendingSubresourceFetchAuthStage,
+    PendingSubresourceFetchAuthStageChain, PendingSubresourceFetchOwnerKind,
+    TargetFetchAuthRequiredSession, TargetFetchResponseStageSession, decode_data_url_response,
 };
-use crate::domains::{command_output::CommandOutputBuffer, network, page};
+use crate::domains::{command_output::CommandOutputBuffer, network};
 use moli_cookie_jar::StoredCookieQueryReport;
 use moli_core::page::{SubresourceAuthCredentials, SubresourceAuthScheme};
 use moli_fetch::{
@@ -19,81 +18,6 @@ use url::Url;
 use super::helpers::{
     navigation_response_stage_request_paused_event, pending_fetch_auth_navigation_required_event,
 };
-
-/// Settles the source navigation if the operation holding it ends before
-/// completing or transferring it.
-pub(crate) struct NavigationTermination {
-    prepared_commit: Option<crate::conn::PreparedDocumentCommitState>,
-    transferred: NavigationResponseTransfer,
-    pending: Option<
-        Box<(
-            tokio::sync::mpsc::UnboundedSender<page::BackgroundNavigationCompletion>,
-            DocumentNavigationToken,
-            NavigationDispatchState,
-        )>,
-    >,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct NavigationResponseTransfer(std::rc::Rc<std::cell::Cell<bool>>);
-
-impl NavigationResponseTransfer {
-    pub(super) fn mark_transferred(&self) {
-        self.0.set(true);
-    }
-}
-
-impl NavigationTermination {
-    pub(crate) fn new(
-        conn: &CdpConnection,
-        token: Option<&DocumentNavigationToken>,
-        navigation: &NavigationDispatchState,
-    ) -> Option<Self> {
-        Some(Self {
-            prepared_commit: None,
-            transferred: NavigationResponseTransfer::default(),
-            pending: Some(Box::new((
-                conn.background_navigation_completion_sender_for_owner(navigation.owner())?,
-                token?.clone(),
-                navigation.clone(),
-            ))),
-        })
-    }
-
-    pub(crate) fn disarm(&mut self) {
-        self.pending.take();
-    }
-
-    pub(crate) fn response_transfer(&self) -> NavigationResponseTransfer {
-        self.transferred.clone()
-    }
-
-    pub(crate) fn prepare_document_commit(&mut self) -> crate::conn::PreparedDocumentCommitState {
-        let commit = crate::conn::PreparedDocumentCommitState::new();
-        self.prepared_commit = Some(commit.clone());
-        commit
-    }
-}
-
-impl Drop for NavigationTermination {
-    fn drop(&mut self) {
-        if let Some(pending) = self.pending.take().filter(|_| !self.transferred.0.get()) {
-            let (sender, token, navigation) = *pending;
-            let completion = if let Some(commit) = self.prepared_commit.take() {
-                page::BackgroundNavigationCompletion::PreparedDocument(Box::new(
-                    commit.cancel(token, navigation),
-                ))
-            } else {
-                page::BackgroundNavigationCompletion::new(
-                    token,
-                    navigation,
-                    Err(moli_fetch::FetchCancelled.into()),
-                )
-            };
-            let _ = sender.send(completion);
-        }
-    }
-}
 
 pub(super) fn navigation_response_handler(
     conn: &CdpConnection,
