@@ -97,6 +97,7 @@ mod traversal;
 mod traversal_coordinator;
 mod traversal_receivers;
 mod trusted_types;
+mod value_errors;
 mod value_event_init;
 mod value_events;
 mod view_transition_dictionary;
