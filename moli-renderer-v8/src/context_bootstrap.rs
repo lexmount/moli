@@ -410,6 +410,11 @@ pub(crate) use self::file_api::{
     finish_file_reader_read, flush_one_pending_file_reading_task, queue_file_reading_task,
     selected_file_from_object, set_file_relative_path,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use self::file_api::{
+    build_clipboard_data_transfer, clipboard_data_transfer_contents,
+    disable_clipboard_data_transfer,
+};
 pub(crate) use self::form_data_runtime::form_data_request_body;
 pub(crate) use self::geometry_clone::{
     GeometryClonePayload, build_geometry_object_from_clone_payload,
