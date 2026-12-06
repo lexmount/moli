@@ -1843,6 +1843,26 @@ async fn webdriver_classic_new_window_matches_wpt_tab_payload_and_context_semant
     .await;
     assert_eq!(opener, json!({ "value": null }));
 
+    for (document, expected_length) in [("<p>First</p>", 1), ("<p>Second</p>", 2)] {
+        let navigated = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &url_path,
+            json!({ "url": classic_data_url(document) }),
+        )
+        .await;
+        assert_eq!(navigated, json!({ "value": null }));
+
+        let length = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &execute_path,
+            json!({ "script": "return history.length;", "args": [] }),
+        )
+        .await;
+        assert_eq!(length, json!({ "value": expected_length }));
+    }
+
     let _ = classic_request_json(
         app.clone(),
         Method::DELETE,
