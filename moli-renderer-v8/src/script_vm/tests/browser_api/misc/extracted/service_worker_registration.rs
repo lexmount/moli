@@ -3908,3 +3908,78 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
         .await
         .expect("service worker restart update server should finish");
 }
+
+#[tokio::test]
+async fn navigator_service_worker_register_validates_urls_before_scheduling_jobs() {
+    let worker_body = "self.addEventListener('install', () => {});";
+    let (base_url, server) = spawn_service_worker_response_server_with_headers(vec![(
+        "/app/worker.js",
+        "text/javascript; charset=utf-8",
+        vec![("Cache-Control", "no-store")],
+        worker_body,
+    )])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, browser_context_runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &format!("{base_url}/app/page.html"),
+            &loader,
+        );
+
+    vm.eval(
+        r#"
+            (() => {
+              globalThis.__serviceWorkerRegistrationUrlProbe = "pending";
+              (async () => {
+                const sw = navigator.serviceWorker;
+                const rejection = async (script, options) => {
+                  try {
+                    await sw.register(script, options);
+                    return "resolved";
+                  } catch (error) {
+                    return [
+                      error && error.name,
+                      error instanceof TypeError,
+                      error instanceof DOMException
+                    ].join("|");
+                  }
+                };
+                const encodedSlash = await rejection("worker%2f.js", { scope: "./scope/" });
+                const dataScript = await rejection("data:text/javascript,", { scope: "./scope/" });
+                const dataScope = await rejection("worker.js", { scope: "data:text/html," });
+
+                const newest = registration =>
+                  registration.installing || registration.waiting || registration.active;
+                const first = await sw.register("././worker.js", { scope: "./scope/" });
+                const firstScriptURL = newest(first) && newest(first).scriptURL;
+                globalThis.__serviceWorkerRegistrationUrlProbe = JSON.stringify({
+                  encodedSlash,
+                  dataScript,
+                  dataScope,
+                  firstScriptURL
+                });
+              })().catch((error) => {
+                globalThis.__serviceWorkerRegistrationUrlProbe =
+                  "error:" + String(error && error.message);
+              });
+            })()
+            "#,
+    )
+    .expect("service worker registration URL probe should evaluate");
+
+    let expected = format!(
+        r#"{{"encodedSlash":"TypeError|true|false","dataScript":"TypeError|true|false","dataScope":"TypeError|true|false","firstScriptURL":"{base_url}/app/worker.js"}}"#
+    );
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &browser_context_runtime,
+        &loader,
+        "String(globalThis.__serviceWorkerRegistrationUrlProbe)",
+        &expected,
+    )
+    .await;
+
+    server
+        .await
+        .expect("service worker registration URL server should finish");
+}
