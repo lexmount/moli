@@ -183,6 +183,8 @@ IndexedDB/idbindex-rename-abort.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbindex-rename-abort.any.js?moli-wpt-any=window
 IndexedDB/idbindex-rename-errors.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbindex-rename-errors.any.js?moli-wpt-any=window
+IndexedDB/idbindex-rename.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idbindex-rename.any.js?moli-wpt-any=window
 IndexedDB/idbindex-request-source.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbindex-request-source.any.js?moli-wpt-any=window
 IndexedDB/idbindex_count.any.js?moli-wpt-any=dedicatedworker
@@ -240,6 +242,8 @@ IndexedDB/idbobjectstore-rename-abort.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbobjectstore-rename-abort.any.js?moli-wpt-any=window
 IndexedDB/idbobjectstore-rename-errors.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbobjectstore-rename-errors.any.js?moli-wpt-any=window
+IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=window
 IndexedDB/idbobjectstore-request-source.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbobjectstore-request-source.any.js?moli-wpt-any=window
 IndexedDB/idbobjectstore-transaction-SameObject.any.js?moli-wpt-any=dedicatedworker
@@ -290,6 +294,10 @@ IndexedDB/idbrequest_result.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbrequest_result.any.js?moli-wpt-any=window
 IndexedDB/idbtransaction-db-SameObject.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbtransaction-db-SameObject.any.js?moli-wpt-any=window
+IndexedDB/idbtransaction-objectStore-exception-order.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idbtransaction-objectStore-exception-order.any.js?moli-wpt-any=window
+IndexedDB/idbtransaction-objectStore-finished.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idbtransaction-objectStore-finished.any.js?moli-wpt-any=window
 IndexedDB/idbtransaction-oncomplete.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbtransaction-oncomplete.any.js?moli-wpt-any=window
 IndexedDB/idbtransaction.any.js?moli-wpt-any=dedicatedworker
@@ -300,6 +308,8 @@ IndexedDB/idbtransaction_objectStoreNames.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbtransaction_objectStoreNames.any.js?moli-wpt-any=window
 IndexedDB/idbversionchangeevent.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbversionchangeevent.any.js?moli-wpt-any=window
+IndexedDB/idlharness.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idlharness.any.js?moli-wpt-any=window
 IndexedDB/index_sort_order.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/index_sort_order.any.js?moli-wpt-any=window
 IndexedDB/interleaved-cursors-large.any.js?moli-wpt-any=dedicatedworker
@@ -377,6 +387,7 @@ IndexedDB/structured-clone-transaction-state.any.js?moli-wpt-any=window
 IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=dedicatedworker
+IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?41-60=&moli-wpt-any=dedicatedworker
@@ -397,10 +408,14 @@ IndexedDB/transaction-abort-request-error.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-abort-request-error.any.js?moli-wpt-any=window
 IndexedDB/transaction-create_in_versionchange.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-create_in_versionchange.any.js?moli-wpt-any=window
+IndexedDB/transaction-deactivation-timing.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/transaction-deactivation-timing.any.js?moli-wpt-any=window
 IndexedDB/transaction-lifetime-empty.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-lifetime-empty.any.js?moli-wpt-any=window
 IndexedDB/transaction-lifetime.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-lifetime.any.js?moli-wpt-any=window
+IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/transaction-relaxed-durability.any.js?moli-wpt-any=window
 IndexedDB/transaction-requestqueue.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/transaction-requestqueue.any.js?moli-wpt-any=window
 IndexedDB/transaction-scheduling-across-connections.any.js?moli-wpt-any=dedicatedworker
@@ -4512,6 +4527,7 @@ custom-elements/registries/element-mutation.html
 custom-elements/registries/per-document.html
 custom-elements/registries/scoped-custom-element-registry-customelementregistry-attribute.html
 custom-elements/registries/scoped-registry-append-does-not-upgrade.html
+custom-elements/registries/scoped-registry-define-upgrade-criteria.html
 custom-elements/registries/scoped-registry-define-upgrade-order.html
 custom-elements/registries/scoped-registry-initialize-upgrades.html
 custom-elements/registries/scoped-registry-initialize.html
@@ -4758,6 +4774,7 @@ dom/nodes/ParentNode-children.html
 dom/nodes/ParentNode-prepend.html
 dom/nodes/ParentNode-querySelector-All.html
 dom/nodes/ParentNode-querySelector-case-insensitive.html
+dom/nodes/ParentNode-querySelector-escapes.html
 dom/nodes/ParentNode-querySelector-scope.html
 dom/nodes/ParentNode-querySelectorAll-removed-elements.html
 dom/nodes/ParentNode-querySelectors-exclusive.html
@@ -7238,8 +7255,10 @@ html/semantics/forms/form-submission-0/form-double-submit-default-action.html
 html/semantics/forms/form-submission-0/form-double-submit-input-type-change.html
 html/semantics/forms/form-submission-0/form-double-submit-multiple-targets.html
 html/semantics/forms/form-submission-0/form-double-submit-preventdefault-click.html
+html/semantics/forms/form-submission-0/form-double-submit-preventdefault.html
 html/semantics/forms/form-submission-0/form-double-submit-to-different-origin-frame.html
 html/semantics/forms/form-submission-0/form-double-submit.html
+html/semantics/forms/form-submission-0/form-submission-algorithm.html
 html/semantics/forms/form-submission-0/form-submit-iframe-then-location-navigate.html
 html/semantics/forms/form-submission-0/getactionurl.html
 html/semantics/forms/form-submission-0/jsurl-navigation-then-form-submit.html
@@ -7262,6 +7281,7 @@ html/semantics/forms/textfieldselection/selection-not-application.html?week,mont
 html/semantics/forms/textfieldselection/selection-start-end-extra.html
 html/semantics/forms/textfieldselection/selection-start-end.html
 html/semantics/forms/textfieldselection/selection-value-interactions.html
+html/semantics/forms/textfieldselection/selection.html
 html/semantics/forms/textfieldselection/setSelectionRange.html
 html/semantics/forms/textfieldselection/textarea-setRangeText-utf16-code-unit-crash.html
 html/semantics/forms/textfieldselection/textfieldselection-setRangeText.html
@@ -7356,6 +7376,7 @@ html/semantics/forms/the-input-element/input-submit-remove-jssubmit.html
 html/semantics/forms/the-input-element/input-type-button.html
 html/semantics/forms/the-input-element/input-type-change-empty-crash.html
 html/semantics/forms/the-input-element/input-type-change-submit.html
+html/semantics/forms/the-input-element/input-type-change-value.html
 html/semantics/forms/the-input-element/input-type-checkbox.html
 html/semantics/forms/the-input-element/input-type-number-rtl-invalid-crash.html
 html/semantics/forms/the-input-element/input-untrusted-key-event.html
@@ -8011,6 +8032,7 @@ html/syntax/parsing/Element.getElementsByTagName-foreign-01.html
 html/syntax/parsing/Element.getElementsByTagName-foreign-02.html
 html/syntax/parsing/adoption_agency_check_the_end_tag_name.html
 html/syntax/parsing/ambiguous-ampersand.html
+html/syntax/parsing/cdata-in-integration-point-fragment.html
 html/syntax/parsing/crashtests/adoption-agency-001.html
 html/syntax/parsing/crashtests/adoption-agency-002.html
 html/syntax/parsing/crashtests/adoption-agency-bailout-001.html
