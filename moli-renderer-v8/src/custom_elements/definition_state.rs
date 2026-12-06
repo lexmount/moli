@@ -1,6 +1,7 @@
 use super::super::document_runtime::DomHandle;
 use super::PendingCustomElementConstruction;
 use super::definition::CustomElementStore;
+use super::html_constructor::registered_constructor_interface;
 
 impl CustomElementStore {
     /// Returns true when there is nothing for the upgrade / lifecycle pipeline
@@ -19,12 +20,16 @@ impl CustomElementStore {
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
         handle: DomHandle,
+        definition_name: &str,
     ) {
-        let realm = self.registry.construction_realm(scope);
+        let html_interface = registered_constructor_interface(
+            self.definition_extends_local_name(definition_name)
+                .as_deref(),
+        );
         self.construction_stack.begin_existing_element_upgrade(
             scope,
             owner,
-            realm,
+            html_interface,
             constructor,
             wrapper,
             handle,
@@ -38,12 +43,16 @@ impl CustomElementStore {
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
         handle: DomHandle,
+        definition_name: &str,
     ) {
-        let realm = self.registry.construction_realm(scope);
+        let html_interface = registered_constructor_interface(
+            self.definition_extends_local_name(definition_name)
+                .as_deref(),
+        );
         self.construction_stack.begin_synchronous_create_element(
             scope,
             owner,
-            realm,
+            html_interface,
             constructor,
             wrapper,
             handle,
@@ -68,13 +77,13 @@ impl CustomElementStore {
             .take_pending_wrapper_for(scope, new_target)
     }
 
-    pub(crate) fn has_pending_wrapper_for(
+    pub(crate) fn pending_constructor_interface(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
+    ) -> Option<&'static str> {
         self.construction_stack
-            .has_pending_wrapper_for(scope, new_target)
+            .pending_constructor_interface(scope, new_target)
     }
 
     pub(crate) fn upgraded_handles(&self) -> impl Iterator<Item = DomHandle> + '_ {

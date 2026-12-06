@@ -62,9 +62,16 @@ fn registry_data_shares_definitions_and_promises_without_sharing_native_handles(
         constructor,
         wrapper,
         pending_handle,
+        "x-shared",
     );
-    assert!(source.has_pending_wrapper_for(scope, constructor));
-    assert!(!target.has_pending_wrapper_for(scope, constructor));
+    assert_eq!(
+        source.pending_constructor_interface(scope, constructor),
+        Some("HTMLElement")
+    );
+    assert_eq!(
+        target.pending_constructor_interface(scope, constructor),
+        None
+    );
     source.mark_failed_construction_handle(pending_handle);
     assert!(!target.is_failed_construction_handle(pending_handle));
 
