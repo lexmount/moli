@@ -210,7 +210,6 @@ pub(crate) fn finish_document_body_read(
     target: &NavigationTargetOwner,
     completed: CompletedDocumentBodyRead<serde_json::Value>,
 ) -> (CommandOutputPlan, CommandOutputPlan) {
-    let capture_failed = completed.capture_failed();
     let Some(finished) =
         conn.finish_pending_fetch_response_body_read_for_owner(target.scope(), completed)
     else {
@@ -219,35 +218,22 @@ pub(crate) fn finish_document_body_read(
             CommandOutputPlan::default(),
         );
     };
-    let (reply, failure) = match finished.result {
-        Ok(value) => (CommandOutputPlan::result(value), None),
-        Err(error) => (
-            CommandOutputPlan::error(-32000, format!("{error:#}")),
-            capture_failed.then_some(error),
-        ),
+    let reply = match finished.result {
+        Ok(value) => CommandOutputPlan::result(value),
+        Err(error) => CommandOutputPlan::error(-32000, format!("{error:#}")),
     };
     let mut navigation = CommandOutputPlan::default();
     if let Some(mut transfer) = finished.released {
-        let (token, source) = transfer.navigation_parts_mut();
+        let (_, source) = transfer.navigation_parts_mut();
         if source
             .reply_session_id()
             .is_some_and(|id| !conn.has_attached_devtools_session(id))
         {
             source.reply_to = None;
         }
-        navigation = if let Some(error) = failure {
-            super::document_navigation::resume_response(
-                conn,
-                token.cloned(),
-                source.clone(),
-                super::PreparedFetchNavigationResponse::Result(Err(error)),
-                Vec::new(),
-            )
-        } else {
-            super::navigation_interception::PausedNavigation::Response(Box::new(transfer))
-                .resume(conn)
-                .unwrap_or_default()
-        };
+        navigation = super::navigation_interception::PausedNavigation::Response(Box::new(transfer))
+            .resume(conn)
+            .unwrap_or_default();
     }
     (reply, navigation)
 }

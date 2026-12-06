@@ -639,6 +639,11 @@ impl TargetFetchState {
         let Some(transfer) = self.take_available_fetch_response_transfer(request_id) else {
             return Ok(None);
         };
+        if let Some(error) = transfer.original_response_failure() {
+            let message = anyhow::Error::msg(format!("{error:#}"));
+            self.register_pending_fetch_response_transfer(request_id.to_owned(), transfer);
+            return Err(message);
+        }
         let opened = match transfer.open_body_stream(handle) {
             Ok(opened) => opened,
             Err(transfer) => {

@@ -436,6 +436,256 @@ enum DocumentResponseDecision {
     ReplaceNextRegistration,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TruncatedBodyDecision {
+    DisableDuringRead,
+    DisableAfterRead,
+    Continue,
+    Fulfill,
+}
+
+#[tokio::test]
+async fn websocket_cdp_truncated_document_body_stays_failed_until_replaced() {
+    for decision in [
+        TruncatedBodyDecision::DisableDuringRead,
+        TruncatedBodyDecision::DisableAfterRead,
+        TruncatedBodyDecision::Continue,
+        TruncatedBodyDecision::Fulfill,
+    ] {
+        verify_truncated_document_body(decision).await;
+    }
+}
+
+async fn verify_truncated_document_body(decision: TruncatedBodyDecision) {
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let (fixture_addr, fixture_server) =
+        spawn_response_stage_document_fixture_with_tail(cut.clone(), None, false).await;
+    let url = format!("http://{fixture_addr}/page");
+    let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
+    let (mut driver, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut driver, 1).await;
+    let target = cdp_create_attached_target(&mut driver, 2, &context).await;
+    let enabled = send_cdp_command(
+        &mut driver,
+        3,
+        "Network.enable",
+        Some(&target.session_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    let enabled = send_cdp_command(
+        &mut driver,
+        10,
+        "Page.enable",
+        Some(&target.session_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    let (mut handler, session_id) = attach_fetch_handler(
+        &endpoint,
+        &target.target_id,
+        json!({"patterns": [{"urlPattern": "*page", "requestStage": "Response"}]}),
+    )
+    .await;
+    send_cdp_command_without_wait(
+        &mut driver,
+        4,
+        "Page.navigate",
+        Some(&target.session_id),
+        json!({"url": url}),
+    )
+    .await;
+    let pause = recv_until_match(&mut handler, |message| {
+        message["method"] == "Fetch.requestPaused"
+            && message["sessionId"] == session_id
+            && message["params"]["request"]["url"] == url
+    })
+    .await;
+    let pause = &pause.last().unwrap()["params"];
+    let request_id = &pause["requestId"];
+    let network_id = &pause["networkId"];
+    send_cdp_command_without_wait(
+        &mut handler,
+        3,
+        "Fetch.getResponseBody",
+        Some(&session_id),
+        json!({"requestId": request_id}),
+    )
+    .await;
+    let barrier = send_cdp_command(&mut handler, 4, "Browser.getVersion", None, json!({})).await;
+    assert!(
+        barrier.iter().all(|message| message["id"] != 3),
+        "{barrier:?}"
+    );
+    if decision == TruncatedBodyDecision::DisableDuringRead {
+        let disabled = send_cdp_command(
+            &mut handler,
+            5,
+            "Fetch.disable",
+            Some(&session_id),
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            disabled.last().unwrap()["result"],
+            json!({}),
+            "{disabled:?}"
+        );
+        assert!(
+            disabled.iter().all(|message| message["id"] != 3),
+            "{disabled:?}"
+        );
+    }
+    cut.notify_one();
+    let read = recv_until_id(&mut handler, 3).await;
+    let error = read.last().unwrap()["error"]["message"]
+        .as_str()
+        .expect("truncated body read fails");
+    assert!(
+        error.contains("failed to read page body from stream"),
+        "{read:?}"
+    );
+
+    let follow_up = match decision {
+        TruncatedBodyDecision::DisableDuringRead => None,
+        TruncatedBodyDecision::DisableAfterRead => {
+            for (id, method) in [
+                (6, "Fetch.getResponseBody"),
+                (7, "Fetch.takeResponseBodyAsStream"),
+            ] {
+                let retry = send_cdp_command(
+                    &mut handler,
+                    id,
+                    method,
+                    Some(&session_id),
+                    json!({"requestId": request_id}),
+                )
+                .await;
+                assert_eq!(
+                    retry.last().unwrap()["error"]["message"],
+                    error,
+                    "{retry:?}"
+                );
+            }
+            Some(("Fetch.disable", json!({})))
+        }
+        TruncatedBodyDecision::Continue => {
+            Some(("Fetch.continueResponse", json!({"requestId": request_id})))
+        }
+        TruncatedBodyDecision::Fulfill => {
+            let omitted_body = send_cdp_command(
+                &mut handler,
+                6,
+                "Fetch.fulfillRequest",
+                Some(&session_id),
+                json!({"requestId": request_id, "responseCode": 200}),
+            )
+            .await;
+            assert_eq!(
+                omitted_body.last().unwrap()["error"]["message"],
+                "ResponseBodyUnavailable",
+                "{omitted_body:?}"
+            );
+            Some((
+                "Fetch.fulfillRequest",
+                json!({
+                    "requestId": request_id, "responseCode": 200,
+                    "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                    "body": BASE64_STANDARD.encode("<!doctype html><main>replacement</main>"),
+                }),
+            ))
+        }
+    };
+    if let Some((method, params)) = follow_up {
+        let response = send_cdp_command(&mut handler, 8, method, Some(&session_id), params).await;
+        assert_eq!(
+            response.last().unwrap()["result"],
+            json!({}),
+            "{response:?}"
+        );
+    }
+
+    let mut replied = false;
+    let mut document_loaded = false;
+    let mut observed = recv_until_match(&mut driver, |message| {
+        replied |= message["id"] == 4;
+        document_loaded |=
+            message["method"] == "Page.loadEventFired" && message["sessionId"] == target.session_id;
+        replied && document_loaded
+    })
+    .await;
+    observed.extend(send_cdp_command(&mut driver, 5, "Browser.getVersion", None, json!({})).await);
+    let replies: Vec<_> = observed
+        .iter()
+        .filter(|message| message["id"] == 4)
+        .collect();
+    let failed: Vec<_> = observed
+        .iter()
+        .filter(|message| {
+            message["method"] == "Network.loadingFailed"
+                && message["params"]["requestId"] == *network_id
+        })
+        .collect();
+    assert_eq!(replies.len(), 1, "{decision:?} {observed:?}");
+    if decision == TruncatedBodyDecision::Fulfill {
+        assert!(
+            replies[0]["result"].get("errorText").is_none(),
+            "{observed:?}"
+        );
+        assert!(failed.is_empty(), "{observed:?}");
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|message| message["method"] == "Network.loadingFinished"
+                    && message["params"]["requestId"] == *network_id)
+                .count(),
+            1,
+            "{observed:?}"
+        );
+        assert_eq!(
+            cdp_runtime_evaluate_string(
+                &mut driver,
+                &target.session_id,
+                6,
+                "document.querySelector('main').textContent"
+            )
+            .await,
+            "replacement"
+        );
+    } else {
+        assert_eq!(
+            replies[0]["result"]["errorText"], "net::ERR_FAILED",
+            "{decision:?} {observed:?}"
+        );
+        assert_eq!(failed.len(), 1, "{decision:?} {observed:?}");
+        assert_eq!(
+            failed[0]["params"]["errorText"],
+            replies[0]["result"]["errorText"]
+        );
+        assert!(
+            observed
+                .iter()
+                .any(|message| message["method"] == "Page.frameNavigated"
+                    && message["params"]["frame"]["unreachableUrl"] == url),
+            "{observed:?}"
+        );
+        assert!(
+            !observed
+                .iter()
+                .any(|message| message["method"] == "Network.responseReceived"
+                    && message["params"]["requestId"] == *network_id),
+            "{observed:?}"
+        );
+    }
+    let _ = handler.close(None).await;
+    let _ = driver.close(None).await;
+    abort_test_cdp_server(protocol_server).await;
+    fixture_server.abort();
+}
+
 #[tokio::test]
 async fn websocket_cdp_document_response_handlers_share_one_navigation() {
     for decision in [

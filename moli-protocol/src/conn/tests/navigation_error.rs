@@ -477,10 +477,13 @@ fn failing_streamed_document(
 #[tokio::test]
 async fn fetch_body_materialization_preserves_error_type_and_request_identity() {
     let (_ctx, _token, navigation) = navigation_fixture();
-    let (error, body) = failing_streamed_document(&navigation)
+    let (reported, body) = failing_streamed_document(&navigation)
         .materialize_body_limited_async(1024)
         .await
         .expect_err("partial transport failure must fail body materialization");
+    let crate::conn::DocumentBodySource::Failed { head, error, .. } = body else {
+        panic!("a truncated response must retain the failure with its headers");
+    };
     assert_eq!(
         error
             .downcast_ref::<std::io::Error>()
@@ -490,18 +493,9 @@ async fn fetch_body_materialization_preserves_error_type_and_request_identity() 
     );
     assert!(format!("{error:#}").contains("response transport failed"));
     assert!(format!("{error:#}").contains("failed to read page body from stream"));
-    let crate::conn::DocumentBodySource::CapturedRaw {
-        requested_url,
-        request_method,
-        request_headers,
-        ..
-    } = body
-    else {
-        panic!("failed streamed materialization must return its captured source");
-    };
-    assert_eq!(requested_url, navigation.requested_url);
-    assert_eq!(request_method, navigation.request_method);
-    assert_eq!(request_headers, navigation.request_headers);
+    assert_eq!(format!("{reported:#}"), format!("{error:#}"));
+    assert_eq!(head.final_url, navigation.requested_url);
+    assert_eq!(head.status, 200);
 }
 
 #[tokio::test]

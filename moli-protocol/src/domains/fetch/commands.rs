@@ -942,12 +942,17 @@ fn start_devtools_fulfill_intercepted_request_command(
     if let Some(transfer) =
         conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
-        if transfer.response_body_taken_as_stream() && decoded_body.is_none() {
+        if decoded_body.is_none()
+            && let Some(error) = if transfer.response_body_taken_as_stream() {
+                Some(CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR)
+            } else {
+                transfer
+                    .original_response_failure()
+                    .map(|_| "ResponseBodyUnavailable")
+            }
+        {
             conn.register_pending_fetch_response_transfer_for_owner(owner, request_id, transfer);
-            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                -32602,
-                CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR,
-            ));
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(-32602, error));
         }
         return super::document_navigation::fulfill_navigation_response(
             conn,

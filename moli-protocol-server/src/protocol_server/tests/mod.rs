@@ -796,6 +796,14 @@ async fn spawn_response_stage_streaming_document_fixture_server_with_head_signal
     release_tail: Arc<tokio::sync::Notify>,
     response_head_sent: Option<Arc<tokio::sync::Notify>>,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    spawn_response_stage_document_fixture_with_tail(release_tail, response_head_sent, true).await
+}
+
+async fn spawn_response_stage_document_fixture_with_tail(
+    release_tail: Arc<tokio::sync::Notify>,
+    response_head_sent: Option<Arc<tokio::sync::Notify>>,
+    complete_body: bool,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind response-stage streaming fixture server");
@@ -851,6 +859,9 @@ async fn spawn_response_stage_streaming_document_fixture_server_with_head_signal
         }
 
         release_tail.notified().await;
+        if !complete_body {
+            return;
+        }
         let tail = b" tail</main></body></html>";
         stream
             .write_all(format!("{:x}\r\n", tail.len()).as_bytes())
