@@ -4205,6 +4205,38 @@ fn track_kind_reflection() {
     assert_eq!(result, "true");
 }
 
+#[test]
+fn media_source_insertion_starts_selection_before_inline_script() {
+    let mut vm = new_storage_html_test_vm("https://media-source-insertion.test/");
+    let states = vm
+        .eval(
+            r#"
+(() => {
+  const video = document.body.appendChild(document.createElement('video'));
+  const before = video.networkState;
+  const source = document.createElement('source');
+  globalThis.recordSourceInsertionState = () => {
+    globalThis.sourceInsertionState = video.networkState;
+    source.remove();
+  };
+  const script = document.createElement('script');
+  script.textContent = 'recordSourceInsertionState()';
+  const fragment = document.createDocumentFragment();
+  fragment.append(script, source);
+  video.appendChild(fragment);
+  return [before, sourceInsertionState, video.networkState].join(',');
+})()
+"#,
+        )
+        .expect("inline script should observe the start of media selection");
+    assert_eq!(states, "0,3,3");
+    assert_eq!(
+        vm.eval("document.querySelector('video').networkState")
+            .unwrap(),
+        "0"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn media_source_selection_ignores_namespaced_src_attributes() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
