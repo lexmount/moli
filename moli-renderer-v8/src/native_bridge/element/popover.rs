@@ -1,7 +1,7 @@
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::{ButtonTypeState, InputType};
 use crate::dom::native::Node;
-use crate::native_bridge::callback_value_dom_handle;
+use crate::native_bridge::{WindowExecutionContextOwner, callback_value_dom_handle};
 use crate::page_task_queue::{
     RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
 };
@@ -46,6 +46,7 @@ pub(in crate::native_bridge) struct DocumentPopovers {
     pointerdown_target: Option<DomHandle>,
     showing: Option<DomHandle>,
     hiding: Vec<DomHandle>,
+    close_watcher_owner: Option<WindowExecutionContextOwner>,
 }
 
 impl DocumentPopovers {
@@ -84,11 +85,36 @@ impl PageScriptHost {
         let Some(state) = self.document_popovers.remove(&document) else {
             return;
         };
+        if let Some(owner) = state.close_watcher_owner {
+            self.remove_popover_close_watchers(owner, document, None);
+        }
         for handle in state.auto.into_iter().chain(state.hint) {
             self.take_popover_focus_restore_target(handle);
             if self.dom_host().owner_document_handle(handle) == Some(document) {
                 self.dom_host_mut().set_popover_open(handle, false);
             }
+        }
+    }
+
+    fn remove_popover_from_stack(&mut self, document: DomHandle, handle: DomHandle) {
+        let Some(state) = self.document_popovers.get_mut(&document) else {
+            return;
+        };
+        state.remove(handle);
+        if let Some(owner) = state.close_watcher_owner {
+            self.remove_popover_close_watchers(owner, document, Some(handle));
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn close_popover_from_close_watcher(
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        document: DomHandle,
+        handle: DomHandle,
+    ) {
+        if popover_is_open_in_document(unsafe { &*runtime_ptr }, document, handle) {
+            hide_popover(scope, runtime_ptr, handle, None, HidePopover::DIRECT);
         }
     }
 }
@@ -344,7 +370,9 @@ fn show_popover_steps(
     }
     let mut previous_focus = None;
     if let Some(kind) = stack_kind {
+        let owner = runtime.register_popover_close_watcher(document, handle);
         let state = runtime.document_popovers.entry(document).or_default();
+        state.close_watcher_owner = owner;
         let first = state.auto.is_empty() && state.hint.is_empty();
         if let (PopoverStack::Hint, Some((parent, PopoverStack::Auto))) = (kind, ancestor)
             && state.auto.contains(&parent)
@@ -392,9 +420,7 @@ fn hide_popover(
         if popover_is_open_in_document(runtime, document, handle)
             && update_popover_visibility(runtime, handle, false)
         {
-            if let Some(state) = runtime.document_popovers.get_mut(&document) {
-                state.remove(handle);
-            }
+            runtime.remove_popover_from_stack(document, handle);
             if options.fire_events {
                 queue_popover_toggle(scope, runtime_ptr, handle, false, source);
             }
@@ -554,9 +580,7 @@ pub(crate) fn remove_popover_stack_entry(
     };
     hide_dependent_popovers(scope, runtime_ptr, document, handle, HidePopover::SILENT);
     let runtime = unsafe { &mut *runtime_ptr };
-    if let Some(state) = runtime.document_popovers.get_mut(&document) {
-        state.remove(handle);
-    }
+    runtime.remove_popover_from_stack(document, handle);
     discard_idle_popover_state(runtime, document);
 }
 
