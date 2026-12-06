@@ -544,7 +544,8 @@ impl Element {
     }
 
     pub fn id(&self) -> Option<&str> {
-        self.attribute("id").filter(|value| !value.is_empty())
+        self.attribute_ns("", "id")
+            .filter(|value| !value.is_empty())
     }
 
     pub fn name_attribute(&self) -> Option<&str> {

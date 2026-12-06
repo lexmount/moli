@@ -251,7 +251,8 @@ impl DomHost {
 
             if !already_exists {
                 named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
-                    || attribute.local_name().eq_ignore_ascii_case("name");
+                    || attribute.local_name().eq_ignore_ascii_case("name")
+                    || (attribute.namespace().is_empty() && attribute.local_name() == "form");
                 let attribute_changed =
                     element.set_attribute_from_parser(&attribute, source_location.clone());
                 base_state_changed |= attribute_changed

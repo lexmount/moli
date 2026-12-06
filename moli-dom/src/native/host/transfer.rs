@@ -287,6 +287,7 @@ impl DomHost {
     fn invalidate_indexes_after_transfer(&self) {
         self.id_index.borrow_mut().take();
         self.name_index.borrow_mut().take();
+        self.input_form_id_index.borrow_mut().take();
         *self.element_query_index.borrow_mut() = ElementQueryIndex::default();
         self.shadow_slot_name_indexes.borrow_mut().clear();
         self.record_mutation(MutationScope::QueryState, []);
