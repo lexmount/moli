@@ -2971,33 +2971,19 @@ impl PageScriptHost {
             .find_map(|store| store.take_pending_wrapper_for(scope, new_target))
     }
 
-    pub(crate) fn has_pending_custom_element_construction_for(
+    pub(crate) fn pending_custom_element_constructor_interface(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
+    ) -> Option<&'static str> {
         if let Some(bindings) = &self.custom_element_registry_bindings {
-            return bindings.has_pending_construction(scope, new_target);
+            return bindings.pending_constructor_interface(scope, new_target);
         }
-        if self
-            .custom_elements
-            .has_pending_wrapper_for(scope, new_target)
-        {
-            return true;
-        }
-        for store in self.child_custom_elements.values() {
-            if store.has_pending_wrapper_for(scope, new_target) {
-                return true;
-            }
-        }
-        for store in self.scoped_custom_elements.values() {
-            if store.has_pending_wrapper_for(scope, new_target) {
-                return true;
-            }
-        }
-        self.foreign_custom_elements
-            .values()
-            .any(|store| store.has_pending_wrapper_for(scope, new_target))
+        std::iter::once(&self.custom_elements)
+            .chain(self.child_custom_elements.values())
+            .chain(self.scoped_custom_elements.values())
+            .chain(self.foreign_custom_elements.values())
+            .find_map(|store| store.pending_constructor_interface(scope, new_target))
     }
 
     pub(crate) fn renderer_backend_node_id_for_live_handle(

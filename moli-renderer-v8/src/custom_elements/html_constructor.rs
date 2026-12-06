@@ -26,10 +26,7 @@ pub(crate) fn create_element_from_registered_constructor<'s>(
     }
     let (registry_key, definition_name, extends_local_name) =
         unsafe { &*host_ptr }.custom_element_definition_for_constructor(scope, constructor)?;
-    if !registered_constructor_matches_active_html_constructor(
-        extends_local_name.as_deref(),
-        active_constructor_name,
-    ) {
+    if registered_constructor_interface(extends_local_name.as_deref()) != active_constructor_name {
         return None;
     }
     let receiver_uses_object_fallback =
@@ -84,8 +81,10 @@ pub(crate) fn html_constructor_new_target_passes_early_sanity(
     constructor: v8::Local<'_, v8::Function>,
     active_constructor_name: &str,
 ) -> bool {
-    if (unsafe { &*host_ptr }).has_pending_custom_element_construction_for(scope, constructor) {
-        return true;
+    if let Some(html_interface) =
+        (unsafe { &*host_ptr }).pending_custom_element_constructor_interface(scope, constructor)
+    {
+        return html_interface == active_constructor_name;
     }
     if is_active_builtin_constructor(scope, active_constructor_name, constructor) {
         return false;
@@ -101,10 +100,7 @@ pub(crate) fn html_constructor_new_target_passes_early_sanity(
         // element through the global direct-construction fallback.
         return false;
     }
-    registered_constructor_matches_active_html_constructor(
-        extends_local_name.as_deref(),
-        active_constructor_name,
-    )
+    registered_constructor_interface(extends_local_name.as_deref()) == active_constructor_name
 }
 
 fn owner_document_for_registered_constructor(
@@ -135,12 +131,6 @@ fn is_active_builtin_constructor(
         .is_some_and(|active| active.strict_equals(constructor.into()))
 }
 
-fn registered_constructor_matches_active_html_constructor(
-    extends_local_name: Option<&str>,
-    active_constructor_name: &str,
-) -> bool {
-    match extends_local_name {
-        Some(local_name) => html_element_interface_name(local_name) == active_constructor_name,
-        None => active_constructor_name == "HTMLElement",
-    }
+pub(super) fn registered_constructor_interface(extends_local_name: Option<&str>) -> &'static str {
+    extends_local_name.map_or("HTMLElement", html_element_interface_name)
 }
