@@ -1246,6 +1246,10 @@ async fn page_vm_child_parser_link_href_replacement_uses_a_single_new_request() 
 }
 
 async fn child_parser_changes_held_link_href(equivalent_href: bool) {
+    use crate::page_task_queue::{
+        RendererPageDomManipulationTask, RendererPageReadyDescriptor, RendererPageSchedulerTask,
+    };
+
     run_page_vm_async_test(async move {
         let paths: &[&str] = if equivalent_href {
             &["/held.css"]
@@ -1311,11 +1315,22 @@ globalThis.linkEvents = [];
                 apply_stylesheet_networking_task(&mut page_vm).await?;
                 "/held.css"
             };
-            let event = PageSelectedTaskTestSelector::DomManipulation(
-                PageDomManipulationTestFamily::ConnectedStyleEvent,
-            );
-            assert!(page_vm.run_exact_selected_page_task_for_test(event, &loader).await?);
-            assert!(!page_vm.run_exact_selected_page_task_for_test(event, &loader).await?);
+            // Child lifecycle and link events share the same DOM task queue.
+            let sources = page_vm.page_task_executor_sources_for_test();
+            let mut link_event_tasks = 0;
+            while let Some(RendererPageSchedulerTask::DomManipulation(task)) =
+                sources.take_scheduler_task_for_executor_test(|descriptor| {
+                    matches!(descriptor, RendererPageReadyDescriptor::DomManipulation { .. })
+                })
+            {
+                if matches!(&task, RendererPageDomManipulationTask::ConnectedStyleEvent(_)) {
+                    link_event_tasks += 1;
+                }
+                page_vm
+                    .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(task, &loader)
+                    .await?;
+            }
+            assert_eq!(link_event_tasks, 1);
             assert_eq!(page_vm.vm_mut().eval("linkEvents.join(',')")?, "load");
             assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
             assert_eq!(page_vm.vm_mut().eval(

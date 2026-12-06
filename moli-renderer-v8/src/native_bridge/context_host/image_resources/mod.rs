@@ -573,7 +573,10 @@ impl super::PageScriptHost {
         ) {
             return Some(ImageDecodeTarget::Vector);
         }
-        let crate::resource::ImageSource::Raster(source) = resource.decode_source()?.as_ref()
+        let crate::resource::ImageSource::Raster(source) = resource
+            .pixel_source(&self.image_resources.decode)
+            .ok()??
+            .as_ref()
         else {
             return None;
         };

@@ -290,6 +290,7 @@ fn invoke_simple_event_listeners<'s>(
             moli_webapi_declare::web_api_object_target(scope, target).unwrap_or(target)
         };
     let target_context = dispatch_owner.get_creation_context(scope);
+    let policy = crate::context_bootstrap::EventWorldPolicy::for_event(scope, event);
     for listener in &listeners {
         if moli_v8_util::js::is_stopping(scope) {
             break;
@@ -502,6 +503,7 @@ fn invoke_simple_event_callback_with_invocation<'s>(
                         report_event_callback_exception(
                             scope,
                             host_ptr,
+                            relevant_context,
                             event_type,
                             relevant_identity,
                             None,

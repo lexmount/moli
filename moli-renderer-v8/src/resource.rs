@@ -1,8 +1,8 @@
 //! Content that follows a specific response from the renderer memory cache to its consumers.
 //! A Document owns its request descriptor, canvas permissions and events.
 
-pub(crate) mod image_budget;
 pub(crate) mod decode_budget;
+pub(crate) mod image_budget;
 pub(crate) mod raster_cache;
 use self::raster_cache::RasterSource;
 
@@ -97,12 +97,11 @@ impl RasterImagePixels {
 pub(crate) enum DecodedImageContent {
     Raster(RasterImagePixels),
     Svg {
-         document: Arc<moli_svg_dom::SvgImageDocument>,
-         base_url: Option<Arc<url::Url>>,
-     },
- }
+        document: Arc<Resident<moli_svg_dom::SvgImageDocument>>,
+    },
+}
 
- /// A shareable response version. Request URL, permissions, source density and
+/// A shareable response version. Request URL, permissions, source density and
 /// load events always stay with the consumer. Neither kind borrows a Document.
 pub(crate) enum ImageSource {
     Raster(Arc<RasterSource>),

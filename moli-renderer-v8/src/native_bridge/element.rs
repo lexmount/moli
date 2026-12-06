@@ -98,7 +98,7 @@ mod reflection;
 mod rendered_state;
 pub(crate) use rendered_state::{
     ElementRenderedStyle, element_is_being_rendered, rendered_element_ignores_dom_children,
-    rendered_text_sources, svg_local_name_is_non_rendered_container,
+    rendered_text_sources,
 };
 mod script_execution;
 mod shadow_dom;

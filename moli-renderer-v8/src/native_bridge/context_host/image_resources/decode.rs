@@ -151,8 +151,6 @@ pub(super) enum ImageDecodeQueueError {
     QueueByteLimit,
 }
 
-pub(crate) use crate::resource::RasterImagePixels;
-
 pub(super) enum ImageDecodeResult {
     Ready(Arc<ImageSource>),
     Failed(String),
@@ -165,6 +163,37 @@ impl ImageDecodeCoordinator {
 
     pub(super) fn cache(&self) -> &Arc<RasterCache> {
         &self.inner.cache
+    }
+
+    // Metadata-only loads keep the accepted response. Canvas can demand
+    // pixels synchronously, including after a Blob URL has been revoked.
+    pub(super) fn svg_source_for_pixels(
+        &self,
+        descriptor: &ImageResponseDescriptor,
+        encoded: &moli_parkable_image::ParkableImage,
+    ) -> Result<Arc<ImageSource>, String> {
+        let _queued = self.svg_input_permit(None, encoded.len())?;
+        let snapshot = encoded
+            .decode_snapshot()
+            .map_err(|error| error.to_string())?;
+        let base_url = descriptor.svg_base_url.clone();
+        let base = base_url
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| url::Url::parse("about:blank").expect("valid inert SVG base URL"));
+        let document = parse_svg(self.cache(), &snapshot, base)?;
+        let bytes = document.retained_byte_estimate(snapshot.len());
+        let permit = self
+            .cache()
+            .reserve(bytes)
+            .map_err(|error| format!("decoded SVG budget rejected the resource: {error:?}"))?;
+        Ok(Arc::new(ImageSource::Svg {
+            document: Arc::new(crate::resource::Resident {
+                data: document,
+                permit,
+            }),
+            base_url,
+        }))
     }
 
     fn shared_svg(

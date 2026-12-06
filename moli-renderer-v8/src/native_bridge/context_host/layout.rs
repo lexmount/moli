@@ -193,7 +193,9 @@ impl PageScriptHost {
             "layout policy can change only at an idle realtime boundary"
         );
         if !policy.uses_real_layout() {
-            self.document_layout_state.borrow_mut().clear_latest_layout();
+            self.document_layout_state
+                .borrow_mut()
+                .clear_latest_layout();
             for document in self.live_lightweight_popup_documents() {
                 if let Some(cache) = self.lightweight_popup_layout_cache(document) {
                     cache.borrow_mut().clear();
