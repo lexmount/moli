@@ -358,6 +358,10 @@ pub struct PausedDocumentTransfer {
     navigation: NavigationDispatchState,
     interception_session_id: Option<String>,
     interception_owner_kind: PendingSubresourceFetchOwnerKind,
+    remaining_response_handlers: std::collections::VecDeque<NavigationResponseStageOverride>,
+    response_code_override: Option<u16>,
+    response_headers_override: Option<Vec<(String, Vec<u8>)>>,
+    fulfilled: bool,
     // IO.read can restore a captured body after EOF, but the original body remains taken.
     response_body_taken_as_stream: bool,
     state: PausedDocumentTransferState,
@@ -847,6 +851,59 @@ impl PendingDocumentBodyRead {
 }
 
 impl PausedDocumentTransfer {
+    pub(crate) fn with_response_handlers(
+        mut self,
+        remaining: Vec<NavigationResponseStageOverride>,
+        fulfilled: bool,
+    ) -> Self {
+        self.remaining_response_handlers = remaining.into();
+        self.fulfilled = fulfilled;
+        self
+    }
+
+    pub(crate) fn next_response_handler(&mut self) -> Option<NavigationResponseStageOverride> {
+        self.remaining_response_handlers.pop_front()
+    }
+
+    pub(crate) fn set_response_handler(
+        &mut self,
+        request_id: String,
+        handler: &super::TargetFetchResponseStageSession,
+    ) {
+        self.fetch_request_id = request_id;
+        self.interception_session_id.clone_from(&handler.session_id);
+        self.interception_owner_kind = handler.owner_kind;
+    }
+
+    pub(crate) fn override_response_head(
+        &mut self,
+        response_code: Option<u16>,
+        response_headers: Option<Vec<(String, Vec<u8>)>>,
+    ) {
+        if response_code.is_some() {
+            self.response_code_override = response_code;
+        }
+        if response_headers.is_some() {
+            self.response_headers_override = response_headers;
+        }
+    }
+
+    pub(crate) fn response_head_for_pause(&self) -> ResponseHead {
+        let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = &self.state
+        else {
+            unreachable!("response pause requires an available body");
+        };
+        let mut head = body.response_head();
+        if let Some(status) = self.response_code_override {
+            head.status = status;
+            head.status_text = None;
+        }
+        if let Some(headers) = &self.response_headers_override {
+            head.headers.clone_from(headers);
+        }
+        head
+    }
+
     fn matches_action_session(&self, session_id: Option<&str>) -> bool {
         self.interception_session_id.as_deref() == session_id
             && !matches!(&self.state, PausedDocumentTransferState::Reading(read) if read.resume_after_read)
@@ -921,19 +978,14 @@ impl PausedDocumentTransfer {
             )
     }
 
-    #[allow(clippy::result_large_err)]
     pub(crate) fn prepare_response(
         self,
         conn: &mut CdpConnection,
-        response_code: Option<u16>,
-        response_headers: Vec<(String, Vec<u8>)>,
-    ) -> Result<PreparedFetchNavigationResponse, Self> {
-        if self.response_body_taken_as_stream {
-            return Err(self);
-        }
+    ) -> PreparedFetchNavigationResponse {
+        debug_assert!(self.can_resume_original_response());
         let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = self.state
         else {
-            return Err(self);
+            unreachable!("response continuation requires an available body");
         };
         let (mut head, body, journal, progress) = match *body {
             DocumentBodySource::BufferedRaw {
@@ -970,7 +1022,7 @@ impl PausedDocumentTransfer {
                 body_progress_source,
                 ..
             } => {
-                return Ok(PreparedFetchNavigationResponse::prepare_streaming(
+                return PreparedFetchNavigationResponse::prepare_streaming(
                     conn,
                     self.document_navigation_token.as_ref(),
                     &self.navigation,
@@ -979,18 +1031,26 @@ impl PausedDocumentTransfer {
                         network_observation_journal,
                     ),
                     body_progress_source,
-                    response_code,
-                    response_headers,
+                    self.response_code_override,
+                    self.response_headers_override,
                     self.reserved_service_worker_client,
-                ));
+                );
             }
         };
-        if let Some(status) = response_code {
+        if let Some(status) = self.response_code_override {
             head.status = status;
             head.status_text = None;
         }
-        let previous_headers = (!response_headers.is_empty())
-            .then(|| std::mem::replace(&mut head.headers, response_headers));
+        let previous_headers = self
+            .response_headers_override
+            .map(|headers| std::mem::replace(&mut head.headers, headers));
+        let interception = if self.fulfilled {
+            Some(InterceptedResponseKind::Fulfill)
+        } else {
+            previous_headers
+                .as_deref()
+                .map(|previous_headers| InterceptedResponseKind::Continue { previous_headers })
+        };
         let response = conn.prepare_captured_navigation_response(
             self.document_navigation_token.as_ref(),
             &self.navigation,
@@ -998,24 +1058,19 @@ impl PausedDocumentTransfer {
             body,
             journal,
             progress,
-            previous_headers
-                .as_deref()
-                .map(|previous_headers| InterceptedResponseKind::Continue { previous_headers }),
+            interception,
         );
-        Ok(PreparedFetchNavigationResponse::Captured(response.map(
-            |response| {
-                Box::new(response.with_service_worker_client(self.reserved_service_worker_client))
-            },
-        )))
+        PreparedFetchNavigationResponse::Captured(response.map(|response| {
+            Box::new(response.with_service_worker_client(self.reserved_service_worker_client))
+        }))
     }
 
-    pub(crate) fn prepare_synthetic_response(
-        mut self,
-        conn: &mut CdpConnection,
+    pub(crate) fn replace_with_synthetic_response(
+        &mut self,
         response_code: u16,
         response_headers: Vec<(String, Vec<u8>)>,
         synthetic_body: CapturedBody,
-    ) -> Result<super::PreparedCapturedNavigationResponse> {
+    ) -> Result<()> {
         let (mut head, body_progress_source) = match &self.state {
             PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) => {
                 (body.response_head(), body.body_progress_source())
@@ -1035,18 +1090,22 @@ impl PausedDocumentTransfer {
         head.from_cache = false;
         head.cache_state = Default::default();
         head.negotiated_http_version = None;
-        conn.prepare_captured_navigation_response(
-            self.document_navigation_token.as_ref(),
-            &self.navigation,
+        let body = DocumentBodySource::CapturedRaw {
+            requested_url: self.navigation.requested_url.clone(),
+            request_method: self.navigation.request_method.clone(),
+            request_headers: self.navigation.request_headers.clone(),
             head,
-            synthetic_body,
-            NetworkObservationJournal::default(),
+            body: synthetic_body,
+            network_observation_journal: NetworkObservationJournal::default(),
             body_progress_source,
-            Some(InterceptedResponseKind::Fulfill),
-        )
-        .map(|response| {
-            response.with_service_worker_client(self.reserved_service_worker_client.take())
-        })
+        };
+        self.state =
+            PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(body)));
+        self.response_body_taken_as_stream = false;
+        self.response_code_override = None;
+        self.response_headers_override = None;
+        self.fulfilled = true;
+        Ok(())
     }
 
     pub(crate) fn into_navigation(
@@ -1071,6 +1130,10 @@ impl PausedDocumentTransfer {
             navigation,
             interception_session_id,
             interception_owner_kind,
+            remaining_response_handlers: Default::default(),
+            response_code_override: None,
+            response_headers_override: None,
+            fulfilled: false,
             response_body_taken_as_stream: false,
             state: PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(
                 body,
@@ -1102,34 +1165,15 @@ impl PausedDocumentTransfer {
     }
 
     pub(crate) fn open_body_stream(
-        self,
+        mut self,
         handle: String,
     ) -> Result<PendingFetchResponseOpenedBodyStream, Box<Self>> {
-        if self.response_body_taken_as_stream {
+        if !self.can_resume_original_response() {
             return Err(Box::new(self));
         }
-        let Self {
-            reserved_service_worker_client,
-            fetch_request_id,
-            interception_session_id,
-            interception_owner_kind,
-            document_navigation_token,
-            navigation,
-            state,
-            response_body_taken_as_stream,
-        } = self;
-        let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = state
+        let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = self.state
         else {
-            return Err(Box::new(Self {
-                reserved_service_worker_client,
-                fetch_request_id,
-                interception_session_id,
-                interception_owner_kind,
-                document_navigation_token,
-                navigation,
-                state,
-                response_body_taken_as_stream,
-            }));
+            unreachable!("opening a stream requires an available body");
         };
         let (body, buffered_body) = match *body {
             DocumentBodySource::StreamingRaw {
@@ -1162,19 +1206,12 @@ impl PausedDocumentTransfer {
                 (PausedDocumentBody::Pending(Box::new(body)), Some(source))
             }
         };
+        self.state = PausedDocumentTransferState::Available(body);
+        self.response_body_taken_as_stream = true;
         Ok(PendingFetchResponseOpenedBodyStream {
             handle,
             buffered_body,
-            transfer: Self {
-                reserved_service_worker_client,
-                fetch_request_id,
-                interception_session_id,
-                interception_owner_kind,
-                document_navigation_token,
-                navigation,
-                state: PausedDocumentTransferState::Available(body),
-                response_body_taken_as_stream: true,
-            },
+            transfer: self,
         })
     }
 }

@@ -250,13 +250,8 @@ impl PausedNavigation {
                 ) {
                     return None;
                 }
-                super::document_navigation::continue_navigation_response(
-                    conn,
-                    transfer,
-                    None,
-                    Vec::new(),
-                )
-                .ok()
+                super::document_navigation::continue_navigation_response(conn, transfer, None, None)
+                    .ok()
             }
         }
     }

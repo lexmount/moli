@@ -96,7 +96,7 @@ impl PreparedCapturedNavigationResponse {
                 response,
                 self.network_observation_journal,
                 None,
-                Vec::new(),
+                None,
                 self.body_progress_source,
                 None,
                 Some(client),
@@ -214,39 +214,16 @@ impl CdpConnection {
         ))
     }
 
-    pub(crate) fn prepare_synthetic_navigation_response(
-        &mut self,
+    pub(crate) fn synthetic_navigation_head(
         navigation: &NavigationDispatchState,
-        load_inputs: TargetNavigationLoadInputs,
-        head: ResponseHead,
-        response_body: CapturedBody,
-    ) -> PreparedCapturedNavigationResponse {
-        self.prepare_captured_navigation_response_with_load_inputs(
-            navigation.owner(),
-            load_inputs,
-            navigation.requested_url.clone(),
-            navigation.request_method.clone(),
-            navigation.request_headers.clone(),
-            head,
-            response_body,
-            NetworkObservationJournal::default(),
-            MainDocumentBodyProgressSource::default(),
-        )
-    }
-
-    pub(crate) fn prepare_synthetic_navigation_head(
-        &mut self,
-        token: Option<&DocumentNavigationToken>,
-        navigation: &NavigationDispatchState,
-        final_url: Url,
         response_status: u16,
         response_headers: Vec<(String, Vec<u8>)>,
         request_cookie_report: Option<StoredCookieQueryReport>,
-    ) -> Result<(TargetNavigationLoadInputs, ResponseHead)> {
-        let mut head = ResponseHead {
+    ) -> ResponseHead {
+        ResponseHead {
             status_text: None,
             cookie_set_reports: Vec::new(),
-            final_url,
+            final_url: navigation.requested_url.clone(),
             status: response_status,
             headers: response_headers,
             request_cookie_report,
@@ -255,17 +232,10 @@ impl CdpConnection {
             from_cache: false,
             cache_state: Default::default(),
             negotiated_http_version: None,
-        };
-        let load_inputs = self.prepare_navigation_response_head(
-            token,
-            navigation,
-            &mut head,
-            Some(InterceptedResponseKind::Fulfill),
-        )?;
-        Ok((load_inputs, head))
+        }
     }
 
-    fn prepare_navigation_response_head(
+    pub(crate) fn prepare_navigation_response_head(
         &mut self,
         token: Option<&DocumentNavigationToken>,
         navigation: &NavigationDispatchState,

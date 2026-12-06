@@ -131,7 +131,7 @@ pub(crate) fn prepare_document_navigation_request(
         )));
     }
     network::record_main_document_request_body(conn, &pending.navigation);
-    if let Some(handler) = super::navigation::navigation_response_handler(
+    if let Some(handlers) = super::navigation::navigation_response_handlers(
         conn,
         &pending,
         &pending.navigation.requested_url,
@@ -141,7 +141,7 @@ pub(crate) fn prepare_document_navigation_request(
             conn,
             &mut output,
             pending,
-            handler,
+            handlers,
         );
         return DocumentNavigationResponse::Prepared(PreparedFetchNavigationResponse::Transferred(
             output.into_plan(),
@@ -193,56 +193,75 @@ pub(super) fn fulfill_navigation_request(
         Ok(PreparedFulfilledNavigation::Redirect(RedirectNavigation::Superseded)) => {
             return finish_untracked_navigation(&state, Vec::new());
         }
-        Ok(PreparedFulfilledNavigation::Response(response)) => Ok(response),
-        Err(error) => Err(error),
+        Ok(PreparedFulfilledNavigation::Response(response)) => response,
+        Err(error) => PreparedFetchNavigationResponse::Result(Err(error)),
     };
     accept_navigation_action(resume_response(
         conn,
         Some(token),
         state,
-        PreparedFetchNavigationResponse::Captured(response),
+        response,
         Vec::new(),
     ))
 }
 
 pub(super) fn fulfill_navigation_response(
     conn: &mut CdpConnection,
-    transfer: PausedDocumentTransfer,
+    mut transfer: PausedDocumentTransfer,
     response_code: u16,
     response_headers: Vec<(String, Vec<u8>)>,
     decoded_body: Option<RendererSyntheticResponseBody>,
 ) -> FetchCommandTaskStep {
-    let Some(token) = transfer.navigation_token().cloned() else {
+    if transfer.navigation_token().is_none() {
         return finish_untracked_navigation(transfer.navigation(), Vec::new());
-    };
-    let state = transfer.navigation().clone();
-    let response = transfer
-        .prepare_synthetic_response(
+    }
+    if let Err(error) = transfer.replace_with_synthetic_response(
+        response_code,
+        response_headers,
+        CapturedBody::from_optional_renderer_synthetic_response_body(decoded_body),
+    ) {
+        return fail_navigation(
             conn,
-            response_code,
-            response_headers,
-            CapturedBody::from_optional_renderer_synthetic_response_body(decoded_body),
-        )
-        .map(Box::new);
-    accept_navigation_action(resume_response(
-        conn,
-        Some(token),
-        state,
-        PreparedFetchNavigationResponse::Captured(response),
-        Vec::new(),
-    ))
+            transfer.navigation_token().cloned(),
+            transfer.navigation().clone(),
+            error,
+        );
+    }
+    let plan = continue_navigation_response(conn, transfer, None, None)
+        .expect("fulfillment supplies a replacement body");
+    accept_navigation_action(plan)
 }
 
 #[allow(clippy::result_large_err)]
 pub(super) fn continue_navigation_response(
     conn: &mut CdpConnection,
-    transfer: PausedDocumentTransfer,
+    mut transfer: PausedDocumentTransfer,
     response_code: Option<u16>,
-    response_headers: Vec<(String, Vec<u8>)>,
+    response_headers: Option<Vec<(String, Vec<u8>)>>,
 ) -> Result<CommandOutputPlan, PausedDocumentTransfer> {
+    if !transfer.can_resume_original_response() {
+        return Err(transfer);
+    }
+    let state = transfer.navigation();
+    if !transfer.navigation_token().is_some_and(|token| {
+        conn.accepts_pending_document_navigation_for_owner(state.owner(), token)
+    }) {
+        return Ok(untracked_navigation_output(state, Vec::new()));
+    }
+    transfer.override_response_head(response_code, response_headers);
+    if let Some(handler) = super::navigation::next_navigation_response_handler(conn, &mut transfer)
+    {
+        let mut plan = CommandOutputPlan::default();
+        if let Some(event) =
+            super::navigation::register_navigation_response_pause(conn, transfer, handler)
+        {
+            plan.push_background_event(event);
+        }
+        return Ok(plan);
+    }
     let token = transfer.navigation_token().cloned();
     let state = transfer.navigation().clone();
-    let response = transfer.prepare_response(conn, response_code, response_headers)?;
+    let response = transfer.prepare_response(conn);
     Ok(resume_response(conn, token, state, response, Vec::new()))
 }
 
@@ -286,7 +305,7 @@ fn prepare_auth_challenge_response(
             events,
         );
     }
-    if let Some(handler) = super::navigation::navigation_response_handler(
+    if let Some(handlers) = super::navigation::navigation_response_handlers(
         conn,
         &pending,
         &response.response().final_url,
@@ -296,7 +315,7 @@ fn prepare_auth_challenge_response(
             conn,
             &mut output,
             pending,
-            handler,
+            handlers,
             response,
         );
         return (

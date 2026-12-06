@@ -132,23 +132,23 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
         source_document_security: Default::default(),
     };
 
-    let (load_inputs, head) = conn
-        .prepare_synthetic_navigation_head(
+    let head = CdpConnection::synthetic_navigation_head(
+        &navigation,
+        200,
+        vec![("content-type".to_owned(), b"text/html".to_vec())],
+        None,
+    );
+    let outcome = conn
+        .prepare_captured_navigation_response(
             Some(&token),
             &navigation,
-            requested_url,
-            200,
-            vec![("content-type".to_owned(), b"text/html".to_vec())],
-            None,
-        )
-        .expect("buffered target navigation should prepare");
-    let outcome = conn
-        .prepare_synthetic_navigation_response(
-            &navigation,
-            load_inputs,
             head,
             crate::conn::CapturedBody::from_string("<main>target</main>".to_owned()),
+            Default::default(),
+            Default::default(),
+            Some(moli_fetch::InterceptedResponseKind::Fulfill),
         )
+        .expect("buffered target navigation should prepare")
         .run()
         .await
         .expect("buffered target navigation should load");
