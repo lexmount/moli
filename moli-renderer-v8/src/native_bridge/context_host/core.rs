@@ -518,6 +518,7 @@ impl PageScriptHost {
             canvas_resources: super::canvas_resources::CanvasResourceStore::new(
                 visual_resource_generation.clone(),
             ),
+            svg_use_resources: Default::default(),
             image_resources: super::image_resources::ImageResourceStore::new(
                 visual_resource_generation,
             ),
@@ -720,7 +721,7 @@ impl PageScriptHost {
             self.cancel_pending_text_track_loads_for_document(retired_document_handle);
         let retired_stylesheet_subresource_count = self
             .current_main_document_task_owner()
-            .map(|owner| self.cancel_stylesheet_subresource_fetches_for_document_owner(owner))
+            .map(|owner| self.cancel_document_visual_subresource_fetches(owner))
             .unwrap_or_default();
         {
             let runtime: &mut DocumentRuntime = self;

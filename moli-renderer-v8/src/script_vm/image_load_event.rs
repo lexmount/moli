@@ -10,6 +10,15 @@ use crate::{
 };
 
 impl ScriptVm {
+    pub(crate) fn apply_svg_use_event(
+        &mut self,
+        task: crate::page_task_queue::RendererPageSvgUseEvent,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }.dispatch_svg_use_event(scope, task))
+        })
+    }
+
     pub(crate) fn current_pending_image_load_event_owner(
         &self,
         task_id: RendererPageImageLoadEventTaskId,

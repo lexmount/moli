@@ -46,11 +46,11 @@ mod animation;
 mod bindings;
 mod builders;
 mod callbacks;
+mod coordinates;
 mod filters;
-mod path_data;
+mod geometry;
 mod rect;
 mod redraw;
-mod text;
 
 const SVG_GRAPHICS_TRANSFORM_SLOT: &str = "__moliSvgGraphicsTransform";
 const SVG_GRAPHICS_REQUIRED_EXTENSIONS_SLOT: &str = "__moliSvgGraphicsRequiredExtensions";

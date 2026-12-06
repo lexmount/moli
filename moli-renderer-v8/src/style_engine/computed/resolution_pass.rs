@@ -1,13 +1,11 @@
-use moli_selector::{StyloDomHostBinding, StyloElement};
+use moli_selector::{
+    StyloDomHostBinding, StyloElement, StyloLayoutThreadGuard, layout_style_context,
+};
 use style::{
-    Atom,
-    animation::DocumentAnimationSet,
     applicable_declarations::ApplicableDeclarationBlock,
     computed_value_flags::ComputedValueFlags,
     context::{
-        QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters,
-        SharedStyleContext, StyleContext, StyleSystemOptions, ThreadLocalStyleContext,
-        TreeCountingCaches,
+        QuirksMode, SharedStyleContext, StyleContext, ThreadLocalStyleContext, TreeCountingCaches,
     },
     data::{ElementDataFlags, ElementStyles},
     dom::{TElement, TNode},
@@ -22,11 +20,10 @@ use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
     shared_lock::StylesheetGuards,
+    style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
-    thread_state::{self, ThreadState},
     traversal::{resolve_style, restyle_element},
-    traversal_flags::TraversalFlags,
     values::specified::{Margin, NoCalcLength},
 };
 
@@ -119,25 +116,13 @@ pub(in crate::style_engine) fn with_resolution_context_and_snapshots<'dom, R>(
     resolve: impl FnOnce(ResolutionContext<'_, 'dom>) -> R,
 ) -> R {
     let guard = adapter.shared_lock().read();
-    let empty_painters = EmptyRegisteredSpeculativePainters;
-    let _layout_thread_state = StyloLayoutThreadStateGuard::enter();
+    let _layout_thread_state = StyloLayoutThreadGuard::enter();
     world.document_state.with_retained_style_system(|retained| {
-        let shared = SharedStyleContext {
-            stylist: &retained.stylist,
-            visited_styles_enabled: false,
-            // Demand-driven passes can skip ancestors that a standard
-            // traversal would have marked ineligible for cousin sharing.
-            options: StyleSystemOptions {
-                disable_style_sharing_cache: true,
-                ..StyleSystemOptions::default()
-            },
-            guards: StylesheetGuards::same(&guard),
-            current_time_for_animations: 0.0,
-            traversal_flags: TraversalFlags::SkipAnimationUpdates,
+        let shared = layout_style_context(
+            &retained.stylist,
+            StylesheetGuards::same(&guard),
             snapshot_map,
-            animations: DocumentAnimationSet::default(),
-            registered_speculative_painters: &empty_painters,
-        };
+        );
         resolve(ResolutionContext {
             world,
             adapter,
@@ -322,6 +307,42 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 })
             })
             .unwrap_or(true)
+    }
+
+    pub(crate) fn svg_resource_instance_style(
+        &mut self,
+        handle: DomHandle,
+        inheritance: &ComputedValues,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let (source_document, source) = self.host.svg_use_resource_source_for_node(handle)?;
+        if source_document != self.document() {
+            return None;
+        }
+        populate_inline_style_attribute_for_resolution(
+            self.engine,
+            self.host,
+            self.document_url,
+            source,
+            self.quirks_mode,
+        );
+        let element = self.context.adapter.element(self.host, handle)?;
+        Some(self.context.with_stylo(|context| {
+            let depth = element.as_node().depth();
+            context.thread_local.current_dom_depth = depth;
+            context
+                .thread_local
+                .bloom_filter
+                .insert_parents_recovering(element, depth);
+            StyleResolverForElement::new(
+                element,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            )
+            .resolve_primary_style(Some(inheritance), Some(inheritance))
+            .style
+            .0
+        }))
     }
 
     pub(crate) fn element_styles(
@@ -590,36 +611,6 @@ fn install_shadow_cascade_data_for_resolution(
         });
 }
 
-struct EmptyRegisteredSpeculativePainters;
-
-impl RegisteredSpeculativePainters for EmptyRegisteredSpeculativePainters {
-    fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
-        None
-    }
-}
-
-struct StyloLayoutThreadStateGuard {
-    entered: bool,
-}
-
-impl StyloLayoutThreadStateGuard {
-    fn enter() -> Self {
-        let entered = !thread_state::get().contains(ThreadState::LAYOUT);
-        if entered {
-            thread_state::enter(ThreadState::LAYOUT);
-        }
-        Self { entered }
-    }
-}
-
-impl Drop for StyloLayoutThreadStateGuard {
-    fn drop(&mut self) {
-        if self.entered {
-            thread_state::exit(ThreadState::LAYOUT);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,7 +621,6 @@ mod tests {
     use style::context::ElementCascadeInputs;
     use style::invalidation::element::restyle_hints::RestyleHint;
     use style::matching::MatchMethods;
-    use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
     use style_traits::ToCss;
 
     #[test]

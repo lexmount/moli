@@ -151,9 +151,7 @@ mod table_elements;
 use self::table_elements::*;
 mod shadow_template;
 pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_ACCESSORS;
-pub(crate) use self::base_prototypes::{
-    computed_style_property_for_handle, install_html_select_element_prototype_bindings,
-};
+pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
 pub(crate) use animations::{
@@ -173,12 +171,14 @@ pub(crate) use shadow_dom::{
     element_internals_validity_for_target_handle, element_internals_will_validate_for_handle,
     ensure_shadow_root_adopted_style_sheets_initialized,
 };
+#[cfg(test)]
+pub(crate) use styles::ComputedStyleRead;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, ComputedStyleRead, StyleMode, active_css_animation_transform_value,
+    ComputedStyleExportValues, StyleMode, active_css_animation_transform_value,
     computed_style_export_values_for_document_snapshot, css_animation_start_applies,
     cssom_style_entry_requires_structured_parser,
     cssom_style_property_mutation_affected_names_with_pdb,

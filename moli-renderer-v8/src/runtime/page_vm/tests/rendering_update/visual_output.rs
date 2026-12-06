@@ -1101,24 +1101,24 @@ document.body.innerHTML = '<div id=a>A</div><div id=b>B</div><div id=c>C</div>';
             .fragments
             .iter()
             .filter_map(|fragment| match fragment {
-                moli_layout::PaintFragment::GlyphRun(run) => Some(run.stroke),
+                moli_layout::PaintFragment::GlyphRun(run) => Some(run.stroke.clone()),
                 _ => None,
             })
             .collect();
         assert_eq!(
             strokes,
             vec![
-                Some(moli_layout::PaintTextStroke {
-                    width: 3.0,
-                    color: moli_layout::PaintColor::new(1.0, 0.0, 0.0, 1.0),
-                    paint_first: true,
-                }),
+                Some(moli_layout::PaintTextStroke::css(
+                    3.0,
+                    moli_layout::PaintColor::new(1.0, 0.0, 0.0, 1.0),
+                    true,
+                )),
                 // -webkit-text-stroke-color defaults to currentcolor.
-                Some(moli_layout::PaintTextStroke {
-                    width: 2.0,
-                    color: moli_layout::PaintColor::new(0.0, 0.0, 1.0, 1.0),
-                    paint_first: false,
-                }),
+                Some(moli_layout::PaintTextStroke::css(
+                    2.0,
+                    moli_layout::PaintColor::new(0.0, 0.0, 1.0, 1.0),
+                    false,
+                )),
                 None,
             ]
         );

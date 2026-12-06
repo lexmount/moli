@@ -66,6 +66,7 @@ pub use stylesheet_imports::{
     stylesheet_imports_from_native_with_stylo,
 };
 pub use stylo_prefs::ensure_stylo_browser_compat_prefs;
+pub use stylo_stylesheet::parse_stylesheet_without_import_loader;
 pub use stylo_stylesheet::{
     CssConditionRuleView, CssDetachedRuleListMutation, CssFontFaceDescriptorEntryView,
     CssFontFaceRuleView, CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView,
@@ -147,6 +148,9 @@ pub use stylo_stylesheet::{
     CssContainerConditionView, container_conditions_from_native,
     parse_container_conditions_with_stylo, parse_container_rule_condition_snapshot_with_stylo,
 };
+
+/// The common browser user-agent style sheet for HTML and SVG Documents.
+pub const BROWSER_UA_STYLESHEET: &str = include_str!("browser_ua.css");
 
 #[cfg(test)]
 mod property_surface_tests {

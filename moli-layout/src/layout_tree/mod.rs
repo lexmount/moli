@@ -10,10 +10,12 @@ mod pass_result;
 mod query;
 mod scroll_query;
 mod source_query;
+mod source_view;
 mod tree;
 
 pub use hit_test::*;
 pub use model::*;
 pub use pass_result::*;
 pub use query::*;
+pub use source_view::LayoutSourceView;
 pub use tree::*;

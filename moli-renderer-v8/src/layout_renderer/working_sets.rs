@@ -1,4 +1,9 @@
-use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
+use std::{cell::RefCell, collections::HashMap};
+
+use moli_layout::{
+    DocumentLayoutServices, FrozenLayoutTree, LayoutSize, LayoutTransform2D, LayoutViewport,
+    RetainedLayoutWorld,
+};
 
 use crate::{
     document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
@@ -7,9 +12,30 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct DocumentLayout {
-    pub(crate) services: Option<DocumentLayoutServices>,
+    // Lazy SVG paint can need shaping or embedded CSS layout while reading
+    // this same Document's published tree.
+    pub(crate) services: RefCell<Option<DocumentLayoutServices>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
     pub(crate) resource_revision: u64,
+    /// Measurements from the current inputs for Lazy SVG DOM queries.
+    pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct SvgViewportSampleKey {
+    pub(crate) document: DomHandle,
+    pub(crate) viewport: LayoutViewport,
+    pub(crate) environment: StyloStyleEnvironment,
+    pub(crate) dom: u64,
+    pub(crate) style_inputs: u64,
+    pub(crate) stylesheets: u64,
+    pub(crate) visual: u64,
+    pub(crate) resources: u64,
+}
+
+pub(crate) struct SvgViewportSample {
+    pub(crate) key: SvgViewportSampleKey,
+    pub(crate) coordinates: HashMap<DomHandle, (LayoutSize, LayoutTransform2D)>,
 }
 
 pub(crate) struct PublishedDocumentLayout {
@@ -26,10 +52,13 @@ impl PublishedDocumentLayout {
         frame: Option<DomHandle>,
         owner: Option<FrameDocumentTaskOwner>,
         tree: FrozenLayoutTree<DomHandle>,
-        work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+        mut work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
         revisions: Option<DocumentLayoutRevisions>,
     ) -> Self {
         let retention = tree.retention_metrics();
+        if let Some(work) = &mut work {
+            work.prune_inline_svg_layouts(&tree);
+        }
         Self {
             frame,
             owner,
@@ -50,16 +79,6 @@ impl PublishedDocumentLayout {
             return None;
         }
         self.work.take()
-    }
-
-    pub(crate) fn clear_inline_svg_geometry(&mut self) {
-        if self.tree.has_svg_viewports() {
-            self.tree.clear_inline_svg_geometry();
-            self.retention = self.tree.retention_metrics();
-        }
-        if let Some(work) = &mut self.work {
-            work.clear_inline_svg_images();
-        }
     }
 }
 

@@ -1,10 +1,11 @@
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, fmt::Debug, hash::Hash, ops::Range};
+use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range};
 
 use crate::{
     FrozenLayoutBox, FrozenLayoutTree, InlineSvgImageLookup, LayoutBoxGeometry, LayoutBoxId,
     LayoutClipChainId, LayoutClipNode, LayoutFragment, LayoutFragmentId, LayoutImageResource,
     LayoutReplacedKind, LayoutScrollExtent, LayoutViewport, LayoutWorld, PaintDiagnostic,
-    layout_tree::{FrozenInlineSvgInputs, LayoutScrollbarControls},
+    SvgLayoutLookup,
+    layout_tree::{LayoutScrollbarControls, PublishedSvgLayouts},
     source::{CssImageLookup, LiveReplacedImageLookup},
     stacking::PaintOrderEvent,
     style::ResolvedLayoutTransform,
@@ -41,11 +42,12 @@ enum PaintGeometry<'a, N> {
     },
 }
 
-pub(super) struct InlineSvgPaint<'a, N> {
+pub(super) struct InlineSvgPaint<'a, N: Copy + Debug + Eq + Hash> {
     pub(super) root: N,
-    pub(super) frozen: Option<&'a FrozenInlineSvgInputs<N>>,
-    pub(super) lookup: &'a InlineSvgImageLookup<'a, N>,
-    pub(super) images: &'a RefCell<HashMap<LayoutBoxId, Option<LayoutImageResource>>>,
+    pub(super) frozen: Option<&'a PublishedSvgLayouts<N>>,
+    pub(super) solve: &'a SvgLayoutLookup<'a, N>,
+    pub(super) paint: &'a InlineSvgImageLookup<'a, N>,
+    pub(super) retain_world: bool,
 }
 
 pub(crate) struct PaintProjection<'a, N>
@@ -129,22 +131,36 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         {
             if kind == LayoutReplacedKind::Svg {
                 let svg = self.inline_svg.as_ref()?;
-                return svg
-                    .images
+                let size = crate::pass::svg_viewport_size(layout_box);
+                return self
+                    .world
+                    .inline_svg_layouts
                     .borrow_mut()
-                    .entry(id)
-                    .or_insert_with(|| {
-                        (svg.lookup)(
-                            svg.root,
-                            self.viewport,
-                            source,
-                            &layout_box.style,
-                            crate::pass::svg_viewport_size(layout_box),
-                            svg.frozen.and_then(|frozen| frozen.input(source)),
-                        )
-                    })
-                    .clone()
-                    .map(Cow::Owned);
+                    .update(id, size, |layout| {
+                        debug_assert_eq!(layout.size, size);
+                        if let Some(image) = &layout.image {
+                            return image.clone().map(Cow::Owned);
+                        }
+                        if layout.input.is_none() {
+                            layout.input =
+                                svg.frozen.and_then(|frozen| frozen.result(source)).cloned();
+                        }
+                        let input = layout.resolve(svg.retain_world, |options| {
+                            (svg.solve)(
+                                svg.root,
+                                self.viewport,
+                                source,
+                                &layout_box.style,
+                                size,
+                                options,
+                            )
+                        });
+                        layout
+                            .image
+                            .get_or_insert_with(|| (svg.paint)(source, input.as_ref()?, size))
+                            .clone()
+                            .map(Cow::Owned)
+                    });
             }
             if kind.is_live_paint_image()
                 && let Some(lookup) = self.live_replaced_images

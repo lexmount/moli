@@ -14,6 +14,7 @@ use crate::{
 
 mod atoms;
 mod invalidation;
+mod layout_context;
 mod presentation;
 mod presentational_hints;
 mod query;
@@ -23,6 +24,7 @@ use atoms::QueryAtomCache;
 pub use invalidation::{
     StyleMutationSnapshots, stylo_shadow_root_host_participates_in_style_scope,
 };
+pub use layout_context::{StyloLayoutThreadGuard, layout_style_context};
 pub use presentation::attribute_affects_presentational_hints;
 pub use query::html_auto_directionality_root;
 pub(crate) use query::html_directionality;

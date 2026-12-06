@@ -53,19 +53,12 @@ impl SharedImageResourceBudget {
         &self,
         decoded_bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
-        let mut state = self.state.lock();
-        let next_decoded = state
-            .decoded_bytes
-            .checked_add(decoded_bytes)
-            .ok_or(ImageResourceBudgetError::DecodedByteLimit)?;
-        if next_decoded > MAX_RETAINED_IMAGE_DECODED_BYTES {
-            return Err(ImageResourceBudgetError::DecodedByteLimit);
-        }
-        state.decoded_bytes = next_decoded;
-        Ok(ImageDecodedBytesPermit {
+        let mut permit = ImageDecodedBytesPermit {
             budget: self.clone(),
-            decoded_bytes,
-        })
+            decoded_bytes: 0,
+        };
+        permit.grow_to(decoded_bytes)?;
+        Ok(permit)
     }
 
     #[cfg(test)]
@@ -102,6 +95,24 @@ impl Drop for ImageDecodeJobPermit {
 pub(super) struct ImageDecodedBytesPermit {
     budget: SharedImageResourceBudget,
     decoded_bytes: usize,
+}
+
+impl ImageDecodedBytesPermit {
+    pub(super) fn grow_to(&mut self, decoded_bytes: usize) -> Result<(), ImageResourceBudgetError> {
+        let extra = decoded_bytes.saturating_sub(self.decoded_bytes);
+        if extra == 0 {
+            return Ok(());
+        }
+        let mut state = self.budget.state.lock();
+        let next = state
+            .decoded_bytes
+            .checked_add(extra)
+            .filter(|&bytes| bytes <= MAX_RETAINED_IMAGE_DECODED_BYTES)
+            .ok_or(ImageResourceBudgetError::DecodedByteLimit)?;
+        state.decoded_bytes = next;
+        self.decoded_bytes += extra;
+        Ok(())
+    }
 }
 
 impl Drop for ImageDecodedBytesPermit {

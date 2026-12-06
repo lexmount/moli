@@ -1,4 +1,4 @@
-use std::{fmt::Debug, hash::Hash, sync::Arc};
+use std::{fmt::Debug, hash::Hash, ops::Range, sync::Arc};
 
 use crate::{LayoutDisplay, LayoutError, ResolvedLayoutStyle};
 
@@ -555,8 +555,14 @@ pub struct ReplacedMetrics {
 pub struct LayoutImageResource {
     pub intrinsic_width: f32,
     pub intrinsic_height: f32,
-    pub pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub svg: Option<Arc<moli_image::SvgImage>>,
+    pub content: LayoutImageContent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayoutImageContent {
+    Raster(Arc<moli_image::RgbaImage>),
+    SvgSource(Arc<dyn crate::svg::SvgImageSource>),
+    SvgScene(Arc<crate::svg::SvgPaintScene>),
 }
 
 /// The state of a CSS image sampled for one paint projection.
@@ -717,61 +723,244 @@ pub trait LayoutSource {
         self.css_image_resource(resolved_url)
             .map_or(LayoutCssImageState::Unrequested, LayoutCssImageState::Ready)
     }
-}
 
-/// The original XML, element identities, and sampled styles of one SVG.
-pub struct InlineSvgInput<N> {
-    pub xml: String,
-    pub elements: Vec<N>,
-    pub styles: Vec<Option<moli_image::SvgElementStyle>>,
-    pub style_bytes: usize,
-}
+    /// The fragment bindings that could have changed since publication.
+    /// Sources without a complete mutation record request a lookup recheck.
+    fn changed_svg_id_bindings(&self) -> Option<Vec<(Self::NodeId, Arc<str>)>> {
+        None
+    }
 
-impl<N> InlineSvgInput<N> {
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        self.xml
-            .capacity()
-            .saturating_add(
-                self.elements
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<N>()),
-            )
-            .saturating_add(
-                self.styles
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<Option<moli_image::SvgElementStyle>>()),
-            )
-            .saturating_add(self.style_bytes)
+    /// Resolves an SVG fragment ID in the scope sampled by an earlier solve.
+    fn svg_id_target(&self, _scope: Self::NodeId, _id: &str) -> Option<Self::NodeId> {
+        None
     }
 }
 
-pub type InlineSvgInputLookup<'a, N> =
-    dyn Fn(N, &ResolvedLayoutStyle, crate::LayoutSize) -> Option<InlineSvgInput<N>> + 'a;
-
-pub struct InlineSvgConsumers<'a, N> {
-    pub freeze: Option<&'a InlineSvgInputLookup<'a, N>>,
-    pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
+/// Solved inline SVG geometry, paint, hit targets, and embedded CSS layouts.
+pub struct SvgLayoutResult<N> {
+    pub elements: Vec<N>,
+    pub scene: crate::svg::SvgSceneInput,
+    pub embedded: Vec<InlineSvgEmbeddedLayout<N>>,
+    pub hit_targets: Box<[Option<crate::svg::SvgHitTarget<N>>]>,
+    pub(crate) dom_metrics: Box<[(usize, SvgDomMetrics)]>,
+    /// Reference observations grouped by the element slot that consumed them.
+    pub(crate) reference_dependencies: Vec<(usize, Arc<SvgReferenceDependencies<N>>)>,
+    /// Source records retained from this root's immediately preceding solve.
+    pub reused_node_count: usize,
 }
 
-impl<N> Default for InlineSvgConsumers<'_, N> {
-    fn default() -> Self {
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SvgIdLookup<N> {
+    pub scope: N,
+    pub id: Arc<str>,
+    pub target: Option<N>,
+}
+
+pub struct SvgReferenceDependencies<N> {
+    /// Definition nodes sampled while solving the consumer.
+    pub targets: Box<[N]>,
+    /// Former ancestor paths allow a removal or move to invalidate the consumer.
+    pub ancestors: Box<[N]>,
+    /// Local fragment lookups include misses and changes to the first duplicate ID.
+    pub id_lookups: Box<[SvgIdLookup<N>]>,
+    /// The reference's document or style context needs a conservative recheck.
+    pub recheck_on_document_change: bool,
+}
+
+/// SVG DOM metrics in the node's user space, before clipping and paint effects.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SvgDomMetrics {
+    pub object_bounds: Option<moli_svg::SvgGeometryBox>,
+    /// The contribution to getCTM in the parent's user space.
+    pub local_transform: Option<crate::LayoutTransform2D>,
+    pub text_advance: Option<f32>,
+}
+
+/// A CSS subtree placed by an SVG foreignObject in the same Document.
+#[derive(Clone)]
+pub struct InlineSvgEmbeddedLayout<N> {
+    pub(crate) element_index: usize,
+    pub(crate) descendants: Range<usize>,
+    pub(crate) tree: Arc<crate::FrozenLayoutTree<N>>,
+    pub(crate) to_svg_viewport: crate::LayoutTransform2D,
+    pub(crate) svg_ancestor_clips: Box<[crate::svg::SvgAncestorClip]>,
+    retention: crate::LayoutTreeRetentionMetrics,
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgEmbeddedLayout<N> {
+    pub fn new(
+        element_index: usize,
+        descendants: Range<usize>,
+        tree: Box<crate::FrozenLayoutTree<N>>,
+    ) -> Self {
+        let retention = tree.retention_metrics();
         Self {
-            freeze: None,
-            paint: None,
+            element_index,
+            descendants,
+            tree: Arc::from(tree),
+            to_svg_viewport: crate::LayoutTransform2D::IDENTITY,
+            svg_ancestor_clips: Box::default(),
+            retention,
         }
     }
+
+    pub const fn retention_metrics(&self) -> crate::LayoutTreeRetentionMetrics {
+        self.retention
+    }
+
+    pub const fn element_index(&self) -> usize {
+        self.element_index
+    }
 }
 
-/// Paint supplies inline SVG images only when it reaches their drawable boxes.
-pub type InlineSvgImageLookup<'a, N> = dyn Fn(
+/// One measured SVG's viewport-relative quad projection.
+pub struct SvgLayoutUpdate<N> {
+    pub root: N,
+    pub objects: Vec<(N, crate::LayoutQuad)>,
+    /// Required for a new nonempty layout. A projection can reuse its published result.
+    pub result: Option<Arc<SvgLayoutResult<N>>>,
+}
+
+impl<N> Debug for SvgLayoutResult<N> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SvgLayoutResult")
+            .field("element_count", &self.elements.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
+    pub(crate) fn embedded_layout_for_slot(
+        &self,
+        slot: usize,
+    ) -> Option<&InlineSvgEmbeddedLayout<N>> {
+        self.embedded
+            .iter()
+            .find(|layout| layout.descendants.contains(&slot))
+    }
+
+    pub(crate) fn dom_metrics(&self, slot: usize) -> Option<SvgDomMetrics> {
+        let index = self
+            .dom_metrics
+            .binary_search_by_key(&slot, |&(slot, _)| slot)
+            .ok()?;
+        Some(self.dom_metrics[index].1)
+    }
+
+    pub(crate) fn retention_metrics(&self) -> crate::LayoutTreeRetentionMetrics {
+        let elements = self.elements.capacity().saturating_mul(size_of::<N>());
+        let bytes = size_of::<Self>()
+            .saturating_add(elements)
+            .saturating_add(self.scene.estimated_bytes())
+            .saturating_add(size_of_val(self.hit_targets.as_ref()))
+            .saturating_add(size_of_val(self.dom_metrics.as_ref()))
+            .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>())
+            .saturating_add(self.embedded.iter().fold(0usize, |bytes, subtree| {
+                bytes.saturating_add(size_of_val(subtree.svg_ancestor_clips.as_ref()))
+            }));
+        let bytes = self
+            .reference_dependencies
+            .iter()
+            .fold(bytes, |bytes, (_, deps)| {
+                bytes
+                    .saturating_add(size_of::<(usize, Arc<SvgReferenceDependencies<N>>)>())
+                    .saturating_add(size_of_val(deps.as_ref()))
+                    .saturating_add(size_of_val(deps.targets.as_ref()))
+                    .saturating_add(size_of_val(deps.ancestors.as_ref()))
+                    .saturating_add(size_of_val(deps.id_lookups.as_ref()))
+                    .saturating_add(
+                        deps.id_lookups
+                            .iter()
+                            .map(|lookup| lookup.id.len())
+                            .sum::<usize>(),
+                    )
+            });
+        self.embedded.iter().fold(
+            crate::LayoutTreeRetentionMetrics {
+                estimated_geometry_bytes: bytes,
+                ..Default::default()
+            },
+            |metrics, subtree| metrics.combined(subtree.retention),
+        )
+    }
+
+    pub fn project(
+        &self,
+        viewport: Option<crate::LayoutSize>,
+        geometry: bool,
+    ) -> (
+        Option<crate::svg::SvgPaintScene>,
+        Vec<(N, crate::LayoutQuad)>,
+    ) {
+        let (paint, projection) = self.scene.project(viewport, geometry);
+        let objects = projection
+            .objects
+            .into_iter()
+            .filter(|&(index, _)| index != 0)
+            .map(|(index, bounds)| (self.elements[index], bounds))
+            .collect();
+        (paint, objects)
+    }
+}
+
+/// Solve an SVG using the used content size of its CSS box.
+pub type SvgLayoutLookup<'a, N> = dyn Fn(
         N,
         crate::LayoutViewport,
         N,
         &ResolvedLayoutStyle,
         crate::LayoutSize,
-        Option<&InlineSvgInput<N>>,
-    ) -> Option<LayoutImageResource>
+        InlineSvgSolveOptions<'_, N>,
+    ) -> Option<Arc<SvgLayoutResult<N>>>
     + 'a;
+
+/// Exact changes between the last SVG result and its next solve.
+#[derive(Clone, Copy)]
+pub struct InlineSvgReuse<'a, N> {
+    pub previous: &'a SvgLayoutResult<N>,
+    pub changes: &'a [crate::LayoutSourceChange<N>],
+    /// Consumers whose references changed without changing their own local inputs.
+    pub reference_changes: &'a [N],
+}
+
+pub struct InlineSvgSolveOptions<'a, N>
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    pub reuse: Option<InlineSvgReuse<'a, N>>,
+    pub embedded: Option<crate::SvgEmbeddedLayoutPass<'a, N>>,
+}
+
+impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgSolveOptions<'_, N> {
+    fn default() -> Self {
+        Self {
+            reuse: None,
+            embedded: None,
+        }
+    }
+}
+
+pub struct InlineSvgConsumers<'a, N: Copy + Debug + Eq + Hash> {
+    pub solve: Option<&'a SvgLayoutLookup<'a, N>>,
+    /// Roots whose inputs must be available as soon as the CSS layout publishes.
+    pub freeze: &'a dyn Fn(N) -> bool,
+    pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
+}
+
+impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgConsumers<'_, N> {
+    fn default() -> Self {
+        Self {
+            solve: None,
+            freeze: &|_| false,
+            paint: None,
+        }
+    }
+}
+
+/// Project paint from the resolved SVG owned by a CSS box.
+pub type InlineSvgImageLookup<'a, N> =
+    dyn Fn(N, &Arc<SvgLayoutResult<N>>, crate::LayoutSize) -> Option<LayoutImageResource> + 'a;
 
 /// One element's primary style and the pseudo styles eagerly cascaded with it.
 ///

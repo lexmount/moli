@@ -1,7 +1,10 @@
+use std::cell::RefCell;
+
 use super::builders::*;
 use super::*;
 use crate::util::serialize_v8_array;
 use crate::web_api_interfaces;
+use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
@@ -3605,18 +3608,51 @@ pub(super) fn svg_graphics_get_bbox_callback<'s>(
 
 pub(super) fn svg_graphics_get_ctm_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::null(scope).into());
+    rv.set(svg_graphics_matrix(scope, args.this(), false));
 }
 
 pub(super) fn svg_graphics_get_screen_ctm_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::null(scope).into());
+    rv.set(svg_graphics_matrix(scope, args.this(), true));
+}
+
+fn svg_graphics_matrix<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    screen: bool,
+) -> v8::Local<'s, v8::Value> {
+    let element = moli_webapi_declare::web_api_object_target(scope, element)
+        .expect("SVGGraphicsElement receiver was validated");
+    let Ok((runtime, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, element)
+    else {
+        return v8::null(scope).into();
+    };
+    let Some(transform) =
+        super::coordinates::graphics_transform(unsafe { &*runtime }, handle, screen)
+    else {
+        return v8::null(scope).into();
+    };
+    let [a, b, c, d, e, f] = transform.coefficients;
+    super::super::geometry_runtime::build_dom_matrix_object(
+        scope,
+        moli_geometry::DomMatrixComponents {
+            m11: a,
+            m12: b,
+            m21: c,
+            m22: d,
+            m41: e,
+            m42: f,
+            ..moli_geometry::DomMatrixComponents::identity()
+        },
+    )
+    .into()
 }
 
 pub(super) fn svg_geometry_is_point_in_fill_callback<'s>(
@@ -3631,14 +3667,8 @@ pub(super) fn svg_geometry_is_point_in_fill_callback<'s>(
     else {
         return;
     };
-    let fill_rule = svg_geometry_fill_rule(scope, receiver);
-    let contains = svg_geometry_element(scope, receiver).is_some_and(|element| {
-        svg_geometry::is_point_in_fill_with_rule(
-            &element,
-            SvgGeometryPoint::new(point.x, point.y),
-            fill_rule,
-        )
-    });
+    let contains =
+        svg_geometry_contains_fill(scope, receiver, SvgGeometryPoint::new(point.x, point.y));
     rv.set(v8::Boolean::new(scope, contains).into());
 }
 
@@ -3647,12 +3677,16 @@ pub(super) fn svg_geometry_is_point_in_stroke_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(_point) =
+    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("SVGGeometryElement receiver was validated");
+    let Some(point) =
         optional_dom_point_init_arg(scope, &args, 0, "SVGGeometryElement.isPointInStroke")
     else {
         return;
     };
-    rv.set(v8::Boolean::new(scope, false).into());
+    let contains =
+        svg_geometry_stroke_contains(scope, receiver, SvgGeometryPoint::new(point.x, point.y));
+    rv.set(v8::Boolean::new(scope, contains).into());
 }
 
 pub(super) fn svg_geometry_get_total_length_callback<'s>(
@@ -3703,15 +3737,41 @@ pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
         rv.set_uint32(0);
         return;
     };
-    rv.set_uint32(text::number_of_characters(unsafe { &*runtime }, handle));
+    let runtime = unsafe { &*runtime };
+    if !runtime.dom_host().is_connected(handle) {
+        rv.set_uint32(0);
+        return;
+    }
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    rv.set_uint32(moli_layout::svg::solver::svg_text_character_count(&source, handle).unwrap_or(0));
 }
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::Number::new(scope, 0.0).into());
+    let length =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+            .ok()
+            .and_then(|(runtime, handle)| {
+                let runtime = unsafe { &*runtime };
+                if let Some(advance) = runtime
+                    .retained_svg_dom_metrics(handle, true)
+                    .and_then(|metrics| metrics.text_advance)
+                {
+                    return Some(f64::from(advance));
+                }
+                let reads = RefCell::new(StyleObservation::new(runtime));
+                let source = PageSvgLayoutSource::new(runtime, &reads);
+                let viewport = svg_geometry_viewport(runtime, &source, handle);
+                source
+                    .text_geometry(handle, viewport)
+                    .map(|text| f64::from(text.advance))
+            })
+            .unwrap_or(0.0);
+    rv.set(v8::Number::new(scope, length).into());
 }
 
 pub(super) fn svg_text_content_get_substring_length_callback<'s>(

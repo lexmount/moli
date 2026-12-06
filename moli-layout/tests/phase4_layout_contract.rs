@@ -3,13 +3,13 @@ use std::{collections::HashMap, sync::Arc};
 use moli_layout::{
     DocumentLayoutServices, LayoutDisplay, LayoutElementCategory, LayoutElementMetadata,
     LayoutElementSemantics, LayoutError, LayoutFormControlData, LayoutFormControlKind,
-    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListMarkerPosition,
-    LayoutListMarkerType, LayoutListRole, LayoutNamespace, LayoutPosition, LayoutPseudo,
-    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData,
-    LayoutTableRole, LayoutTextSelection, PaintBrush, PaintColor, PaintFragment, PaintRect,
-    PaintShape, PaintSnapshot, PaintTransform2D, PaintViewport, ReplacedMetrics,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
-    ScreenshotLayoutRequest, build_screenshot_snapshot,
+    LayoutImageContent, LayoutImageResource, LayoutInputControlKind, LayoutListData,
+    LayoutListMarkerPosition, LayoutListMarkerType, LayoutListRole, LayoutNamespace,
+    LayoutPosition, LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind,
+    LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection, PaintBrush,
+    PaintColor, PaintFragment, PaintRect, PaintShape, PaintSnapshot, PaintTransform2D,
+    PaintViewport, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    ResolvedLayoutStyle, ScreenshotLayoutRequest, build_screenshot_snapshot,
 };
 use style::Atom;
 use taffy::{
@@ -1409,17 +1409,32 @@ fn degenerate_css_ratio_falls_back_to_the_replaced_intrinsic_ratio() {
 /// <https://wpt.live/css/css-sizing/image-fractional-height-with-wide-aspect-ratio.html>.
 #[test]
 fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
-    let svg = Arc::new(
-        moli_image::decode_svg_image(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="green"/></svg>"##,
-        )
-        .expect("fixture SVG should parse"),
-    );
+    #[derive(Debug)]
+    struct FixtureSvg;
+
+    impl moli_layout::svg::SvgImageSource for FixtureSvg {
+        fn metadata(&self) -> moli_image::SvgImageMetadata {
+            moli_image::svg_image_metadata_from_root_attributes(None, None, Some("0 0 96 12"))
+        }
+
+        fn layout(
+            &self,
+            viewport: moli_layout::LayoutSize,
+        ) -> Option<Arc<moli_layout::svg::SvgPaintScene>> {
+            let input = moli_layout::svg::SvgSceneInput {
+                transform: moli_layout::LayoutTransform2D::IDENTITY,
+                clips_overflow: true,
+                root_mask: None,
+                children: Vec::new(),
+            };
+            input.project(Some(viewport), false).0.map(Arc::new)
+        }
+    }
+
     let image = LayoutImageResource {
         intrinsic_width: 96.0,
         intrinsic_height: 12.0,
-        pixels: None,
-        svg: Some(svg),
+        content: LayoutImageContent::SvgSource(Arc::new(FixtureSvg)),
     };
     let labels = [
         "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8",

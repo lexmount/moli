@@ -22,6 +22,17 @@ impl CallbackRegistry {
             .map(|resize| Rc::clone(&resize.sampling))
     }
 
+    pub(crate) fn resize_observer_sampling_sources(&self) -> Vec<DomHandle> {
+        self.realtime_resize_sampling()
+            .and_then(|samples| {
+                samples
+                    .borrow()
+                    .as_ref()
+                    .map(|sources| sources.keys().copied().collect())
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn begin_realtime_resize_observer_sampling(
         &self,
         sources: Vec<DomHandle>,

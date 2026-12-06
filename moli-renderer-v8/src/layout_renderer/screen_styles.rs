@@ -21,12 +21,14 @@ pub(crate) fn screen_targets_allow_layout_reuse(
     supported_damage: ServoRestyleDamage,
 ) -> bool {
     let host = runtime.dom_host();
-    // Affected subtrees may cross slot inheritance and have lazy pseudos
-    // with their own style inputs. Check only subtrees with complete coverage.
+    // SVG and its embedded HTML refresh their own style inputs in the
+    // retained layout pass. Slot inheritance also needs that pass.
     if targets.iter().any(|&(root, _)| {
         !host.is_connected(root)
             || host.owner_document_handle(root) != Some(document)
             || host.containing_shadow_root(root).is_some()
+            || std::iter::successors(Some(root), |&node| host.parent_node(node))
+                .any(|node| host.svg_element(node).is_some())
     }) {
         return false;
     }
@@ -42,6 +44,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
             visited.insert(handle, scope);
             if host.shadow_root_handle(handle).is_some()
                 || host.assigned_slot_for_node(handle).is_some()
+                || host.svg_element(handle).is_some()
             {
                 return false;
             }

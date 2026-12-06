@@ -94,6 +94,7 @@ moli-storage-key = { path = "../moli-storage-key" }
 moli-streams = { path = "../moli-streams" }
 moli-structured-clone = { path = "../moli-structured-clone" }
 moli-svg = { path = "../moli-svg" }
+moli-svg-dom = { path = "../moli-svg-dom" }
 moli-time = { path = "../moli-time" }
 moli-trace = { path = "../moli-trace" }
 moli-url = { path = "../moli-url" }

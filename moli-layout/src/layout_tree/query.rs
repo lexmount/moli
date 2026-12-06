@@ -8,7 +8,7 @@ use super::{
     hit_test::{LayoutCaretPosition, LayoutHit},
     model::{
         LayoutBoxModel, LayoutFragmentId, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect,
-        LayoutResolvedGridTracks, LayoutSize, LayoutViewport,
+        LayoutResolvedGridTracks, LayoutSize, LayoutTransform2D, LayoutViewport,
     },
     pass_result::LayoutPassMetrics,
     tree::FrozenLayoutTree,
@@ -69,6 +69,16 @@ pub struct LayoutElementMetrics<N> {
     pub pointer_events: bool,
 }
 
+impl<N> LayoutElementMetrics<N> {
+    pub(super) fn place_in_viewport(&mut self, space: super::model::FrozenCoordinateSpace) {
+        self.border_origin_in_viewport_ignoring_css_transforms = space
+            .local_to_viewport_ignoring_css_transforms
+            .map_point(self.border_origin_in_viewport_ignoring_css_transforms);
+        self.scrollport = space.local_to_viewport.map_quad(self.scrollport);
+        self.scrollable_overflow = space.local_to_viewport.map_quad(self.scrollable_overflow);
+    }
+}
+
 /// One ResizeObserver box size in logical CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LayoutResizeObserverSize {
@@ -116,19 +126,23 @@ pub struct LayoutScrollIntoViewGeometry<N> {
     pub scroll_containers: Vec<LayoutScrollContainerMetrics<N>>,
 }
 
-/// An ancestor clip mapped into viewport CSS pixels.
+/// An ancestor clip and its mapping into the intersection root's layout viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutIntersectionClip {
     pub rect: LayoutQuad,
+    pub to_root_viewport: LayoutTransform2D,
     pub is_scrollport: bool,
 }
 
-/// Owned inputs for one IntersectionObserver target/root pair.
+/// Owned inputs for one IntersectionObserver target/root pair, expressed in
+/// the CSS layout viewport that owns the root.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutIntersectionGeometry {
     pub target_rects: Vec<LayoutQuad>,
     pub root_rect: LayoutQuad,
     pub ancestor_clips: Vec<LayoutIntersectionClip>,
+    /// Maps the query's CSS viewport to the Document's viewport.
+    pub to_viewport: LayoutTransform2D,
     pub target_has_layout: bool,
     pub target_visible: bool,
     pub root_is_scroll_container: bool,
@@ -265,23 +279,17 @@ where
         mut specialize: impl FnMut(&LayoutQuery<N>) -> Option<LayoutQueryAnswer<N>>,
     ) -> LayoutAnswers<N> {
         let mut outputs = HashMap::new();
-        // Tiny batches keep the allocation-free direct source lookup. Count
-        // eligible queries, including repeats of a source used by many ranges.
-        if batch
-            .queries
-            .iter()
-            .filter_map(LayoutQuery::fragment_source)
-            .take(4)
-            .count()
-            == 4
-        {
-            outputs.extend(
-                batch
-                    .queries
-                    .iter()
-                    .filter_map(LayoutQuery::fragment_source)
-                    .map(|source| (source, None)),
-            );
+        // The local batch scan keeps its allocation-free small-query path.
+        // Embedded sources take the same owner-aware route as direct queries.
+        let local_sources = || {
+            batch
+                .queries
+                .iter()
+                .filter_map(LayoutQuery::fragment_source)
+                .filter(|&source| !self.contains_embedded_svg_css_source(source))
+        };
+        if local_sources().take(4).count() == 4 {
+            outputs.extend(local_sources().map(|source| (source, None)));
             self.source_outputs(&mut outputs);
         }
         let answers = batch

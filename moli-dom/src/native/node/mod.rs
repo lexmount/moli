@@ -79,6 +79,7 @@ pub struct NodeFlags {
     in_document_tree: bool,
     connected: bool,
     parser_created: bool,
+    retired_private: bool,
 }
 
 impl NodeFlags {
@@ -87,6 +88,7 @@ impl NodeFlags {
             in_document_tree,
             connected: in_document_tree,
             parser_created: false,
+            retired_private: false,
         }
     }
 
@@ -100,6 +102,10 @@ impl NodeFlags {
 
     pub fn parser_created(&self) -> bool {
         self.parser_created
+    }
+
+    pub(super) fn retired_private(&self) -> bool {
+        self.retired_private
     }
 
     pub fn set_connected(&mut self, connected: bool) {
@@ -130,6 +136,19 @@ pub struct Node {
 }
 
 impl Node {
+    pub(super) fn retire_private(&mut self) {
+        *self = Self::new(
+            self.id,
+            None,
+            None,
+            NodeFlags {
+                retired_private: true,
+                ..Default::default()
+            },
+            NodeData::DocumentFragment(super::DocumentFragment::new(None)),
+        );
+    }
+
     pub const DOCUMENT_POSITION_DISCONNECTED: u16 = 0x01;
     pub const DOCUMENT_POSITION_PRECEDING: u16 = 0x02;
     pub const DOCUMENT_POSITION_FOLLOWING: u16 = 0x04;

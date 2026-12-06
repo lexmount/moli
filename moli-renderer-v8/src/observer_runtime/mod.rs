@@ -31,8 +31,8 @@ pub(crate) use dom_access::{
     prune_realtime_resize_observers, realtime_resize_observer_box_was_removed,
     rebind_realtime_resize_observer_document, register_realtime_resize_observer,
     request_realtime_resize_observer_checks, request_realtime_resize_observer_document,
-    retire_realtime_resize_observer_controller, retire_realtime_resize_observer_document,
-    take_realtime_resize_observers,
+    resize_observer_sampling_sources, retire_realtime_resize_observer_controller,
+    retire_realtime_resize_observer_document, take_realtime_resize_observers,
 };
 
 use crate::web_api_interfaces;
@@ -1466,7 +1466,7 @@ fn define_intersection_observer_slots(
     Some(())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct IntersectionRectData {
     x: f64,
     y: f64,

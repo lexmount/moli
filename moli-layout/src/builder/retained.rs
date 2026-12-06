@@ -22,6 +22,18 @@ fn can_refresh_style(style: &ResolvedLayoutStyle) -> bool {
 /// Reusable boxes can be refreshed without reconstructing their own principal
 /// box. Their child streams may still need to be normalized again.
 fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
+    if layout_box
+        .element_semantics
+        .as_ref()
+        .is_some_and(|element| {
+            element.replaced == Some(crate::LayoutReplacedKind::Svg)
+                || (element.namespace == LayoutNamespace::Svg
+                    && element.local_name.as_ref() == "foreignObject"
+                    && layout_box.structural_parent().is_none())
+        })
+    {
+        return can_refresh_style(&layout_box.style);
+    }
     matches!(
         layout_box.kind,
         LayoutBoxKind::PrincipalBlock
@@ -65,6 +77,7 @@ pub(crate) fn can_retain_root<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
     let root = &world.boxes[world.root];
     root.source.is_some()
         && !root.style.is_out_of_flow()
+        && !root.is_replaced()
         && !matches!(
             root.style.display(),
             LayoutDisplay::None | LayoutDisplay::Contents
@@ -78,6 +91,13 @@ fn construction_semantics_changed<S: LayoutSource>(
     layout_box: &crate::LayoutBox<S::NodeId>,
 ) -> bool {
     layout_box.element_semantics().is_some_and(|previous| {
+        if previous.replaced == Some(crate::LayoutReplacedKind::Svg) {
+            return source.element_semantics(node).as_ref() != Some(previous)
+                || Some(crate::replaced::ReplacedContext::for_element(
+                    crate::LayoutReplacedKind::Svg,
+                    source.replaced_metrics(node),
+                )) != layout_box.replaced_context;
+        }
         matches!(
             previous.category,
             LayoutElementCategory::Table(_) | LayoutElementCategory::List(_)
@@ -658,10 +678,11 @@ where
             .as_ref()
             .expect("a refreshed element has source semantics");
         self.record_viewport_body_candidate(node, element, &layout_box.style);
-        if element
-            .category
-            .child_box_policy(false, layout_box.style.display())
-            != ChildBoxPolicy::All
+        if layout_box.is_replaced()
+            || element
+                .category
+                .child_box_policy(false, layout_box.style.display())
+                != ChildBoxPolicy::All
         {
             parent_children.push(id);
             return Ok(false);

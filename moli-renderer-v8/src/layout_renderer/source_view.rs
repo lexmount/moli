@@ -5,8 +5,8 @@ use std::{
 
 use moli_layout::{
     LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
-    LayoutImageResource, LayoutNamespace, LayoutReplacedKind, LayoutSource, LayoutSourceKind,
-    LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
+    LayoutImageContent, LayoutImageResource, LayoutNamespace, LayoutReplacedKind, LayoutSource,
+    LayoutSourceKind, LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
 };
 
 use crate::{
@@ -66,8 +66,18 @@ impl<'a> NativeLayoutSourceView<'a> {
         node: DomHandle,
         style: &moli_layout::ResolvedLayoutStyle,
         viewport: moli_layout::LayoutSize,
-    ) -> Option<moli_layout::InlineSvgInput<DomHandle>> {
-        super::inline_svg::collect_input(self.runtime, node, style, viewport, &self.styles)
+        text_services: &RefCell<&mut moli_layout::DocumentLayoutServices>,
+        options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>,
+    ) -> Option<moli_layout::SvgLayoutResult<DomHandle>> {
+        super::inline_svg::collect_input(
+            self.runtime,
+            node,
+            style,
+            viewport,
+            &self.styles,
+            Some(text_services),
+            options,
+        )
     }
 }
 
@@ -77,22 +87,13 @@ pub(crate) fn native_replaced_image(
     kind: LayoutReplacedKind,
 ) -> Option<LayoutImageResource> {
     match kind {
-        LayoutReplacedKind::Image => {
-            let ready = runtime.ready_image_for_layout(node)?;
-            Some(LayoutImageResource {
-                intrinsic_width: ready.intrinsic_width,
-                intrinsic_height: ready.intrinsic_height,
-                pixels: ready.pixels,
-                svg: ready.svg,
-            })
-        }
+        LayoutReplacedKind::Image => runtime.ready_image_for_layout(node),
         LayoutReplacedKind::Canvas => {
             let pixels = runtime.canvas_pixels_for_layout(node)?;
             Some(LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                pixels: Some(pixels),
-                svg: None,
+                content: LayoutImageContent::Raster(pixels),
             })
         }
         #[cfg(all(
@@ -105,8 +106,7 @@ pub(crate) fn native_replaced_image(
             Some(LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                pixels: Some(pixels),
-                svg: None,
+                content: LayoutImageContent::Raster(pixels),
             })
         }
         _ => None,
@@ -172,6 +172,14 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
 
     fn flat_parent(&self, node: Self::NodeId) -> Option<Self::NodeId> {
         flat_parent(self.host(), self.root, node)
+    }
+
+    fn changed_svg_id_bindings(&self) -> Option<Vec<(DomHandle, std::sync::Arc<str>)>> {
+        self.host().tracked_svg_id_changes(self.document?)
+    }
+
+    fn svg_id_target(&self, scope: DomHandle, id: &str) -> Option<DomHandle> {
+        moli_svg_dom::svg_id_target(self.host(), scope, id)
     }
 
     fn hyperlink(&self, node: DomHandle) -> Option<moli_layout::LayoutHyperlink<DomHandle>> {

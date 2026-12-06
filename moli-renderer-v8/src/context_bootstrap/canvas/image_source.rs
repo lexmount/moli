@@ -1,6 +1,9 @@
 //! Shared CanvasImageSource identity and native pixel snapshots.
 use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
-use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces};
+use crate::{
+    context_bootstrap::throw_dom_exception_value, native_bridge::CanvasImageSize,
+    web_api_interfaces,
+};
 use moli_webapi::image_bitmap::image_bitmap_pixels_copy;
 
 pub(in crate::context_bootstrap) struct CanvasImageSource;
@@ -29,8 +32,9 @@ impl CanvasImageSource {
 pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
+    size: CanvasImageSize,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let (pixels, width, height, origin_clean) = image_source_snapshot(scope, source)?;
+    let (pixels, width, height, origin_clean) = image_source_snapshot(scope, source, size)?;
     if !origin_clean {
         throw_dom_exception_value(
             scope,
@@ -45,6 +49,7 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
 fn image_source_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
+    size: CanvasImageSize,
 ) -> Option<(Vec<u8>, u32, u32, bool)> {
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
         return super::super::video_frame::rendered_pixels(scope, source)
@@ -57,28 +62,17 @@ fn image_source_snapshot<'s>(
         }
         return pixels.map(|(bytes, width, height)| (bytes, width, height, true));
     }
-    if web_api_interfaces::HTMLImageElement::is_instance(scope, source) {
-        let (host, handle) =
-            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
-                .ok()?;
+    if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
+        || web_api_interfaces::SVGImageElement::is_instance(scope, source)
+    {
         let realm = scope.get_current_context();
-        let origin = canvas_window_origin(realm)?;
-        let caller = scope.get_incumbent_context().unwrap_or(realm);
-        if caller != realm
-            && !canvas_window_origin(caller).is_some_and(|caller| caller.same_origin(&origin))
-        {
-            return None;
-        }
-        unsafe { &*host }
-            .canvas_image_for_draw(handle, &origin)
-            .map(|(pixels, _, origin_clean)| {
-                (
-                    pixels.rgba.clone(),
-                    pixels.width,
-                    pixels.height,
-                    origin_clean,
-                )
-            })
+        let (pixels, _, origin_clean) = image_element_pixels(scope, source, realm, size)?;
+        Some((
+            pixels.rgba.clone(),
+            pixels.width,
+            pixels.height,
+            origin_clean,
+        ))
     } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
         || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
     {
@@ -91,9 +85,30 @@ fn image_source_snapshot<'s>(
             )
         })
     } else {
-        // Video elements and SVG image sources still need producers.
+        // Video elements still need a native pixel producer.
         None
     }
+}
+
+pub(super) fn image_element_pixels<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    realm: v8::Local<'s, v8::Context>,
+    size: CanvasImageSize,
+) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
+    let (host, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
+            .ok()?;
+    let origin = canvas_window_origin(realm)?;
+    let caller = scope
+        .get_incumbent_context()
+        .unwrap_or_else(|| scope.get_current_context());
+    if caller != realm
+        && !canvas_window_origin(caller).is_some_and(|caller| caller.same_origin(&origin))
+    {
+        return None;
+    }
+    unsafe { &*host }.canvas_image_pixels(handle, &origin, size)
 }
 
 fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url::WebOrigin> {

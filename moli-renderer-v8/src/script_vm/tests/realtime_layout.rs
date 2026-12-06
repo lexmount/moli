@@ -3,6 +3,8 @@ use moli_page_types::LayoutPolicy;
 
 mod arena_identity;
 mod inline_compaction;
+#[cfg(feature = "devtools")]
+mod svg_queries;
 mod viewport_reuse;
 
 fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {

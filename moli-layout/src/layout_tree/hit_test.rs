@@ -6,7 +6,7 @@ use super::{
     model::{
         FramePlacement, LayoutBoxModel, LayoutClipChainId, LayoutClipNode, LayoutCoordinateSpaceId,
         LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
-        LayoutRect, LayoutTransform2D,
+        LayoutRect, LayoutSize, LayoutTransform2D,
     },
     tree::FrozenLayoutTree,
 };
@@ -37,6 +37,7 @@ struct LayoutHitTestEntry<N> {
     local_rect: LayoutRect,
     paint_order: u32,
     is_text: bool,
+    visible: bool,
     pointer_events: bool,
 }
 
@@ -74,6 +75,30 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    pub fn pending_svg_hit_viewports(
+        &self,
+        point: LayoutPoint,
+    ) -> impl Iterator<Item = (N, LayoutSize)> + '_ {
+        self.svg_viewports
+            .iter()
+            .filter_map(move |(&source, viewport)| {
+                if !self.viewport.contains(point) || viewport.geometry_projected {
+                    return None;
+                }
+                let geometry = self.box_geometry(viewport.owner)?;
+                let inverse = self
+                    .local_to_viewport(geometry.coordinate_space)?
+                    .inverse()?;
+                if viewport.clips_overflow
+                    && !geometry.content_box.contains(inverse.map_point(point))
+                {
+                    return None;
+                }
+                self.point_passes_clip_chain(point, geometry.clip_chain)
+                    .then_some((source, viewport.size))
+            })
+    }
+
     /// Resolve the placement when the hit is inside the frame's content box.
     pub fn frame_placement_for_hit(&self, frame: N, hit: LayoutHit<N>) -> Option<FramePlacement> {
         let id = self.fragment_box_id(hit.fragment?)?;
@@ -100,7 +125,12 @@ where
             if foremost.is_some_and(|hit| hit.paint_order >= Some(entry.paint_order)) {
                 continue;
             }
-            if let Some(hit) = self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips) {
+            let hit = self
+                .svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips)
+                .into_iter()
+                .next()
+                .or_else(|| self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
+            if let Some(hit) = hit {
                 foremost = Some(hit);
             }
         }
@@ -115,14 +145,33 @@ where
         if !self.viewport.contains(viewport_point) {
             return Vec::new();
         }
-        let mut clips = PointClipQuery::new(self, viewport_point);
-        let mut hits = self
-            .hit_test_entries()
-            .filter_map(|entry| self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips))
-            .collect::<Vec<_>>();
+        self.hit_test_all_in_subtree(viewport_point, ignore_pointer_events_none)
+    }
+
+    /// The caller has already enforced the embedding viewport's clip policy.
+    pub(crate) fn hit_test_all_in_subtree(
+        &self,
+        point: LayoutPoint,
+        ignore_pointer_events_none: bool,
+    ) -> Vec<LayoutHit<N>> {
+        let mut hits = self.collect_dom_hits(point, ignore_pointer_events_none);
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.paint_order));
         let mut seen = HashSet::new();
         hits.retain(|hit| seen.insert(hit.source));
+        hits
+    }
+
+    fn collect_dom_hits(
+        &self,
+        point: LayoutPoint,
+        ignore_pointer_events_none: bool,
+    ) -> Vec<LayoutHit<N>> {
+        let mut clips = PointClipQuery::new(self, point);
+        let mut hits = Vec::new();
+        for entry in self.hit_test_entries() {
+            hits.extend(self.svg_hits_for_entry(&entry, ignore_pointer_events_none, &mut clips));
+            hits.extend(self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
+        }
         hits
     }
 
@@ -138,13 +187,10 @@ where
         if !self.viewport.contains(viewport_point) {
             return Vec::new();
         }
-        let mut clips = PointClipQuery::new(self, viewport_point);
         let mut hits = self
-            .hit_test_entries()
-            .filter_map(|entry| {
-                self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips)
-                    .map(LayoutPaintedSurfaceHit::Dom)
-            })
+            .collect_dom_hits(viewport_point, ignore_pointer_events_none)
+            .into_iter()
+            .map(LayoutPaintedSurfaceHit::Dom)
             .chain(
                 self.control_surface_hits(viewport_point)
                     .into_iter()
@@ -289,17 +335,19 @@ where
                 LayoutFragmentKind::Line { .. } => return None,
             };
             let layout_box = self.boxes.get(box_id.index())?;
-            if !layout_box.visible {
+            let source = layout_box.hit_source?;
+            if !layout_box.visible && !self.svg_viewports.contains_key(&source) {
                 return None;
             }
             Some(LayoutHitTestEntry {
-                source: layout_box.hit_source?,
+                source,
                 fragment: fragment.id,
                 coordinate_space: fragment.coordinate_space,
                 clip_chain: fragment.clip_chain,
                 local_rect: fragment.rect,
                 paint_order,
                 is_text,
+                visible: layout_box.visible,
                 pointer_events: layout_box.pointer_events,
             })
         })
@@ -430,7 +478,7 @@ where
         ignore_pointer_events_none: bool,
         clips: &mut PointClipQuery<'_, N>,
     ) -> Option<LayoutHit<N>> {
-        if !ignore_pointer_events_none && !entry.pointer_events {
+        if !entry.visible || (!ignore_pointer_events_none && !entry.pointer_events) {
             return None;
         }
         let inverse = self.local_to_viewport(entry.coordinate_space)?.inverse()?;
@@ -448,6 +496,42 @@ where
             local_point,
             is_text: entry.is_text,
         })
+    }
+
+    fn svg_hits_for_entry(
+        &self,
+        entry: &LayoutHitTestEntry<N>,
+        ignore_pointer_events_none: bool,
+        clips: &mut PointClipQuery<'_, N>,
+    ) -> Vec<LayoutHit<N>> {
+        let resolve = || {
+            let viewport = self.svg_viewports.get(&entry.source)?;
+            if self.fragment_box_id(entry.fragment) != Some(viewport.owner) {
+                return None;
+            }
+            let input = self.published_svg_layouts.as_ref()?.result(entry.source)?;
+            let geometry = self.box_geometry(viewport.owner)?;
+            let inverse = self
+                .local_to_viewport(geometry.coordinate_space)?
+                .inverse()?;
+            let local = inverse.map_point(clips.point);
+            let point = LayoutPoint::new(
+                (local.x - geometry.content_box.x) / geometry.effective_zoom,
+                (local.y - geometry.content_box.y) / geometry.effective_zoom,
+            );
+            Some((viewport.size, input, point))
+        };
+        let Some((size, input, point)) = resolve() else {
+            return Vec::new();
+        };
+        if !clips.passes(entry.clip_chain) {
+            return Vec::new();
+        }
+        let mut hits = input.hits_at(size, point, ignore_pointer_events_none);
+        for hit in &mut hits {
+            hit.paint_order = Some(entry.paint_order);
+        }
+        hits
     }
 }
 

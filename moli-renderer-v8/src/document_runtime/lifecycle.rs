@@ -521,8 +521,13 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) {
-        let handles = (0..self.dom_host.dom().nodes().len())
-            .map(crate::document_runtime::DomHandle::new)
+        let document = self.dom_host.document_handle();
+        unsafe { &mut *host_ptr }.queue_document_svg_use_loads(scope, document);
+        let handles = self
+            .dom_host
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .collect::<Vec<_>>();
         for handle in handles {
             let Some(node) = self.dom_host.node(handle) else {
@@ -536,7 +541,10 @@ impl DocumentRuntime {
             let Some(element) = node.as_element() else {
                 continue;
             };
-            if !element.is_image_resource_element() || element.image_load_dispatched() {
+            if !element.is_image_resource_element()
+                || element.image_load_dispatched()
+                || self.dom_host.is_svg_use_instance_member(handle)
+            {
                 continue;
             }
             native_bridge::element::queue_image_load_event_if_needed_with_initiator(
@@ -553,8 +561,11 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) {
-        let handles = (0..self.dom_host.dom().nodes().len())
-            .map(DomHandle::new)
+        let handles = self
+            .dom_host
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .collect::<Vec<_>>();
         for handle in handles {
             let Some(node) = self.dom_host.node(handle) else {
@@ -562,6 +573,7 @@ impl DocumentRuntime {
             };
             if !node.is_connected()
                 || node.owner_document() != Some(self.dom_host.document_handle())
+                || self.dom_host.is_svg_use_instance_member(handle)
             {
                 continue;
             }

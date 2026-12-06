@@ -7,12 +7,16 @@
 // - crates/anyrender_svg (parsed SVG tree execution)
 // The source project is licensed MIT OR Apache-2.0.
 
-//! Raster resource and parsed SVG commands with shared destination geometry.
+//! Raster images and native SVG scenes with shared destination geometry.
 
 use crate::geometry::device_transform;
 use anyrender::PaintScene;
-use moli_layout::{PaintImage, PaintImageSampling, PaintSnapshot, PaintSvgImage};
+use moli_layout::{
+    LayoutTransform2D, PaintColor, PaintImage, PaintImageSampling, PaintSnapshot, PaintSvgImage,
+    svg::SvgPaintScene,
+};
 use peniko::kurbo::Affine;
+use peniko::kurbo::Rect;
 use peniko::{
     Blob, Extend, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, ImageSampler,
 };
@@ -45,7 +49,7 @@ pub(super) fn paint_image(
     );
 }
 
-pub(super) fn raster_brush(
+pub(crate) fn raster_brush(
     image: &std::sync::Arc<moli_image::RgbaImage>,
     sampling: PaintImageSampling,
     x_extend: Extend,
@@ -71,43 +75,67 @@ pub(super) fn raster_brush(
     }
 }
 
+pub(crate) fn svg_image_snapshot(
+    snapshot: &PaintSnapshot,
+    image: &PaintSvgImage,
+) -> Option<PaintSnapshot> {
+    let (source, transform) = positioned_svg_image(snapshot, image)?;
+    Some(svg_scene_snapshot(snapshot, source, transform))
+}
+
+pub(crate) fn positioned_svg_image<'a>(
+    snapshot: &'a PaintSnapshot,
+    image: &PaintSvgImage,
+) -> Option<(&'a std::sync::Arc<SvgPaintScene>, LayoutTransform2D)> {
+    let source = &snapshot.svg_image(image.image)?.image;
+    let destination = snapshot.pixel_grid().snap_rect(image.destination)?;
+    let size = source.size();
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return None;
+    }
+    let transform = image
+        .transform
+        .concatenate(LayoutTransform2D::translation(destination.x, destination.y))
+        .concatenate(LayoutTransform2D::scale(
+            f64::from(destination.width) / f64::from(size.width),
+            f64::from(destination.height) / f64::from(size.height),
+        ));
+    Some((source, transform))
+}
+
+pub(crate) fn svg_scene_snapshot(
+    snapshot: &PaintSnapshot,
+    svg: &SvgPaintScene,
+    transform: LayoutTransform2D,
+) -> PaintSnapshot {
+    let mut image = PaintSnapshot::new(snapshot.viewport, PaintColor::TRANSPARENT);
+    svg.paint_image(&mut image, transform);
+    image
+}
+
 pub(super) fn paint_svg_image(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     image: &PaintSvgImage,
     scale: f64,
-) {
-    let Some(resource) = snapshot.svg_image(image.image) else {
-        return;
-    };
-    let Some(destination) = snapshot.pixel_grid().snap_rect(image.destination) else {
-        return;
-    };
-    let tree_size = resource.image.tree().size();
-    if tree_size.width() <= 0.0 || tree_size.height() <= 0.0 {
-        return;
+    output: Rect,
+    input: Rect,
+) -> Result<(), crate::PaintError> {
+    if let Some(image) = svg_image_snapshot(snapshot, image) {
+        paint_svg_snapshot(scene, &image, scale, output, input)?;
     }
-    let image_to_destination =
-        Affine::translate((f64::from(destination.x), f64::from(destination.y)))
-            * Affine::scale_non_uniform(
-                f64::from(destination.width) / f64::from(tree_size.width()),
-                f64::from(destination.height) / f64::from(tree_size.height()),
-            );
-    draw_svg(
-        scene,
-        &resource.image,
-        device_transform(image.transform, scale) * image_to_destination,
-    );
+    Ok(())
 }
 
-pub(super) fn draw_svg(
+pub(super) fn paint_svg_snapshot(
     scene: &mut impl PaintScene,
-    image: &moli_image::SvgImage,
-    transform: Affine,
-) {
-    // Blitz's SVG executor reports unsupported nodes by painting red boxes.
-    // Paint output must not invent visible fallback pixels, so retain
-    // supported vector content and silently omit unsupported masks, filters,
-    // patterns, or embedded raster nodes until their backends are wired.
-    anyrender_svg::render_svg_tree_with(scene, image.tree(), transform, &mut |_scene, _node| {});
+    image: &PaintSnapshot,
+    scale: f64,
+    output: Rect,
+    input: Rect,
+) -> Result<(), crate::PaintError> {
+    for fragment in &image.fragments {
+        super::paint_fragment(scene, image, fragment, scale, output, input)?;
+    }
+    Ok(())
 }

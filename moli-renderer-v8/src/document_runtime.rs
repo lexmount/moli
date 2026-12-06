@@ -31,6 +31,7 @@ mod script_scheduling;
 mod security_policy;
 #[path = "stylesheet_runtime/mod.rs"]
 mod stylesheet_runtime;
+mod svg_use;
 mod timing;
 pub(crate) use timing::{DocumentLifecycleTiming, DocumentTimingSnapshot};
 
@@ -723,6 +724,7 @@ impl DocumentSandboxPolicy {
 #[derive(Debug)]
 pub(super) struct DocumentRuntime {
     dom_host: LiveRuntimeDomHost,
+    svg_use_subscriptions: svg_use::SvgUseSubscriptions,
     parser_reentry: ParserReentryState,
     pending_parser_post_step_runtime_work: ParserPostStepRuntimeWork,
     /// Used when temporarily parking live shadow-root bindings across compat replacement paths.

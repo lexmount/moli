@@ -37,6 +37,7 @@ mod source;
 mod stacking;
 mod style;
 mod stylo_to_parley;
+pub mod svg;
 mod table;
 mod table_role;
 mod taffy_tree;
@@ -65,9 +66,9 @@ pub use layout_tree::{
     LayoutQueryBatch, LayoutRect, LayoutResizeObserverMetrics, LayoutResizeObserverSize,
     LayoutResolvedGridTrackList, LayoutResolvedGridTracks, LayoutScrollContainerMetrics,
     LayoutScrollExtent, LayoutScrollInput, LayoutScrollIntoViewGeometry, LayoutScrollbarControls,
-    LayoutSize, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize, LayoutViewport,
-    MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS, MAX_RETAINED_LAYOUT_TREE_BYTES,
-    ScrollProjectionRefresh,
+    LayoutSize, LayoutSourceView, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize,
+    LayoutViewport, MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
+    MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh,
 };
 pub use list::{ListCounter, list_marker_text};
 pub use normalize::{NormalizedBoxNode, NormalizedBoxTree, NormalizedFormattingContext};
@@ -76,8 +77,8 @@ pub use normalize_source::{
 };
 pub use pass::{
     EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot, LayoutFrameCoverage,
-    LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass, PreparedLayoutPass,
-    RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
+    LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass, NoEmbeddedFrames,
+    PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
     build_layout_pass_with_embedded_frames, build_screenshot_snapshot, finish_measured_layout_pass,
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
     prepare_layout_pass_reusing,
@@ -92,23 +93,25 @@ pub use snapshot::{
     PaintBrush, PaintColor, PaintCompositeMode, PaintConicGradient, PaintCornerRadii,
     PaintCornerRadius, PaintDiagnostic, PaintDiagnosticSeverity, PaintEdgeSizes, PaintFillRule,
     PaintFilter, PaintFontId, PaintFontResource, PaintFragment, PaintGlyph, PaintGlyphRun,
-    PaintGradientColorSpace, PaintGradientExtend, PaintGradientHueDirection,
-    PaintGradientInterpolation, PaintGradientStop, PaintImage, PaintImageId, PaintImageResource,
-    PaintImageSampling, PaintLineCap, PaintLineJoin, PaintLinearGradient, PaintLink,
-    PaintLinkTarget, PaintPath, PaintPathElement, PaintPixelGrid, PaintPoint, PaintRadialGradient,
-    PaintRect, PaintShape, PaintSize, PaintSnapshot, PaintStroke, PaintSvgImage, PaintSvgImageId,
-    PaintSvgImageResource, PaintTextDecoration, PaintTextDecorationStyle, PaintTextSemantics,
-    PaintTextShadow, PaintTextStroke, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles,
-    PaintTransform2D, PaintViewport,
+    PaintGradientAlphaSpace, PaintGradientColorSpace, PaintGradientExtend,
+    PaintGradientHueDirection, PaintGradientInterpolation, PaintGradientStop, PaintImage,
+    PaintImageId, PaintImageResource, PaintImageSampling, PaintLineCap, PaintLineJoin,
+    PaintLinearGradient, PaintLink, PaintLinkTarget, PaintPath, PaintPathElement, PaintPixelGrid,
+    PaintPoint, PaintRadialGradient, PaintRect, PaintShape, PaintSize, PaintSnapshot, PaintStroke,
+    PaintSvgImage, PaintSvgImageId, PaintSvgImageResource, PaintTextDecoration,
+    PaintTextDecorationStyle, PaintTextSemantics, PaintTextShadow, PaintTextStroke, PaintTileAxis,
+    PaintTileGrid, PaintTileSource, PaintTiles, PaintTransform2D, PaintViewport,
 };
 pub use source::{
-    ChildBoxPolicy, InlineSvgConsumers, InlineSvgImageLookup, InlineSvgInput, InlineSvgInputLookup,
-    LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
-    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageResource,
-    LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace,
-    LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver,
-    LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, html_display_contents_is_none,
+    ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgImageLookup,
+    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory,
+    LayoutElementMetadata, LayoutElementSemantics, LayoutFormControlData, LayoutFormControlKind,
+    LayoutHyperlink, LayoutImageContent, LayoutImageResource, LayoutInputControlKind,
+    LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo,
+    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData,
+    LayoutTableRole, LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles,
+    ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup, SvgLayoutLookup, SvgLayoutResult,
+    SvgLayoutUpdate, SvgReferenceDependencies, html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,
@@ -121,7 +124,7 @@ pub use text::{
 };
 pub use world::{
     LayoutAnonymousReason, LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutCapabilityDiagnostic,
-    LayoutWorld,
+    LayoutWorld, SvgEmbeddedLayoutPass,
 };
 
 pub use text_normalization::{

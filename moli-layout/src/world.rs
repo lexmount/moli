@@ -1,4 +1,11 @@
-use std::{collections::HashMap, fmt::Debug, hash::Hash, num::NonZeroU32, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+    hash::Hash,
+    num::NonZeroU32,
+    sync::Arc,
+};
 
 use style::Atom;
 use taffy::{Cache, DetailedLayoutInfo, Layout, Point, Size, Style};
@@ -11,8 +18,10 @@ use crate::{
 };
 
 mod storage;
+mod svg_references;
 use slotmap::{Key, KeyData};
 pub(crate) use storage::LayoutBoxes;
+use svg_references::SvgReferenceIndex;
 
 slotmap::new_key_type! {
     /// Opaque generational identity scoped to one LayoutWorld.
@@ -601,6 +610,7 @@ where
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
+    pub(crate) inline_svg_layouts: RefCell<InlineSvgLayouts<N>>,
     /// Full numeric measurement retains baselines without publishing layouts.
     pub(crate) measure_baselines: bool,
     /// Complete results within the current measurement, separate from the
@@ -617,6 +627,215 @@ where
     retained_cache_reads: Option<Box<RetainedCacheReads>>,
 }
 
+/// A SVG formatting context belongs to the CSS box that measured its viewport.
+#[derive(Debug)]
+pub(crate) struct InlineSvgLayout<N: Copy + Debug + Eq + Hash> {
+    pub(crate) size: crate::LayoutSize,
+    pub(crate) input: Option<Arc<crate::SvgLayoutResult<N>>>,
+    pub(crate) image: Option<Option<crate::LayoutImageResource>>,
+    pub(crate) invalidation: InlineSvgInvalidation<N>,
+    embedded: Option<Box<SvgEmbeddedLayoutWorlds<N>>>,
+}
+
+pub(crate) struct SvgEmbeddedLayoutWorlds<N: Copy + Debug + Eq + Hash>(
+    HashMap<N, (crate::LayoutSize, Box<crate::RetainedLayoutWorld<N>>)>,
+);
+
+impl<N: Copy + Debug + Eq + Hash> Debug for SvgEmbeddedLayoutWorlds<N> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_map()
+            .entries(self.0.iter().map(|(node, (size, _))| (node, size)))
+            .finish()
+    }
+}
+
+/// Working CSS layouts for the foreignObject nodes of one SVG formatting context.
+/// The immutable SVG publication only holds their geometry and paint output.
+pub struct SvgEmbeddedLayoutPass<'a, N: Copy + Debug + Eq + Hash> {
+    worlds: &'a mut Option<Box<SvgEmbeddedLayoutWorlds<N>>>,
+    changes: Option<&'a [crate::LayoutSourceChange<N>]>,
+}
+
+impl<'a, N: Copy + Debug + Eq + Hash> SvgEmbeddedLayoutPass<'a, N> {
+    pub fn changes(&self) -> Option<&'a [crate::LayoutSourceChange<N>]> {
+        self.changes
+    }
+
+    pub fn take(
+        &mut self,
+        node: N,
+        size: crate::LayoutSize,
+    ) -> Option<Box<crate::RetainedLayoutWorld<N>>> {
+        let (previous_size, world) = self.worlds.as_mut()?.0.remove(&node)?;
+        (previous_size == size).then_some(world)
+    }
+
+    pub fn retain(
+        &mut self,
+        node: N,
+        size: crate::LayoutSize,
+        world: Box<crate::RetainedLayoutWorld<N>>,
+    ) {
+        self.worlds
+            .get_or_insert_with(|| Box::new(SvgEmbeddedLayoutWorlds(HashMap::new())))
+            .0
+            .insert(node, (size, world));
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgLayout<N> {
+    pub(crate) fn new(size: crate::LayoutSize) -> Self {
+        Self {
+            size,
+            input: None,
+            image: None,
+            invalidation: Default::default(),
+            embedded: None,
+        }
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        retain_world: bool,
+        solve: impl FnOnce(
+            crate::InlineSvgSolveOptions<'_, N>,
+        ) -> Option<Arc<crate::SvgLayoutResult<N>>>,
+    ) -> Option<Arc<crate::SvgLayoutResult<N>>> {
+        let invalidation = std::mem::take(&mut self.invalidation);
+        let (reuse, changes) = match &invalidation {
+            InlineSvgInvalidation::Clean if self.input.is_some() => return self.input.clone(),
+            InlineSvgInvalidation::Clean => (None, None),
+            InlineSvgInvalidation::Rebuild => {
+                self.embedded = None;
+                (None, None)
+            }
+            InlineSvgInvalidation::ChangedNodes {
+                changes,
+                references,
+            } => {
+                let reuse = self.input.as_deref().map(|previous| crate::InlineSvgReuse {
+                    previous,
+                    changes,
+                    reference_changes: references,
+                });
+                (reuse, Some(changes.as_ref()))
+            }
+        };
+        let embedded = retain_world.then_some(SvgEmbeddedLayoutPass {
+            worlds: &mut self.embedded,
+            changes,
+        });
+        self.input = solve(crate::InlineSvgSolveOptions { reuse, embedded });
+        if let Some(worlds) = &mut self.embedded {
+            let active: HashSet<_> = self
+                .input
+                .iter()
+                .flat_map(|input| {
+                    input
+                        .embedded
+                        .iter()
+                        .map(|layout| input.elements[layout.element_index])
+                })
+                .collect();
+            worlds.0.retain(|node, _| active.contains(node));
+            if worlds.0.is_empty() {
+                self.embedded = None;
+            }
+        }
+        self.image = None;
+        self.input.clone()
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) enum InlineSvgInvalidation<N> {
+    #[default]
+    Clean,
+    Rebuild,
+    ChangedNodes {
+        changes: Arc<[crate::LayoutSourceChange<N>]>,
+        references: Vec<N>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct InlineSvgLayouts<N: Copy + Debug + Eq + Hash> {
+    layouts: HashMap<LayoutBoxId, InlineSvgLayout<N>>,
+    references: Option<Box<SvgReferenceIndex<N>>>,
+}
+
+impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgLayouts<N> {
+    fn default() -> Self {
+        Self {
+            layouts: HashMap::new(),
+            references: None,
+        }
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
+    pub(crate) fn update<R>(
+        &mut self,
+        id: LayoutBoxId,
+        size: crate::LayoutSize,
+        update: impl FnOnce(&mut InlineSvgLayout<N>) -> R,
+    ) -> R {
+        let layout = self
+            .layouts
+            .entry(id)
+            .or_insert_with(|| InlineSvgLayout::new(size));
+        let before = layout.input.clone();
+        let value = update(layout);
+        if before.as_deref().map(std::ptr::from_ref)
+            != layout.input.as_deref().map(std::ptr::from_ref)
+        {
+            if layout.input.as_ref().is_some_and(|result| {
+                !result.reference_dependencies.is_empty() || !result.embedded.is_empty()
+            }) {
+                self.references.get_or_insert_with(Default::default);
+            }
+            if let Some(index) = &mut self.references {
+                index.replace(id, before.as_deref(), layout.input.as_deref());
+            }
+        }
+        value
+    }
+
+    pub(crate) fn contains(&self, id: LayoutBoxId) -> bool {
+        self.layouts.contains_key(&id)
+    }
+
+    pub(crate) fn remove(&mut self, id: LayoutBoxId) {
+        if let Some(layout) = self.layouts.remove(&id)
+            && let Some(index) = &mut self.references
+        {
+            index.replace(id, layout.input.as_deref(), None);
+        }
+    }
+
+    pub(crate) fn retain(
+        &mut self,
+        mut retain: impl FnMut(LayoutBoxId, &InlineSvgLayout<N>) -> bool,
+    ) {
+        for (id, layout) in self.layouts.extract_if(|&id, layout| !retain(id, layout)) {
+            if let Some(index) = &mut self.references {
+                index.replace(id, layout.input.as_deref(), None);
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn discard_paint(&mut self) {
+        for layout in self.layouts.values_mut() {
+            layout.image = None;
+        }
+    }
+}
+
 #[derive(Debug)]
 struct RetainedCacheReads {
     pending_slots: Vec<bool>,
@@ -627,6 +846,62 @@ impl<N> LayoutWorld<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    pub(crate) fn invalidate_inline_svg_layouts(
+        &mut self,
+        source: &impl crate::LayoutSource<NodeId = N>,
+        changes: Option<&[crate::LayoutSourceChange<N>]>,
+    ) {
+        let svg = self.inline_svg_layouts.get_mut();
+        if svg.layouts.is_empty() {
+            return;
+        }
+        let Some(changes) = changes else {
+            svg.clear();
+            return;
+        };
+        let changed: HashSet<_> = changes.iter().map(|change| change.node()).collect();
+        if changed.is_empty() {
+            return;
+        }
+        let ancestors = |node| {
+            std::iter::successors(Some(node), |&node| source.flat_parent(node))
+                .enumerate()
+                .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
+                .map(|(_, node)| node)
+        };
+        let changed_branches: HashSet<_> = changed.iter().copied().flat_map(ancestors).collect();
+        let mut dependents = svg.references.as_ref().map_or_else(HashMap::new, |index| {
+            index.dirty_consumers(source, &changed, &changed_branches)
+        });
+        let mut shared_changes = None;
+        for (&id, layout) in &mut svg.layouts {
+            let Some(root) = self
+                .boxes
+                .get(id)
+                .and_then(|layout_box| layout_box.source())
+            else {
+                continue;
+            };
+            if ancestors(root).any(|ancestor| changed.contains(&ancestor)) {
+                layout.invalidation = InlineSvgInvalidation::Rebuild;
+                layout.image = None;
+            } else if dependents.contains_key(&id)
+                || changed_branches.contains(&root)
+                || layout
+                    .input
+                    .as_ref()
+                    .is_some_and(|result| result.elements.iter().any(|node| changed.contains(node)))
+            {
+                layout.invalidation = InlineSvgInvalidation::ChangedNodes {
+                    changes: Arc::clone(shared_changes.get_or_insert_with(|| Arc::from(changes))),
+                    references: dependents.remove(&id).unwrap_or_default(),
+                };
+                layout.image = None;
+            }
+        }
+        svg.retain(|id, layout| self.boxes.get(id).is_some() && layout.input.is_some());
+    }
+
     pub(crate) fn new(root: LayoutBox<N>, root_is_document_element: bool) -> Self {
         let mut boxes = LayoutBoxes::default();
         let root = boxes.insert(root);
@@ -651,6 +926,7 @@ where
             css_image_references: Vec::new(),
             inline_numeric_reuse: None,
             retained_inline_fonts: None,
+            inline_svg_layouts: RefCell::default(),
             measure_baselines: false,
             complete_measurements: None,
             #[cfg(test)]

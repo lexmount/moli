@@ -79,7 +79,7 @@ pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, MarkerStyleDecision,
     StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
-    StyloComputedStyleSnapshot, marker_style_decision, serialize_resolved_computed_property,
+    StyloComputedStyleSnapshot, marker_style_decision,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;
@@ -382,6 +382,12 @@ impl MoliStyleEngine {
         documents: impl IntoIterator<Item = DomHandle>,
     ) -> Vec<(DomHandle, u64, u64)> {
         self.document_worlds.visual_input_generations(documents)
+    }
+
+    pub(crate) fn visual_style_input_generation_for_document(&self, document: DomHandle) -> u64 {
+        self.document_worlds
+            .active_world(document)
+            .map_or(0, |world| world.document_state.visual_input_generation())
     }
 
     pub(crate) fn stylesheet_resource_snapshot_for_document(
@@ -1080,6 +1086,32 @@ impl MoliStyleEngine {
             document_context,
             read_document,
             viewport,
+        )
+    }
+
+    pub(crate) fn specified_svg_url_is_local(
+        &self,
+        computed: &style::properties::ComputedValues,
+        property: style::properties::LonghandId,
+        expected: &url::Url,
+    ) -> Option<bool> {
+        moli_svg_dom::specified_svg_url_is_local(
+            self.dom_adapter.shared_lock(),
+            computed,
+            property,
+            expected,
+        )
+    }
+
+    pub(crate) fn computed_style_overrides_presentation_attribute(
+        &self,
+        computed: &style::properties::ComputedValues,
+        property: style::properties::LonghandId,
+    ) -> bool {
+        moli_svg_dom::overrides_presentation_attribute(
+            self.dom_adapter.shared_lock(),
+            computed,
+            property,
         )
     }
 

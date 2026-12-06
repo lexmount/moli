@@ -31,6 +31,7 @@ pub(super) struct MediaRelevantMutationPlan {
 pub(super) struct InsertionSubtreePlan {
     pub(super) node_count: usize,
     pub(super) may_have_images: bool,
+    svg_uses: Vec<DomHandle>,
     pub(super) may_have_image_relevant_picture_source: bool,
     pub(super) may_have_lazy_media: bool,
     pub(super) may_have_media_sources: bool,
@@ -48,6 +49,14 @@ impl DocumentRuntime {
         insertion_plan: &TreeInsertionPlan<'_>,
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
     ) {
+        for &element in &insertion_plan.subtree_plan.svg_uses {
+            crate::network_host::queue_svg_use_resource(
+                scope,
+                unsafe { &mut *host_ptr },
+                element,
+                request_initiator_type,
+            );
+        }
         if insertion_plan.subtree_plan.may_have_images {
             self.queue_inserted_image_loads(
                 scope,
@@ -132,6 +141,9 @@ impl DocumentRuntime {
             plan.node_count += 1;
             if let Some(element) = self.dom_host.node(handle).and_then(Node::as_element) {
                 plan.details.observe_element(handle, element);
+                if element.is_svg_element("use") && element.svg_href().is_some() {
+                    plan.svg_uses.push(handle);
+                }
                 if element.is_image_resource_element() {
                     plan.may_have_images = true;
                 }
@@ -157,6 +169,20 @@ impl DocumentRuntime {
                 if element.attribute("nonce").is_some() {
                     plan.may_have_nonce = true;
                 }
+            }
+            if self.dom_host.has_svg_use_candidates()
+                && let Some(shadow) = self.dom_host.author_shadow_root_handle(handle)
+            {
+                plan.svg_uses
+                    .extend(
+                        self.dom_host
+                            .shadow_including_subtree(shadow)
+                            .filter(|&node| {
+                                self.dom_host.element(node).is_some_and(|element| {
+                                    element.is_svg_element("use") && element.svg_href().is_some()
+                                })
+                            }),
+                    );
             }
             self.push_child_handles(&mut stack, handle);
         }

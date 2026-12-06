@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn svg_shape_geometry_reads_css_used_lengths_without_writing_base_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-used-lengths.test/",
+        r#"<!doctype html><svg width="200" height="100" viewBox="0 0 100 50">
+        <rect id="shape" width="10" height="6" style="width: 20px"/>
+        </svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const shape = document.getElementById('shape');
+            const sample = () => [
+                shape.getAttribute('width'),
+                shape.width.baseVal.value,
+                shape.getBBox().width,
+                shape.isPointInFill({ x: 15, y: 3 }),
+            ];
+            const original = sample();
+            shape.width.baseVal.valueAsString = '25%';
+            const changedBase = sample();
+            shape.style.removeProperty('width');
+            const revealedAttribute = sample();
+            shape.style.width = 'auto';
+            return JSON.stringify([original, changedBase, revealedAttribute, sample()]);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[["10",10,20,true],["25%",25,20,true],["25%",25,25,true],["25%",25,0,false]]"#
+    );
+}
+
+#[test]
 #[ignore = "requires native DOM attribute UTF-16 storage migration"]
 fn svg_animated_string_attributes_preserve_lone_surrogates() {
     let mut vm = new_parsed_test_vm("https://svg-utf16.test/", "<body></body>");
@@ -370,6 +406,14 @@ fn svg_geometry_queries_use_computed_paths_live_tree_and_kurbo_bounds() {
           <text y="180" font-size="100" font-family="Ahem" transform="translate(0 -100)">X<tspan id="span">X</tspan></text>
         </svg>"##,
     );
+    vm._context_host.borrow().register_layout_test_font(
+        "Ahem",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf"
+        ))
+        .to_vec(),
+    );
 
     let result = vm
         .eval(
@@ -441,10 +485,17 @@ fn svg_path_errors_keep_valid_prefix_and_positive_zero_length() {
             (() => {
               const byId = id => document.getElementById(id);
               const invalid = byId("invalid");
-              const end = invalid.getPointAtLength(invalid.getTotalLength());
+              const length = invalid.getTotalLength();
+              const end = invalid.getPointAtLength(length);
+              invalid.style.d = 'none';
+              const hidden = invalid.getTotalLength();
+              invalid.style.removeProperty('d');
               return JSON.stringify({
-                length: invalid.getTotalLength(),
+                length,
                 end: [end.x, end.y],
+                hidden,
+                restored: invalid.getTotalLength(),
+                attribute: invalid.getAttribute('d'),
                 emptyIsPositiveZero: Object.is(byId("empty").getTotalLength(), 0),
                 noneIsPositiveZero: Object.is(byId("none").getTotalLength(), 0),
                 missingMoveIsPositiveZero: Object.is(
@@ -459,7 +510,7 @@ fn svg_path_errors_keep_valid_prefix_and_positive_zero_length() {
 
     assert_eq!(
         result,
-        r#"{"length":20,"end":[30,10],"emptyIsPositiveZero":true,"noneIsPositiveZero":true,"missingMoveIsPositiveZero":true}"#,
+        r#"{"length":20,"end":[30,10],"hidden":0,"restored":20,"attribute":"M 10 10 L 30 10 X 50 10","emptyIsPositiveZero":true,"noneIsPositiveZero":true,"missingMoveIsPositiveZero":true}"#,
     );
 }
 

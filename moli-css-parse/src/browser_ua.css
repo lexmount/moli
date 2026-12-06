@@ -697,7 +697,12 @@ body {
 
 /* An svg element embedded in a document clips to its viewport. A root svg
  * element keeps visible overflow, as in Chromium. */
-svg|svg:not(:root) {
+svg|svg:not(:root), svg|symbol {
   overflow: hidden;
   overflow-clip-margin: content-box;
+}
+
+svg|*:not(svg|svg),
+svg|* > svg|svg:not(svg|foreignObject > svg|svg) {
+  transform-origin: 0 0;
 }

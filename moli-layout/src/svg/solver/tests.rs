@@ -1,0 +1,361 @@
+use std::cell::Cell;
+
+use moli_svg::{SVG_NAMESPACE, SvgElementDescriptor, SvgGeometryElement};
+use style::{
+    properties::{ComputedValues, style_structs::Font},
+    servo_arc::Arc,
+    values::{
+        computed::{Length, LengthPercentage, Size},
+        generics::NonNegative,
+    },
+};
+
+use crate::{
+    InlineSvgReuse, LayoutImageContent, LayoutImageResource, LayoutPoint, LayoutRect, LayoutSize,
+    LayoutTransform2D, PaintBrush, PaintColor, PaintFragment, PaintSnapshot, PaintViewport,
+    svg::SvgViewport,
+};
+
+use super::{
+    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_image_scene,
+    collect_svg_input, collect_svg_input_reusing, gradient::gradient_brush, svg_element_bounds,
+    svg_text_character_count,
+};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct TestId(usize);
+
+struct TestNode {
+    name: &'static str,
+    attributes: Vec<(&'static str, &'static str)>,
+    parent: Option<TestId>,
+    children: Vec<TestId>,
+    text: Option<&'static str>,
+    style: Arc<ComputedValues>,
+    instance: Option<(TestId, TestId)>,
+    hit_target: Option<TestId>,
+    image: Option<LayoutImageResource>,
+}
+
+#[derive(Default)]
+struct TestSource(Vec<TestNode>, Cell<Option<TestId>>);
+
+impl TestSource {
+    fn element(
+        &mut self,
+        parent: Option<TestId>,
+        name: &'static str,
+        attributes: &[(&'static str, &'static str)],
+    ) -> TestId {
+        let id = TestId(self.0.len());
+        self.0.push(TestNode {
+            name,
+            attributes: attributes.to_vec(),
+            parent,
+            children: Vec::new(),
+            text: None,
+            style: ComputedValues::initial_values_with_font_override(Font::initial_values()),
+            instance: None,
+            hit_target: None,
+            image: None,
+        });
+        if let Some(parent) = parent {
+            self.0[parent.0].children.push(id);
+        }
+        id
+    }
+
+    fn push_text(&mut self, parent: TestId, text: &'static str) {
+        let node = self.element(Some(parent), "", &[]);
+        self.0[node.0].text = Some(text);
+    }
+}
+
+impl SvgLayoutSource for TestSource {
+    type NodeId = TestId;
+
+    fn descriptor(&self, node: TestId) -> Option<&'static SvgElementDescriptor> {
+        let node = &self.0[node.0];
+        if node.text.is_some() {
+            return None;
+        }
+        moli_svg::svg_descriptor(SVG_NAMESPACE, node.name)
+    }
+
+    fn children(&self, node: TestId) -> impl Iterator<Item = TestId> + '_ {
+        assert_ne!(self.1.get(), Some(node), "clean subtree traversed");
+        self.0[node.0].children.iter().copied()
+    }
+
+    fn parent(&self, node: TestId) -> Option<TestId> {
+        self.0[node.0].parent
+    }
+
+    fn text(&self, node: TestId) -> Option<&str> {
+        self.0[node.0].text
+    }
+
+    fn attribute(&self, node: TestId, namespace: &str, name: &str) -> Option<&str> {
+        if !namespace.is_empty() {
+            return None;
+        }
+        self.0[node.0]
+            .attributes
+            .iter()
+            .find_map(|&(key, value)| (key == name).then_some(value))
+    }
+
+    fn svg_computed_values(&self, node: TestId) -> Option<Arc<ComputedValues>> {
+        assert_ne!(self.1.get(), Some(node), "clean subtree style read");
+        self.descriptor(node)?;
+        Some(self.0[node.0].style.clone())
+    }
+
+    fn resolve_reference(&self, _consumer: TestId, reference: SvgReference<'_>) -> Option<TestId> {
+        let name = match reference {
+            SvgReference::Href(href) => href.strip_prefix('#')?,
+            SvgReference::Computed { url, .. } => url.url()?.fragment()?,
+        };
+        (0..self.0.len())
+            .map(TestId)
+            .find(|&node| self.attribute(node, "", "id") == Some(name))
+    }
+
+    fn use_instance(&self, node: TestId) -> Option<SvgUseInstance<TestId>> {
+        let (root, target) = self.0[node.0].instance?;
+        Some(SvgUseInstance { root, target })
+    }
+
+    fn hit_target(&self, node: TestId) -> Option<TestId> {
+        Some(self.0[node.0].hit_target.unwrap_or(node))
+    }
+
+    fn image(&self, node: TestId) -> Option<LayoutImageResource> {
+        self.0[node.0].image.clone()
+    }
+}
+
+#[test]
+fn svg_solver_reuses_a_clean_subtree_when_earlier_siblings_change_its_indices() {
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[]);
+    let dirty = source.element(Some(root), "g", &[]);
+    source.element(Some(dirty), "polygon", &[("points", "0,0 6,0 6,6 0,6")]);
+    let clean = source.element(Some(root), "g", &[]);
+    let group = source.element(Some(clean), "g", &[]);
+    let stable = source.element(Some(group), "polygon", &[("points", "20,2 28,2 28,8 20,8")]);
+    let viewport = LayoutSize::new(40.0, 20.0);
+    let mut input = collect_svg_input(&source, root, &source.0[root.0].style, viewport, None)
+        .expect("initial scene");
+    for insert in [true, false, true] {
+        if insert {
+            source.element(Some(dirty), "polygon", &[("points", "8,0 14,0 14,6 8,6")]);
+        } else {
+            source.0[dirty.0].children.pop();
+        }
+        source.1.set(Some(clean));
+        input = collect_svg_input_reusing(
+            &source,
+            root,
+            &source.0[root.0].style,
+            viewport,
+            None,
+            Some(InlineSvgReuse {
+                previous: &input,
+                changes: &[crate::LayoutSourceChange::Subtree(dirty)],
+                reference_changes: &[],
+            }),
+        )
+        .expect("incremental scene");
+        assert_eq!(input.reused_node_count, 3, "the entire clean branch");
+        let (_, quads) = input.project(None, true);
+        let bounds = quads
+            .iter()
+            .find(|(node, _)| *node == stable)
+            .unwrap()
+            .1
+            .bounding_rect();
+        assert_eq!(bounds, LayoutRect::new(20.0, 2.0, 8.0, 6.0));
+        assert_eq!(
+            input.hits_at(viewport, LayoutPoint::new(24.0, 4.0), false)[0].source,
+            stable,
+        );
+        let slot = input
+            .elements
+            .iter()
+            .position(|node| *node == stable)
+            .unwrap();
+        assert_eq!(
+            input
+                .dom_metrics(slot)
+                .unwrap()
+                .object_bounds
+                .unwrap()
+                .width,
+            8.0
+        );
+    }
+}
+
+#[test]
+fn svg_solver_projects_the_same_use_instance_for_bounds_paint_and_hits() {
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[("viewBox", "0 0 20 10")]);
+    let use_element = source.element(Some(root), "use", &[]);
+    let instance = source.element(None, "g", &[]);
+    let shape = source.element(Some(instance), "polygon", &[("points", "2,1 9,1 2,7")]);
+    source.0[use_element.0].instance = Some((instance, shape));
+    source.0[shape.0].hit_target = Some(use_element);
+    Arc::make_mut(&mut source.0[use_element.0].style)
+        .mutate_svg()
+        .set_x(LengthPercentage::new_length(Length::new(3.0)));
+    let viewport = LayoutSize::new(400.0, 100.0);
+    let input = collect_svg_input(&source, root, &source.0[root.0].style, viewport, None)
+        .expect("solve an SVG from independent test IDs");
+
+    let (paint, quads) = input.project(Some(viewport), true);
+    assert!(paint.is_some());
+    let rect = LayoutRect::new(150.0, 10.0, 70.0, 60.0);
+    for node in [shape, use_element] {
+        assert!(
+            quads
+                .iter()
+                .any(|&(id, quad)| id == node && quad.bounding_rect() == rect)
+        );
+    }
+    let hit = input.hits_at(viewport, LayoutPoint::new(160.0, 20.0), false);
+    assert_eq!(hit[0].source, use_element);
+    assert!(
+        input
+            .hits_at(viewport, LayoutPoint::new(215.0, 65.0), false)
+            .is_empty()
+    );
+    for (kind, x) in [
+        (SvgBoundsKind::Object, 5.0),
+        (SvgBoundsKind::TransformReference, 2.0),
+    ] {
+        let bounds = svg_element_bounds(
+            &source,
+            use_element,
+            &source.0[use_element.0].style,
+            SvgViewport::new(20.0, 10.0),
+            kind,
+            None,
+        )
+        .expect("instance has object bounds");
+        assert_eq!(
+            [bounds.x, bounds.y, bounds.width, bounds.height],
+            [x, 1.0, 7.0, 6.0]
+        );
+    }
+}
+
+#[test]
+fn svg_solver_reads_gradient_inheritance_and_rejects_reference_cycles() {
+    let mut source = TestSource::default();
+    let base = source.element(None, "linearGradient", &[("id", "base")]);
+    let alias = source.element(
+        None,
+        "linearGradient",
+        &[("id", "alias"), ("href", "#base")],
+    );
+    let start = source.element(Some(base), "stop", &[("offset", "0")]);
+    source.element(Some(base), "stop", &[("offset", "100%")]);
+    Arc::make_mut(&mut source.0[start.0].style)
+        .mutate_svg()
+        .set_stop_opacity(0.0);
+
+    let geometry = SvgGeometryElement::Rect {
+        x: 10.0,
+        y: 5.0,
+        width: 15.0,
+        height: 8.0,
+        rx: 0.0,
+        ry: 0.0,
+    };
+    let viewport = SvgViewport::new(40.0, 20.0);
+    let Some(PaintBrush::LinearGradient(brush)) =
+        gradient_brush(&source, alias, viewport, &geometry, 1.0)
+    else {
+        panic!("referenced stops should form a gradient");
+    };
+    assert_eq!(brush.start, LayoutPoint::new(10.0, 5.0));
+    assert_eq!(brush.end, LayoutPoint::new(25.0, 5.0));
+    assert_eq!(brush.stops[0].color.alpha, 0.0);
+    assert_eq!(brush.stops[1].color.alpha, 1.0);
+
+    source.0[base.0].attributes.push(("href", "#alias"));
+    assert!(gradient_brush(&source, alias, viewport, &geometry, 1.0).is_none());
+}
+
+#[test]
+fn svg_solver_places_a_resolved_svg_image_from_a_custom_source() {
+    let mut source = TestSource::default();
+    let image_root = source.element(None, "svg", &[]);
+    source.element(
+        Some(image_root),
+        "polygon",
+        &[("points", "0,0 8,0 8,4 0,4")],
+    );
+    let image_size = LayoutSize::new(8.0, 4.0);
+    let image_input = collect_svg_image_scene(
+        &source,
+        image_root,
+        &source.0[image_root.0].style,
+        image_size,
+        None,
+    )
+    .unwrap();
+    let image_scene = std::sync::Arc::new(image_input.project(Some(image_size), false).0.unwrap());
+
+    let root = source.element(None, "svg", &[]);
+    let image = source.element(Some(root), "image", &[]);
+    let node = &mut source.0[image.0];
+    let style = Arc::make_mut(&mut node.style);
+    let length = |px| LengthPercentage::new_length(Length::new(px));
+    style.mutate_svg().set_x(length(4.0));
+    style.mutate_svg().set_y(length(3.0));
+    style
+        .mutate_position()
+        .set_width(Size::LengthPercentage(NonNegative(length(30.0))));
+    style
+        .mutate_position()
+        .set_height(Size::LengthPercentage(NonNegative(length(20.0))));
+    node.image = Some(LayoutImageResource {
+        intrinsic_width: 20.0,
+        intrinsic_height: 10.0,
+        content: LayoutImageContent::SvgScene(image_scene.clone()),
+    });
+
+    let viewport = LayoutSize::new(40.0, 30.0);
+    let input = collect_svg_input(&source, root, &source.0[root.0].style, viewport, None).unwrap();
+    let (paint, _) = input.project(Some(viewport), false);
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(40, 30, 1.0), PaintColor::TRANSPARENT);
+    paint
+        .unwrap()
+        .paint_image(&mut snapshot, LayoutTransform2D::IDENTITY);
+    let fragment = snapshot
+        .fragments
+        .iter()
+        .find_map(|fragment| match fragment {
+            PaintFragment::SvgImage(image) => Some(image),
+            _ => None,
+        })
+        .expect("image element should emit its resolved SVG resource");
+    let resource = &snapshot.svg_image(fragment.image).unwrap().image;
+    assert!(std::sync::Arc::ptr_eq(resource, &image_scene));
+    assert_eq!(fragment.destination, LayoutRect::new(0.0, 2.5, 30.0, 15.0));
+    assert_eq!(fragment.transform, LayoutTransform2D::translation(4.0, 3.0));
+}
+
+#[test]
+fn svg_solver_counts_text_ranges_without_font_layout() {
+    let mut source = TestSource::default();
+    let root = source.element(None, "text", &[]);
+    source.push_text(root, "A  ");
+    let span = source.element(Some(root), "tspan", &[]);
+    source.push_text(span, "🙂");
+    source.push_text(root, "  B");
+    assert_eq!(svg_text_character_count(&source, root), Some(6));
+    assert_eq!(svg_text_character_count(&source, span), Some(2));
+}

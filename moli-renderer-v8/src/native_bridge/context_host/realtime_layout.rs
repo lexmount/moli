@@ -430,33 +430,44 @@ impl PageScriptHost {
         };
         let replaced_image =
             |source, kind| crate::layout_renderer::native_replaced_image(self, source, kind);
-        let inline_svg =
+        let solve_svg =
             |root,
              viewport,
              node,
              style: &moli_layout::ResolvedLayoutStyle,
              size,
-             _input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-                let collect_geometry = tree.pending_svg_viewport(node).is_some();
-                let (image, objects) = crate::layout_renderer::prepare_svg_paint(
-                    self,
-                    root,
-                    viewport,
-                    node,
-                    style,
-                    size,
-                    collect_geometry,
+             options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>| {
+                let document = self.layout_document_for_source(root)?;
+                let mut services = layouts.slot(document)?.services.borrow_mut();
+                self.with_inline_svg_font_declarations(
+                    document,
+                    services.get_or_insert_with(Default::default),
+                    |services| {
+                        crate::layout_renderer::solve_svg_layout(
+                            self, document, viewport, node, style, size, options, services,
+                        )
+                    },
                 )
-                .map_or_else(
-                    || (None, Vec::new()),
-                    |(image, objects)| (Some(image), objects),
-                );
+            };
+        let inline_svg =
+            |node, input: &std::sync::Arc<moli_layout::SvgLayoutResult<DomHandle>>, size| {
+                let collect_geometry = tree.pending_svg_viewport(node).is_some();
+                let (image, objects) =
+                    crate::layout_renderer::project_svg_paint(input, size, collect_geometry)
+                        .map_or_else(
+                            || (None, Vec::new()),
+                            |(image, objects)| (Some(image), objects),
+                        );
                 if collect_geometry {
                     paint_geometry
                         .borrow_mut()
-                        .entry(root)
+                        .entry(tree.source_root())
                         .or_default()
-                        .push((node, objects));
+                        .push(moli_layout::SvgLayoutUpdate {
+                            root: node,
+                            objects,
+                            result: Some(input.clone()),
+                        });
                 }
                 image
             };
@@ -466,6 +477,7 @@ impl PageScriptHost {
             cull_rect,
             &css_image,
             &replaced_image,
+            &solve_svg,
             &inline_svg,
             &mut |frame, capture, cull_rect| {
                 let Some(document) = self.child_browsing_context_document_handle(frame.source)
@@ -530,6 +542,9 @@ impl PageScriptHost {
                 .main()
                 .is_some_and(|member| member.owner == Some(owner));
         layout.latest_layout.retire_owner(document, owner);
+        if let Some(slot) = layout.document_layout_mut(document, self.document_handle()) {
+            slot.svg_viewports = None;
+        }
         if is_main && !layout.has_reusable_layout() {
             self.dom_host().track_layout_changes(None);
         }
@@ -571,6 +586,25 @@ impl PageScriptHost {
         }
     }
 
+    pub(super) fn note_realtime_element_layout_input_change(
+        &self,
+        document: DomHandle,
+        element: DomHandle,
+    ) {
+        if self.realtime_layout_state.is_some()
+            && (document == self.document_handle()
+                || self
+                    .child_browsing_context_host_for_document_handle(document)
+                    .is_some())
+        {
+            self.dom_host().note_tracked_resource_target(element);
+            self.document_layout_state
+                .borrow_mut()
+                .invalidate_document_resources(document, self.document_handle());
+            self.request_realtime_rendering_opportunity();
+        }
+    }
+
     pub(super) fn note_selection_paint_change(&self) {
         self.dom_host().track_layout_changes(None);
         #[cfg(feature = "devtools")]
@@ -581,18 +615,35 @@ impl PageScriptHost {
         }
     }
 
-    /// Scrolling changes the projection and lifecycle demand, but leaves the
-    /// dimensions that were computed by the last layout pass intact.
+    /// Ordinary scrolling refreshes the projection. Embedded CSS scroll
+    /// offsets are also inputs to the SVG's retained paint snapshot.
     pub(crate) fn note_realtime_scroll_change(&self, target: Option<DomHandle>) {
         if let Some(state) = &self.realtime_layout_state {
             if let Some(target) = target {
-                self.dom_host().note_tracked_scroll_target(target);
-                if let Some(document) = self.layout_document_for_source(target) {
-                    state.dirty_scroll_documents.borrow_mut().insert(document);
+                let document = self.layout_document_for_source(target);
+                let embedded = document.is_some_and(|document| {
+                    self.with_latest_layout_tree_for_document(document, |tree| {
+                        tree.contains_embedded_svg_css_source(target)
+                    }) == Some(true)
+                });
+                if embedded {
+                    self.dom_host().note_embedded_layout_scroll_change(target);
+                } else {
+                    self.dom_host().note_tracked_scroll_target(target);
+                    state.dirty_scroll_documents.borrow_mut().extend(document);
                 }
             }
             self.invalidate_layout_projection();
             self.request_realtime_rendering_opportunity();
+        } else if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
+            let mut layout = self.document_layout_state.borrow_mut();
+            if let Some(document) = target.and_then(|node| self.layout_document_for_source(node)) {
+                if let Some(slot) = layout.document_layout_mut(document, self.document_handle()) {
+                    slot.svg_viewports = None;
+                }
+            } else {
+                layout.clear_svg_viewports();
+            }
         }
     }
 

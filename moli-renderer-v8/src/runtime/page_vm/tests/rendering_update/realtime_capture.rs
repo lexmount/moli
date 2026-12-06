@@ -864,15 +864,15 @@ fn realtime_screenshot_reuses_active_screen_paint_and_svg_scenes() {
             };
             moli_image::decode_png(&image.bytes).unwrap()
         };
-        let before = crate::layout_renderer::svg_parse_count();
+        let before = crate::layout_renderer::svg_scene_count();
         let initial = screencast(&mut page);
         assert_eq!(&initial.rgba[..4], [255, 0, 0, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), before + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), before + 1);
         let builds = page.vm().layout_pass_observability_for_test().1;
 
         let viewport = screenshot(&mut page, RendererScreenshotRegion::Viewport);
         assert_eq!(viewport.rgba, initial.rgba);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), before + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), before + 1);
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
 
         let clip = RendererScreenshotRegion::PageClip(RendererScreenshotClip {
@@ -885,9 +885,9 @@ fn realtime_screenshot_reuses_active_screen_paint_and_svg_scenes() {
         let clipped = screenshot(&mut page, clip);
         assert_eq!((clipped.width, clipped.height), (40, 40));
         assert_eq!(&clipped.rgba[..4], [0, 0, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), before + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), before + 2);
         assert_eq!(screencast(&mut page).rgba, initial.rgba);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), before + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), before + 2);
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
 
         page.vm_mut()

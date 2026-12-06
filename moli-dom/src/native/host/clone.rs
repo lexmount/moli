@@ -15,6 +15,20 @@ enum ForeignShadowRootMode {
     Clonable,
 }
 
+enum LocalCloneMode<'a> {
+    Author,
+    SvgUse {
+        correspondence: &'a mut HashMap<DomHandle, DomHandle>,
+        limit: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum CloneShellKind {
+    Author { allow_document: bool },
+    SvgUse,
+}
+
 impl<'a> ForeignCloneSource<'a> {
     fn dom(self) -> &'a NativeDom {
         match self {
@@ -39,6 +53,7 @@ impl<'a> ForeignCloneSource<'a> {
             .shadow_roots_by_host
             .borrow()
             .get(&handle)
+            .filter(|state| state.kind.is_author())
             .map(|state| {
                 (
                     state.init.clone(),
@@ -238,6 +253,42 @@ impl DomHost {
         document_handle: DomHandle,
         handle: DomHandle,
         deep: bool,
+        record_clone: impl FnMut(DomHandle, DomHandle),
+    ) -> Option<DomHandle> {
+        self.clone_node_for_document_inner(
+            document_handle,
+            handle,
+            deep,
+            LocalCloneMode::Author,
+            record_clone,
+        )
+    }
+
+    pub(super) fn clone_svg_use_subtree(
+        &mut self,
+        document: DomHandle,
+        source: DomHandle,
+        source_by_instance: &mut HashMap<DomHandle, DomHandle>,
+        limit: usize,
+    ) -> Option<DomHandle> {
+        self.clone_node_for_document_inner(
+            document,
+            source,
+            true,
+            LocalCloneMode::SvgUse {
+                correspondence: source_by_instance,
+                limit,
+            },
+            |_, _| {},
+        )
+    }
+
+    fn clone_node_for_document_inner(
+        &mut self,
+        document_handle: DomHandle,
+        handle: DomHandle,
+        deep: bool,
+        mut mode: LocalCloneMode<'_>,
         mut record_clone: impl FnMut(DomHandle, DomHandle),
     ) -> Option<DomHandle> {
         enum LocalCloneAttach {
@@ -260,6 +311,13 @@ impl DomHost {
         }
 
         let mut root_clone = None;
+        let shell = if matches!(mode, LocalCloneMode::Author) {
+            CloneShellKind::Author {
+                allow_document: true,
+            }
+        } else {
+            CloneShellKind::SvgUse
+        };
         let mut stack = vec![LocalCloneFrame {
             source: handle,
             document_handle,
@@ -271,9 +329,23 @@ impl DomHost {
             if self.is_shadow_root(frame.source) && !frame.allow_shadow_root {
                 return None;
             }
+            if let LocalCloneMode::SvgUse {
+                correspondence,
+                limit,
+            } = &mode
+                && correspondence.len() >= *limit
+            {
+                return None;
+            }
             let node = self.node(frame.source)?.clone();
-            let clone = self.clone_node_shell_for_document(frame.document_handle, &node, true)?;
+            let clone = self.clone_node_shell_for_document(frame.document_handle, &node, shell)?;
             record_clone(frame.source, clone);
+            if let LocalCloneMode::SvgUse { correspondence, .. } = &mut mode {
+                correspondence.insert(clone, frame.source);
+                if node.as_element().is_some_and(Element::is_script_element) {
+                    self.set_script_already_started(clone, true);
+                }
+            }
             let template_contents = node.as_element().and_then(Element::template_contents);
             let cloned_contents = template_contents.and_then(|_| {
                 self.node(clone)
@@ -301,6 +373,7 @@ impl DomHost {
                         ShadowRootState {
                             handle: clone,
                             init,
+                            kind: ShadowRootKind::Author,
                             declarative,
                             available_to_element_internals,
                         },
@@ -314,23 +387,25 @@ impl DomHost {
                 frame.document_handle
             };
 
-            if let Some((source_shadow_root, init, declarative, available_to_element_internals)) =
-                node.as_element()
-                    .and_then(|_| self.shadow_root_handle(frame.source))
-                    .and_then(|source_shadow_root| {
-                        self.shadow_roots_by_host
-                            .borrow()
-                            .get(&frame.source)
-                            .map(|state| {
-                                (
-                                    source_shadow_root,
-                                    state.init.clone(),
-                                    state.declarative,
-                                    state.available_to_element_internals,
-                                )
-                            })
-                            .filter(|(_, init, _, _)| init.clonable())
-                    })
+            if matches!(mode, LocalCloneMode::Author)
+                && let Some((source_shadow_root, init, declarative, available_to_element_internals)) =
+                    node.as_element()
+                        .and_then(|_| self.shadow_root_handle(frame.source))
+                        .and_then(|source_shadow_root| {
+                            self.shadow_roots_by_host
+                                .borrow()
+                                .get(&frame.source)
+                                .filter(|state| state.kind.is_author())
+                                .map(|state| {
+                                    (
+                                        source_shadow_root,
+                                        state.init.clone(),
+                                        state.declarative,
+                                        state.available_to_element_internals,
+                                    )
+                                })
+                                .filter(|(_, init, _, _)| init.clonable())
+                        })
             {
                 stack.push(LocalCloneFrame {
                     source: source_shadow_root,
@@ -360,6 +435,9 @@ impl DomHost {
             }
             if let Some(template_contents) = template_contents {
                 let cloned_contents = cloned_contents?;
+                if let LocalCloneMode::SvgUse { correspondence, .. } = &mut mode {
+                    correspondence.insert(cloned_contents, template_contents);
+                }
                 let contents_document = self
                     .node(cloned_contents)
                     .and_then(Node::owner_document)
@@ -417,7 +495,13 @@ impl DomHost {
         }];
         while let Some(frame) = stack.pop() {
             let node = foreign_dom.node(frame.source)?.clone();
-            let clone = self.clone_node_shell_for_document(frame.document_handle, &node, false)?;
+            let clone = self.clone_node_shell_for_document(
+                frame.document_handle,
+                &node,
+                CloneShellKind::Author {
+                    allow_document: false,
+                },
+            )?;
             cloned_handles.insert(frame.source, clone);
             if let Some(source_owner) = node
                 .as_element()
@@ -443,6 +527,7 @@ impl DomHost {
                         ShadowRootState {
                             handle: clone,
                             init,
+                            kind: ShadowRootKind::Author,
                             declarative,
                             available_to_element_internals,
                         },
@@ -521,11 +606,16 @@ impl DomHost {
         &mut self,
         document_handle: DomHandle,
         node: &Node,
-        allow_document: bool,
+        shell: CloneShellKind,
     ) -> Option<DomHandle> {
         let clone = match node.data() {
             super::NodeData::Document(document) => {
-                if !allow_document {
+                if !matches!(
+                    shell,
+                    CloneShellKind::Author {
+                        allow_document: true
+                    }
+                ) {
                     return None;
                 }
                 let document = document.clone_for_node();
@@ -552,12 +642,22 @@ impl DomHost {
                 // Copy an existing identity without HTML name normalization or
                 // reparsing it as a new qualified name. Template contents must
                 // also be created for the receiving Document from the outset.
-                let clone = self.create_element_without_attributes_for_document(
-                    document_handle,
-                    element.local_name().to_owned(),
-                    element.namespace().to_owned(),
-                    element.prefix().map(str::to_owned),
-                );
+                let local_name = element.local_name().to_owned();
+                let namespace = element.namespace().to_owned();
+                let prefix = element.prefix().map(str::to_owned);
+                let clone = match shell {
+                    CloneShellKind::Author { .. } => self
+                        .create_element_without_attributes_for_document(
+                            document_handle,
+                            local_name,
+                            namespace,
+                            prefix,
+                        ),
+                    CloneShellKind::SvgUse => self.dom.allocate_element_for_document(
+                        document_handle,
+                        Element::new(local_name, namespace, prefix, Vec::new()),
+                    ),
+                };
                 self.copy_element_state(node, clone);
                 clone
             }
@@ -580,7 +680,7 @@ impl DomHost {
             return;
         };
         for attribute in element.attributes() {
-            let _ = clone_element.set_attribute(
+            let _ = clone_element.set_attribute_ns(
                 attribute.local_name().to_owned(),
                 attribute.namespace().to_owned(),
                 attribute.prefix().map(str::to_owned),

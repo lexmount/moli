@@ -266,7 +266,8 @@ impl NativeDom {
             .map(|document| document.is_html_document())
     }
 
-    pub(crate) fn light_subtree_handles(
+    /// Visits the ordinary descendants of a node in tree order.
+    pub fn light_subtree_handles(
         &self,
         root: NativeNodeId,
         include_root: bool,

@@ -70,12 +70,16 @@ pub(super) struct LatestLayoutTreeCache {
 }
 
 impl LatestLayoutTreeCache {
-    pub(super) fn member(&self, document: DomHandle) -> Option<&PublishedDocumentLayout> {
+    pub(super) fn slot(&self, document: DomHandle) -> Option<&DocumentLayout> {
         if self.document == Some(document) {
-            self.main.published.as_ref()
+            Some(&self.main)
         } else {
-            self.embedded.get(&document)?.published.as_ref()
+            self.embedded.get(&document)
         }
+    }
+
+    pub(super) fn member(&self, document: DomHandle) -> Option<&PublishedDocumentLayout> {
+        self.slot(document)?.published.as_ref()
     }
 
     pub(super) fn member_mut(
@@ -140,11 +144,22 @@ impl LatestLayoutTreeCache {
         let member = self
             .member_mut(document)
             .ok_or(LayoutError::NoLayoutSnapshot)?;
-        member
-            .tree
-            .append_svg_geometry_with_metrics(root, scenes, &mut retention)?;
+        let solved = if member.work.is_some() {
+            scenes.iter().map(|scene| scene.root).collect()
+        } else {
+            Vec::new()
+        };
+        let result =
+            member
+                .tree
+                .append_inline_svg_geometry_with_metrics(root, scenes, &mut retention);
+        if let Some(work) = &mut member.work {
+            for root in solved {
+                work.bind_inline_svg_layout(root, member.tree.svg_layout_result(root));
+            }
+        }
         member.retention = member.tree.retention_metrics();
-        Ok(())
+        result
     }
 
     #[cfg(feature = "devtools")]

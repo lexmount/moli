@@ -21,7 +21,7 @@ use skrifa::{
 
 use super::{
     PdfError,
-    primitives::{fill, transform},
+    primitives::{fill, stroke_from_fill, transform},
 };
 
 #[derive(Default)]
@@ -68,7 +68,7 @@ impl<'a> GlyphGeometry<'a> {
         snapshot: &'a PaintSnapshot,
         run: &PaintGlyphRun,
         coords: &'a [NormalizedCoord],
-        stroke: Option<PaintTextStroke>,
+        stroke: Option<&PaintTextStroke>,
         raster: bool,
         cache: &mut GlyphMeasurer,
     ) -> Result<Self, PdfError> {
@@ -106,10 +106,13 @@ impl<'a> GlyphGeometry<'a> {
             font_size: run.font_size,
             skew: run.glyph_skew_radians.unwrap_or_default().tan(),
             embolden,
-            ink_outset: f64::from(PaintTextStroke::ink_outset(
-                stroke.map_or(0.0, |stroke| stroke.width),
-                embolden.xx.max(embolden.yy) as f32,
-            )),
+            ink_outset: f64::from({
+                let embolden = embolden.xx.max(embolden.yy) as f32;
+                stroke.map_or_else(
+                    || PaintTextStroke::ink_outset(0.0, embolden),
+                    |stroke| stroke.outline_outset(embolden),
+                )
+            }),
         })
     }
 
@@ -195,15 +198,16 @@ fn normalized_coords(run: &PaintGlyphRun) -> Vec<NormalizedCoord> {
         .collect()
 }
 
-fn visible_stroke(run: &PaintGlyphRun) -> Option<PaintTextStroke> {
-    run.stroke
-        .filter(|stroke| stroke.width.is_finite() && stroke.width > 0.0 && stroke.color.alpha > 0.0)
+fn visible_stroke(run: &PaintGlyphRun) -> Option<&PaintTextStroke> {
+    run.stroke.as_ref().filter(|stroke| {
+        stroke.width().is_finite() && stroke.width() > 0.0 && stroke.color.alpha > 0.0
+    })
 }
 
 fn measure_ink(
     snapshot: &PaintSnapshot,
     run: &PaintGlyphRun,
-    stroke: Option<PaintTextStroke>,
+    stroke: Option<&PaintTextStroke>,
     raster: bool,
     cache: &mut GlyphMeasurer,
 ) -> Vec<GlyphInkBounds> {
@@ -241,10 +245,8 @@ fn measure_ink(
     };
     let mut ink = measure(raster && embolden == Vec2::ZERO, None);
     if let Some(stroke) = stroke {
-        let stroke = peniko::kurbo::Stroke::new(f64::from(stroke.width))
-            .with_join(Join::Miter)
-            .with_miter_limit(f64::from(PaintTextStroke::MITER_LIMIT));
-        let stroked = measure(false, Some(&stroke));
+        let outline = stroke.outline();
+        let stroked = measure(false, Some(outline.as_ref()));
         for (fill, stroke) in ink.iter_mut().zip(stroked) {
             *fill = match (*fill, stroke) {
                 (GlyphInkBounds::Unavailable, _) | (_, GlyphInkBounds::Unavailable) => {
@@ -405,16 +407,8 @@ fn glyph_graphic(
     Graphic::new(stream.finish(), false)
 }
 
-fn stroke_paint(stroke: PaintTextStroke) -> Stroke {
-    let paint = fill(stroke.color);
-    Stroke {
-        paint: paint.paint,
-        opacity: paint.opacity,
-        width: stroke.width,
-        line_join: LineJoin::Miter,
-        miter_limit: PaintTextStroke::MITER_LIMIT,
-        ..Default::default()
-    }
+fn stroke_paint(stroke: &PaintTextStroke) -> Stroke {
+    stroke_from_fill(fill(stroke.color), stroke.outline().as_ref())
 }
 
 pub(super) fn draw(
@@ -711,7 +705,7 @@ pub(super) fn draw(
                         })
                     } else {
                         visible_stroke.map(|stroke| Stroke {
-                            width: stroke.width + 2.0 * fallback_embolden,
+                            width: stroke.width() + 2.0 * fallback_embolden,
                             ..stroke_paint(stroke)
                         })
                     });
@@ -751,7 +745,7 @@ pub(super) fn draw(
                 } else {
                     surface.set_fill(None);
                     surface.set_stroke(Some(Stroke {
-                        width: stroke.width + 2.0 * fallback_embolden,
+                        width: stroke.width() + 2.0 * fallback_embolden,
                         ..stroke_paint(stroke)
                     }));
                     surface.draw_glyphs(

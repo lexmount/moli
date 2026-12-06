@@ -33,7 +33,8 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
-    /// Derives the source view from canonical box provenance.
+    /// Derives box provenance within this storage tree. Use `source_view` for
+    /// Document queries so the returned IDs are paired with their actual owner.
     ///
     /// Ordinary sources need only the box's provenance. Split inline geometry
     /// also follows the recorded construction order for that source.
@@ -135,8 +136,20 @@ where
         self.element_metrics_for_source_with_offset_parent_filter(source, |_| true)
     }
 
+    /// Returns the principal CSS box and the tree that owns its local box IDs.
+    pub fn principal_box_for_source(&self, source: N) -> Option<(&Self, &FrozenLayoutBox<N>)> {
+        self.source_view(source).principal_box()
+    }
+
+    pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
+        self.boxes
+            .iter()
+            .find(|layout_box| layout_box.principal_source == Some(source))
+    }
+
     pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
-        self.scroll_input_for_box(self.source_output(source)?.principal_box?)
+        let (tree, layout_box) = self.principal_box_for_source(source)?;
+        tree.scroll_input_for_box(layout_box.id)
     }
 
     pub(super) fn scroll_input_for_box(
@@ -167,10 +180,9 @@ where
         &self,
         source: N,
     ) -> Option<LayoutResizeObserverMetrics> {
-        let layout_box = self
-            .boxes
-            .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))?;
+        let (_, layout_box) = self.principal_box_for_source(source)?;
+        // Embedded CSS paint snapshots have their own raster scale. Observers
+        // use the device scale of the containing Document publication.
         layout_box.resize_observer_metrics(f64::from(self.viewport.device_pixel_ratio))
     }
 
@@ -178,10 +190,7 @@ where
     /// without transforms, integer rounding, or absolute CSS zoom. A source
     /// without an applicable principal box keeps its computed value.
     pub fn used_size_for_source(&self, source: N) -> Option<LayoutUsedSize> {
-        let layout_box = self
-            .boxes
-            .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))?;
+        let (_, layout_box) = self.principal_box_for_source(source)?;
         layout_box.used_size()
     }
 
@@ -189,8 +198,8 @@ where
     /// collect this into an operation-local lookup; no index is retained by
     /// the frozen tree, and no DOM or style input is consulted.
     pub fn used_sizes(&self) -> impl Iterator<Item = (N, LayoutUsedSize)> + '_ {
-        self.boxes
-            .iter()
+        self.css_layout_trees()
+            .flat_map(|tree| tree.boxes.iter())
             .filter_map(|layout_box| Some((layout_box.principal_source?, layout_box.used_size()?)))
     }
 
@@ -202,9 +211,8 @@ where
     /// authored width/height CSS, and therefore remains correct for
     /// percentages, `calc()`, box sizing, borders, padding, and transforms.
     pub fn local_content_box_for_source(&self, source: N) -> Option<LayoutRect> {
-        let box_id = self.source_output(source)?.principal_box?;
-        self.box_geometry(box_id)
-            .map(|geometry| geometry.content_box)
+        let (_, layout_box) = self.principal_box_for_source(source)?;
+        Some(layout_box.content_box)
     }
 
     /// Resolves CSSOM View element metrics while allowing the renderer to hide
@@ -221,13 +229,28 @@ where
         source: N,
         mut offset_parent_is_exposed: impl FnMut(N) -> bool,
     ) -> Option<LayoutElementMetrics<N>> {
+        let view = self.source_view(source);
+        let mut metrics = view
+            .tree
+            .local_element_metrics(source, &mut offset_parent_is_exposed)?;
+        if !view.embeddings.is_empty() {
+            metrics.place_in_viewport(view.viewport_space()?);
+        }
+        Some(metrics)
+    }
+
+    pub(super) fn local_element_metrics(
+        &self,
+        source: N,
+        offset_parent_is_exposed: &mut impl FnMut(N) -> bool,
+    ) -> Option<LayoutElementMetrics<N>> {
         let output = self.source_output(source)?;
         let box_id = output.principal_box?;
         let geometry = self.box_geometry(box_id)?;
         let extent = self.scroll_extent(box_id)?;
         let coordinate_space = self.coordinate_space(geometry.coordinate_space)?;
         let is_root = box_id == self.root_box;
-        let offset_parent_id = self.offset_parent_box(box_id, &mut offset_parent_is_exposed);
+        let offset_parent_id = self.offset_parent_box(box_id, offset_parent_is_exposed);
         let offset_parent = offset_parent_id.and_then(|id| {
             self.boxes
                 .get(id.index())
@@ -335,8 +358,7 @@ where
     /// Returns used Grid tracks from the same frozen epoch as other CSSOM
     /// geometry, normalized out of the container's effective CSS zoom.
     pub fn used_grid_tracks_for_source(&self, source: N) -> Option<LayoutResolvedGridTracks> {
-        let output = self.source_output(source)?;
-        let layout_box = self.boxes.get(output.principal_box?.index())?;
+        let (_, layout_box) = self.principal_box_for_source(source)?;
         let mut grid = layout_box.resolved_grid_tracks.clone()?;
         let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
         for tracks in [&mut grid.rows, &mut grid.columns] {
@@ -355,6 +377,13 @@ where
         source: N,
         viewport_point: LayoutPoint,
     ) -> Option<LayoutPoint> {
+        let view = self.source_view(source);
+        let to_local = view.viewport_space()?.local_to_viewport.inverse()?;
+        view.tree
+            .local_event_offset(source, to_local.map_point(viewport_point))
+    }
+
+    fn local_event_offset(&self, source: N, viewport_point: LayoutPoint) -> Option<LayoutPoint> {
         let output = self.source_output(source)?;
         let box_id = output.principal_box?;
         if let Some(inline_fragment) = output.fragments.iter().find_map(|id| {
@@ -387,7 +416,17 @@ where
     }
 
     pub fn box_model_for_source(&self, source: N) -> Option<LayoutBoxModel> {
-        self.box_model_for_output(&self.source_output(source)?)
+        let view = self.source_view(source);
+        let (tree, output) = view.output()?;
+        let mut model = tree.box_model_for_output(&output)?;
+        if !view.embeddings.is_empty() {
+            let transform = view.viewport_space()?.local_to_viewport;
+            model.content = transform.map_quad(model.content);
+            model.padding = transform.map_quad(model.padding);
+            model.border = transform.map_quad(model.border);
+            model.margin = transform.map_quad(model.margin);
+        }
+        Some(model)
     }
 
     pub(super) fn box_model_for_output(&self, output: &LayoutNodeOutput) -> Option<LayoutBoxModel> {
@@ -410,8 +449,28 @@ where
     }
 
     pub fn client_rects_for_source(&self, source: N) -> Vec<LayoutQuad> {
-        self.source_output(source)
-            .map_or_else(Vec::new, |output| self.client_rects_for_output(&output))
+        self.source_quads(source, Self::client_rects_for_output)
+    }
+
+    fn source_quads(
+        &self,
+        source: N,
+        project: impl FnOnce(&Self, &LayoutNodeOutput) -> Vec<LayoutQuad>,
+    ) -> Vec<LayoutQuad> {
+        let view = self.source_view(source);
+        let Some((tree, output)) = view.output() else {
+            return Vec::new();
+        };
+        let Some(space) = view.viewport_space() else {
+            return Vec::new();
+        };
+        let mut quads = project(tree, &output);
+        if space.local_to_viewport != LayoutTransform2D::IDENTITY {
+            for quad in &mut quads {
+                *quad = space.local_to_viewport.map_quad(*quad);
+            }
+        }
+        quads
     }
 
     pub(super) fn client_rects_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
@@ -451,8 +510,7 @@ where
     }
 
     pub fn content_quads_for_source(&self, source: N) -> Vec<LayoutQuad> {
-        self.source_output(source)
-            .map_or_else(Vec::new, |output| self.content_quads_for_output(&output))
+        self.source_quads(source, Self::content_quads_for_output)
     }
 
     pub(super) fn content_quads_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
@@ -481,8 +539,8 @@ where
     }
 
     pub fn text_range_rects(&self, source: N, utf16_range: Range<usize>) -> Vec<LayoutQuad> {
-        self.source_output(source).map_or_else(Vec::new, |output| {
-            self.text_range_rects_for_output(&output, utf16_range)
+        self.source_quads(source, |tree, output| {
+            tree.text_range_rects_for_output(output, utf16_range)
         })
     }
 
@@ -1031,95 +1089,136 @@ mod tests {
         )
     }
 
-    fn add_frozen_svg(tree: &mut FrozenLayoutTree<u8>, source: u8, style_bytes: usize) {
+    fn add_svg_viewport(tree: &mut FrozenLayoutTree<u8>, source: u8) {
         tree.svg_viewports.insert(
             source,
             crate::pass::InlineSvgViewport {
                 owner: LayoutOutputBoxId::from_index(0),
                 size: crate::LayoutSize::new(100.0, 100.0),
-                prepared: false,
+                clips_overflow: false,
+                geometry_projected: false,
             },
         );
-        tree.frozen_inline_svg
-            .get_or_insert_with(|| Box::new(crate::layout_tree::FrozenInlineSvgInputs::new()))
-            .insert(
-                source,
-                crate::InlineSvgInput {
-                    xml: "<svg/>".into(),
-                    elements: vec![source, source + 1],
-                    styles: Vec::new(),
-                    style_bytes,
+    }
+
+    fn svg_layout_with_embedded_css(source: u8) -> std::sync::Arc<crate::SvgLayoutResult<u8>> {
+        let html = source + 2;
+        let mut embedded = Box::new(inline_fragment_tree());
+        embedded.boxes[0].geometry_source = Some(html);
+        embedded.boxes[0].principal_source = Some(html);
+        embedded.boxes[0].hit_source = Some(html);
+        std::sync::Arc::new(crate::SvgLayoutResult {
+            elements: vec![source, source + 1, html],
+            embedded: vec![crate::InlineSvgEmbeddedLayout::new(1, 2..3, embedded)],
+            hit_targets: Box::default(),
+            dom_metrics: Box::new([(
+                1,
+                crate::SvgDomMetrics {
+                    local_transform: Some(LayoutTransform2D::IDENTITY),
+                    ..Default::default()
                 },
-            );
-    }
-
-    #[test]
-    fn svg_geometry_budget_accounts_for_the_frozen_input_it_replaces() {
-        let mut tree = inline_fragment_tree();
-        let limit = crate::layout_tree::MAX_RETAINED_LAYOUT_TREE_BYTES;
-        let base = tree.retention_metrics().estimated_geometry_bytes;
-        // Account for a large SVG stylesheet without allocating it in the test.
-        add_frozen_svg(&mut tree, 1, limit - base - 4096);
-        add_frozen_svg(&mut tree, 3, 0);
-        tree.validate_retention_budget().unwrap();
-        let mut metrics = tree.retention_metrics();
-        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
-
-        assert!(matches!(
-            tree.append_svg_geometry_with_metrics(0, vec![(3, vec![(4, quad); 256])], &mut metrics),
-            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
-        ));
-        assert_eq!(metrics, tree.retention_metrics());
-        assert!(tree.pending_frozen_svg_input(4).is_some());
-
-        tree.append_svg_geometry_with_metrics(
-            0,
-            vec![
-                (1, vec![(2, quad); 256]),
-                (1, vec![(2, quad)]),
-                (9, vec![(10, quad)]),
-            ],
-            &mut metrics,
-        )
-        .unwrap();
-        assert_eq!(metrics, tree.retention_metrics());
-        assert_eq!(tree.object_geometry.len(), 256);
-        assert!(tree.pending_frozen_svg_input(2).is_none());
-        assert!(tree.pending_frozen_svg_input(4).is_some());
-
-        tree.append_svg_geometry_with_metrics(0, vec![(3, vec![(4, quad)])], &mut metrics)
-            .unwrap();
-        assert_eq!(metrics, tree.retention_metrics());
-        assert!(tree.frozen_inline_svg.is_none());
-    }
-
-    #[test]
-    fn oversized_frozen_svg_inputs_fall_back_to_eager_geometry() {
-        let mut tree = inline_fragment_tree();
-        add_frozen_svg(&mut tree, 1, 0);
-        tree.validate_retention_budget_with_svg_fallback(|_, _, _| panic!("inputs fit"))
-            .unwrap();
-        assert!(tree.pending_frozen_svg_input(2).is_some());
-
-        add_frozen_svg(
-            &mut tree,
-            3,
-            crate::layout_tree::MAX_RETAINED_LAYOUT_TREE_BYTES,
-        );
-        assert!(matches!(
-            tree.validate_retention_budget(),
-            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
-        ));
-        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
-        tree.validate_retention_budget_with_svg_fallback(|root, input, size| {
-            assert_eq!(input.elements, [root, root + 1]);
-            assert_eq!(size, crate::LayoutSize::new(100.0, 100.0));
-            vec![(root + 1, quad)]
+            )]),
+            reference_dependencies: Vec::new(),
+            reused_node_count: 0,
+            scene: crate::svg::SvgSceneInput {
+                transform: LayoutTransform2D::IDENTITY,
+                clips_overflow: false,
+                root_mask: None,
+                children: Vec::new(),
+            },
         })
-        .unwrap();
-        assert!(tree.frozen_inline_svg.is_none());
-        assert_eq!(tree.client_rects_for_source(2), vec![quad]);
-        assert_eq!(tree.client_rects_for_source(4), vec![quad]);
+    }
+
+    #[test]
+    fn svg_projection_preserves_the_published_layout_and_embedded_box_owner() {
+        let mut tree = inline_fragment_tree();
+        add_svg_viewport(&mut tree, 10);
+        let layout = svg_layout_with_embedded_css(10);
+        tree.published_svg_layouts
+            .get_or_insert_with(|| Box::new(crate::layout_tree::PublishedSvgLayouts::new()))
+            .insert(10, layout.clone());
+        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
+
+        let mut page_metrics = tree.retention_metrics();
+        page_metrics.estimated_geometry_bytes = crate::MAX_RETAINED_LAYOUT_TREE_BYTES;
+        let original = page_metrics;
+        let projection = || {
+            vec![crate::SvgLayoutUpdate {
+                root: 10,
+                objects: vec![(11, quad)],
+                result: None,
+            }]
+        };
+        assert!(matches!(
+            tree.append_inline_svg_geometry_with_metrics(0, projection(), &mut page_metrics),
+            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
+        ));
+        assert_eq!(page_metrics, original);
+        assert!(tree.pending_published_svg_layout(11).is_some());
+        assert!(tree.object_geometry.is_empty());
+
+        tree.append_inline_svg_geometry(0, projection()).unwrap();
+        assert!(tree.pending_published_svg_layout(11).is_none());
+        assert!(std::sync::Arc::ptr_eq(
+            tree.svg_layout_result(10).unwrap(),
+            &layout
+        ));
+        assert!(tree.principal_box_for_source(12).is_some());
+        assert!(tree.svg_dom_metrics(11).unwrap().local_transform.is_some());
+        assert_eq!(tree.client_rects_for_source(11), vec![quad]);
+    }
+
+    #[test]
+    fn svg_layout_budget_rejects_a_new_result_without_publishing_its_quads() {
+        let mut tree = inline_fragment_tree();
+        add_svg_viewport(&mut tree, 10);
+        add_svg_viewport(&mut tree, 20);
+        let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
+        let update = |root| {
+            vec![crate::SvgLayoutUpdate {
+                root,
+                objects: vec![(root + 1, quad)],
+                result: Some(svg_layout_with_embedded_css(root)),
+            }]
+        };
+        tree.append_inline_svg_geometry(0, update(10)).unwrap();
+        let local = tree.retention_metrics();
+        assert!(matches!(
+            tree.append_inline_svg_geometry(
+                0,
+                vec![crate::SvgLayoutUpdate {
+                    root: 20,
+                    objects: vec![(21, quad)],
+                    result: None,
+                }]
+            ),
+            Err(crate::LayoutError::SourceContract { .. })
+        ));
+        assert_eq!(tree.retention_metrics(), local);
+        // Another Document occupies the remaining page box budget. Quads
+        // alone would fit, but the result carries an embedded CSS box.
+        let mut page_metrics = crate::LayoutTreeRetentionMetrics {
+            box_count: crate::MAX_RETAINED_LAYOUT_BOXES,
+            ..local
+        };
+        let original = page_metrics;
+        assert!(matches!(
+            tree.append_inline_svg_geometry_with_metrics(0, update(20), &mut page_metrics),
+            Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
+        ));
+        assert_eq!(page_metrics, original);
+        assert_eq!(tree.retention_metrics(), local);
+        assert!(tree.svg_layout_result(20).is_none());
+        assert!(tree.pending_svg_viewport(20).is_some());
+        assert!(tree.client_rects_for_source(21).is_empty());
+        assert!(tree.principal_box_for_source(12).is_some());
+
+        let mut local = local;
+        tree.append_inline_svg_geometry_with_metrics(0, update(20), &mut local)
+            .unwrap();
+        assert_eq!(local, tree.retention_metrics());
+        assert_eq!(tree.client_rects_for_source(21), vec![quad]);
+        assert!(tree.principal_box_for_source(22).is_some());
     }
 
     #[test]

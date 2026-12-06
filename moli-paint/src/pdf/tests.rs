@@ -634,11 +634,11 @@ fn synthetic_stroke_run(
             .collect(),
     });
     run.glyph_embolden = PaintPoint::new((size * 0.015125).min(0.3), (size * 0.0121).min(0.3));
-    run.stroke = Some(moli_layout::PaintTextStroke {
-        width: 2.0,
-        color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
-        paint_first: false,
-    });
+    run.stroke = Some(moli_layout::PaintTextStroke::css(
+        2.0,
+        PaintColor::new(1.0, 0.0, 0.0, 1.0),
+        false,
+    ));
     run
 }
 
@@ -679,8 +679,11 @@ fn svg_backed_pdf_glyphs_keep_their_outline_paint_and_text() {
                     let mut snapshot = snapshot();
                     let mut run = synthetic_stroke_run(&mut snapshot, bytes, label, size);
                     run.color = PaintColor::new(0.0, 0.0, 1.0, alpha);
-                    run.stroke.as_mut().unwrap().width = 4.0;
-                    run.stroke.as_mut().unwrap().paint_first = paint_first;
+                    run.stroke = Some(moli_layout::PaintTextStroke::css(
+                        4.0,
+                        run.stroke.as_ref().unwrap().color,
+                        paint_first,
+                    ));
                     for (i, glyph) in run.glyphs.iter_mut().enumerate() {
                         glyph.x = 40.0 + i as f32 * 60.0;
                     }
@@ -1077,7 +1080,12 @@ fn expanded_pdf_cache_separates_geometry_and_paint() {
     );
     let mut repainted = base.clone();
     repainted.color = PaintColor::new(0.0, 0.0, 1.0, 0.5);
-    repainted.stroke.as_mut().unwrap().width = 4.0;
+    let stroke = repainted.stroke.as_ref().unwrap();
+    repainted.stroke = Some(moli_layout::PaintTextStroke::css(
+        4.0,
+        stroke.color,
+        stroke.paint_first,
+    ));
     repainted.stroke.as_mut().unwrap().color = PaintColor::new(0.0, 1.0, 0.0, 1.0);
     repainted.stroke.as_mut().unwrap().paint_first = true;
     let mut resized = base.clone();
@@ -1208,11 +1216,11 @@ fn text_stroke_is_exported_as_a_pdf_stroke_with_one_semantic_copy() {
     for paint_first in [false, true] {
         let mut snapshot = snapshot();
         let mut run = text(&mut snapshot, "Stroke", 35.0, false);
-        run.stroke = Some(moli_layout::PaintTextStroke {
-            width: 2.0,
-            color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
+        run.stroke = Some(moli_layout::PaintTextStroke::css(
+            2.0,
+            PaintColor::new(1.0, 0.0, 0.0, 1.0),
             paint_first,
-        });
+        ));
         snapshot.push_fragment(PaintFragment::GlyphRun(run));
         let doc = document(&snapshot, &options());
         assert_eq!(extracted(&doc, &[1]), "Stroke", "paint_first={paint_first}");
@@ -1246,11 +1254,11 @@ fn pdf_text_stroke_sets_the_miter_limit_and_keeps_miter_only_ink() {
     run.glyphs[0].id = 1;
     run.glyphs[0].x = 50.0;
     run.color = PaintColor::TRANSPARENT;
-    run.stroke = Some(moli_layout::PaintTextStroke {
-        width: 10.0,
-        color: PaintColor::BLACK,
-        paint_first: false,
-    });
+    run.stroke = Some(moli_layout::PaintTextStroke::css(
+        10.0,
+        PaintColor::BLACK,
+        false,
+    ));
     // Only the miter tip (y=36..45) enters this clip; the unexpanded glyph
     // starts at y=50, and a round join reaches no further than y=45.
     snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(
@@ -1285,10 +1293,8 @@ fn pdf_synthetic_bold_uses_css_pixels_with_and_without_text_stroke() {
                 let mut run = text(&mut snapshot, label, 90.0, cjk);
                 run.font_size = font_size;
                 run.glyph_embolden = PaintPoint::new(0.3, 0.3);
-                run.stroke = stroke.map(|paint_first| moli_layout::PaintTextStroke {
-                    width: 2.0,
-                    color: PaintColor::BLACK,
-                    paint_first,
+                run.stroke = stroke.map(|paint_first| {
+                    moli_layout::PaintTextStroke::css(2.0, PaintColor::BLACK, paint_first)
                 });
                 snapshot.push_fragment(PaintFragment::GlyphRun(run));
                 let doc = document(&snapshot, &options());
@@ -1325,11 +1331,11 @@ fn synthetic_bold_path_strokes_keep_one_copy_of_positioned_and_hollow_text() {
             if hollow {
                 run.color = PaintColor::TRANSPARENT;
             }
-            run.stroke = Some(moli_layout::PaintTextStroke {
-                width: 2.0,
-                color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
+            run.stroke = Some(moli_layout::PaintTextStroke::css(
+                2.0,
+                PaintColor::new(1.0, 0.0, 0.0, 1.0),
                 paint_first,
-            });
+            ));
             snapshot.push_fragment(PaintFragment::GlyphRun(run));
             let doc = document(&snapshot, &options());
             assert_eq!(
@@ -1347,11 +1353,11 @@ fn pdf_text_stroke_only_ink_survives_clipping_and_transforms() {
         let mut snapshot = snapshot();
         let mut run = text(&mut snapshot, "A", 50.0, false);
         run.glyphs[0].x = 70.0;
-        run.stroke = Some(moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
-            paint_first: false,
-        });
+        run.stroke = Some(moli_layout::PaintTextStroke::css(
+            8.0,
+            PaintColor::new(1.0, 0.0, 0.0, 1.0),
+            false,
+        ));
         run.transform.coefficients = [f64::from(scale), 0.0, 0.0, f64::from(scale), 0.0, 0.0];
         snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(
             0.0,
@@ -1375,11 +1381,11 @@ fn pdf_text_stroke_only_ink_survives_clipping_and_transforms() {
 fn pdf_text_stroke_crosses_page_boundaries_without_duplicating_text() {
     let mut snapshot = snapshot();
     let mut run = text(&mut snapshot, "A", 299.0, false);
-    run.stroke = Some(moli_layout::PaintTextStroke {
-        width: 8.0,
-        color: PaintColor::BLACK,
-        paint_first: false,
-    });
+    run.stroke = Some(moli_layout::PaintTextStroke::css(
+        8.0,
+        PaintColor::BLACK,
+        false,
+    ));
     snapshot.push_fragment(PaintFragment::GlyphRun(run));
     let doc = document(&snapshot, &options());
     assert_eq!(extracted(&doc, &[1, 2]), "A");
@@ -1443,11 +1449,11 @@ fn filtered_wide_text_stroke_retains_all_rasterized_ink() {
             run.glyphs[0].id = 3;
         }
         run.color = PaintColor::TRANSPARENT;
-        run.stroke = Some(moli_layout::PaintTextStroke {
+        run.stroke = Some(moli_layout::PaintTextStroke::css(
             width,
-            color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
-            paint_first: false,
-        });
+            PaintColor::new(1.0, 0.0, 0.0, 1.0),
+            false,
+        ));
         run.transform.coefficients = [
             scale,
             0.0,
@@ -1531,11 +1537,11 @@ fn filtered_hollow_text_keeps_one_searchable_semantic_copy() {
         });
         let mut run = text(&mut snapshot, "TEST", 50.0, false);
         run.color = PaintColor::TRANSPARENT;
-        run.stroke = Some(moli_layout::PaintTextStroke {
-            width: 4.0,
-            color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
+        run.stroke = Some(moli_layout::PaintTextStroke::css(
+            4.0,
+            PaintColor::new(1.0, 0.0, 0.0, 1.0),
             paint_first,
-        });
+        ));
         snapshot.push_fragment(PaintFragment::GlyphRun(run));
         snapshot.push_fragment(PaintFragment::PopLayer);
         let doc = document(&snapshot, &options());
@@ -1573,11 +1579,8 @@ fn filtered_fixture_glyph(bytes: &[u8], ch: char, stroke: Option<f32>) -> PaintS
     } else {
         PaintColor::BLACK
     };
-    run.stroke = stroke.map(|width| PaintTextStroke {
-        width,
-        color: PaintColor::new(1.0, 0.0, 0.0, 1.0),
-        paint_first: false,
-    });
+    run.stroke =
+        stroke.map(|width| PaintTextStroke::css(width, PaintColor::new(1.0, 0.0, 0.0, 1.0), false));
     let semantics = run.text.as_mut().unwrap();
     semantics.text = Arc::from(ch.to_string());
     semantics.clusters[0] = 0..ch.len_utf8();

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::super::{Document, DocumentReadyState};
 use super::*;
 
@@ -78,6 +80,7 @@ impl DomHost {
             connected_shadow_roots_cache: RefCell::new(None),
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
+            svg_use_candidates: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
             hovered_elements: RefCell::new(IndexSet::new()),
@@ -85,7 +88,7 @@ impl DomHost {
             devtools_mutation_records_enabled: Cell::new(false),
         };
         host.update_all_document_targets_from_url();
-        host.rebuild_child_browsing_context_host_candidates();
+        host.initialize_element_candidates();
         host
     }
 
@@ -225,6 +228,7 @@ impl DomHost {
         {
             tracked.targets.clear();
             tracked.has_native_changes = false;
+            tracked.svg_id_changes = Some(HashSet::new());
             return;
         }
         *tracking = document.map(|document| {
@@ -232,6 +236,7 @@ impl DomHost {
                 document,
                 targets: IndexMap::new(),
                 has_native_changes: false,
+                svg_id_changes: Some(HashSet::new()),
             })
         });
     }
@@ -251,6 +256,65 @@ impl DomHost {
             })
     }
 
+    pub fn tracked_svg_id_changes(
+        &self,
+        document: DomHandle,
+    ) -> Option<Vec<(DomHandle, Arc<str>)>> {
+        let tracking = self.tracked_layout_changes.borrow();
+        let tracking = tracking
+            .as_ref()
+            .filter(|tracked| tracked.document == document)?;
+        Some(tracking.svg_id_changes.as_ref()?.iter().cloned().collect())
+    }
+
+    fn record_tracked_svg_id(&self, document: DomHandle, scope: DomHandle, id: &str) {
+        const MAX_TRACKED_IDS: usize = 1_024;
+
+        let mut tracking = self.tracked_layout_changes.borrow_mut();
+        if let Some(tracked) = tracking
+            .as_mut()
+            .filter(|tracked| tracked.document == document)
+            && let Some(changes) = &mut tracked.svg_id_changes
+        {
+            changes.insert((scope, Arc::from(id)));
+            if changes.len() > MAX_TRACKED_IDS {
+                tracked.svg_id_changes = None;
+            }
+        }
+    }
+
+    fn forget_tracked_svg_id_changes(&self) {
+        if let Some(tracked) = self.tracked_layout_changes.borrow_mut().as_mut() {
+            tracked.svg_id_changes = None;
+        }
+    }
+
+    pub(in crate::native::host) fn record_svg_id_subtree_change(
+        &self,
+        parent: DomHandle,
+        roots: &[DomHandle],
+    ) {
+        let Some(document) = self.layout_document_for_mutation_target(parent) else {
+            return;
+        };
+        if !self
+            .tracked_layout_changes
+            .borrow()
+            .as_ref()
+            .is_some_and(|tracked| tracked.document == document && tracked.svg_id_changes.is_some())
+        {
+            return;
+        }
+        let Some(scope) = self.author_tree_scope(parent) else {
+            return;
+        };
+        for &root in roots {
+            self.visit_subtree_id_bindings(root, scope, |scope, id| {
+                self.record_tracked_svg_id(document, scope, id);
+            });
+        }
+    }
+
     pub fn tracked_layout_changes_are_inline_style_only(&self, document: DomHandle) -> bool {
         self.tracked_layout_changes
             .borrow()
@@ -266,8 +330,21 @@ impl DomHost {
         self.note_tracked_target(target, LayoutInputChange::Scroll);
     }
 
+    /// Marks a scroll offset baked into an embedded layout's paint and geometry.
+    pub fn note_embedded_layout_scroll_change(&self, target: DomHandle) {
+        self.record_mutation_with_layout_input(
+            MutationScope::LocalState,
+            [target],
+            LayoutInputChange::Scroll,
+        );
+    }
+
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
         self.note_tracked_target(target, LayoutInputChange::InlineStyle);
+    }
+
+    pub fn note_tracked_resource_target(&self, target: DomHandle) {
+        self.note_tracked_target(target, LayoutInputChange::Native);
     }
 
     fn note_tracked_target(&self, target: DomHandle, change: LayoutInputChange) {
@@ -341,13 +418,22 @@ impl DomHost {
         layout_targets: impl IntoIterator<Item = DomHandle>,
         inline_style: bool,
     ) {
-        let revision = self.dom_version.get().saturating_add(1);
-        self.dom_version.set(revision);
         let change = if inline_style {
             LayoutInputChange::InlineStyle
         } else {
             LayoutInputChange::Native
         };
+        self.record_mutation_with_layout_input(scope, layout_targets, change);
+    }
+
+    fn record_mutation_with_layout_input(
+        &self,
+        scope: MutationScope,
+        layout_targets: impl IntoIterator<Item = DomHandle>,
+        change: LayoutInputChange,
+    ) {
+        let revision = self.dom_version.get().saturating_add(1);
+        self.dom_version.set(revision);
         for handle in layout_targets {
             if let Some(document) = self.layout_document_for_mutation_target(handle) {
                 self.document_layout_versions
@@ -378,7 +464,7 @@ impl DomHost {
         }
     }
 
-    fn record_shadow_root_binding_mutation(&self) {
+    pub(super) fn record_shadow_root_binding_mutation(&self) {
         self.shadow_root_binding_version
             .set(self.shadow_root_binding_version.get().saturating_add(1));
         self.connected_shadow_roots_cache.borrow_mut().take();
@@ -390,7 +476,7 @@ impl DomHost {
         self.connected_shadow_roots_cache.borrow_mut().take();
     }
 
-    fn record_document_tree_scope_mutation(&self, document: DomHandle) {
+    pub(super) fn record_document_tree_scope_mutation(&self, document: DomHandle) {
         let mut versions = self.document_tree_scope_versions.borrow_mut();
         let version = versions.entry(document).or_default();
         *version = version.saturating_add(1);
@@ -436,7 +522,17 @@ impl DomHost {
             return;
         };
         if let Some(index) = self.id_index.borrow_mut().as_mut() {
-            Self::update_named_element_index(index, handle, element.id());
+            let previous = index.value_by_handle.get(&handle).map(AsRef::as_ref);
+            let current = element.id();
+            if previous != current
+                && let Some(document) = self.layout_document_for_mutation_target(handle)
+                && let Some(scope) = self.author_tree_scope(handle)
+            {
+                for id in previous.into_iter().chain(current) {
+                    self.record_tracked_svg_id(document, scope, id);
+                }
+            }
+            Self::update_named_element_index(index, handle, current);
         }
         if let Some(index) = self.name_index.borrow_mut().as_mut() {
             Self::update_named_element_index(index, handle, element.name_attribute());
@@ -484,6 +580,40 @@ impl DomHost {
         self.element_query_index
             .borrow_mut()
             .record_materialized(handle, element);
+        if element.is_svg_element("use") {
+            self.svg_use_candidates
+                .borrow_mut()
+                .get_or_insert_with(Default::default)
+                .insert(handle);
+        }
+    }
+
+    /// Releases an unexposed subtree's live indexes before retiring its arena
+    /// records. COW snapshots retain their own view of the old records.
+    pub(super) fn retire_private_nodes(&mut self, retired: &[DomHandle]) {
+        {
+            let mut ids = self.id_index.borrow_mut();
+            let mut names = self.name_index.borrow_mut();
+            let mut queries = self.element_query_index.borrow_mut();
+            let mut svg_uses = self.svg_use_candidates.borrow_mut();
+            for &handle in retired {
+                if let Some(index) = &mut *ids {
+                    Self::update_named_element_index(index, handle, None);
+                }
+                if let Some(index) = &mut *names {
+                    Self::update_named_element_index(index, handle, None);
+                }
+                if queries.has_materialized_index()
+                    && let Some(element) = self.element(handle)
+                {
+                    queries.forget_materialized(handle, element);
+                }
+                if let Some(candidates) = &mut *svg_uses {
+                    candidates.swap_remove(&handle);
+                }
+            }
+        }
+        self.dom.retire_private_nodes(retired);
     }
 
     pub(super) fn rekey_qualified_name_query_index_candidate(
@@ -500,6 +630,7 @@ impl DomHost {
     }
 
     pub fn mark_subtree_connected_preserving_owner_document(&mut self, root: DomHandle) {
+        self.forget_tracked_svg_id_changes();
         self.record_query_index_candidates_in_subtree(root);
         let mut touched_shadow_root = false;
         let mut touched_documents = HashSet::new();
@@ -533,6 +664,7 @@ impl DomHost {
     }
 
     pub fn mark_subtree_disconnected_preserving_owner_document(&mut self, root: DomHandle) {
+        self.forget_tracked_svg_id_changes();
         let previous_document = self.layout_document_for_mutation_target(root);
         let mut touched_shadow_root = false;
         let mut touched_documents = HashSet::new();
@@ -1114,6 +1246,31 @@ impl DomHost {
             return self.element_handle_by_id(id);
         }
         self.element_handle_in_subtree(root, |element| element.id() == Some(id))
+    }
+
+    /// Looks up an ID in a Document or ShadowRoot using the arena's shared
+    /// candidates. DOM tree order resolves duplicates within that scope.
+    pub fn element_handle_by_id_in_tree_scope(
+        &self,
+        root: DomHandle,
+        id: &str,
+    ) -> Option<DomHandle> {
+        if root == self.document_handle() {
+            return self.element_handle_by_id(id);
+        }
+        self.ensure_id_index();
+        let index = self.id_index.borrow();
+        index
+            .as_ref()?
+            .handles_by_value
+            .get(id)?
+            .iter()
+            .copied()
+            .filter(|&node| {
+                self.element(node).and_then(Element::id) == Some(id)
+                    && self.root_node_handle(node) == Some(root)
+            })
+            .min_by(|&left, &right| self.compare_handles_in_document_order(left, right))
     }
 
     pub fn element_handle_by_name_in_subtree(
@@ -1702,7 +1859,9 @@ impl DomHost {
             .borrow()
             .iter()
             .copied()
-            .filter(|handle| self.node(*handle).is_some())
+            .filter(|handle| {
+                self.node(*handle).is_some() && !self.is_svg_use_instance_member(*handle)
+            })
             .collect()
     }
 
@@ -1746,14 +1905,20 @@ impl DomHost {
             });
     }
 
-    fn rebuild_child_browsing_context_host_candidates(&self) {
-        *self.child_browsing_context_host_candidates.borrow_mut() = self
-            .dom
-            .nodes()
-            .iter()
-            .map(Node::id)
-            .filter(|handle| self.is_child_browsing_context_host_candidate(*handle))
-            .collect();
+    fn initialize_element_candidates(&self) {
+        let mut frames = self.child_browsing_context_host_candidates.borrow_mut();
+        let mut uses = self.svg_use_candidates.borrow_mut();
+        for node in self.dom.nodes() {
+            let Some(element) = node.as_element() else {
+                continue;
+            };
+            if is_html_frame_owner_candidate(element.local_name(), element.namespace()) {
+                frames.push(node.id());
+            }
+            if element.is_svg_element("use") {
+                uses.get_or_insert_with(Default::default).insert(node.id());
+            }
+        }
     }
 
     pub(super) fn record_child_browsing_context_host_candidate_if_needed(
@@ -1817,6 +1982,7 @@ impl DomHost {
             .is_some_and(|element| {
                 is_html_frame_owner_candidate(element.local_name(), element.namespace())
             })
+            && !self.is_svg_use_instance_member(handle)
     }
 
     pub fn create_text_node(&mut self, data: &str) -> DomHandle {
@@ -1992,27 +2158,35 @@ impl DomHost {
             return None;
         }
         let root = self.create_document_fragment();
-        self.dom.set_document_fragment_host(root, host);
-        let owner_document = self.node(host).and_then(Node::owner_document);
-        let connected = self.is_connected(host);
-        self.dom.register_stylesheet_candidate_tree_scope(root);
-        self.dom
-            .mark_subtree_tree_scope(root, owner_document, connected, false);
-        self.shadow_roots_by_host.borrow_mut().insert(
+        self.bind_shadow_root(
             host,
             ShadowRootState {
                 handle: root,
                 init,
+                kind: ShadowRootKind::Author,
                 declarative,
                 available_to_element_internals: declarative,
             },
         );
+        Some(root)
+    }
+
+    pub(super) fn bind_shadow_root(&mut self, host: DomHandle, state: ShadowRootState) {
+        let root = state.handle;
+        self.dom.set_document_fragment_host(root, host);
+        let owner_document = self.node(host).and_then(Node::owner_document);
+        let connected = self.is_connected(host);
+        if state.kind.is_author() {
+            self.dom.register_stylesheet_candidate_tree_scope(root);
+        }
+        self.dom
+            .mark_subtree_tree_scope(root, owner_document, connected, false);
+        self.shadow_roots_by_host.borrow_mut().insert(host, state);
         self.shadow_hosts_by_root.borrow_mut().insert(root, host);
         self.record_shadow_root_binding_mutation();
         if connected && let Some(document) = owner_document {
             self.record_document_tree_scope_mutation(document);
         }
-        Some(root)
     }
 
     pub fn shadow_root_handle(&self, host: DomHandle) -> Option<DomHandle> {
@@ -2020,6 +2194,19 @@ impl DomHost {
             .borrow()
             .get(&host)
             .map(|state| state.handle)
+    }
+
+    pub fn author_shadow_root_handle(&self, host: DomHandle) -> Option<DomHandle> {
+        self.shadow_roots_by_host
+            .borrow()
+            .get(&host)
+            .filter(|state| state.kind.is_author())
+            .map(|state| state.handle)
+    }
+
+    pub fn author_shadow_root_host(&self, root: DomHandle) -> Option<DomHandle> {
+        let host = self.shadow_root_host(root)?;
+        (self.author_shadow_root_handle(host) == Some(root)).then_some(host)
     }
 
     pub(super) fn sync_shadow_tree_scopes_for_inserted_subtrees(
@@ -2301,6 +2488,9 @@ impl DomHost {
             let Some(state) = roots.get_mut(&host) else {
                 return false;
             };
+            if !state.kind.is_author() {
+                return false;
+            }
             if state.available_to_element_internals == available {
                 return false;
             }
@@ -2352,6 +2542,9 @@ impl DomHost {
             let Some(state) = roots.get_mut(&host) else {
                 return false;
             };
+            if !state.kind.is_author() {
+                return false;
+            }
             if state.init.reference_target() == reference_target.as_deref() {
                 return false;
             }
@@ -2369,6 +2562,14 @@ impl DomHost {
 
     pub fn shadow_root_host(&self, root: DomHandle) -> Option<DomHandle> {
         self.shadow_hosts_by_root.borrow().get(&root).copied()
+    }
+
+    pub fn shadow_root_kind(&self, root: DomHandle) -> Option<ShadowRootKind> {
+        let host = self.shadow_root_host(root)?;
+        self.shadow_roots_by_host
+            .borrow()
+            .get(&host)
+            .map(|state| state.kind.clone())
     }
 
     pub fn is_shadow_root(&self, handle: DomHandle) -> bool {
@@ -2392,6 +2593,7 @@ impl DomHost {
                 host,
                 root: state.handle,
                 init: state.init.clone(),
+                kind: state.kind.clone(),
                 declarative: state.declarative,
                 available_to_element_internals: state.available_to_element_internals,
             })
@@ -2579,6 +2781,7 @@ impl DomHost {
     }
 
     pub fn restore_shadow_root_bindings(&mut self, bindings: Vec<ShadowRootBindingSnapshot>) {
+        self.forget_tracked_svg_id_changes();
         let mut restored = false;
         let mut membership_documents = HashSet::new();
         for binding in bindings {
@@ -2589,13 +2792,16 @@ impl DomHost {
             if !host_exists || !root_exists {
                 continue;
             }
-            self.dom.register_stylesheet_candidate_tree_scope(root);
+            if binding.kind.is_author() {
+                self.dom.register_stylesheet_candidate_tree_scope(root);
+            }
             self.dom.set_document_fragment_host(root, host);
             self.shadow_roots_by_host.borrow_mut().insert(
                 host,
                 ShadowRootState {
                     handle: root,
                     init: binding.init,
+                    kind: binding.kind,
                     declarative: binding.declarative,
                     available_to_element_internals: binding.available_to_element_internals,
                 },

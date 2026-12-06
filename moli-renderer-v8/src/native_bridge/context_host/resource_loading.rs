@@ -1019,10 +1019,10 @@ impl PageScriptHost {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_stylesheet_subresource_fetch(
+    pub(crate) fn record_document_subresource_fetch(
         &mut self,
         context: v8::Global<v8::Context>,
-        binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding,
+        document_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
         owner: OwnerDispatchScope,
         registration: SubresourceFetchRegistration,
         dispatch: &crate::network_host::SubresourceRequestDispatch,
@@ -1030,28 +1030,23 @@ impl PageScriptHost {
         request_mode: moli_fetch::RequestMode,
         network_partition_key: Option<String>,
         policy_context: crate::types::SubresourcePolicyContext,
-        target: crate::css_resource_urls::StylesheetSubresourceTarget,
+        continuation: PendingSubresourceContinuation,
         mut info: PendingSubresourceFetchInfo,
     ) -> Option<u64> {
-        if !self.stylesheet_subresource_load_delay_is_current(binding) {
-            return None;
-        }
         self.assign_pending_subresource_fetch_identity(&mut info);
         let internal_id = info.internal_id;
-        let (load, request_origin) = self
-            .register_document_resource_load(
-                crate::native_bridge::WindowDocumentOwner::Frame(binding.owner()),
-                info.resource_type,
-                ResourceLoadDisposition::Ordinary,
-                registration.cancel_handle(),
-            )
-            .expect("current stylesheet owner must have a Document resource authority");
+        let (load, request_origin) = self.register_document_resource_load(
+            crate::native_bridge::WindowDocumentOwner::Frame(document_owner),
+            info.resource_type,
+            ResourceLoadDisposition::Ordinary,
+            registration.cancel_handle(),
+        )?;
         let dispatch = matches!(registration, SubresourceFetchRegistration::Intercepted)
             .then(|| Box::new(dispatch.clone()));
         self.record_subresource_admission(
             &registration,
             &info,
-            SubresourceRequestInitiatorType::Css,
+            continuation.request_initiator_type(),
             load.disposition(),
         );
         self.pending_subresource_fetches.insert(
@@ -1067,10 +1062,7 @@ impl PageScriptHost {
                 request_mode,
                 network_partition_key,
                 policy_context,
-                continuation: PendingSubresourceContinuation::StylesheetSubresource {
-                    binding,
-                    target,
-                },
+                continuation,
                 deferred_request_started: false,
             },
         );
@@ -2467,7 +2459,7 @@ impl PageScriptHost {
         retired
     }
 
-    pub(crate) fn cancel_stylesheet_subresource_fetches_for_document_owner(
+    pub(crate) fn cancel_document_visual_subresource_fetches(
         &mut self,
         owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     ) -> usize {
@@ -2475,25 +2467,37 @@ impl PageScriptHost {
             self.pending_subresource_fetches
                 .iter()
                 .filter_map(|(internal_id, pending)| {
-                    (pending.continuation.stylesheet_subresource_owner() == Some(owner))
+                    (pending.continuation.document_visual_subresource_owner() == Some(owner))
                         .then_some(*internal_id)
                 })
                 .chain(self.pending_subresource_auths.iter().filter_map(
                     |(internal_id, pending)| {
-                        (pending.pending.continuation.stylesheet_subresource_owner() == Some(owner))
-                            .then_some(*internal_id)
+                        (pending
+                            .pending
+                            .continuation
+                            .document_visual_subresource_owner()
+                            == Some(owner))
+                        .then_some(*internal_id)
                     },
                 ))
                 .chain(self.pending_subresource_responses.iter().filter_map(
                     |(internal_id, pending)| {
-                        (pending.pending.continuation.stylesheet_subresource_owner() == Some(owner))
-                            .then_some(*internal_id)
+                        (pending
+                            .pending
+                            .continuation
+                            .document_visual_subresource_owner()
+                            == Some(owner))
+                        .then_some(*internal_id)
                     },
                 ))
                 .chain(self.running_subresource_fetches.iter().filter_map(
                     |(internal_id, running)| {
-                        (running.pending.continuation.stylesheet_subresource_owner() == Some(owner))
-                            .then_some(*internal_id)
+                        (running
+                            .pending
+                            .continuation
+                            .document_visual_subresource_owner()
+                            == Some(owner))
+                        .then_some(*internal_id)
                     },
                 ))
                 .chain(self.streaming_subresource_fetches.iter().filter_map(
@@ -2501,7 +2505,7 @@ impl PageScriptHost {
                         (streaming
                             .pending
                             .continuation
-                            .stylesheet_subresource_owner()
+                            .document_visual_subresource_owner()
                             == Some(owner))
                         .then_some(*internal_id)
                     },
@@ -2520,7 +2524,7 @@ impl PageScriptHost {
             tracing::debug!(
                 ?owner,
                 cancelled,
-                "cancelled stylesheet subresource requests for retired document owner"
+                "cancelled visual subresource requests for retired document owner"
             );
         }
         cancelled

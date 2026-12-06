@@ -371,28 +371,29 @@ fn build_resize_observer_entries<'s>(
     observed_records: v8::Local<'s, v8::Array>,
 ) -> Result<v8::Local<'s, v8::Array>, moli_layout::LayoutError> {
     let mut entries = Vec::new();
-    for_each_active_resize_observation(scope, observed_records, |scope, measurement| {
-        entries.push(measurement.into_reported_entry(scope));
-    })?;
+    for_each_resize_observation(
+        scope,
+        observed_records,
+        ResizeObservationPhase::Legacy,
+        |scope, measurement| {
+            entries.push(measurement.into_reported_entry(scope));
+        },
+    )?;
     Ok(serialize_v8_iter_array(scope, entries).unwrap_or_else(|| v8::Array::new(scope, 0)))
 }
 
-/// Samples the published geometry and compares it with reported sizes, without
-/// changing those sizes. The consumer is native-only: it must not invoke JS.
-/// Legacy delivery consumes each sample immediately, retaining its existing
-/// allocation pattern; a frame gather can instead retain a batch until broadcast.
-fn for_each_active_resize_observation<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i>,
-    observed_records: v8::Local<'s, v8::Array>,
-    consume: impl FnMut(&mut v8::PinScope<'s, 'i>, ResizeObservationMeasurement<'s>),
-) -> Result<(), moli_layout::LayoutError> {
-    for_each_resize_observation(scope, observed_records, true, consume)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeObservationPhase {
+    Legacy,
+    Gather,
+    Broadcast,
 }
 
+/// Samples published geometry. The consumer is native-only and cannot invoke JS.
 fn for_each_resize_observation<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     observed_records: v8::Local<'s, v8::Array>,
-    compare_reported_sizes: bool,
+    phase: ResizeObservationPhase,
     mut consume: impl FnMut(&mut v8::PinScope<'s, 'i>, ResizeObservationMeasurement<'s>),
 ) -> Result<(), moli_layout::LayoutError> {
     struct PendingEntry<'s> {
@@ -445,15 +446,20 @@ fn for_each_resize_observation<'s, 'i>(
     for (document, mut handles) in by_document {
         let mut seen = std::collections::HashSet::new();
         handles.retain(|handle| seen.insert(*handle));
-        let queries = handles
-            .iter()
-            .copied()
-            .map(|source| moli_layout::LayoutQuery::ResizeObserverMetrics { source })
-            .collect();
+        let batch = moli_layout::LayoutQueryBatch::new(
+            handles
+                .iter()
+                .copied()
+                .map(|source| moli_layout::LayoutQuery::ResizeObserverMetrics { source })
+                .collect(),
+        );
+        if phase == ResizeObservationPhase::Gather {
+            // The frame has just updated layout. Prepare any still-cold SVG
+            // inputs before callbacks can change the DOM seen by broadcast.
+            runtime.prepare_svg_query_geometry(document, &batch.queries, None)?;
+        }
         let answers = match crate::native_bridge::element::published_geometry_batch(
-            runtime,
-            document,
-            &moli_layout::LayoutQueryBatch::new(queries),
+            runtime, document, &batch,
         ) {
             Ok(answers) => answers,
             // A successful screen publication may omit a hidden frame or an
@@ -506,7 +512,9 @@ fn for_each_resize_observation<'s, 'i>(
             Some(ResizeObserverBoxOptions::DevicePixelContentBox) => device_pixel_content_box_size,
             Some(ResizeObserverBoxOptions::ContentBox) | None => content_box_size,
         };
-        if compare_reported_sizes && let Some(record) = entry.record {
+        if phase != ResizeObservationPhase::Broadcast
+            && let Some(record) = entry.record
+        {
             let previous = resize_observer_last_reported_size(scope, record);
             if previous == Some(observed_size) {
                 continue;
@@ -538,13 +546,18 @@ pub(crate) fn resize_observer_measurements_for_test<'s>(
 ) -> Result<Vec<(f64, f64)>, moli_layout::LayoutError> {
     let records = resize_observer_targets(scope, observer).expect("test ResizeObserver targets");
     let mut sizes = Vec::new();
-    for_each_active_resize_observation(scope, records, |scope, measurement| {
-        let index = sizes.len();
-        sizes.push(measurement.observed_size);
-        if report_indices.contains(&index) {
-            measurement.into_reported_entry(scope);
-        }
-    })?;
+    for_each_resize_observation(
+        scope,
+        records,
+        ResizeObservationPhase::Legacy,
+        |scope, measurement| {
+            let index = sizes.len();
+            sizes.push(measurement.observed_size);
+            if report_indices.contains(&index) {
+                measurement.into_reported_entry(scope);
+            }
+        },
+    )?;
     Ok(sizes)
 }
 
