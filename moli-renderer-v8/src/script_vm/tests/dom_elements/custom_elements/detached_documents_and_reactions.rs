@@ -2472,6 +2472,53 @@ fn child_parser_checkpoints_once_before_adoption_agency_custom_element_construct
 }
 
 #[test]
+fn streamed_adoption_agency_reinsertion_runs_custom_element_reactions() {
+    let mut vm = new_storage_html_test_vm("https://stream-reactions.test/");
+
+    vm.eval(
+        r#"
+globalThis.streamReactionResult = "pending";
+(async () => {
+  const reactions = [];
+  customElements.define("stream-reaction-probe", class extends HTMLElement {
+    constructor() {
+      super();
+      reactions.push("constructed");
+    }
+    connectedCallback() {
+      reactions.push("connected");
+    }
+    disconnectedCallback() {
+      reactions.push("disconnected");
+    }
+  });
+  const target = document.body.appendChild(document.createElement("section"));
+  const reference = target.appendChild(document.createElement("span"));
+  const writer = reference.streamBeforeHTMLUnsafe().getWriter();
+  await writer.write("<b><div><stream-reaction-probe>text</stream-reaction-probe></b></div>");
+  await writer.close();
+  globalThis.streamReactionResult = [target.innerHTML, reactions.join(",")].join("|");
+})().catch(error => {
+  globalThis.streamReactionResult = String(error);
+});
+"#,
+    )
+    .expect("streaming fragment setup should evaluate");
+
+    let result = vm
+        .eval("globalThis.streamReactionResult")
+        .expect("streaming fragment reactions should be readable");
+
+    assert_eq!(
+        result,
+        concat!(
+            "<b></b><div><b><stream-reaction-probe>text</stream-reaction-probe></b></div><span></span>",
+            "|constructed,connected,disconnected,connected,disconnected,connected",
+        )
+    );
+}
+
+#[test]
 fn parser_token_attributes_react_before_customized_builtin_insertion() {
     let mut vm = new_storage_html_test_vm("https://parser-builtin-attribute-reactions.test/");
     vm.eval(
