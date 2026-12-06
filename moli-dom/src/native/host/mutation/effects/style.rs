@@ -12,6 +12,7 @@ pub struct DomStyleInvalidationInputs {
     pub(super) character_data_mutations: Vec<DomHandle>,
     focus_state_changes: ThinVec<DomFocusStateChange>,
     option_selectedness_changes: ThinVec<DomHandle>,
+    radio_checkedness_changes: ThinVec<DomHandle>,
 }
 
 impl DomStyleInvalidationInputs {
@@ -33,6 +34,10 @@ impl DomStyleInvalidationInputs {
 
     pub fn option_selectedness_changes(&self) -> &[DomHandle] {
         &self.option_selectedness_changes
+    }
+
+    pub fn radio_checkedness_changes(&self) -> &[DomHandle] {
+        &self.radio_checkedness_changes
     }
 
     fn mark_character_data_mutation(&mut self, target: DomHandle) {
@@ -78,6 +83,8 @@ impl DomStyleInvalidationInputs {
         self.focus_state_changes.extend(other.focus_state_changes);
         self.option_selectedness_changes
             .extend(other.option_selectedness_changes);
+        self.radio_checkedness_changes
+            .extend(other.radio_checkedness_changes);
         for mutation in other.attribute_mutations {
             self.push_attribute_mutation(mutation);
         }
@@ -94,6 +101,14 @@ impl DomMutationEffects {
     pub(in crate::native::host) fn mark_option_selectedness_change(&mut self, option: DomHandle) {
         self.changed = true;
         self.style.option_selectedness_changes.push(option);
+    }
+
+    pub(in crate::native::host) fn extend_radio_checkedness_changes(
+        &mut self,
+        changes: Vec<DomHandle>,
+    ) {
+        self.changed |= !changes.is_empty();
+        self.style.radio_checkedness_changes.extend(changes);
     }
 
     pub(in crate::native::host) fn extend_focus_state_changes(

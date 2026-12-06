@@ -1637,6 +1637,65 @@ mod tests {
     }
 
     #[test]
+    fn radio_form_owner_updates_when_an_id_target_enters_and_leaves_the_tree() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().expect("document body");
+        let form = host.create_element("form");
+        assert!(host.set_attribute(form, "id", "owner"));
+        assert!(host.append_child(body, form));
+
+        let radio = |host: &mut DomHost, parent| {
+            let input = host.create_element("input");
+            assert!(host.set_attribute(input, "type", "radio"));
+            assert!(host.set_attribute(input, "name", "group"));
+            assert!(host.append_child(parent, input));
+            input
+        };
+        let form_peer = radio(&mut host, form);
+        let moving = radio(&mut host, body);
+        let ownerless_peer = radio(&mut host, body);
+        assert!(host.set_attribute(moving, "form", "owner"));
+        assert!(host.set_checked_state(moving, true));
+        assert!(host.set_checked_state(ownerless_peer, true));
+
+        let earlier_id = host.create_element("div");
+        assert!(host.set_attribute(earlier_id, "id", "owner"));
+        assert!(host.insert_before(body, earlier_id, Some(form)));
+        assert_eq!(host.form_control_owner(moving), None);
+        assert!(
+            !host
+                .node(ownerless_peer)
+                .unwrap()
+                .as_element()
+                .unwrap()
+                .checked()
+        );
+        assert!(host.node(moving).unwrap().as_element().unwrap().checked());
+
+        assert!(host.set_attribute(form_peer, "checked", ""));
+        assert!(host.remove_child(body, earlier_id));
+        assert_eq!(host.form_control_owner(moving), Some(form));
+        let form_peer_element = host.node(form_peer).unwrap().as_element().unwrap();
+        assert!(!form_peer_element.checked());
+        assert!(!form_peer_element.checked_dirty());
+        assert!(host.node(moving).unwrap().as_element().unwrap().checked());
+
+        assert!(host.set_attribute(moving, "form", "updated"));
+        assert!(host.set_checked_state(form_peer, true));
+        assert!(host.set_attribute(form, "id", "updated"));
+        assert_eq!(host.form_control_owner(moving), Some(form));
+        assert!(
+            !host
+                .node(form_peer)
+                .unwrap()
+                .as_element()
+                .unwrap()
+                .checked()
+        );
+    }
+
+    #[test]
     fn parser_form_owner_resets_when_the_control_moves_without_its_owner() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         host.reset_html_document_shell();

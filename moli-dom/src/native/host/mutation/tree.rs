@@ -109,6 +109,11 @@ impl DomHost {
             .then(|| self.observer_removal_ancestors(parent));
         let removed_tree_was_connected = self.is_connected(child);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
+        let radio_form_owners = self.checked_radio_form_owners_before_tree_change(
+            parent,
+            &[child],
+            &parser_form_owner_resets,
+        );
         let removal_context = self.subtree_removal_context(child);
         let option_owners_before_remove = self
             .ancestor_select_with_explicit_none(parent)
@@ -149,6 +154,10 @@ impl DomHost {
                 self.normalize_selected_options_after_owner_select_changes(&snapshots, &[]);
             }
             let mut effects = DomMutationEffects::changed();
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                &radio_form_owners,
+                &mut effects,
+            );
             effects.record_textarea_value_change(
                 parent,
                 previous_textarea_value.as_ref(),
@@ -457,8 +466,11 @@ impl DomHost {
         let had_implicit_removal = removal_record.is_some();
         let parser_form_owner_resets =
             self.parser_form_owner_resets_for_removed_subtrees(&inserted_roots);
-        let checked_radio_form_owners_before_insert =
-            self.checked_radio_form_owner_snapshots_in_subtrees(&inserted_roots);
+        let radio_form_owners = self.checked_radio_form_owners_before_tree_change(
+            parent,
+            &inserted_roots,
+            &parser_form_owner_resets,
+        );
         let inserted_option_owner_snapshots =
             self.option_owner_snapshots_in_subtrees(&inserted_roots);
         let option_selections_before_move =
@@ -523,12 +535,6 @@ impl DomHost {
                 &inserted_option_owner_snapshots,
                 &option_selections_before_move,
             );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &checked_radio_form_owners_before_insert,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &checked_radio_form_owners_before_insert,
-            );
             let new_owner_document = self.owner_document_handle(parent);
             let removed_connected_shadow_tree = single_child_was_connected_before_insert
                 && implicit_removal_slot_state
@@ -574,6 +580,10 @@ impl DomHost {
             }
             let mut effects =
                 self.tree_insertion_effects(parent, child, &inserted_fragment_children);
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                &radio_form_owners,
+                &mut effects,
+            );
             for (select, previous_selection) in option_selections_before_move {
                 let selection = self
                     .select_selected_option_elements(select)
