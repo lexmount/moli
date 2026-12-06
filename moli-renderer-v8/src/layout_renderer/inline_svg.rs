@@ -364,12 +364,19 @@ pub(super) fn has_embedded_svg_viewports(runtime: &PageScriptHost, root: DomHand
                 .is_some_and(|element| element.is_svg_element("foreignObject"))
         })
         .any(|foreign_object| {
-            dom.shadow_including_subtree(foreign_object)
-                .skip(1)
-                .any(|node| {
-                    dom.element(node)
-                        .is_some_and(|element| element.is_svg_element("svg"))
-                })
+            // Embedded CSS lays out slot assignments from outside the authored subtree.
+            let children = |node| crate::dom_presentation::flat_children(dom, foreign_object, node);
+            let mut pending = children(foreign_object);
+            while let Some(node) = pending.pop() {
+                let Some(element) = dom.element(node) else {
+                    continue;
+                };
+                if element.is_svg_element("svg") {
+                    return true;
+                }
+                pending.extend(children(node));
+            }
+            false
         })
 }
 
