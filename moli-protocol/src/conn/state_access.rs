@@ -317,6 +317,17 @@ impl ProtocolWorkflowState<'_> {
         completed.finish(self.connection)
     }
 
+    pub(crate) fn finish_fetch_document_body_read(
+        self,
+        target: &super::NavigationTargetOwner,
+        completed: super::CompletedDocumentBodyRead<serde_json::Value>,
+    ) -> (
+        crate::domains::command_output::CommandOutputPlan,
+        crate::domains::command_output::CommandOutputPlan,
+    ) {
+        crate::domains::fetch::finish_document_body_read(self.connection, target, completed)
+    }
+
     pub(crate) fn start_navigation_renderer_replay(
         self,
         replay: super::state::SessionRendererCallReplay,

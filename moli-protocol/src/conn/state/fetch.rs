@@ -4,13 +4,14 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::super::fetch_support::{
-    ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead, InFlightSubresourceFetchRequest,
-    PausedDocumentTransfer, PausedDocumentTransfers, PendingDocumentBodyRead,
-    PendingFetchAuthNavigation, PendingFetchNavigation, PendingFetchResponseBodyStreamRead,
-    PendingFetchResponseBodyStreamReadStart, PendingSubresourceFetchAuthRequest,
-    PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
-    PendingSubresourceFetchResponseRequest, ResponseStageUrlMatchPolicy,
-    fetch_subresource_interception_config_for_patterns, matching_fetch_pattern,
+    ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead, FinishedDocumentBodyRead,
+    InFlightSubresourceFetchRequest, PausedDocumentTransfer, PausedDocumentTransfers,
+    PendingDocumentBodyRead, PendingFetchAuthNavigation, PendingFetchNavigation,
+    PendingFetchResponseBodyStreamRead, PendingFetchResponseBodyStreamReadStart,
+    PendingSubresourceFetchAuthRequest, PendingSubresourceFetchOwnerKind,
+    PendingSubresourceFetchRequest, PendingSubresourceFetchResponseRequest,
+    ResponseStageUrlMatchPolicy, fetch_subresource_interception_config_for_patterns,
+    matching_fetch_pattern,
 };
 pub(super) use super::super::fetch_support::{
     FetchInterceptionPattern, FetchRequestStage, FetchResourceTypeFilter,
@@ -661,15 +662,21 @@ impl TargetFetchState {
         request_id: &str,
     ) -> Option<PendingDocumentBodyRead> {
         self.pending_fetch_response_transfers
-            .start_body_read(request_id)
+            .start_body_materialization(request_id)
     }
 
     pub(crate) fn finish_pending_fetch_response_body_read<T>(
         &mut self,
         completed: CompletedDocumentBodyRead<T>,
-    ) -> Option<anyhow::Result<T>> {
-        self.pending_fetch_response_transfers
-            .finish_body_read(completed)
+    ) -> Option<FinishedDocumentBodyRead<T>> {
+        let finished = self
+            .pending_fetch_response_transfers
+            .finish_body_read(completed)?;
+        if let Some(transfer) = &finished.released {
+            self.pending_fetch_request_ids
+                .remove(transfer.fetch_request_id());
+        }
+        Some(finished)
     }
 
     pub(crate) fn start_pending_fetch_response_body_stream_read(
@@ -687,10 +694,11 @@ impl TargetFetchState {
         runtime_slot: &mut TargetRuntimeSlot,
         completed: super::super::fetch_support::CompletedFetchResponseBodyStreamReadDispatch,
     ) -> PendingFetchResponseBodyStreamRead {
-        let Some(result) = self.finish_pending_fetch_response_body_read(completed.completed) else {
+        let Some(finished) = self.finish_pending_fetch_response_body_read(completed.completed)
+        else {
             return PendingFetchResponseBodyStreamRead::NotFound;
         };
-        match result {
+        match finished.result {
             Ok((bytes, eof)) => {
                 if eof {
                     runtime_slot.insert_io_stream_body_source(
@@ -2315,7 +2323,7 @@ impl TargetFetchOwner {
     pub(crate) fn finish_pending_fetch_response_body_read<T>(
         &mut self,
         completed: CompletedDocumentBodyRead<T>,
-    ) -> Option<anyhow::Result<T>> {
+    ) -> Option<FinishedDocumentBodyRead<T>> {
         self.pending
             .finish_pending_fetch_response_body_read(completed)
     }

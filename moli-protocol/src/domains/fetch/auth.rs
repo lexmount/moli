@@ -31,10 +31,6 @@ use super::{
     FetchCommandOutput, FetchCommandTaskStep, PendingFetchCommandDispatch, ResourceFetchCompletion,
 };
 
-#[derive(Debug, thiserror::Error)]
-#[error("Fetch auth challenge aborted")]
-struct NavigationAuthAborted;
-
 pub(super) enum PendingContinueWithAuthState {
     SubresourceAuthCancel {
         pending: Box<crate::conn::PendingSubresourceFetchAuthRequest>,
@@ -368,7 +364,7 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
             }
         }
     }
-    let mut pending = take_pending_auth_navigation_for_action_session(
+    let pending = take_pending_auth_navigation_for_action_session(
         conn,
         owner,
         action_session_id,
@@ -377,17 +373,8 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
 
     Some(match command.action {
         DevToolsAuthChallengeAction::Default => {
-            if let Some(event) = forward_navigation_auth_challenge(conn, &mut pending) {
-                let mut plan = CommandOutputPlan::success();
-                plan.push_background_event(event);
-                return Some(FetchCommandTaskStep::Complete(plan));
-            }
-            super::document_navigation::fail_navigation(
-                conn,
-                pending.document_navigation_token,
-                pending.navigation,
-                NavigationAuthAborted.into(),
-            )
+            let plan = super::document_navigation::default_navigation_auth(conn, pending);
+            super::document_navigation::accept_navigation_action(plan)
         }
         DevToolsAuthChallengeAction::Cancel => {
             let plan = super::document_navigation::cancel_navigation_auth(conn, pending);
