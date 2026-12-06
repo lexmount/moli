@@ -1,5 +1,7 @@
 use super::*;
-use crate::util::context_host_ptr_from_global_bridge;
+use crate::{
+    network::navigation::NavigationTimingSnapshot, util::context_host_ptr_from_global_bridge,
+};
 
 pub(super) fn previous_document_unload_times<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -69,31 +71,64 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
-    let host = unsafe { &*host_ptr };
-    let Some(dispatch) = host.window_dispatch_scope_for_context(scope, context) else {
-        return;
-    };
-    if host
-        .current_runtime_window_execution_context_identity_for_dispatch_scope(scope, dispatch)
-        .is_none()
-    {
-        return;
-    }
-    let Some(snapshot) = host
-        .document_resource_loader_for_dispatch_scope(dispatch)
-        .and_then(|loader| loader.navigation_timing())
-        .and_then(|timing| timing.snapshot())
+    let Some((snapshot, web_security_disabled)) = navigation_response_snapshot(scope, context)
     else {
         return;
     };
-    let web_security_disabled = host
-        .document_resource_loader_for_dispatch_scope(dispatch)
-        .is_some_and(|loader| loader.request_client().web_security_disabled());
+    let timing = navigation_response_timing(&snapshot, web_security_disabled);
+    project_navigation_response_timing(scope, entry, snapshot.time_origin, timing);
+}
+
+fn navigation_response_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Context>,
+) -> Option<(NavigationTimingSnapshot, bool)> {
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let host = unsafe { &*host_ptr };
+    let dispatch = host.window_dispatch_scope_for_context(scope, context)?;
+    host.current_runtime_window_execution_context_identity_for_dispatch_scope(scope, dispatch)?;
+    let loader = host.document_resource_loader_for_dispatch_scope(dispatch)?;
+    Some((
+        loader.navigation_timing()?.snapshot()?,
+        loader.request_client().web_security_disabled(),
+    ))
+}
+
+fn exposed_redirect_count(snapshot: &NavigationTimingSnapshot) -> usize {
     let origin = moli_url::WebOrigin::from_url(&snapshot.head.final_url);
-    let expose_redirects = !snapshot.head.url_list().has_cross_origin_url(&origin);
+    let urls = snapshot.head.url_list();
+    if urls.has_cross_origin_url(&origin) {
+        return 0;
+    }
+    urls.redirect_count()
+}
+
+pub(super) fn legacy_navigation_redirect_count<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    performance: v8::Local<'s, v8::Object>,
+) -> usize {
+    let Some(context) = performance.get_creation_context(scope) else {
+        return 0;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    navigation_response_snapshot(scope, context)
+        .map_or(0, |(response, _)| exposed_redirect_count(&response))
+}
+
+struct NavigationResponseTiming {
+    data: ResourcePerformanceEntry,
+    redirect_count: usize,
+    fetch_start: f64,
+    worker_start: Option<f64>,
+    response_end: Option<f64>,
+}
+
+fn navigation_response_timing(
+    snapshot: &NavigationTimingSnapshot,
+    web_security_disabled: bool,
+) -> NavigationResponseTiming {
+    let origin = moli_url::WebOrigin::from_url(&snapshot.head.final_url);
+    let redirect_count = exposed_redirect_count(snapshot);
     // A navigation exposes the final Document's response. Cross-origin hops
     // hide redirect timing without hiding that final response's own timing.
     let mut final_head = snapshot.head.clone();
@@ -132,8 +167,12 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
             .or_else(|| snapshot.native.fetch_started_at().map(epoch))
             .unwrap_or_else(|| epoch(snapshot.fetch_started))
     };
-    if expose_redirects && snapshot.head.redirected {
-        data.redirect_start_unix_millis = Some(snapshot.time_origin);
+    if redirect_count != 0 {
+        let first_fetch = snapshot
+            .native
+            .first_fetch_started_at()
+            .unwrap_or(snapshot.fetch_started);
+        data.redirect_start_unix_millis = Some(epoch(first_fetch));
         data.redirect_end_unix_millis = Some(fetch_start);
     }
     if let Some(connection) = &mut data.connection_timing {
@@ -165,6 +204,73 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
         data.encoded_body_size = 0.0;
         data.decoded_body_size = 0.0;
     }
+    NavigationResponseTiming {
+        data,
+        redirect_count,
+        fetch_start,
+        worker_start,
+        response_end,
+    }
+}
+
+pub(super) fn project_legacy_redirect_timing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    performance: v8::Local<'s, v8::Object>,
+    legacy: &mut install::PerformanceTimingSnapshot,
+) {
+    let Some(context) = performance.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some((snapshot, web_security_disabled)) = navigation_response_snapshot(scope, context)
+    else {
+        return;
+    };
+    if exposed_redirect_count(&snapshot) == 0 {
+        return;
+    }
+    let timing = navigation_response_timing(&snapshot, web_security_disabled);
+    let data = timing.data;
+    let millis = install::legacy_timing_epoch_millis;
+    legacy.redirect_start = data.redirect_start_unix_millis.map_or(0, millis);
+    legacy.redirect_end = data.redirect_end_unix_millis.map_or(0, millis);
+    legacy.fetch_start = millis(timing.fetch_start);
+    let connection = data
+        .connection_timing
+        .unwrap_or_else(|| ResourceConnectionTiming::at(timing.fetch_start, false));
+    legacy.domain_lookup_start = millis(connection.domain_lookup_start);
+    legacy.domain_lookup_end = millis(connection.domain_lookup_end);
+    legacy.connect_start = millis(connection.connect_start);
+    legacy.connect_end = millis(connection.connect_end);
+    legacy.secure_connection_start = connection.secure_connection_start.map_or(0, millis);
+    legacy.request_start = data
+        .request_start_unix_millis
+        .map_or(legacy.fetch_start, millis);
+    legacy.response_start = data
+        .response_start_unix_millis
+        .map_or(legacy.request_start, millis);
+    legacy.response_end = timing.response_end.map_or(0, millis);
+}
+
+fn project_navigation_response_timing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    entry: v8::Local<'s, v8::Object>,
+    time_origin: f64,
+    timing: NavigationResponseTiming,
+) {
+    let NavigationResponseTiming {
+        data,
+        redirect_count,
+        fetch_start,
+        worker_start,
+        response_end,
+    } = timing;
+    set_performance_entry_slot_number(
+        scope,
+        entry,
+        install::NAV_REDIRECT_COUNT_SLOT,
+        redirect_count as f64,
+    );
     initialize_resource_timing_slots(
         scope,
         entry,
@@ -186,7 +292,7 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
         scope,
         entry,
         data.service_worker.as_deref(),
-        snapshot.time_origin,
+        time_origin,
     );
     let worker_start = data
         .service_worker
@@ -243,7 +349,7 @@ pub(in crate::context_bootstrap) fn refresh_navigation_timing<'s>(
         (PERFORMANCE_RESOURCE_RESPONSE_END_SLOT, response_end),
     ] {
         let value = value
-            .map(|value| moli_time::relative_dom_time_millis(value, snapshot.time_origin))
+            .map(|value| moli_time::relative_dom_time_millis(value, time_origin))
             .unwrap_or(0.0);
         set_performance_entry_slot_number(scope, entry, slot, value);
     }
