@@ -263,52 +263,15 @@ impl FetchResourceTiming {
         }
         self.apply_native_body_sizes(&mut entry, head);
         entry.apply_response_body_visibility(readable);
-        if delivery.is_some_and(|delivery| delivery.service_worker_metadata().is_some()) {
+        if service_worker_response {
             // Bytes delivered by a Service Worker are not a network transfer
             // to this global, even when respondWith forwards a fetched body.
             entry.transfer_size = 0.0;
         }
         entry.end_unix_millis = Some(self.end());
         if metadata.timing_allow_passed {
-            self.apply_service_worker_timing(&mut entry);
-            if delivery.is_some_and(|delivery| delivery.service_worker_metadata().is_some()) {
-                entry.connection_timing = Some(ResourceConnectionTiming::at(
-                    entry
-                        .fetch_start_unix_millis
-                        .unwrap_or(self.start_unix_millis),
-                    false,
-                ));
-            } else {
-                self.apply_connection_timing(
-                    &mut entry,
-                    head.final_url.scheme() == "https",
-                    head.redirect_chain
-                        .iter()
-                        .any(|hop| hop.source != moli_fetch::RedirectSource::Internal),
-                    head.cache_state,
-                );
-            }
-
-            if let Some(timing) = self.response_timing.borrow().as_ref() {
-                entry.request_start_unix_millis = timing.request_start.or_else(|| {
-                    (head.cache_state == ResponseCacheState::Local).then_some(
-                        entry
-                            .fetch_start_unix_millis
-                            .unwrap_or(self.start_unix_millis),
-                    )
-                });
-                entry.final_response_headers_start_unix_millis = timing.final_headers_start;
-                entry.first_interim_response_start_unix_millis = timing.first_interim_start;
-                entry.response_start_unix_millis =
-                    timing.first_interim_start.or(timing.final_headers_start);
-            }
-            entry.next_hop_protocol = head
-                .negotiated_http_version
-                .filter(|_| head.cache_state != ResponseCacheState::Local)
-                .map(|version| version.protocol_name().to_owned())
-                .unwrap_or_default();
-        }
-        if !metadata.timing_allow_passed {
+            self.apply_response_timing(&mut entry, head, service_worker_response);
+        } else {
             entry.delivery_type.clear();
             entry.transfer_size = 0.0;
         }
@@ -321,6 +284,71 @@ impl FetchResourceTiming {
             entry.mark_aborted(complete);
         }
         entry
+    }
+
+    /// Project the original transfer's clock for a buffered image, which can
+    /// attach to a preload that started before the element requested it.
+    pub(crate) fn apply_buffered_network_timing(
+        entry: &mut ResourcePerformanceEntry,
+        initiator_type: &'static str,
+        head: &ResponseHead,
+        native: moli_fetch::FetchResponseTiming,
+    ) {
+        let Some(started) = native.first_fetch_started_at() else {
+            return;
+        };
+        let start = crate::context_bootstrap::unix_epoch_millis()
+            - started.elapsed().as_secs_f64() * 1000.0;
+        let timing = Self::from_start(initiator_type, started, start);
+        timing.observe_native_timing(native);
+        entry.start_unix_millis = Some(start);
+        entry.end_unix_millis = Some(timing.end());
+        timing.apply_response_timing(entry, head, false);
+    }
+
+    fn apply_response_timing(
+        &self,
+        entry: &mut ResourcePerformanceEntry,
+        head: &ResponseHead,
+        service_worker_response: bool,
+    ) {
+        self.apply_service_worker_timing(entry);
+        if service_worker_response {
+            entry.connection_timing = Some(ResourceConnectionTiming::at(
+                entry
+                    .fetch_start_unix_millis
+                    .unwrap_or(self.start_unix_millis),
+                false,
+            ));
+        } else {
+            self.apply_connection_timing(
+                entry,
+                head.final_url.scheme() == "https",
+                head.redirect_chain
+                    .iter()
+                    .any(|hop| hop.source != moli_fetch::RedirectSource::Internal),
+                head.cache_state,
+            );
+        }
+
+        if let Some(timing) = self.response_timing.borrow().as_ref() {
+            entry.request_start_unix_millis = timing.request_start.or_else(|| {
+                (head.cache_state == ResponseCacheState::Local).then_some(
+                    entry
+                        .fetch_start_unix_millis
+                        .unwrap_or(self.start_unix_millis),
+                )
+            });
+            entry.final_response_headers_start_unix_millis = timing.final_headers_start;
+            entry.first_interim_response_start_unix_millis = timing.first_interim_start;
+            entry.response_start_unix_millis =
+                timing.first_interim_start.or(timing.final_headers_start);
+        }
+        entry.next_hop_protocol = head
+            .negotiated_http_version
+            .filter(|_| head.cache_state != ResponseCacheState::Local)
+            .map(|version| version.protocol_name().to_owned())
+            .unwrap_or_default();
     }
 
     fn apply_native_body_sizes(&self, entry: &mut ResourcePerformanceEntry, head: &ResponseHead) {

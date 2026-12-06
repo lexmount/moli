@@ -1003,6 +1003,12 @@ impl ScriptVm {
                                     pending.load.request_client().web_security_disabled(),
                                 )
                             };
+                            let network_timing = pending.load.response_timing().filter(|_| {
+                                metadata.timing_allow_passed
+                                    && response_filter.as_ref().is_none_or(|filter| {
+                                        filter.service_worker_metadata().is_none()
+                                    })
+                            });
                             apply_image_subresource_terminal(
                                 scope,
                                 &context_host,
@@ -1014,6 +1020,7 @@ impl ScriptVm {
                                     response: &observable_response,
                                     encoded,
                                     origin_clean,
+                                    network_timing: network_timing.as_ref(),
                                 },
                             )
                         }
