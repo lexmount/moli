@@ -1277,7 +1277,6 @@ css/cssom/serialize-values.html
 css/mediaqueries/display-mode.html
 css/selectors/focus-visible-020.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
-custom-elements/upgrading/upgrade-custom-element-error-event.html
 density-size-correction/density-corrected-image-in-canvas.html
 document-policy/reporting/sync-xhr-reporting.html
 document-policy/required-policy/required-document-policy-nested.html
@@ -1301,7 +1300,6 @@ dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html
 domparsing/DOMParser-parseFromString-xml-internal-subset.html
 domparsing/DOMParser-parseFromString-xml.html
 domparsing/XMLSerializer-serializeToString.html
-domparsing/insert_adjacent_html.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
 domparsing/tentative/positional-methods-with-trusted-types.html
 domparsing/tentative/positional-methods.html
@@ -1723,10 +1721,7 @@ html/semantics/forms/form-submission-target/rel-input-target.html
 html/semantics/forms/historical.html
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html
-html/semantics/forms/the-select-element/customizable-select/select-value-selectedOption.html
-html/semantics/forms/the-select-element/customizable-select/selectedcontent-insertion-removal.html
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-mutations.html
-html/semantics/forms/the-select-element/customizable-select/selectedcontent-nested.html
 html/semantics/interactive-elements/the-dialog-element/abspos-dialog-layout.html
 html/semantics/interactive-elements/the-dialog-element/centering.html
 html/semantics/interactive-elements/the-dialog-element/child-sequential-focus.html
