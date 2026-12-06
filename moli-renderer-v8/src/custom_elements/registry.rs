@@ -81,6 +81,14 @@ impl CustomElementRegistryAssociation {
     pub(crate) fn is_document_default_backed_registry(self) -> bool {
         matches!(self, Self::Registry(key) if key.is_document_default_backed())
     }
+
+    pub(crate) fn effective_global_registry(self) -> Self {
+        if self.is_document_default_backed_registry() {
+            self
+        } else {
+            Self::Null
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

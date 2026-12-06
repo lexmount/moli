@@ -29,6 +29,13 @@ pub(super) fn registry_association_for_import_clone_source(
         CustomElementRegistryAssociation::Registry(key) if key.is_scoped() => {
             CustomElementRegistryAssociation::Registry(key)
         }
+        CustomElementRegistryAssociation::Null
+            if host
+                .dom_host()
+                .node_keeps_custom_element_registry_null(source) =>
+        {
+            CustomElementRegistryAssociation::Null
+        }
         CustomElementRegistryAssociation::Null => fallback_registry,
         CustomElementRegistryAssociation::Registry(_) => target_default,
     }
