@@ -166,16 +166,13 @@ fn ax_element_name(
             document, projection, node_id, traversal, visited,
         )?));
     }
-    if traversal.follows_aria_labelledby()
-        && let Some(labelled_by) = element
-            .attribute_ns("", "aria-labelledby")
-            .or_else(|| element.attribute_ns("", "aria-labeledby"))
-    {
-        let tree_scope = ax_tree_scope_root(document, node_id);
-        let label_ids = labelled_by
-            .split_whitespace()
-            .filter_map(|id| ax_element_by_id(document, tree_scope, id))
-            .collect::<Vec<_>>();
+    if traversal.follows_aria_labelledby() {
+        let label_ids = ax_labelled_by_handles(
+            document,
+            node_id,
+            element,
+            projection.allow_legacy_labelledby_attribute,
+        );
         if !label_ids.is_empty() {
             let mut parts = Vec::new();
             for label_id in label_ids {
@@ -195,6 +192,27 @@ fn ax_element_name(
         }
     }
 
+    let role = projection.role_for_name(node);
+    if traversal == AxNameTraversal::Contents && role == "combobox" {
+        let value = if element.is_html_input() {
+            element.input_value()
+        } else if element.is_html_select() {
+            document
+                .select_selected_option_elements(node_id)
+                .into_iter()
+                .filter_map(|option| {
+                    document
+                        .element(option)
+                        .map(|element| element.option_label(document, option))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            ax_content_text(document, projection, node_id, traversal, visited)?
+        };
+        return Ok(AxName::alternative(value));
+    }
+
     if let Some(aria_label) = element.attribute_ns("", "aria-label") {
         let aria_label = normalize_ax_whitespace(aria_label);
         if !aria_label.is_empty() {
@@ -210,7 +228,6 @@ fn ax_element_name(
 
     // Recursive descendants contribute text alternatives even when their own
     // role does not take a name from contents.
-    let role = projection.role_for_name(node);
     let content = if traversal.includes_contents()
         || ax_name_comes_from_contents(projection, node, element, role)
     {
@@ -483,6 +500,38 @@ fn ax_row_name_comes_from_contents(projection: &AxTreeProjection<'_, '_>, node: 
         }
     }
     false
+}
+
+fn ax_labelled_by_handles(
+    document: &DomHost,
+    owner: NodeId,
+    element: &Element,
+    allow_legacy_labelledby_attribute: bool,
+) -> Vec<NodeId> {
+    if let Some(references) = element.explicit_element_references("aria-labelledby") {
+        return references
+            .iter()
+            .copied()
+            .filter(|&candidate| document.element_reference_is_in_valid_scope(owner, candidate))
+            .collect();
+    }
+    let labelled_by = element.attribute_ns("", "aria-labelledby").or_else(|| {
+        if allow_legacy_labelledby_attribute {
+            element.attribute_ns("", "aria-labeledby")
+        } else {
+            None
+        }
+    });
+    if let Some(labelled_by) = labelled_by {
+        let tree_scope = ax_tree_scope_root(document, owner);
+        return labelled_by
+            .split_whitespace()
+            .filter_map(|id| ax_element_by_id(document, tree_scope, id))
+            .collect();
+    }
+    document
+        .internals_labelled_by_handles(owner)
+        .unwrap_or_default()
 }
 
 fn ax_tree_scope_root(document: &NativeDom, node_id: NodeId) -> NodeId {

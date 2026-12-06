@@ -436,6 +436,10 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         <button id="labelled" aria-labelledby="one two"></button>
         <div id="one">ok</div>
         <div id="two">go</div>
+        <div id="legacy-labelled" role="group" aria-label="foo" aria-labeledby="one"></div>
+        <label><input id="combo-label" type="checkbox">
+          Flash the screen <span role="combobox" tabindex="0" aria-label="number of times">3</span> times
+        </label>
         <button id="aria-label" aria-label="foo">bar</button>
         <label><input id="wrapped"> foo</label>
         <label for="for-input">foo</label><input id="for-input">
@@ -448,8 +452,17 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         <article id="article">foo</article>
         <input id="search" role="searchbox">
         <img id="img-button" role="button" tabindex="0">
+        <labelled-element id="internals-default"></labelled-element>
+        <labelled-element id="internals-override" aria-labelledby="two"></labelled-element>
+        <labelled-element id="internals-empty" aria-labelledby></labelled-element>
         <custom-element id="host"></custom-element>
         <script>
+          customElements.define('labelled-element', class extends HTMLElement {
+            constructor() {
+              super();
+              this.attachInternals().ariaLabelledByElements = [document.getElementById('one')];
+            }
+          });
           document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML =
             "<input id='inside-shadow'>";
         </script>"##;
@@ -467,6 +480,8 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
     for (selector, expected) in [
         ("#plain", "ok"),
         ("#labelled", "ok go"),
+        ("#legacy-labelled", "foo"),
+        ("#combo-label", "Flash the screen 3 times"),
         ("#aria-label", "foo"),
         ("#wrapped", "foo"),
         ("#for-input", "foo"),
@@ -476,6 +491,9 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         ("#textarea", "Biography"),
         ("#select", "Favorite Food"),
         ("#submit", "Send Form"),
+        ("#internals-default", "ok"),
+        ("#internals-override", "go"),
+        ("#internals-empty", ""),
     ] {
         let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
         let label = classic_request_json(

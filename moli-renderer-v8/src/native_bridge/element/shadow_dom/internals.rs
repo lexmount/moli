@@ -18,6 +18,7 @@ use crate::{
         new_setlike_webidl_iterator,
     },
 };
+use crate::{web_api_interfaces, webidl};
 use dom::ElementState as StyloElementState;
 use moli_dom::forms::FormControlValidity;
 use moli_webapi::validity_state::{
@@ -35,8 +36,9 @@ use super::super::form_associated_form_owner;
 use super::super::forms::{dispatch_invalid_event, form_control_is_effectively_disabled};
 use super::super::reflection::property_dom_string_value;
 use super::super::{
-    AriaElementReferenceValue, aria_element_reference_handle_for_owner,
-    aria_element_reference_is_singular, aria_element_reference_result,
+    AriaElementReferenceValue, aria_cached_frozen_element_array, aria_element_reference_array_values,
+    aria_element_reference_handle_for_owner, aria_element_reference_is_singular,
+    aria_element_reference_result, clear_aria_element_reference_array_cache,
 };
 
 const ELEMENT_INTERNALS_SLOT: &str = "__moliElementInternals";
@@ -422,9 +424,8 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_flow_to_elements: (),
     #[webapi(
         accessor_property = "ariaLabelledByElements",
-        getter = element_internals_reference_getter,
-        setter = element_internals_reference_setter,
-        data = v8str(scope, "aria-labelledby")
+        getter = element_internals_labelled_by_getter,
+        setter = element_internals_labelled_by_setter
     )]
     aria_labelled_by_elements: (),
     #[webapi(
@@ -1082,6 +1083,80 @@ fn element_internals_reference_setter<'s>(
         unsafe { &mut *runtime }
             .dom_host_mut()
             .set_internals_element_references(owner, &attribute, handles);
+    }
+    rv.set_undefined();
+}
+
+fn element_internals_labelled_by_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(target) = internals_target(scope, args.this()) else {
+        rv.set_null();
+        return;
+    };
+    let Ok((runtime_ptr, owner)) = node_runtime_and_handle_from_object_or_detached(scope, target)
+    else {
+        rv.set_null();
+        return;
+    };
+    let Some(handles) = unsafe { &*runtime_ptr }
+        .dom_host()
+        .internals_labelled_by_handles(owner)
+    else {
+        clear_aria_element_reference_array_cache(scope, args.this(), "aria-labelledby");
+        rv.set_null();
+        return;
+    };
+    let Some(values) = aria_element_reference_array_values(scope, runtime_ptr, handles) else {
+        rv.set_null();
+        return;
+    };
+    rv.set(aria_cached_frozen_element_array(scope, args.this(), "aria-labelledby", &values).into());
+}
+
+fn element_internals_labelled_by_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let value = args.get(0);
+    let references = if value.is_null_or_undefined() {
+        None
+    } else {
+        let sequence = match webidl::convert::<webidl::Sequence<AriaElementReferenceValue<'s>>>(
+            scope,
+            value,
+            webidl::Context::argument("ElementInternals.ariaLabelledByElements", 1),
+        ) {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        };
+        Some(
+            sequence
+                .0
+                .into_iter()
+                .filter_map(|reference| {
+                    let (runtime, handle) =
+                        node_runtime_and_handle_from_object_or_detached(scope, reference.object)
+                            .ok()?;
+                    unsafe { &mut *runtime }
+                        .dom_host_mut()
+                        .reference_element(handle)
+                })
+                .collect(),
+        )
+    };
+    if let Some(target) = internals_target(scope, args.this())
+        && let Ok((runtime, owner)) = node_runtime_and_handle_from_object_or_detached(scope, target)
+    {
+        unsafe { &mut *runtime }
+            .dom_host_mut()
+            .set_internals_labelled_by(owner, references);
     }
     rv.set_undefined();
 }

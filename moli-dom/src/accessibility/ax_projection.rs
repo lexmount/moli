@@ -16,6 +16,7 @@ use super::{
 /// and expanding children never computes their names or grandchildren.
 pub(super) struct AxTreeProjection<'dom, 'styles> {
     pub(super) document: &'dom DomHost,
+    pub(super) allow_legacy_labelledby_attribute: bool,
     styles: &'styles mut dyn AccessibilityStyleSource,
     root: NodeId,
     modal: Option<NodeId>,
@@ -94,6 +95,7 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
         };
         Some(Self {
             document,
+            allow_legacy_labelledby_attribute: true,
             styles: &mut *input.styles,
             root,
             modal: document.active_modal_dialog_for_document(root),
