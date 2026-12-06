@@ -109,6 +109,28 @@ impl NavigationTimingServer {
                         "/queued-network" => ("text/html", queued_navigation_source(false)),
                         "/queued-service-worker" => ("text/html", queued_navigation_source(true)),
                         "/beforeunload" => ("text/html", beforeunload_navigation_source()),
+                        "/same-origin-redirect-timing" => ("text/html", r#"<!doctype html><body>
+                            <iframe id="frame" src="/redirect?to=/redirect?to=/empty"></iframe>
+                            <script>
+                            const frame = document.getElementById('frame');
+                            const timings = () => {
+                                const p = frame.contentWindow.performance;
+                                const legacy = p.timing;
+                                return {modern: p.getEntriesByType('navigation')[0].toJSON(),
+                                        legacyCount: p.navigation.redirectCount,
+                                        legacyStart: legacy.redirectStart,
+                                        legacyEnd: legacy.redirectEnd,
+                                        legacyFetch: legacy.fetchStart,
+                                        legacyNavigation: legacy.navigationStart};
+                            };
+                            frame.addEventListener('load', function() {
+                                const redirected = timings();
+                                frame.addEventListener('load', () => {
+                                    globalThis.redirectObservations = {redirected, direct: timings()};
+                                }, {once: true});
+                                frame.src = '/empty?direct';
+                            }, {once: true});
+                            </script>"#.to_owned()),
                         "/with-nested" => ("text/html", "<!doctype html><body><iframe src='/empty'></iframe>".to_owned()),
                         "/unload-cases" => ("text/html", unload_navigation_cases_source()),
                         "/unload-opaque-host" => ("text/html", opaque_unload_navigation_source().to_owned()),
@@ -790,6 +812,51 @@ async fn cached_navigation_entry_observes_stream_completion() -> Result<()> {
         result["late"]["encodedBodySize"].as_u64().unwrap() > 0,
         "{result}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn iframe_navigation_timing_reports_same_origin_redirects() -> Result<()> {
+    let server = NavigationTimingServer::spawn().await;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser
+        .fetch(&format!("{}/same-origin-redirect-timing", server.origin))
+        .await?;
+    browser
+        .wait_for_script_truthy(
+            &mut page,
+            "Boolean(globalThis.redirectObservations)",
+            Duration::from_secs(10),
+        )
+        .await?;
+    let result = read_json(&mut page, "JSON.stringify(globalThis.redirectObservations)").await?;
+    let redirected = &result["redirected"];
+    let nav = &redirected["modern"];
+    assert_eq!(nav["redirectCount"], 2, "{result}");
+    assert_eq!(redirected["legacyCount"], 2, "{result}");
+    assert_eq!(nav["name"], format!("{}/empty", server.origin), "{result}");
+    let start = nav["redirectStart"].as_f64().unwrap();
+    let end = nav["redirectEnd"].as_f64().unwrap();
+    assert!(start > 0.0 && start < end, "{result}");
+    assert_eq!(nav["redirectEnd"], nav["fetchStart"], "{result}");
+    let legacy_start = redirected["legacyStart"].as_u64().unwrap();
+    let legacy_end = redirected["legacyEnd"].as_u64().unwrap();
+    let legacy_navigation = redirected["legacyNavigation"].as_u64().unwrap();
+    assert!(
+        legacy_start >= legacy_navigation && legacy_end >= legacy_start,
+        "{result}"
+    );
+    assert_eq!(
+        redirected["legacyEnd"], redirected["legacyFetch"],
+        "{result}"
+    );
+    let direct = &result["direct"];
+    for field in ["redirectCount", "redirectStart", "redirectEnd"] {
+        assert_eq!(direct["modern"][field], 0, "{result}");
+    }
+    for field in ["legacyCount", "legacyStart", "legacyEnd"] {
+        assert_eq!(direct[field], 0, "{result}");
+    }
     Ok(())
 }
 
