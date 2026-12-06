@@ -211,9 +211,8 @@ async fn prepare_network_error_page_navigation_with_engine_async(
 
 #[derive(Clone, Debug)]
 pub(crate) struct InitialDocumentPageOwner {
-    pub(crate) page_owner: Option<TargetPageResidenceIdentity>,
-    pub(crate) browser_context_id: String,
-    pub(crate) target_id: String,
+    pub(crate) target: PageTargetIdentity,
+    pub(crate) page_attachment_id: TargetPageAttachmentId,
 }
 
 pub(crate) struct PendingInitialDocumentPageBuild {
@@ -224,8 +223,6 @@ pub(crate) struct PendingInitialDocumentPageBuild {
 enum InitialDocumentBuildError {
     #[error("InitialDocumentPageBuildInProgressWithoutWaiter")]
     MissingWaiter,
-    #[error("TargetNotLoaded")]
-    TargetNotLoaded,
     #[error("initial document Page reservation no longer matches its target build")]
     ReservationMismatch,
     #[error("initial document Page reservation lost its target owner")]
@@ -1839,14 +1836,13 @@ impl CdpConnection {
         if token.target_id != navigation.frame_id || token.loader_id != navigation.loader_id {
             return Err(BackgroundNavigationClaimError::Stale);
         }
-        let (browser_context_id, _) = self
-            .target_owner_identity_for_owner(navigation.owner())
-            .filter(|(_, target_id)| target_id.as_deref() == Some(token.target_id.as_str()))
-            .ok_or(BackgroundNavigationClaimError::Stale)?;
-        let target_page = self.target_page_residence_identity_for_owner(navigation.owner());
+        let target = &navigation.target_owner;
+        if target.target_id() != token.target_id {
+            return Err(BackgroundNavigationClaimError::Stale);
+        }
+        let target_page = self.target_page_residence_identity(target);
         let slot = &mut self
-            .browser_context_by_id_mut(&browser_context_id)
-            .and_then(|context| context.page_target_mut(&token.target_id))
+            .page_target_mut_for_identity(target)
             .ok_or(BackgroundNavigationClaimError::Stale)?
             .runtime_slot;
         // This is the only pending-request lookup. Capture replacement authority
@@ -1867,7 +1863,9 @@ impl CdpConnection {
                         renderer_page: RendererPageResidenceIdentity::from_page(page),
                     },
                 });
-        let mut load_inputs = self.navigation_request_load_inputs(navigation);
+        let mut load_inputs = self
+            .navigation_request_load_inputs(navigation)
+            .ok_or(BackgroundNavigationClaimError::Stale)?;
         load_inputs.document_replacement = document_replacement;
         Ok(BackgroundNavigationClaim {
             load_inputs,
@@ -1884,14 +1882,16 @@ impl CdpConnection {
             .filter(|token| {
                 token.target_id == navigation.frame_id
                     && token.loader_id == navigation.loader_id
-                    && self.accepts_pending_document_navigation_for_owner(navigation.owner(), token)
+                    && self.accepts_pending_document_navigation(&navigation.target_owner, token)
             })
             .ok_or(moli_fetch::FetchCancelled)?;
-        let mut inputs = self.navigation_request_load_inputs(navigation);
+        let mut inputs = self
+            .navigation_request_load_inputs(navigation)
+            .ok_or(moli_fetch::FetchCancelled)?;
         inputs.document_replacement = self
-            .runtime_session_owner_slot_for_owner(navigation.owner())
-            .and_then(|slot| {
-                let page_slot = slot.page_slot();
+            .page_target_for_identity(&navigation.target_owner)
+            .and_then(|target| {
+                let page_slot = target.runtime_slot.page_slot();
                 let cancellation = page_slot.document_navigation_cancellation_handle(token)?;
                 let page = page_slot.loaded_page()?;
                 Some(CapturedPageReplacement {
@@ -1902,7 +1902,7 @@ impl CdpConnection {
                     ),
                     identity: StablePageNavigationCommitTarget {
                         target_page: self
-                            .target_page_residence_identity_for_owner(navigation.owner())?,
+                            .target_page_residence_identity(&navigation.target_owner)?,
                         renderer_page: RendererPageResidenceIdentity::from_page(page),
                     },
                 })
@@ -1913,18 +1913,22 @@ impl CdpConnection {
     fn navigation_request_load_inputs(
         &self,
         navigation: &NavigationDispatchState,
-    ) -> TargetNavigationLoadInputs {
-        let group = self.navigation_browsing_context_group_for_owner(
-            navigation.owner(),
-            navigation.request_load_policy == NavigationRequestLoadPolicy::BrowserInitiated,
-        );
+    ) -> Option<TargetNavigationLoadInputs> {
+        let target = self.page_target_for_identity(&navigation.target_owner)?;
+        let group = target
+            .navigation_history
+            .browsing_context_group_for_navigation(
+                target.window_identity().name().group(),
+                target.committed_url(),
+                navigation.request_load_policy == NavigationRequestLoadPolicy::BrowserInitiated,
+            );
         let mut inputs = apply_navigation_request_load_policy(
-            self.navigation_load_inputs_for_owner(navigation.owner()),
+            self.navigation_load_inputs_for_target(&navigation.target_owner)?,
             navigation.request_load_policy,
         )
         .with_main_document_commit_seed(
             RendererMainDocumentCommitSeed::from_navigation(navigation)
-                .with_browsing_context_group(group),
+                .with_browsing_context_group(Some(group)),
         );
         inputs.local_file_access = navigation.request_load_policy.local_file_access(
             self.local_file_policy(),
@@ -1938,7 +1942,7 @@ impl CdpConnection {
         }
         inputs.redirect_headers = navigation.redirect_headers.clone();
         inputs.redirect_chain = navigation.redirect_chain.clone();
-        inputs
+        Some(inputs)
     }
 
     pub(crate) fn prepared_document_commit_configuration_for_owner(
@@ -1946,8 +1950,34 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
         final_url: &Url,
     ) -> Result<PreparedDocumentPageCommitConfiguration> {
-        let idle_override = self.idle_override_for_navigation(owner, final_url);
+        let page = self
+            .runtime_session_owner_slot_for_owner(owner)
+            .and_then(|slot| slot.loaded_page());
+        let idle_override = Self::idle_override_for_navigation(page, final_url);
         let load_inputs = self.navigation_load_inputs_for_owner(owner);
+        self.prepared_document_commit_configuration(load_inputs, idle_override)
+    }
+
+    pub(crate) fn prepared_document_commit_configuration_for_target(
+        &mut self,
+        target: &PageTargetIdentity,
+        final_url: &Url,
+    ) -> Result<PreparedDocumentPageCommitConfiguration> {
+        let load_inputs = self
+            .navigation_load_inputs_for_target(target)
+            .context(NoDocumentLoaded)?;
+        let page = self
+            .page_target_for_identity(target)
+            .and_then(|host| host.runtime_slot.loaded_page());
+        let idle_override = Self::idle_override_for_navigation(page, final_url);
+        self.prepared_document_commit_configuration(load_inputs, idle_override)
+    }
+
+    fn prepared_document_commit_configuration(
+        &mut self,
+        load_inputs: TargetNavigationLoadInputs,
+        idle_override: Option<moli_core::page::EmulatedIdleOverride>,
+    ) -> Result<PreparedDocumentPageCommitConfiguration> {
         let debugger_enabled = self
             .page_navigation_engine_for_load_inputs(&load_inputs)
             .map(NavigationEngine::debugger_enabled)
@@ -1995,17 +2025,14 @@ impl CdpConnection {
     }
 
     fn idle_override_for_navigation(
-        &mut self,
-        owner: &CommandOwnerScope,
+        page: Option<&Page>,
         final_url: &Url,
     ) -> Option<moli_core::page::EmulatedIdleOverride> {
         // Chromium stores this override on RenderFrameHostImpl's IdleManager,
         // not on the DevTools target. Preserve it only while a same-site
         // navigation can retain that frame-host state; a cross-site renderer
         // replacement must start with the actual idle state.
-        let page = self
-            .runtime_session_owner_slot_for_owner(owner)?
-            .loaded_page()?;
+        let page = page?;
         moli_site::same_site_urls(page.final_url(), final_url, true)
             .then(|| page.idle_override())
             .flatten()
@@ -2015,28 +2042,37 @@ impl CdpConnection {
         &mut self,
         owner: &CommandOwnerScope,
     ) -> Result<Option<PendingInitialDocumentPageBuild>> {
-        let Some(runtime_slot) = self.runtime_session_owner_slot_for_owner(owner) else {
+        let Some(target) = self.page_target_identity_for_owner(owner) else {
             return Ok(None);
         };
-        if runtime_slot.has_loaded_page() {
-            return Ok(None);
-        }
-        if !self.runtime_session_owner_target_is_initial_about_blank_for_owner(owner) {
-            return Ok(None);
-        }
-        // Session attachment is a target operation, not a Document command.
-        // Chromium's Target.attachToTarget binds to the existing
-        // DevToolsAgentHost even while its frame is navigating. If the target
-        // already has a replacement navigation, that navigation owns the next
-        // Page installation; starting an initial about:blank build would race
-        // it, while rejecting the ensure would incorrectly reject attachment.
-        // Treat this as an already-satisfied ensure and let the exact
-        // target-owned navigation install the replacement Document.
-        if self.has_pending_document_navigation_for_owner(owner) {
-            return Ok(None);
-        }
+        self.start_initial_document_page_ensure_for_target(&target)
+    }
 
-        self.start_initial_empty_document_page_build_for_owner(owner)
+    pub(crate) fn start_initial_document_page_ensure_for_target(
+        &mut self,
+        target: &PageTargetIdentity,
+    ) -> Result<Option<PendingInitialDocumentPageBuild>> {
+        let Some(host) = self.page_target_for_identity(target) else {
+            return Ok(None);
+        };
+        let runtime_slot = &host.runtime_slot;
+        // An existing navigation owns the next installation. Attachment can
+        // bind to this target while that navigation is still in progress.
+        if runtime_slot.has_loaded_page()
+            || host.document.is_on_initial_empty_document() != Some(true)
+            || runtime_slot.has_pending_document_navigation()
+        {
+            return Ok(None);
+        }
+        if runtime_slot.has_initial_document_page_build_in_progress() {
+            let waiter = runtime_slot
+                .initial_document_page_build_waiter()
+                .ok_or(InitialDocumentBuildError::MissingWaiter)?;
+            return Ok(Some(PendingInitialDocumentPageBuild {
+                kind: PendingInitialDocumentPageBuildKind::Join { waiter },
+            }));
+        }
+        self.start_initial_empty_document_page_build(target)
     }
 
     fn runtime_session_owner_target_is_initial_about_blank_for_owner(
@@ -2098,46 +2134,35 @@ impl CdpConnection {
             || self.has_pending_document_navigation_for_owner(owner)
     }
 
-    fn start_initial_empty_document_page_build_for_owner(
+    fn start_initial_empty_document_page_build(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
     ) -> Result<Option<PendingInitialDocumentPageBuild>> {
-        let Some(runtime_slot) = self.runtime_session_owner_slot_for_owner(owner) else {
-            return Ok(None);
-        };
-        if runtime_slot.has_loaded_page() {
-            return Ok(None);
-        }
-        if runtime_slot.has_initial_document_page_build_in_progress() {
-            let waiter = runtime_slot
-                .initial_document_page_build_waiter()
-                .ok_or(InitialDocumentBuildError::MissingWaiter)?;
-            return Ok(Some(PendingInitialDocumentPageBuild {
-                kind: PendingInitialDocumentPageBuildKind::Join { waiter },
-            }));
-        }
-
-        let page_owner = self
-            .initial_document_page_owner_for_owner(owner)
-            .ok_or(InitialDocumentBuildError::TargetNotLoaded)?;
-        let load_inputs = self.navigation_load_inputs_for_owner(owner);
-        let requested_url = self
-            .runtime_session_owner_initial_empty_document_url_for_owner(owner)
+        let host = self
+            .page_target_for_identity(target)
+            .context(NoDocumentLoaded)?;
+        let load_inputs = self
+            .navigation_load_inputs_for_target(target)
+            .context(NoDocumentLoaded)?;
+        let requested_url = host
+            .document
+            .initial_empty_document_url_if_current()
             .filter(|url| moli_url::is_about_blank(url))
             .cloned()
             .unwrap_or_else(|| Url::parse("about:blank").expect("about:blank should be valid"));
+        let top_level_storage_key = host
+            .document
+            .initial_empty_document_storage_key_if_current()
+            .cloned();
         let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
         let mut engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let page_storage = load_inputs.page_storage_handles();
-        let top_level_storage_key =
-            self.runtime_session_owner_initial_empty_document_storage_key_for_owner(owner);
-        self.runtime_session_owner_slot_mut_for_owner(owner)
+        let slot = &mut self
+            .page_target_mut_for_identity(target)
             .context(NoDocumentLoaded)?
-            .start_initial_document_page_build();
-        let pending_auxiliary_page = self
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .context(NoDocumentLoaded)?
-            .take_auxiliary_page();
+            .runtime_slot;
+        slot.start_initial_document_page_build();
+        let pending_auxiliary_page = slot.take_auxiliary_page();
         let page_reservation = pending_auxiliary_page
             .as_ref()
             .map(|page| page.page_reservation())
@@ -2146,38 +2171,26 @@ impl CdpConnection {
             page_reservation.local_host_id(),
             page_reservation.page_id(),
         );
-        if !self
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .context(NoDocumentLoaded)?
-            .bind_initial_document_page_build_renderer_page(renderer_page)
-        {
+        if !slot.bind_initial_document_page_build_renderer_page(renderer_page) {
             let error = InitialDocumentBuildError::ReservationMismatch;
-            let message = error.to_string();
-            let _ = self
-                .runtime_session_owner_slot_mut_for_owner(owner)
-                .map(|slot| {
-                    slot.fail_initial_document_page_build(message.clone());
-                    slot.mark_loaded_page_absent(
-                        TargetPageAbsenceReason::InitialDocumentPageBuildPending,
-                    );
-                });
+            slot.fail_initial_document_page_build(error.to_string());
+            slot.mark_loaded_page_absent(TargetPageAbsenceReason::InitialDocumentPageBuildPending);
             return Err(error.into());
         }
-        // The renderer command below can open the Page output stream and
-        // publish bootstrap observations before this protocol turn regains
-        // control. Bind the reserved Page to its target before enqueueing that
-        // command; binding after `start_*` would leave a real cross-thread race
-        // where the concrete FIFO receives its first publication ownerless.
-        let renderer_page_owner = self
-            .pending_target_page_residence_identity_for_owner(owner)
+        // Bind before the renderer can publish from the new Page.
+        let page_attachment_id = slot
+            .pending_page_attachment_id()
             .ok_or(InitialDocumentBuildError::ReservationOwnerLost)?;
-        self.bind_renderer_page_output_owner(renderer_page, renderer_page_owner.clone());
+        self.bind_renderer_page_output_owner(
+            renderer_page,
+            target.page_residence(page_attachment_id),
+        );
         if let Some(auxiliary_page) = pending_auxiliary_page.as_ref() {
             auxiliary_page.bind_protocol_output();
         }
         let page_owner = InitialDocumentPageOwner {
-            page_owner: Some(renderer_page_owner),
-            ..page_owner
+            target: target.clone(),
+            page_attachment_id,
         };
         let pending = engine
             .start_build_html_page_from_response_with_storage_and_inspector_session_restores(
@@ -2211,15 +2224,7 @@ impl CdpConnection {
             )
             .map_err(|error| {
                 let error = error.context("failed to start initial document page build");
-                let message = format!("{error:#}");
-                let _ = self
-                    .runtime_session_owner_slot_mut_for_owner(owner)
-                    .map(|slot| {
-                        slot.fail_initial_document_page_build(message.clone());
-                        slot.mark_loaded_page_absent(
-                            TargetPageAbsenceReason::InitialDocumentPageBuildPending,
-                        );
-                    });
+                self.fail_initial_document_page_build_for_owner(&page_owner, format!("{error:#}"));
                 error
             })?;
         Ok(Some(PendingInitialDocumentPageBuild {
@@ -2239,45 +2244,8 @@ impl CdpConnection {
         &mut self,
         failed: FailedInitialDocumentPageBuild,
     ) -> String {
-        if failed
-            .build_owner()
-            .is_some_and(|owner| !self.initial_document_page_build_owner_is_current(owner))
-        {
-            return failed.into_message();
-        }
-        let message = failed.message().to_owned();
-        if let Some(owner) = failed.build_owner()
-            && let Some(browser_context) = self.browser_context_by_id_mut(&owner.browser_context_id)
-        {
-            if browser_context.active_target_id() == Some(owner.target_id.as_str()) {
-                if browser_context
-                    .active_page_target()
-                    .runtime_slot
-                    .has_initial_document_page_build_in_progress()
-                {
-                    browser_context
-                        .active_page_target_mut()
-                        .runtime_slot
-                        .fail_initial_document_page_build(message.clone());
-                    browser_context
-                        .active_page_target_mut()
-                        .runtime_slot
-                        .mark_loaded_page_absent(
-                            TargetPageAbsenceReason::InitialDocumentPageBuildPending,
-                        );
-                }
-            } else if let Some(target) = browser_context.background_target_mut(&owner.target_id)
-                && target
-                    .runtime_slot
-                    .has_initial_document_page_build_in_progress()
-            {
-                target
-                    .runtime_slot
-                    .fail_initial_document_page_build(message.clone());
-                target.runtime_slot.mark_loaded_page_absent(
-                    TargetPageAbsenceReason::InitialDocumentPageBuildPending,
-                );
-            }
+        if let Some(owner) = failed.build_owner() {
+            self.fail_initial_document_page_build_for_owner(owner, failed.message().to_owned());
         }
         failed.into_message()
     }
@@ -2286,18 +2254,10 @@ impl CdpConnection {
         &mut self,
         owner: &InitialDocumentPageOwner,
     ) {
-        if !self.initial_document_page_build_owner_is_current(owner) {
-            return;
-        }
-        if let Some(browser_context) = self.browser_context_by_id_mut(&owner.browser_context_id) {
-            if browser_context.active_target_id() == Some(owner.target_id.as_str()) {
-                browser_context
-                    .active_page_target_mut()
-                    .runtime_slot
-                    .complete_initial_document_page_build();
-            } else if let Some(target) = browser_context.background_target_mut(&owner.target_id) {
-                target.runtime_slot.complete_initial_document_page_build();
-            }
+        if self.initial_document_page_build_owner_is_current(owner)
+            && let Some(host) = self.page_target_mut_for_identity(&owner.target)
+        {
+            host.runtime_slot.complete_initial_document_page_build();
         }
     }
 
@@ -2305,16 +2265,12 @@ impl CdpConnection {
         &self,
         owner: &InitialDocumentPageOwner,
     ) -> bool {
-        owner.page_owner.as_ref().is_none_or(|expected| {
-            self.browser_context_by_id(&owner.browser_context_id)
-                .and_then(|context| context.page_target(&owner.target_id))
-                .is_some_and(|target| {
-                    target.runtime_slot.pending_page_attachment_id()
-                        == Some(expected.page_attachment_id())
-                        || target.runtime_slot.page_attachment_id()
-                            == Some(expected.page_attachment_id())
-                })
-        })
+        self.page_target_for_identity(&owner.target)
+            .is_some_and(|host| {
+                let attachment = Some(owner.page_attachment_id);
+                host.runtime_slot.pending_page_attachment_id() == attachment
+                    || host.runtime_slot.page_attachment_id() == attachment
+            })
     }
 
     pub(crate) fn initial_document_page_owner_can_install_current_page(
@@ -2323,10 +2279,10 @@ impl CdpConnection {
     ) -> bool {
         self.initial_document_page_build_owner_is_current(owner)
             && self
-                .browser_context_by_id(&owner.browser_context_id)
-                .is_some_and(|browser_context| {
-                    browser_context
-                        .can_install_current_initial_empty_document_page(&owner.target_id)
+                .browser_context_by_id(owner.target.browser_context_id())
+                .is_some_and(|browser| {
+                    browser
+                        .can_install_current_initial_empty_document_page(owner.target.target_id())
                 })
     }
 
@@ -2335,27 +2291,15 @@ impl CdpConnection {
         owner: &InitialDocumentPageOwner,
         message: String,
     ) {
-        if !self.initial_document_page_build_owner_is_current(owner) {
-            return;
-        }
-        if let Some(browser_context) = self.browser_context_by_id_mut(&owner.browser_context_id) {
-            if browser_context.active_target_id() == Some(owner.target_id.as_str()) {
-                let runtime_slot = &mut browser_context.active_page_target_mut().runtime_slot;
-                if runtime_slot.has_initial_document_page_build_in_progress() {
-                    runtime_slot.fail_initial_document_page_build(message);
-                    runtime_slot.mark_loaded_page_absent(
-                        TargetPageAbsenceReason::InitialDocumentPageBuildPending,
-                    );
-                }
-            } else if let Some(target) = browser_context.background_target_mut(&owner.target_id) {
-                let runtime_slot = &mut target.runtime_slot;
-                if runtime_slot.has_initial_document_page_build_in_progress() {
-                    runtime_slot.fail_initial_document_page_build(message);
-                    runtime_slot.mark_loaded_page_absent(
-                        TargetPageAbsenceReason::InitialDocumentPageBuildPending,
-                    );
-                }
-            }
+        if self.initial_document_page_build_owner_is_current(owner)
+            && let Some(host) = self.page_target_mut_for_identity(&owner.target)
+            && host
+                .runtime_slot
+                .has_initial_document_page_build_in_progress()
+        {
+            host.runtime_slot.fail_initial_document_page_build(message);
+            host.runtime_slot
+                .mark_loaded_page_absent(TargetPageAbsenceReason::InitialDocumentPageBuildPending);
         }
     }
 
@@ -2685,8 +2629,11 @@ impl CdpConnection {
         let shared_resource_runtime =
             self.shared_resource_runtime_for_navigation_load_inputs(&load_inputs);
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
-        let page_reservation =
-            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
+        let page_reservation = self.reserve_renderer_page_for_owner(
+            &navigation.protocol_scope(),
+            &load_inputs,
+            &engine,
+        );
         BackgroundNavigationLoadJob {
             engine,
             page_reservation,
@@ -2744,10 +2691,13 @@ impl CdpConnection {
         let shared_resource_runtime =
             self.shared_resource_runtime_for_navigation_load_inputs(&load_inputs);
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
-        let page_reservation =
-            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
+        let page_reservation = self.reserve_renderer_page_for_owner(
+            &navigation.protocol_scope(),
+            &load_inputs,
+            &engine,
+        );
         let body_completion_sink = self
-            .background_navigation_completion_sender_for_owner(navigation.owner())
+            .background_navigation_completion_sender(&navigation.target_owner)
             .map(|sender| {
                 BackgroundNavigationBodyCompletionSink::new(
                     sender,
@@ -3236,8 +3186,12 @@ impl CdpConnection {
     ) -> Result<moli_core::network::NavigationInterception> {
         let load_inputs = self.navigation_load_inputs_for_navigation(Some(token), navigation)?;
         let cancellation = self
-            .runtime_session_owner_slot_for_owner(navigation.owner())
-            .and_then(|slot| slot.document_navigation_cancellation_handle(token))
+            .page_target_for_identity(&navigation.target_owner)
+            .and_then(|target| {
+                target
+                    .runtime_slot
+                    .document_navigation_cancellation_handle(token)
+            })
             .ok_or(moli_fetch::FetchCancelled)?
             .child_for_subrequest();
         ensure_url_not_blocked_for_load_inputs(&load_inputs, navigation.requested_url.as_str())?;

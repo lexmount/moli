@@ -657,7 +657,7 @@ async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
             redirect_chain: Vec::new(),
             redirect_headers: None,
             reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+            target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
             result_projection: crate::conn::NavigationResultProjection::Cdp(
                 json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
             ),

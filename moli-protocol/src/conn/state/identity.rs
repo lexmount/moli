@@ -57,6 +57,41 @@ impl RendererPageResidenceIdentity {
     }
 }
 
+/// Identifies a Page target in its BrowserContext across Document replacements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageTargetIdentity {
+    browser_context_id: String,
+    target_id: String,
+}
+
+impl PageTargetIdentity {
+    pub(crate) fn new(browser_context_id: impl Into<String>, target_id: impl Into<String>) -> Self {
+        Self {
+            browser_context_id: browser_context_id.into(),
+            target_id: target_id.into(),
+        }
+    }
+
+    pub(crate) fn browser_context_id(&self) -> &str {
+        &self.browser_context_id
+    }
+
+    pub(crate) fn target_id(&self) -> &str {
+        &self.target_id
+    }
+
+    pub(crate) fn page_residence(
+        &self,
+        page_attachment_id: TargetPageAttachmentId,
+    ) -> TargetPageResidenceIdentity {
+        TargetPageResidenceIdentity::new(
+            self.browser_context_id.clone(),
+            Some(self.target_id.clone()),
+            page_attachment_id,
+        )
+    }
+}
+
 /// Identifies one current or reserved Page attachment within a protocol target.
 ///
 /// This identity deliberately does not include the renderer Document. A

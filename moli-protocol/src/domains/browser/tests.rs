@@ -151,8 +151,10 @@ async fn permission_projection_retains_live_owner_error_source() {
         .host_identity();
     let target = PendingBrowserPageTarget {
         host,
-        browser_context_id: "permission-error-context".to_owned(),
-        target_id: "permission-error-target".to_owned(),
+        target: crate::conn::PageTargetIdentity::new(
+            "permission-error-context",
+            "permission-error-target",
+        ),
         page_id: page.page_id(),
         attachment_id: page.renderer_agent_attachment_id(),
     };

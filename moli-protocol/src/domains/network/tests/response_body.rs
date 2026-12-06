@@ -515,7 +515,7 @@ async fn get_request_post_data_returns_main_document_navigation_post_body() {
         redirect_chain: Vec::new(),
         redirect_headers: None,
         reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+        target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
         result_projection: crate::conn::NavigationResultProjection::Cdp(
             json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
         ),
@@ -611,7 +611,7 @@ async fn get_request_post_data_uses_text_projection_while_bidi_collector_keeps_t
         redirect_chain: Vec::new(),
         redirect_headers: None,
         reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+        target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
         result_projection: crate::conn::NavigationResultProjection::Cdp(
             json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
         ),

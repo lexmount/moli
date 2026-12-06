@@ -415,7 +415,7 @@ fn start_devtools_continue_intercepted_request_command(
             Some(executor) => super::document_request::observe_navigation_request_cookies(executor),
             None => page::navigation_cookie_access_report_for_owner(
                 conn,
-                pending.navigation.owner(),
+                &pending.navigation.protocol_scope(),
                 &pending.navigation.requested_url,
                 &pending.navigation.request_method,
             ),

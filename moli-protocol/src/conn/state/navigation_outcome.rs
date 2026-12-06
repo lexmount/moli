@@ -8,13 +8,13 @@ use std::sync::Arc;
 use url::Url;
 
 use crate::automation::FrontendProtocol;
-use crate::conn::{CdpConnection, CdpSessionRoute, CommandOwnerScope, ResponseCommitReady};
+use crate::conn::{CommandOwnerScope, ResponseCommitReady};
 use crate::domains::network::{
     CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
     CompletedMainDocumentNetworkEvents,
 };
 
-use super::browser_context::BrowserContext;
+use super::{PageTargetIdentity, browser_context::BrowserContext};
 
 pub(crate) const NETWORK_ERROR_PAGE_URL: &str = "chrome-error://chromewebdata/";
 
@@ -351,32 +351,6 @@ impl NavigationResultProjection {
     }
 }
 
-/// The explicit Page target admitted to load and commit the navigation.
-#[derive(Debug, Clone)]
-pub(crate) struct NavigationTargetOwner(CommandOwnerScope);
-
-impl NavigationTargetOwner {
-    pub(crate) fn for_target(
-        browser_context_id: impl Into<String>,
-        target_id: impl Into<String>,
-    ) -> Self {
-        Self(CommandOwnerScope::for_route(CdpSessionRoute::PageTarget {
-            browser_context_id: browser_context_id.into(),
-            target_id: target_id.into(),
-            session_key: moli_page_types::DevToolsSessionKey::Primary,
-        }))
-    }
-
-    pub(crate) fn capture(conn: &CdpConnection, source: &CommandOwnerScope) -> Option<Self> {
-        let (browser_context_id, target_id) = conn.target_owner_identity_for_owner(source)?;
-        Some(Self::for_target(browser_context_id, target_id?))
-    }
-
-    pub(crate) fn scope(&self) -> &CommandOwnerScope {
-        &self.0
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct NavigationReplyTarget {
     pub(crate) command_id: u64,
@@ -403,7 +377,7 @@ pub struct NavigationDispatchState {
     pub(crate) redirect_chain: Vec<moli_fetch::RedirectInfo>,
     pub(crate) redirect_headers: Option<moli_fetch::RequestHeaders>,
     pub(crate) reply_to: Option<NavigationReplyTarget>,
-    pub(crate) target_owner: NavigationTargetOwner,
+    pub(crate) target_owner: PageTargetIdentity,
     pub(crate) result_projection: NavigationResultProjection,
     pub frame_id: String,
     pub request_id: Option<String>,
@@ -425,8 +399,8 @@ pub struct NavigationDispatchState {
 }
 
 impl NavigationDispatchState {
-    pub(crate) fn owner(&self) -> &CommandOwnerScope {
-        self.target_owner.scope()
+    pub(crate) fn protocol_scope(&self) -> CommandOwnerScope {
+        CommandOwnerScope::for_page_target(&self.target_owner)
     }
 
     pub(crate) fn reply_command_id(&self) -> Option<u64> {

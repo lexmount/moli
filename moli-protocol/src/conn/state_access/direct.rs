@@ -379,7 +379,11 @@ mod tests {
         let mut events = Vec::new();
         let pending = handle
             .with_state(|state| {
-                state.start_page_target_close("TID-native-close", &mut events, "Target closed")
+                state.start_page_target_close(
+                    &crate::conn::PageTargetIdentity::new("BID-native-close", "TID-native-close"),
+                    &mut events,
+                    "Target closed",
+                )
             })
             .unwrap()
             .unwrap();

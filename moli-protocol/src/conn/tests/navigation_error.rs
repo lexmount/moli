@@ -11,27 +11,28 @@ const OFFLINE_ERROR_TEXT: &str = "net::ERR_INTERNET_DISCONNECTED";
 async fn stale_navigation_failure_cleanup_cannot_clear_a_successor_with_the_same_loader() {
     let (mut ctx, initial, state) = navigation_fixture();
     ctx.with_fixture(|conn| {
-        conn.finish_renderer_document_navigation_for_owner(state.owner(), &initial)
+        conn.finish_renderer_document_navigation(&state.target_owner, &initial)
             .unwrap()
     });
     ctx.with_fixture(|conn| {
         conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-            state.owner(),
+            &state.protocol_scope(),
             &initial.loader_id,
         )
     });
     ctx.install_navigation_fixture_for_session_owner("about:blank", Some("SID-1"))
         .await;
     let old = ctx.with_fixture(|conn| {
-        conn.start_document_navigation_for_owner(state.owner(), state.loader_id.clone())
+        conn.start_document_navigation_for_owner(&state.protocol_scope(), state.loader_id.clone())
             .unwrap()
     });
     let successor = ctx.with_fixture(|conn| {
-        conn.start_document_navigation_for_owner(state.owner(), state.loader_id.clone())
+        conn.start_document_navigation_for_owner(&state.protocol_scope(), state.loader_id.clone())
             .unwrap()
     });
-    let current_page =
-        ctx.with_fixture(|conn| conn.renderer_page_residence_identity_for_owner(state.owner()));
+    let current_page = ctx.with_fixture(|conn| {
+        conn.renderer_page_residence_identity_for_owner(&state.protocol_scope())
+    });
     let failure = ctx.with_fixture(|conn| {
         crate::domains::network::materialize_navigation_failure_preserving_committed_document(
             conn,
@@ -43,7 +44,7 @@ async fn stale_navigation_failure_cleanup_cannot_clear_a_successor_with_the_same
     else {
         unreachable!()
     };
-    let owner = state.owner().clone();
+    let owner = state.protocol_scope();
     let mut output = crate::domains::command_output::CommandOutputBuffer::default();
     let cleanup = ctx.with_fixture(|conn| {
         crate::domains::page::prepare_failed_navigation_cleanup(
@@ -73,12 +74,12 @@ async fn stale_navigation_failure_cleanup_cannot_clear_a_successor_with_the_same
 async fn failed_navigation_cleanup_requires_current_request_and_exact_page() {
     let (mut ctx, initial, navigation) = navigation_fixture();
     ctx.with_fixture(|conn| {
-        conn.finish_renderer_document_navigation_for_owner(navigation.owner(), &initial)
+        conn.finish_renderer_document_navigation(&navigation.target_owner, &initial)
             .unwrap()
     });
     ctx.with_fixture(|conn| {
         conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-            navigation.owner(),
+            &navigation.protocol_scope(),
             &initial.loader_id,
         )
     });
@@ -86,27 +87,27 @@ async fn failed_navigation_cleanup_requires_current_request_and_exact_page() {
         .await;
     let expected = crate::conn::StablePageNavigationCommitTarget {
         target_page: ctx.with_fixture(|conn| {
-            conn.target_page_residence_identity_for_owner(navigation.owner())
+            conn.target_page_residence_identity_for_owner(&navigation.protocol_scope())
                 .unwrap()
         }),
         renderer_page: ctx.with_fixture(|conn| {
-            conn.renderer_page_residence_identity_for_owner(navigation.owner())
+            conn.renderer_page_residence_identity_for_owner(&navigation.protocol_scope())
                 .unwrap()
         }),
     };
     let old = ctx.with_fixture(|conn| {
-        conn.start_document_navigation_for_owner(navigation.owner(), "same-loader".into())
+        conn.start_document_navigation_for_owner(&navigation.protocol_scope(), "same-loader".into())
             .unwrap()
     });
     let current = ctx.with_fixture(|conn| {
-        conn.start_document_navigation_for_owner(navigation.owner(), "same-loader".into())
+        conn.start_document_navigation_for_owner(&navigation.protocol_scope(), "same-loader".into())
             .unwrap()
     });
     assert_ne!(old, current);
     ctx.with_fixture(|conn| {
         assert!(
-            conn.take_loaded_page_after_failed_navigation_for_owner(
-                navigation.owner(),
+            conn.take_loaded_page_after_failed_navigation_for_target(
+                &navigation.target_owner,
                 &old,
                 Some(&expected),
             )
@@ -123,8 +124,8 @@ async fn failed_navigation_cleanup_requires_current_request_and_exact_page() {
     );
     ctx.with_fixture(|conn| {
         assert!({
-            conn.take_loaded_page_after_failed_navigation_for_owner(
-                navigation.owner(),
+            conn.take_loaded_page_after_failed_navigation_for_target(
+                &navigation.target_owner,
                 &current,
                 Some(&stale_page),
             )
@@ -147,8 +148,8 @@ async fn failed_navigation_cleanup_requires_current_request_and_exact_page() {
         };
         ctx.with_fixture(|conn| {
             assert!({
-                conn.take_loaded_page_after_failed_navigation_for_owner(
-                    navigation.owner(),
+                conn.take_loaded_page_after_failed_navigation_for_target(
+                    &navigation.target_owner,
                     &current,
                     Some(&stale_renderer),
                 )
@@ -158,19 +159,17 @@ async fn failed_navigation_cleanup_requires_current_request_and_exact_page() {
     }
     ctx.with_fixture(|conn| {
         assert_eq!(
-            conn.renderer_page_residence_identity_for_owner(navigation.owner()),
+            conn.renderer_page_residence_identity_for_owner(&navigation.protocol_scope()),
             Some(expected.renderer_page)
         )
     });
     ctx.with_fixture(|conn| {
-        assert!({
-            conn.accepts_pending_document_navigation_for_owner(navigation.owner(), &current)
-        })
+        assert!({ conn.accepts_pending_document_navigation(&navigation.target_owner, &current) })
     });
 
     let failed_page = ctx.with_fixture(|conn| {
-        conn.take_loaded_page_after_failed_navigation_for_owner(
-            navigation.owner(),
+        conn.take_loaded_page_after_failed_navigation_for_target(
+            &navigation.target_owner,
             &current,
             Some(&expected),
         )
@@ -178,14 +177,12 @@ async fn failed_navigation_cleanup_requires_current_request_and_exact_page() {
     });
     ctx.with_fixture(|conn| {
         assert!({
-            conn.renderer_page_residence_identity_for_owner(navigation.owner())
+            conn.renderer_page_residence_identity_for_owner(&navigation.protocol_scope())
                 .is_none()
         })
     });
     ctx.with_fixture(|conn| {
-        assert!(!{
-            conn.accepts_pending_document_navigation_for_owner(navigation.owner(), &current)
-        })
+        assert!(!{ conn.accepts_pending_document_navigation(&navigation.target_owner, &current) })
     });
     failed_page.close_async().await.unwrap();
 }
@@ -233,8 +230,11 @@ async fn prepared_navigation_request_freezes_policy_and_cancels_before_headers_o
         let (result, ()) = tokio::join!(job.fetch_raw_stream(), async {
             requested_rx.await.unwrap();
             ctx.with_fixture(|conn| {
-                conn.start_document_navigation_for_owner(navigation.owner(), "replacement".into())
-                    .unwrap()
+                conn.start_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    "replacement".into(),
+                )
+                .unwrap()
             });
         });
         let error = result.expect_err("replacing A must cancel its header wait");
@@ -276,7 +276,7 @@ async fn dropping_prepared_navigation_header_wait_cancels_its_transport() {
     .await
     .expect("dropping the wait must disconnect transport while the owner is still alive");
     ctx.with_fixture(|conn| {
-        assert!({ conn.accepts_pending_document_navigation_for_owner(navigation.owner(), &token) })
+        assert!({ conn.accepts_pending_document_navigation(&navigation.target_owner, &token) })
     });
 }
 
@@ -350,12 +350,12 @@ async fn context_wrapped_cancellation_preserves_the_committed_page_and_releases_
     // This fixture starts an uncommitted request; retire it before installing
     // the old document so it cannot keep the channel suspended during the test.
     ctx.with_fixture(|conn| {
-        conn.finish_renderer_document_navigation_for_owner(navigation.owner(), &fixture_token)
+        conn.finish_renderer_document_navigation(&navigation.target_owner, &fixture_token)
             .unwrap()
     });
     ctx.with_fixture(|conn| {
         conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-            navigation.owner(),
+            &navigation.protocol_scope(),
             &fixture_token.loader_id,
         )
     });
@@ -375,7 +375,7 @@ async fn context_wrapped_cancellation_preserves_the_committed_page_and_releases_
     ] {
         let token = ctx.with_fixture(|conn| {
             conn.start_document_navigation_for_owner(
-                navigation.owner(),
+                &navigation.protocol_scope(),
                 navigation.loader_id.clone(),
             )
             .unwrap()
@@ -564,7 +564,7 @@ pub(super) fn navigation_fixture() -> (
         redirect_chain: Vec::new(),
         redirect_headers: None,
         reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+        target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
         result_projection: NavigationResultProjection::Cdp(json!({
             "frameId": "TID-1", "loaderId": "LID-test",
         })),
@@ -816,12 +816,12 @@ async fn background_claim_checks_dispatch_identity_and_owner_before_claiming() {
         },
         NavigationDispatchState {
             web_mcp_invocation: None,
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "missing target"),
+            target_owner: crate::conn::PageTargetIdentity::new("BID-1", "missing target"),
             ..navigation.clone()
         },
         NavigationDispatchState {
             web_mcp_invocation: None,
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-other", "TID-other"),
+            target_owner: crate::conn::PageTargetIdentity::new("BID-other", "TID-other"),
             ..navigation.clone()
         },
     ] {
@@ -912,7 +912,7 @@ async fn background_claims_are_target_owned_in_inactive_browser_contexts() {
             1,
             Some("SID-other"),
         )),
-        target_owner: crate::conn::NavigationTargetOwner::for_target("BID-other", "TID-other"),
+        target_owner: crate::conn::PageTargetIdentity::new("BID-other", "TID-other"),
         frame_id: other_token.target_id.clone(),
         ..navigation.clone()
     };
@@ -989,7 +989,7 @@ async fn offline_navigation_loaders_preserve_typed_error_causes_through_context(
     let permit = document.issue_commit_permit();
     let configuration = ctx.with_fixture(|conn| {
         conn.prepared_document_commit_configuration_for_owner(
-            navigation.owner(),
+            &navigation.protocol_scope(),
             document.final_url(),
         )
         .unwrap()
@@ -1088,7 +1088,7 @@ async fn navigation_error_document_uses_typed_failure_request_after_context() {
     let permit = prepared.issue_commit_permit();
     let configuration = ctx.with_fixture(|conn| {
         conn.prepared_document_commit_configuration_for_owner(
-            navigation.owner(),
+            &navigation.protocol_scope(),
             prepared.final_url(),
         )
         .unwrap()

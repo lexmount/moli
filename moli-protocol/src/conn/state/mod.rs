@@ -40,7 +40,7 @@ pub use identity::TargetPageResidenceIdentity as DevToolsPageResidenceIdentity;
 pub use identity::URL_BASE;
 pub use identity::WebDriverNodeReference;
 pub(crate) use identity::{
-    RendererPageResidenceIdentity, TargetPageProtocolAttachmentIdentity,
+    PageTargetIdentity, RendererPageResidenceIdentity, TargetPageProtocolAttachmentIdentity,
     TargetPageResidenceIdentity, TargetRootDocumentProtocolAttachmentIdentity,
 };
 
@@ -124,7 +124,6 @@ pub(crate) use browser_context::{
     BrowserContextStoragePartitionHandles, SiteDataClearOptions,
 };
 
-pub(crate) use navigation::NavigationBrowsingContextGroup;
 pub use navigation::{PageNavigationHistoryEntry, PendingNavigationHistoryUpdate};
 
 pub(crate) use emulation::{
@@ -149,6 +148,6 @@ pub use navigation_outcome::{
 };
 pub(crate) use navigation_outcome::{
     NETWORK_ERROR_PAGE_URL, NavigationReplyTarget, NavigationResultProjection,
-    NavigationSourceDocumentSecurityContext, NavigationTargetOwner, NetworkErrorPageNavigation,
+    NavigationSourceDocumentSecurityContext, NetworkErrorPageNavigation,
     RendererMainDocumentCommitSeed,
 };

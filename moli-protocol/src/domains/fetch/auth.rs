@@ -400,8 +400,8 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
                 .document_navigation_token
                 .as_ref()
                 .is_some_and(|token| {
-                    conn.accepts_pending_document_navigation_for_owner(
-                        pending.navigation.owner(),
+                    conn.accepts_pending_document_navigation(
+                        &pending.navigation.target_owner,
                         token,
                     )
                 })
@@ -458,7 +458,7 @@ pub(super) fn forward_navigation_auth_challenge(
     conn: &mut CdpConnection,
     pending: &mut PendingFetchAuthNavigation,
 ) -> Option<BackgroundProtocolEvent> {
-    let owner = pending.navigation.owner().clone();
+    let owner = pending.navigation.protocol_scope();
     let live_sessions = conn
         .target_fetch_subresource_interception_snapshot_for_owner(&owner)?
         .matching_auth_required_pause_sessions(None, &pending.navigation.requested_url);

@@ -734,7 +734,7 @@ pub(crate) use state::{
     EffectiveTargetEmulationState, EffectiveTargetEmulationStateDelta, EmulatedNetworkConditions,
     EmulatedViewportSurface, InspectorCommandDispatch, NETWORK_ERROR_PAGE_URL,
     NavigationReplyTarget, NavigationResultProjection, NavigationSourceDocumentSecurityContext,
-    NavigationTargetOwner, NetworkErrorPageNavigation, PageScreencastConfig, PageScreencastFormat,
+    NetworkErrorPageNavigation, PageScreencastConfig, PageScreencastFormat, PageTargetIdentity,
     PendingBidiChannelListener, PendingInspectorAwait, PendingRendererCommandKey,
     PerformanceTimeDomain, PreparedRendererCallDispatch, ProfilerAction, ProfilerInspectorCommand,
     RendererCommandCorrelation, RendererCommandDescriptor, RendererCommandReplay,
@@ -1784,31 +1784,37 @@ impl CdpConnection {
             .is_some_and(TargetRuntimeSlot::renderer_document_navigation_is_suspended)
     }
 
+    #[cfg(test)]
     pub(crate) fn accepts_pending_document_navigation_for_owner(
         &self,
         owner: &CommandOwnerScope,
         token: &DocumentNavigationToken,
     ) -> bool {
-        let Some((browser_context_id, target_id)) = self.target_owner_identity_for_owner(owner)
-        else {
-            return false;
-        };
-        if target_id.as_deref() != Some(token.target_id.as_str()) {
-            return false;
-        }
-        self.browser_context_by_id(&browser_context_id)
-            .is_some_and(|browser_context| {
-                browser_context.accepts_pending_document_navigation_event(token)
-            })
+        self.page_target_identity_for_owner(owner)
+            .is_some_and(|target| self.accepts_pending_document_navigation(&target, token))
     }
 
-    pub(crate) fn abandon_unbound_prepared_document_navigation_for_owner(
-        &mut self,
-        owner: &CommandOwnerScope,
+    pub(crate) fn accepts_pending_document_navigation(
+        &self,
+        target: &PageTargetIdentity,
         token: &DocumentNavigationToken,
     ) -> bool {
-        self.runtime_session_owner_slot_mut_for_owner(owner)
-            .is_some_and(|slot| slot.abandon_unbound_prepared_document_navigation(token))
+        target.target_id() == token.target_id
+            && self
+                .browser_context_by_id(target.browser_context_id())
+                .is_some_and(|context| context.accepts_pending_document_navigation_event(token))
+    }
+
+    pub(crate) fn abandon_unbound_prepared_document_navigation(
+        &mut self,
+        target: &PageTargetIdentity,
+        token: &DocumentNavigationToken,
+    ) -> bool {
+        self.page_target_mut_for_identity(target)
+            .is_some_and(|host| {
+                host.runtime_slot
+                    .abandon_unbound_prepared_document_navigation(token)
+            })
     }
 
     pub(crate) fn ensure_document_accessible_for_session_owner(
@@ -1971,6 +1977,7 @@ impl CdpConnection {
             .loaded_page_mut()
     }
 
+    #[cfg(test)]
     pub(crate) fn start_document_navigation_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
@@ -1986,34 +1993,46 @@ impl CdpConnection {
         &mut self,
         navigation: &NavigationDispatchState,
     ) -> Option<DocumentNavigationToken> {
-        let token = self.start_document_navigation_for_owner(
-            navigation.owner(),
+        let target = &navigation.target_owner;
+        let browser = self.browser_context_by_id_mut(target.browser_context_id())?;
+        let token = browser.start_document_navigation_for_target(
+            target.target_id(),
             navigation.loader_id.clone(),
         )?;
-        self.runtime_session_owner_slot_mut_for_owner(navigation.owner())
-            .expect("a newly admitted navigation must have a runtime slot")
+        browser
+            .page_target_mut(target.target_id())
+            .expect("a newly admitted navigation must have a target")
+            .runtime_slot
             .page_slot_mut()
             .record_pending_navigation_url(&token, navigation.requested_url.clone());
         Some(token)
     }
 
+    #[cfg(test)]
     pub(crate) fn commit_document_navigation_for_owner_if_matches(
         &mut self,
         owner: &CommandOwnerScope,
         token: &DocumentNavigationToken,
     ) {
-        let Some((browser_context_id, target_id)) = self.target_owner_identity_for_owner(owner)
-        else {
-            return;
-        };
-        if target_id.as_deref() != Some(token.target_id.as_str()) {
-            return;
+        if let Some(target) = self.page_target_identity_for_owner(owner) {
+            self.commit_document_navigation_for_target_if_matches(&target, token);
         }
-        if let Some(browser_context) = self.browser_context_by_id_mut(&browser_context_id) {
+    }
+
+    pub(crate) fn commit_document_navigation_for_target_if_matches(
+        &mut self,
+        target: &PageTargetIdentity,
+        token: &DocumentNavigationToken,
+    ) {
+        if target.target_id() == token.target_id
+            && let Some(browser_context) =
+                self.browser_context_by_id_mut(target.browser_context_id())
+        {
             browser_context.commit_document_navigation_if_matches(token);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn bind_renderer_document_lifecycle_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
@@ -2022,26 +2041,37 @@ impl CdpConnection {
         frame_id: String,
         loader_id: String,
     ) -> Option<CommittedRendererDocumentBinding> {
-        let (binding, document_scope_changed) = {
-            let slot = self.runtime_session_owner_slot_mut_for_owner(owner)?;
-            let previous_document_scope = slot
-                .page_slot()
-                .renderer_document_lifecycle_binding()
-                .map(CommittedRendererDocumentBinding::renderer_document_identity);
-            slot.page_slot_mut()
-                .bind_renderer_document_lifecycle(artifacts, navigation, frame_id, loader_id);
-            slot.complete_prepared_document_output_adoption();
-            let binding = slot
-                .page_slot()
-                .renderer_document_lifecycle_binding()
-                .cloned();
-            let current_document_scope = binding
-                .as_ref()
-                .map(CommittedRendererDocumentBinding::renderer_document_identity);
-            (binding, current_document_scope != previous_document_scope)
-        };
-        if document_scope_changed {
-            self.retire_javascript_dialogs_for_owner(owner);
+        let target = self.page_target_identity_for_owner(owner)?;
+        self.bind_renderer_document_lifecycle(&target, artifacts, navigation, frame_id, loader_id)
+    }
+
+    pub(crate) fn bind_renderer_document_lifecycle(
+        &mut self,
+        target: &PageTargetIdentity,
+        artifacts: moli_core::page::RendererPageCreationArtifacts,
+        navigation: Option<DocumentNavigationToken>,
+        frame_id: String,
+        loader_id: String,
+    ) -> Option<CommittedRendererDocumentBinding> {
+        let host = self.page_target_mut_for_identity(target)?;
+        let slot = &mut host.runtime_slot;
+        let previous_document_scope = slot
+            .page_slot()
+            .renderer_document_lifecycle_binding()
+            .map(CommittedRendererDocumentBinding::renderer_document_identity);
+        slot.page_slot_mut()
+            .bind_renderer_document_lifecycle(artifacts, navigation, frame_id, loader_id);
+        slot.complete_prepared_document_output_adoption();
+        let binding = slot
+            .page_slot()
+            .renderer_document_lifecycle_binding()
+            .cloned();
+        let current_document_scope = binding
+            .as_ref()
+            .map(CommittedRendererDocumentBinding::renderer_document_identity);
+        if current_document_scope != previous_document_scope {
+            slot.retire_javascript_dialog_scope();
+            host.javascript_dialog_state.clear();
         }
         binding
     }
@@ -2462,22 +2492,15 @@ impl CdpConnection {
             })
     }
 
-    pub(crate) fn accepts_document_body_completion_for_owner(
+    pub(crate) fn accepts_document_body_completion(
         &self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
         token: &DocumentNavigationToken,
     ) -> bool {
-        let Some((browser_context_id, target_id)) = self.target_owner_identity_for_owner(owner)
-        else {
-            return false;
-        };
-        if target_id.as_deref() != Some(token.target_id.as_str()) {
-            return false;
-        }
-        self.browser_context_by_id(&browser_context_id)
-            .is_some_and(|browser_context| {
-                browser_context.accepts_document_body_completion_event(token)
-            })
+        target.target_id() == token.target_id
+            && self
+                .browser_context_by_id(target.browser_context_id())
+                .is_some_and(|context| context.accepts_document_body_completion_event(token))
     }
 
     pub(crate) fn clear_pending_document_navigation_for_owner_if_loader_matches(
@@ -2485,17 +2508,28 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
         loader_id: &str,
     ) {
-        let Some((browser_context_id, target_id)) = self.target_owner_identity_for_owner(owner)
-        else {
-            return;
-        };
-        if let Some(browser_context) = self.browser_context_by_id_mut(&browser_context_id) {
-            browser_context.clear_pending_document_navigation_for_target_if_loader_matches(
-                target_id.as_deref(),
+        if let Some(target) = self.page_target_identity_for_owner(owner) {
+            self.clear_pending_document_navigation_for_target_if_loader_matches(&target, loader_id);
+        } else {
+            self.discard_uncommitted_main_document_resource_for_owner(owner, loader_id);
+        }
+    }
+
+    pub(crate) fn clear_pending_document_navigation_for_target_if_loader_matches(
+        &mut self,
+        target: &PageTargetIdentity,
+        loader_id: &str,
+    ) {
+        if let Some(context) = self.browser_context_by_id_mut(target.browser_context_id()) {
+            context.clear_pending_document_navigation_for_target_if_loader_matches(
+                Some(target.target_id()),
                 loader_id,
             );
+            if let Some(host) = context.page_target_mut(target.target_id()) {
+                host.page_resource_store
+                    .discard_uncommitted_loader(loader_id);
+            }
         }
-        self.discard_uncommitted_main_document_resource_for_owner(owner, loader_id);
     }
 
     pub fn take_scheduler_events(&mut self) -> Vec<CdpSchedulerEvent> {
@@ -2566,28 +2600,25 @@ impl CdpConnection {
         }));
     }
 
+    pub(crate) fn background_navigation_completion_sender(
+        &self,
+        target: &PageTargetIdentity,
+    ) -> Option<
+        tokio::sync::mpsc::UnboundedSender<crate::domains::page::BackgroundNavigationCompletion>,
+    > {
+        self.page_target_for_identity(target)?;
+        self.scheduler_hooks
+            .background_navigation_completion_sender()
+    }
+
+    #[cfg(test)]
     pub(crate) fn background_navigation_completion_sender_for_owner(
         &self,
         owner: &CommandOwnerScope,
     ) -> Option<
         tokio::sync::mpsc::UnboundedSender<crate::domains::page::BackgroundNavigationCompletion>,
     > {
-        if !self.can_run_background_navigation_for_owner(owner) {
-            return None;
-        }
-        self.scheduler_hooks
-            .background_navigation_completion_sender()
-    }
-
-    fn can_run_background_navigation_for_owner(&self, owner: &CommandOwnerScope) -> bool {
-        if !self
-            .scheduler_hooks
-            .has_background_navigation_completion_sender()
-        {
-            return false;
-        }
-        self.target_owner_identity_for_owner(owner)
-            .is_some_and(|(_, target_id)| target_id.is_some())
+        self.background_navigation_completion_sender(&self.page_target_identity_for_owner(owner)?)
     }
 
     fn can_run_background_navigation_for_active_session(&self) -> bool {
@@ -2625,20 +2656,21 @@ impl CdpConnection {
         binding: Option<CommittedRendererDocumentBinding>,
         pending_download: Option<moli_core::page::RendererPendingDownloadActivation>,
     ) -> Vec<BackgroundProtocolEvent> {
-        let owner = navigation_activity.owner_scope().clone();
-        let renderer_page = self.renderer_page_residence_identity_for_owner(&owner);
+        let target = navigation_activity.state().target_owner.clone();
+        let renderer_page = self.renderer_page_residence_identity_for_target(&target);
         let publication = crate::domains::activity::MainDocumentLoadPublication::new(
             navigation_activity,
             binding,
             pending_download,
             renderer_page,
         );
-        let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(&owner) else {
+        let Some(host) = self.page_target_mut_for_identity(&target) else {
             return Vec::new();
         };
-        slot.page_slot_mut()
+        host.runtime_slot
+            .page_slot_mut()
             .retain_main_document_load_publication(publication);
-        self.publish_ready_main_document_load_output(&owner)
+        self.publish_ready_main_document_load_output(&CommandOwnerScope::for_page_target(&target))
     }
 
     pub(crate) fn publish_ready_main_document_load_output(

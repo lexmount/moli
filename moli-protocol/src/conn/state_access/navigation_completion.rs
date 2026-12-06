@@ -3,8 +3,8 @@ use std::sync::Arc;
 use super::ProtocolWorkflowState;
 use crate::conn::{
     BackgroundPreparedNavigationCommit, CommandDispatchContext, CommandOwnerScope,
-    CommandWorkflowContext, DocumentNavigationToken, PreparedRendererNavigationFinish,
-    TargetPageResidenceIdentity,
+    CommandWorkflowContext, DocumentNavigationToken, PageTargetIdentity,
+    PreparedRendererNavigationFinish, TargetPageResidenceIdentity,
 };
 use crate::domains::{
     command_output::CommandOutputPlan,
@@ -62,7 +62,7 @@ impl ProtocolWorkflowState<'_> {
 
     pub(crate) fn prepare_navigation_commit_preloads(
         self,
-        owner: CommandOwnerScope,
+        target: PageTargetIdentity,
         token: DocumentNavigationToken,
         attachment: RendererAgentAttachmentId,
         main_commit: Arc<RendererMainDocumentCommit>,
@@ -77,12 +77,14 @@ impl ProtocolWorkflowState<'_> {
                 .response_flush()
                 .defer_until_response_settled(move || continuation.release());
         }
-        if !conn.accepts_pending_document_navigation_for_owner(&owner, &token)
-            || conn.current_renderer_agent_attachment_id_for_owner(&owner) != Some(attachment)
+        if !conn.accepts_pending_document_navigation(&target, &token)
+            || conn.current_renderer_agent_attachment_id_for_target(&target) != Some(attachment)
         {
             return Vec::new();
         }
-        let _ = conn.commit_loaded_navigation_document_state_for_owner(&owner, &main_commit, &url);
+        let _ =
+            conn.commit_loaded_navigation_document_state_for_target(&target, &main_commit, &url);
+        let owner = CommandOwnerScope::for_page_target(&target);
         for session_id in conn.page_event_session_ids_for_owner(&owner) {
             let session_owner = session_id
                 .as_deref()
@@ -98,7 +100,7 @@ impl ProtocolWorkflowState<'_> {
                 );
             }
         }
-        conn.commit_document_navigation_for_owner_if_matches(&owner, &token);
+        conn.commit_document_navigation_for_target_if_matches(&target, &token);
         if !conn.target_owner_has_bidi_channel_preload_script_for_owner(&owner) {
             return Vec::new();
         }
@@ -117,11 +119,11 @@ impl ProtocolWorkflowState<'_> {
 
     pub(crate) fn prepare_navigation_protocol_finish(
         self,
-        owner: CommandOwnerScope,
+        target: PageTargetIdentity,
         token: DocumentNavigationToken,
     ) -> PreparedRendererNavigationFinish {
         self.connection
-            .prepare_renderer_navigation_finish(&owner, &token)
+            .prepare_renderer_navigation_finish(&target, &token)
     }
 
     pub(crate) fn publish_prepared_navigation_protocol_completion(

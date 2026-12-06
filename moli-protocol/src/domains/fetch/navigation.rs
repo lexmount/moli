@@ -28,7 +28,7 @@ pub(super) fn navigation_response_handlers(
     if !pending.intercept_response && pending.response_stage_overrides.is_empty() {
         return None;
     }
-    let owner = pending.navigation.owner();
+    let owner = &pending.navigation.protocol_scope();
     let configured = if pending.intercept_response {
         conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?
             .matching_response_stage_pause_sessions(
@@ -103,7 +103,7 @@ pub(super) fn next_navigation_response_handler(
     transfer: &mut PausedDocumentTransfer,
 ) -> Option<TargetFetchResponseStageSession> {
     while let Some(stage) = transfer.next_response_handler() {
-        let owner = transfer.navigation().owner();
+        let owner = &transfer.navigation().protocol_scope();
         if let Some(handler) = registered_response_handler(conn, owner, &stage) {
             let request_id = conn.allocate_fetch_navigation_request_id_for_owner(owner)?;
             transfer.set_response_handler(request_id, &handler);
@@ -121,7 +121,7 @@ pub(super) fn register_navigation_response_pause(
     let head = transfer.response_head_for_pause();
     let request_id = transfer.fetch_request_id().to_owned();
     let navigation = transfer.navigation();
-    let owner = navigation.owner().clone();
+    let owner = navigation.protocol_scope();
     let event = navigation_response_stage_request_paused_event(
         handler,
         &request_id,
@@ -149,7 +149,7 @@ fn pause_with_response_handlers(
         .filter_map(|handler| match handler.owner_kind {
             PendingSubresourceFetchOwnerKind::Fetch => {
                 let lifetime = conn.fetch_command_wait_lifetime_for_target_session(
-                    pending.navigation.owner(),
+                    &pending.navigation.protocol_scope(),
                     handler.session_id.as_deref(),
                 )?;
                 Some(NavigationResponseStageOverride::Fetch {
@@ -395,8 +395,8 @@ pub(super) fn register_navigation_auth_required_event(
     update_navigation_request_for_response(&mut navigation, &head.final_url, &head.redirect_chain);
     let mut remaining_sessions = Vec::new();
     for session in auth_sessions {
-        let Some(request_id) =
-            conn.allocate_fetch_navigation_request_id_for_owner(pending.navigation.owner())
+        let Some(request_id) = conn
+            .allocate_fetch_navigation_request_id_for_owner(&pending.navigation.protocol_scope())
         else {
             break;
         };
@@ -431,7 +431,7 @@ pub(super) fn register_navigation_auth_required_event(
         &handler.blocked_intercepts,
     );
     conn.register_pending_fetch_auth_navigation_for_owner(
-        pending.navigation.owner(),
+        &pending.navigation.protocol_scope(),
         pending.fetch_request_id.clone(),
         pending_auth,
     );

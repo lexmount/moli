@@ -12,9 +12,10 @@ use moli_core::{
 
 use super::{ProtocolStateHandle, ProtocolWorkflowDriver, ProtocolWorkflowState};
 use crate::conn::{
-    CdpConnection, CommandOwnerScope, CommittedNavigationPage, CommittedRendererAgentAttachment,
+    CdpConnection, CommittedNavigationPage, CommittedRendererAgentAttachment,
     DocumentNavigationToken, LoadedNavigation, NavigationDispatchState, NoDocumentLoaded,
-    ResponseCommitReady, StablePageNavigationCommitTarget, spawn_owned_protocol_wait,
+    PageTargetIdentity, ResponseCommitReady, StablePageNavigationCommitTarget,
+    spawn_owned_protocol_wait,
 };
 use crate::domains::page::BackgroundNavigationCompletion;
 
@@ -144,7 +145,7 @@ impl NavigationTermination {
         navigation: &NavigationDispatchState,
     ) -> Option<Self> {
         Some(Self::with_sender(
-            conn.background_navigation_completion_sender_for_owner(navigation.owner())?,
+            conn.background_navigation_completion_sender(&navigation.target_owner)?,
             token?.clone(),
             navigation.clone(),
         ))
@@ -222,8 +223,8 @@ impl ProtocolWorkflowState<'_> {
         transaction_slot: &AttachmentTransaction,
     ) -> Result<(ResponseCommitReady, NativeDocumentCommit), RendererPageReplacementError> {
         let conn = self.connection;
-        let owner = state.owner();
-        if !conn.accepts_pending_document_navigation_for_owner(owner, token) {
+        let target = &state.target_owner;
+        if !conn.accepts_pending_document_navigation(target, token) {
             return Err(RendererPageReplacementError::document_preserved(
                 PreparedDocumentCommitError::RequestNotCurrent.into(),
             ));
@@ -233,23 +234,23 @@ impl ProtocolWorkflowState<'_> {
         // Document; there is no configuration-ACK window to replay a stale
         // snapshot over another session's later policy.
         let mut configuration = conn
-            .prepared_document_commit_configuration_for_owner(owner, navigation.final_url())
+            .prepared_document_commit_configuration_for_target(target, navigation.final_url())
             .map_err(RendererPageReplacementError::document_preserved)?;
         configuration.web_mcp_invocation = state.web_mcp_invocation.clone();
         let expected = navigation.stable_page_target().cloned();
         let renderer_page = navigation.renderer_page_residence_identity();
         let candidate = conn
-            .prepare_renderer_agent_candidate_token_for_owner(
-                owner,
+            .prepare_renderer_agent_candidate_token(
+                target,
                 token,
                 navigation.renderer_devtools_agent_token(),
             )
             .map_err(RendererPageReplacementError::document_preserved)?;
         let transaction = match expected.as_ref() {
             Some(expected) => {
-                conn.commit_renderer_agent_candidate_for_existing_page(owner, candidate, expected)
+                conn.commit_renderer_agent_candidate_for_existing_page(target, candidate, expected)
             }
-            None => conn.commit_renderer_agent_candidate_for_owner(owner, candidate, renderer_page),
+            None => conn.commit_renderer_agent_candidate(target, candidate, renderer_page),
         }
         .map_err(RendererPageReplacementError::document_preserved)?;
         let attachment = transaction.current().id();
@@ -267,9 +268,9 @@ impl ProtocolWorkflowState<'_> {
         let inspector_endpoint = navigation.inspector_endpoint();
         let network_progress = navigation.prepare_main_document_network_progress(conn, state);
         if !conn
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .is_some_and(|slot| {
-                slot.register_renderer_document_commit(
+            .page_target_mut_for_identity(target)
+            .is_some_and(|host| {
+                host.runtime_slot.register_renderer_document_commit(
                     token,
                     attachment,
                     fact,
@@ -286,7 +287,8 @@ impl ProtocolWorkflowState<'_> {
         let native = match expected {
             Some(_) => {
                 let page = conn
-                    .loaded_page_mut_for_owner(owner)
+                    .page_target_mut_for_identity(target)
+                    .and_then(|host| host.runtime_slot.loaded_page_mut())
                     .context(NoDocumentLoaded)
                     .map_err(RendererPageReplacementError::document_preserved)?;
                 NativeDocumentCommit::Replacement(navigation.start_page_replacement(
@@ -308,7 +310,7 @@ impl ProtocolWorkflowState<'_> {
 
     fn adopt_prepared_document_commit(
         self,
-        owner: &CommandOwnerScope,
+        target: &PageTargetIdentity,
         token: &DocumentNavigationToken,
         expected: &StablePageNavigationCommitTarget,
         transaction_slot: &AttachmentTransaction,
@@ -322,14 +324,14 @@ impl ProtocolWorkflowState<'_> {
                 PreparedDocumentCommitError::MissingAttachmentTransaction.into(),
             )
         })?;
-        if !conn.accepts_pending_document_navigation_for_owner(owner, token)
+        if !conn.accepts_pending_document_navigation(target, token)
+            || conn.target_page_residence_identity(target).as_ref() != Some(&expected.target_page)
             || conn
-                .target_page_residence_identity_for_owner(owner)
-                .as_ref()
-                != Some(&expected.target_page)
-            || conn.renderer_page_residence_identity_for_owner(owner)
+                .page_target_for_identity(target)
+                .and_then(|host| host.runtime_slot.loaded_page())
+                .map(crate::conn::RendererPageResidenceIdentity::from_page)
                 != Some(expected.renderer_page)
-            || conn.current_renderer_agent_attachment_id_for_owner(owner)
+            || conn.current_renderer_agent_attachment_id_for_target(target)
                 != Some(transaction.current().id())
         {
             return Err(RendererPageReplacementError::document_unavailable(
@@ -337,7 +339,8 @@ impl ProtocolWorkflowState<'_> {
             ));
         }
         let page = conn
-            .loaded_page_mut_for_owner(owner)
+            .page_target_mut_for_identity(target)
+            .and_then(|host| host.runtime_slot.loaded_page_mut())
             .context(NoDocumentLoaded)
             .map_err(RendererPageReplacementError::document_unavailable)?;
         completed.adopt(page)
@@ -351,7 +354,7 @@ async fn commit_prepared_document(
     navigation: ResponseCommitReady,
     transaction: AttachmentTransaction,
 ) -> Result<LoadedNavigation<CommittedNavigationPage>, RendererPageReplacementError> {
-    let owner = navigation_state.owner().clone();
+    let target = navigation_state.target_owner.clone();
     let admission_token = token.clone();
     let admission_transaction = transaction.clone();
     let (navigation, native) = driver
@@ -389,7 +392,7 @@ async fn commit_prepared_document(
             let committed = driver
                 .with_state(move |state| {
                     state.adopt_prepared_document_commit(
-                        &owner,
+                        &target,
                         &token,
                         &adoption_target,
                         &transaction,
@@ -418,8 +421,8 @@ impl CdpConnection {
         navigation: ResponseCommitReady,
     ) {
         if self
-            .runtime_session_owner_slot_for_owner(state.owner())
-            .is_some_and(|slot| slot.has_supervised_background_navigation())
+            .page_target_for_identity(&state.target_owner)
+            .is_some_and(|host| host.runtime_slot.has_supervised_background_navigation())
         {
             // The original transaction owns the sole terminal result. A
             // duplicate prepared response must not replace or cancel its task.
@@ -427,14 +430,14 @@ impl CdpConnection {
         }
         let access = self.protocol_state_access();
         let sender = self
-            .background_navigation_completion_sender_for_owner(state.owner())
+            .background_navigation_completion_sender(&state.target_owner)
             .expect("background navigation retains its completion channel");
         let commit = PreparedDocumentCommitState::new();
         let wait_commit = commit.clone();
         let wait_state = state.clone();
         let wait_token = token.clone();
         let task_token = token.clone();
-        let task_owner = state.owner().clone();
+        let target = state.target_owner.clone();
         let task = spawn_owned_protocol_wait(
             async move {
                 wait_commit
@@ -451,8 +454,9 @@ impl CdpConnection {
                 )));
             },
         );
-        if let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(&task_owner) {
-            slot.supervise_background_navigation(&task_token, task);
+        if let Some(host) = self.page_target_mut_for_identity(&target) {
+            host.runtime_slot
+                .supervise_background_navigation(&task_token, task);
         }
     }
 }

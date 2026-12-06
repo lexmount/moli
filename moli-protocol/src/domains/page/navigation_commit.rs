@@ -106,11 +106,13 @@ impl LoadedNavigationPublication {
 
     fn publish(self, conn: &mut CdpConnection, out: &mut CommandOutputBuffer) {
         let (journal_prefix, early_title) = if let Some(token) = self.token.as_ref()
-            && let Some(slot) = conn.runtime_session_owner_slot_mut_for_owner(self.state.owner())
+            && let Some(host) = conn.page_target_mut_for_identity(&self.state.target_owner)
         {
             (
-                slot.take_prepared_document_lifecycle_events(token, &self.page_creation_artifacts),
-                slot.take_prepared_document_title(token, &self.page_creation_artifacts),
+                host.runtime_slot
+                    .take_prepared_document_lifecycle_events(token, &self.page_creation_artifacts),
+                host.runtime_slot
+                    .take_prepared_document_title(token, &self.page_creation_artifacts),
             )
         } else {
             (Vec::new(), None)
@@ -144,7 +146,7 @@ impl LoadedNavigationPublication {
         }
         if !is_network_error_page {
             let _ = conn.commit_main_document_resource_for_owner(
-                navigation_activity.state().owner(),
+                &navigation_activity.state().protocol_scope(),
                 navigation_activity.state().frame_id.clone(),
                 navigation_activity.state().loader_id.clone(),
                 final_url.clone(),
@@ -154,8 +156,8 @@ impl LoadedNavigationPublication {
             );
         }
 
-        let renderer_document_binding = conn.bind_renderer_document_lifecycle_for_owner(
-            navigation_activity.state().owner(),
+        let renderer_document_binding = conn.bind_renderer_document_lifecycle(
+            &navigation_activity.state().target_owner,
             page_creation_artifacts,
             token.clone(),
             navigation_activity.state().frame_id.clone(),
@@ -163,19 +165,19 @@ impl LoadedNavigationPublication {
         );
         if let Some(change) = early_title {
             conn.apply_renderer_document_title_for_owner(
-                navigation_activity.state().owner(),
+                &navigation_activity.state().protocol_scope(),
                 &change,
             );
         }
         if renderer_document_binding.is_some() {
             conn.bind_main_document_progress_for_owner(
-                navigation_activity.state().owner(),
+                &navigation_activity.state().protocol_scope(),
                 progress_gate,
             );
         }
         let (renderer_document_binding, initial_renderer_document_lifecycle_events) = conn
             .ingest_renderer_document_lifecycle_events_for_owner(
-                navigation_activity.state().owner(),
+                &navigation_activity.state().protocol_scope(),
                 journal_prefix,
             );
         navigation_activity.emit_loaded_navigation_commit(

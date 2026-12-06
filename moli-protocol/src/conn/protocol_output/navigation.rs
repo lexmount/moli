@@ -86,7 +86,7 @@ impl PendingBackgroundNavigationProtocol {
             requested_url: source.requested_url.clone(),
         });
         let sender = conn
-            .background_navigation_completion_sender_for_owner(source.owner())
+            .background_navigation_completion_sender(&source.target_owner)
             .or_else(|| {
                 conn.scheduler_hooks
                     .background_navigation_completion_sender()
@@ -158,7 +158,7 @@ impl PendingBackgroundNavigationProtocol {
             token: token.clone(),
         });
         let sender = conn
-            .background_navigation_completion_sender_for_owner(state.owner())
+            .background_navigation_completion_sender(&state.target_owner)
             .or_else(|| {
                 conn.scheduler_hooks
                     .background_navigation_completion_sender()
@@ -266,7 +266,7 @@ impl CdpConnection {
                 let (token, state, navigation) = completion.materialize(self).into_parts();
                 match navigation {
                     crate::domains::network::MaterializedNavigationLoadOutcome::ResponseCommitReady(navigation)
-                        if self.accepts_pending_document_navigation_for_owner(state.owner(),&token) => {
+                        if self.accepts_pending_document_navigation(&state.target_owner,&token) => {
                         self.start_background_prepared_navigation_commit(token,state,*navigation);
                     }
                     navigation => {

@@ -1255,7 +1255,7 @@ async fn disable_clears_fetch_state() {
                 redirect_chain: Vec::new(),
                 redirect_headers: None,
                 reply_to: Some(crate::conn::NavigationReplyTarget::new(1, None)),
-                target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                 result_projection: crate::conn::NavigationResultProjection::Cdp(
                     json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                 ),
@@ -1298,7 +1298,7 @@ async fn disable_clears_fetch_state() {
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
                     reply_to: Some(crate::conn::NavigationReplyTarget::new(1, None)),
-                    target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                    target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
                         json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                     ),
@@ -1545,7 +1545,7 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
                     reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-                    target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                    target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
                         json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                     ),
@@ -1628,7 +1628,7 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
                     reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-                    target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+                    target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
                     result_projection: crate::conn::NavigationResultProjection::Cdp(
                         json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
                     ),
@@ -1813,7 +1813,7 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
             redirect_chain: Vec::new(),
             redirect_headers: None,
             reply_to: Some(crate::conn::NavigationReplyTarget::new(1, Some("SID-1"))),
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+            target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
             result_projection: crate::conn::NavigationResultProjection::Cdp(
                 json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
             ),
@@ -1887,7 +1887,7 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                 101,
                 owner.session_id(),
             )),
-            target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "TID-1"),
+            target_owner: crate::conn::PageTargetIdentity::new("BID-1", "TID-1"),
             result_projection: NavigationResultProjection::Cdp(
                 json!({"frameId":"TID-1", "loaderId":"LID-retired"}),
             ),

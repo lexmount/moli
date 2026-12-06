@@ -1,6 +1,7 @@
 use crate::conn::{
-    CdpSessionRoute, CommandOwnerScope, PopupTargetActivationAction, PopupTargetNavigationKind,
-    PopupTargetNavigationOwnerAction, PreparedTargetAttach, TargetAttachSessionCommit,
+    CdpSessionRoute, CommandOwnerScope, PageTargetIdentity, PopupTargetActivationAction,
+    PopupTargetNavigationKind, PopupTargetNavigationOwnerAction, PreparedTargetAttach,
+    TargetAttachSessionCommit,
 };
 use anyhow::Result;
 
@@ -82,12 +83,12 @@ impl PreparedPopupTarget {
             return Some(id);
         };
         let target_id = prepared.target_id.clone();
-        let route = conn.target_session_route_for_target_id(&target_id)?;
-        let owner = crate::conn::CommandOwnerScope::for_route(route);
-        let host = conn.page_target_host_identity_for_owner(&owner)?;
-        conn.browser_context_by_id_mut(&prepared.browser_context_id)?
-            .page_target_mut(&target_id)?
-            .creation_output_predecessor = predecessor;
+        let target = PageTargetIdentity::new(&prepared.browser_context_id, &target_id);
+        let host = {
+            let page = conn.page_target_mut_for_identity(&target)?;
+            page.creation_output_predecessor = predecessor;
+            page.host_identity()
+        };
         // Routes and debugger-start policy are browser-side state. Commit
         // them before collecting Native build inputs, without awaiting agents.
         let mut attached = Vec::new();
@@ -101,10 +102,10 @@ impl PreparedPopupTarget {
         {
             crate::conn::PendingProtocolSchedulerWork::publish_popup_activation(conn, activation);
         }
-        let pending = conn.start_initial_document_page_ensure_for_owner(&owner);
+        let pending = conn.start_initial_document_page_ensure_for_target(&target);
         let page_owner = conn
-            .pending_target_page_residence_identity_for_owner(&owner)
-            .or_else(|| conn.target_page_residence_identity_for_owner(&owner));
+            .pending_target_page_residence_identity(&target)
+            .or_else(|| conn.target_page_residence_identity(&target));
         out.extend(created);
         out.extend(attached);
         let access = conn.protocol_state_access();
@@ -133,7 +134,13 @@ impl PreparedPopupTarget {
                 }
             };
             let _ = driver.with_state(move |state| {
-                state.finish_popup_initialization(owner, host, page_owner, initialized, predecessor)
+                state.finish_popup_initialization(
+                    target,
+                    host,
+                    page_owner,
+                    initialized,
+                    predecessor,
+                )
             });
         };
         let pending = crate::conn::PendingProtocolSchedulerWork::for_popup_initialization(

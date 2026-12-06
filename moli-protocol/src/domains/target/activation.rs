@@ -46,8 +46,7 @@ pub(crate) struct PreparedTargetActivation {
 }
 
 pub(crate) struct TargetActivationSelection {
-    browser_context_id: String,
-    target_id: String,
+    target: crate::conn::PageTargetIdentity,
     host: crate::conn::PageTargetHostIdentity,
 }
 
@@ -58,9 +57,9 @@ impl TargetActivationSelection {
     ) -> Result<Vec<crate::conn::TargetSurfaceUpdate>> {
         if let Some(selection) = selection {
             let current = conn
-                .browser_context_by_id(&selection.browser_context_id)
-                .filter(|context| context.is_active_target(&selection.target_id))
-                .and_then(|context| context.page_target(&selection.target_id))
+                .browser_context_by_id(selection.target.browser_context_id())
+                .filter(|context| context.is_active_target(selection.target.target_id()))
+                .and_then(|context| context.page_target(selection.target.target_id()))
                 .is_some_and(|target| {
                     !target.closing && selection.host.matches(&target.host_identity())
                 });
@@ -69,10 +68,10 @@ impl TargetActivationSelection {
                     .browser_context
                     .as_ref()
                     .map(|context| context.id.clone());
-                conn.activate_browser_context_by_id(&selection.browser_context_id);
+                conn.activate_browser_context_by_id(selection.target.browser_context_id());
                 conn.apply_active_engine_fetch_overrides();
                 conn.invalidate_resource_runtime();
-                conn.notify_target_host_activated(&selection.target_id);
+                conn.notify_target_host_activated(selection.target.target_id());
                 if let Some(restore) = restore {
                     conn.activate_browser_context_by_id(&restore);
                 }
@@ -217,8 +216,7 @@ pub(crate) fn prepare_target_activation_for_target(
                     .and_then(|context| context.page_target(&target_id))
                     .expect("the selected target remains live during preparation")
                     .host_identity(),
-                browser_context_id,
-                target_id,
+                target: crate::conn::PageTargetIdentity::new(browser_context_id, target_id),
             }),
             visibility,
         }))

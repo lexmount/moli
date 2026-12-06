@@ -52,7 +52,7 @@ pub(crate) fn prepare_navigation_request_pause(
     conn: &mut CdpConnection,
     pending: &mut PendingFetchNavigation,
 ) -> bool {
-    let owner = pending.navigation.owner();
+    let owner = &pending.navigation.protocol_scope();
     let Some(snapshot) = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)
     else {
         return false;
@@ -115,9 +115,9 @@ pub(super) fn advance_navigation_request_stage(
     conn: &CdpConnection,
     pending: &mut PendingFetchNavigation,
 ) -> bool {
-    let Some(snapshot) =
-        conn.target_fetch_subresource_interception_snapshot_for_owner(pending.navigation.owner())
-    else {
+    let Some(snapshot) = conn.target_fetch_subresource_interception_snapshot_for_owner(
+        &pending.navigation.protocol_scope(),
+    ) else {
         return false;
     };
     let active_sessions = snapshot.fetch_session_ids(None);
@@ -147,7 +147,7 @@ pub(super) fn capture_navigation_response_stage_override(
     session_id: Option<&str>,
     protocol: FrontendProtocol,
 ) -> Option<NavigationResponseStageOverride> {
-    let owner = pending.navigation.owner();
+    let owner = &pending.navigation.protocol_scope();
     if protocol == FrontendProtocol::Cdp {
         let lifetime = conn.fetch_command_wait_lifetime_for_target_session(owner, session_id)?;
         return Some(NavigationResponseStageOverride::Fetch {
@@ -173,7 +173,7 @@ pub(super) fn resume_navigation_request(
     mut pending: PendingFetchNavigation,
 ) -> Option<CommandOutputPlan> {
     let token = pending.document_navigation_token.as_ref()?;
-    if !conn.accepts_pending_document_navigation_for_owner(pending.navigation.owner(), token) {
+    if !conn.accepts_pending_document_navigation(&pending.navigation.target_owner, token) {
         return None;
     }
     let mut plan = CommandOutputPlan::default();
@@ -182,7 +182,7 @@ pub(super) fn resume_navigation_request(
             pending.interception_session_id.as_deref(),
             &pending,
         );
-        let owner = pending.navigation.owner().clone();
+        let owner = pending.navigation.protocol_scope();
         conn.register_pending_fetch_navigation_request_for_owner(&owner, pending)?;
         plan.push_background_event(event);
     } else {
@@ -231,10 +231,9 @@ impl PausedNavigation {
             Self::Request(pending) => resume_navigation_request(conn, *pending),
             Self::Auth(pending) => {
                 let token = pending.document_navigation_token.as_ref()?;
-                if !conn.accepts_pending_document_navigation_for_owner(
-                    pending.navigation.owner(),
-                    token,
-                ) {
+                if !conn
+                    .accepts_pending_document_navigation(&pending.navigation.target_owner, token)
+                {
                     return None;
                 }
                 Some(super::document_navigation::default_navigation_auth(
@@ -244,10 +243,9 @@ impl PausedNavigation {
             Self::Response(transfer) => {
                 let transfer = *transfer;
                 let token = transfer.navigation_token()?;
-                if !conn.accepts_pending_document_navigation_for_owner(
-                    transfer.navigation().owner(),
-                    token,
-                ) {
+                if !conn
+                    .accepts_pending_document_navigation(&transfer.navigation().target_owner, token)
+                {
                     return None;
                 }
                 super::document_navigation::continue_navigation_response(conn, transfer, None, None)

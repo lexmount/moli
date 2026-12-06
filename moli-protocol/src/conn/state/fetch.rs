@@ -2640,7 +2640,7 @@ mod tests {
                 redirect_chain: Vec::new(),
                 redirect_headers: None,
                 reply_to: Some(crate::conn::NavigationReplyTarget::new(1, owner_session_id)),
-                target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "FRAME-1"),
+                target_owner: crate::conn::PageTargetIdentity::new("BID-1", "FRAME-1"),
                 result_projection: NavigationResultProjection::Cdp(
                     json!({"frameId": "FRAME-1", "loaderId": "LOADER-1"}),
                 ),

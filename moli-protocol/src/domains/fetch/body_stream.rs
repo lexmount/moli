@@ -1,9 +1,8 @@
 use anyhow::Result;
 
 use crate::conn::{
-    CdpConnection, CdpSessionRoute, Cmd, CommandOwnerScope, CompletedDocumentBodyRead,
-    NavigationTargetOwner, PendingDocumentBodyRead, PendingProtocolSchedulerWork,
-    PreparedCommandWorkflow,
+    CdpConnection, Cmd, CommandOwnerScope, CompletedDocumentBodyRead, PageTargetIdentity,
+    PendingDocumentBodyRead, PendingProtocolSchedulerWork, PreparedCommandWorkflow,
 };
 use crate::domains::command_output::CommandOutputPlan;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -179,16 +178,12 @@ pub(super) fn start_get_response_body_command(
 
 fn start_document_body_read(
     conn: &mut CdpConnection,
-    target: NavigationTargetOwner,
+    target: PageTargetIdentity,
     read: PendingDocumentBodyRead,
     limit: usize,
 ) -> PreparedFetchBodyRead {
     let (respond, reply) = oneshot::channel();
-    let target_id = target
-        .scope()
-        .explicit_route()
-        .and_then(CdpSessionRoute::target_id)
-        .map(str::to_owned);
+    let target_id = Some(target.target_id().to_owned());
     let workflow = PreparedCommandWorkflow::new(move |context| async move {
         let completed = read
             .materialize(limit)
@@ -207,12 +202,10 @@ fn start_document_body_read(
 
 pub(crate) fn finish_document_body_read(
     conn: &mut CdpConnection,
-    target: &NavigationTargetOwner,
+    target: &PageTargetIdentity,
     completed: CompletedDocumentBodyRead<serde_json::Value>,
 ) -> (CommandOutputPlan, CommandOutputPlan) {
-    let Some(finished) =
-        conn.finish_pending_fetch_response_body_read_for_owner(target.scope(), completed)
-    else {
+    let Some(finished) = conn.finish_pending_fetch_response_body_read(target, completed) else {
         return (
             CommandOutputPlan::error(-32000, FetchBodyReadError::RequestNotFound),
             CommandOutputPlan::default(),

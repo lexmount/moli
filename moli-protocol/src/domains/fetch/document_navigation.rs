@@ -106,7 +106,7 @@ pub(crate) fn prepare_document_navigation_request(
     let scheme = pending.navigation.requested_url.scheme();
     let handle_auth = scheme != "data"
         && conn.target_fetch_matches_auth_required_for_owner(
-            pending.navigation.owner(),
+            &pending.navigation.protocol_scope(),
             &pending.navigation.requested_url,
         );
     if handle_auth
@@ -243,9 +243,10 @@ pub(super) fn continue_navigation_response(
         return Err(transfer);
     }
     let state = transfer.navigation();
-    if !transfer.navigation_token().is_some_and(|token| {
-        conn.accepts_pending_document_navigation_for_owner(state.owner(), token)
-    }) {
+    if !transfer
+        .navigation_token()
+        .is_some_and(|token| conn.accepts_pending_document_navigation(&state.target_owner, token))
+    {
         return Ok(untracked_navigation_output(state, Vec::new()));
     }
     transfer.override_response_head(response_code, response_headers);

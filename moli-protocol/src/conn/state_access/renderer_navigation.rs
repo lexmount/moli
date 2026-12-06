@@ -1,7 +1,7 @@
 use super::ProtocolWorkflowState;
 use crate::conn::{
     CommandOwnerScope, CommandWorkflowContext, DocumentNavigationToken, NavigationDispatchState,
-    NavigationLoadOutcome, TargetRootDocumentProtocolAttachmentIdentity,
+    NavigationLoadOutcome, PageTargetIdentity, TargetRootDocumentProtocolAttachmentIdentity,
 };
 use crate::domains::page::PreparedRendererNavigationResult;
 use anyhow::{Context as _, Result};
@@ -33,7 +33,7 @@ impl ProtocolWorkflowState<'_> {
         );
         context.retain_output(output);
         self.connection
-            .prepare_renderer_navigation_finish(state.owner(), &token)
+            .prepare_renderer_navigation_finish(&state.target_owner, &token)
     }
 
     pub(crate) fn prepare_renderer_navigation_result_with_output(
@@ -58,11 +58,11 @@ impl ProtocolWorkflowState<'_> {
 
     pub(crate) fn finish_renderer_navigation_result(
         self,
-        owner: CommandOwnerScope,
+        target: PageTargetIdentity,
         loader_id: String,
     ) {
         self.connection
-            .clear_pending_document_navigation_for_owner_if_loader_matches(&owner, &loader_id);
+            .clear_pending_document_navigation_for_target_if_loader_matches(&target, &loader_id);
     }
 
     pub(crate) fn finish_renderer_same_document_navigation(

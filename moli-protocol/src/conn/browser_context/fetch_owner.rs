@@ -524,7 +524,7 @@ impl CdpConnection {
         request_id: &str,
     ) -> Option<(
         crate::conn::PendingDocumentBodyRead,
-        crate::conn::NavigationTargetOwner,
+        crate::conn::PageTargetIdentity,
     )> {
         let target = self.resource_target_for_document_response_action(
             owner,
@@ -534,10 +534,8 @@ impl CdpConnection {
         let read = target
             .fetch_owner
             .start_pending_fetch_response_body_read(request_id)?;
-        let owner = crate::conn::NavigationTargetOwner::for_target(
-            target.browser_context_id,
-            target.target_id,
-        );
+        let owner =
+            crate::conn::PageTargetIdentity::new(target.browser_context_id, target.target_id);
         Some((read, owner))
     }
 
@@ -577,12 +575,12 @@ impl CdpConnection {
             })
     }
 
-    pub(crate) fn finish_pending_fetch_response_body_read_for_owner<T>(
+    pub(crate) fn finish_pending_fetch_response_body_read<T>(
         &mut self,
-        owner: &CommandOwnerScope,
+        target: &crate::conn::PageTargetIdentity,
         completed: crate::conn::CompletedDocumentBodyRead<T>,
     ) -> Option<crate::conn::FinishedDocumentBodyRead<T>> {
-        self.resource_target_state_mut_for_owner(owner)?
+        self.page_target_mut_for_identity(target)?
             .fetch_owner
             .finish_pending_fetch_response_body_read(completed)
     }

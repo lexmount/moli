@@ -42,9 +42,8 @@ pub(crate) struct TargetTerminationSelection {
 }
 
 struct TargetTerminationCommit {
-    target_id: String,
-    owner: CommandOwnerScope,
-    host: crate::conn::PageTargetHostIdentity,
+    target: PageTargetIdentity,
+    host: PageTargetHostIdentity,
     tab_target_id: Option<String>,
     closure: PreparedTargetHostClosure,
     creation_predecessor: Option<moli_core::RendererOutputCursor>,
@@ -84,26 +83,19 @@ impl TargetTermination {
         cause: TargetTerminationCause,
         closure: Option<PreparedTargetHostClosure>,
     ) -> Option<Self> {
-        let (owner, target_id, host) = action.into_parts();
-        let host = host?;
-        let (browser_context_id, current_target_id) =
-            conn.target_owner_identity_for_owner(&owner)?;
-        if current_target_id.as_deref() != Some(&target_id)
-            || conn
-                .page_target_host_identity_for_owner(&owner)
-                .is_none_or(|current| !host.matches(&current))
-        {
-            return None;
-        }
+        action.current_host(conn)?;
+        let (target, host) = action.target?;
+        let browser_context_id = target.browser_context_id().to_owned();
+        let target_id = target.target_id();
         let context = conn.browser_context_by_id(&browser_context_id)?;
         let next_target_id = context
-            .is_active_target(&target_id)
-            .then(|| context.page_targets.adjacent_target_id(&target_id))
+            .is_active_target(target_id)
+            .then(|| context.page_targets.adjacent_target_id(target_id))
             .flatten()
             .map(str::to_owned);
-        let closure = closure.unwrap_or_else(|| conn.prepare_target_host_closure(&target_id));
+        let closure = closure.unwrap_or_else(|| conn.prepare_target_host_closure(target_id));
         let tab_plan = conn.prepare_closed_top_level_target_sessions_cleanup_plan(
-            &target_id,
+            target_id,
             Some("Render process gone."),
         );
         let tab_target_id = tab_plan.as_ref().map(|plan| plan.target_id().to_owned());
@@ -112,8 +104,8 @@ impl TargetTermination {
             TargetTerminationCause::Target => "Target closed",
             TargetTerminationCause::BrowserContext => "Browser context disposed",
         };
-        let creation_predecessor = conn.target_creation_output_predecessor(&target_id);
-        let page = conn.start_page_target_close(&target_id, &mut events, reason)?;
+        let creation_predecessor = conn.target_creation_output_predecessor(target_id);
+        let page = conn.start_page_target_close(&target, &mut events, reason)?;
         let page_sessions = PreparedClosedTargetSessions::prepare(
             conn,
             page.session_cleanup_plan(Some("Render process gone.")),
@@ -141,8 +133,7 @@ impl TargetTermination {
             },
             activity: Rc::default(),
             commit: Rc::new(RefCell::new(Some(TargetTerminationCommit {
-                target_id,
-                owner,
+                target,
                 host,
                 tab_target_id,
                 closure,
@@ -264,8 +255,9 @@ impl CompletedTargetTermination {
         };
         self.native.page.finish(conn);
         let successor_exists = conn
-            .page_target_host_identity_for_owner(&commit.owner)
-            .is_some_and(|current| !commit.host.matches(&current));
+            .page_target_for_identity(&commit.target)
+            .is_some_and(|current| !commit.host.matches(&current.host_identity()));
+        let target_id = commit.target.target_id();
         let mut events = commit.events;
         if let Some(activation) = self.activation {
             events.extend(activation.finish(conn));
@@ -284,10 +276,9 @@ impl CompletedTargetTermination {
         }
         events.extend(self.native.page_sessions.finish(conn));
         if !successor_exists
-            && conn.tab_target_id_for_page_target_id(&commit.target_id)
-                == commit.tab_target_id.as_deref()
+            && conn.tab_target_id_for_page_target_id(target_id) == commit.tab_target_id.as_deref()
         {
-            conn.remove_tab_for_page_target(&commit.target_id);
+            conn.remove_tab_for_page_target(target_id);
         }
         if let Some(tab_sessions) = self.native.tab_sessions {
             events.extend(tab_sessions.finish(conn));
@@ -301,7 +292,7 @@ impl CompletedTargetTermination {
         let events = conn.publish_output_after_renderer_delivery(
             events,
             commit.creation_predecessor,
-            Some(commit.target_id),
+            Some(target_id.to_owned()),
         );
         crate::conn::CdpTurnOutcome::new_with_protocol_events(events, conn.take_scheduler_events())
     }
