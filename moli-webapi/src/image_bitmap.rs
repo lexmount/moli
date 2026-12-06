@@ -102,11 +102,30 @@ enum ResizeQuality {
     Pixelated,
 }
 
+#[derive(Clone, Copy, Default, webidl::WebIdlEnum)]
+enum ColorSpaceConversion {
+    #[default]
+    Default,
+    None,
+}
+
+#[derive(Clone, Copy, Default, webidl::WebIdlEnum)]
+enum PremultiplyAlpha {
+    #[default]
+    Default,
+    None,
+    Premultiply,
+}
+
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "ImageBitmapOptions")]
 struct ImageBitmapOptions {
+    #[webidl(name = "colorSpaceConversion", converter = "enum", default = ColorSpaceConversion::Default)]
+    _color_space_conversion: ColorSpaceConversion,
     #[webidl(converter = "enum", default = Orientation::FromImage)]
     image_orientation: Orientation,
+    #[webidl(name = "premultiplyAlpha", converter = "enum", default = PremultiplyAlpha::Default)]
+    _premultiply_alpha: PremultiplyAlpha,
     #[webidl(converter = "enforce_range_unsigned_long")]
     resize_height: Option<u32>,
     #[webidl(converter = "enum", default = ResizeQuality::Low)]
@@ -207,7 +226,7 @@ fn transform_image_bitmap<'s>(
         let filter = if options.resize_quality == ResizeQuality::Pixelated {
             ScaleFilter::Nearest
         } else {
-            ScaleFilter::Bilinear
+            ScaleFilter::BilinearPremultipliedAlpha
         };
         pixels = scale_rgba8(
             &pixels,

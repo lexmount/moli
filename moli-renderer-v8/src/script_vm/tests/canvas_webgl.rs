@@ -187,6 +187,46 @@ fn create_image_bitmap_crops_and_resizes_existing_bitmap_pixels() {
 }
 
 #[test]
+fn create_image_bitmap_resizes_transparent_pixels_with_premultiplied_alpha() {
+    let mut vm = new_storage_test_vm("https://image-bitmap-alpha.test/");
+    vm.exec(
+        r#"
+(async () => {
+    const bytes = new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 0]);
+    const source = await createImageBitmap(new ImageData(bytes, 2, 1));
+    const readBitmap = bitmap => {
+        const {width, height} = bitmap;
+        const ctx = new OffscreenCanvas(width, height).getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        return Array.from(ctx.getImageData(0, 0, width, height).data);
+    };
+    const resized = await createImageBitmap(source, {resizeWidth: 1, resizeHeight: 1});
+    const padded = await createImageBitmap(source, 0, -1, 2, 2, {
+        resizeWidth: 1, resizeHeight: 2
+    });
+    const readOrder = [];
+    await createImageBitmap(source, {
+        get premultiplyAlpha() { readOrder.push('alpha'); return 'none'; },
+        get colorSpaceConversion() { readOrder.push('color'); return 'none'; }
+    });
+    const errorName = promise => promise.then(() => 'resolved', error => error.name);
+    globalThis.bitmapAlpha = [
+        readBitmap(resized), readBitmap(padded), readOrder,
+        await errorName(createImageBitmap(source, {premultiplyAlpha: 'invalid'})),
+        await errorName(createImageBitmap(source, {colorSpaceConversion: 'invalid'}))
+    ];
+})()
+"#,
+        None,
+    )
+    .expect("ImageBitmap alpha and option conversion probe should settle");
+    assert_eq!(
+        vm.eval("JSON.stringify(bitmapAlpha)").unwrap(),
+        r#"[[255,0,0,128],[0,0,0,0,255,0,0,128],["color","alpha"],"TypeError","TypeError"]"#
+    );
+}
+
+#[test]
 fn canvas_html_and_offscreen_draw_with_modern_fill_and_stroke_colors() {
     let mut vm = new_storage_test_vm("https://canvas-css-colors.test/");
     let result = vm
