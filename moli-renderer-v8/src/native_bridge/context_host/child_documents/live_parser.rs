@@ -290,6 +290,9 @@ impl PageScriptHost {
             != Some(owner)
         {
             parser.stop(ParserStopReason::DocumentReplacement);
+        } else {
+            let associations = parser.take_parser_stream_custom_element_registry_associations();
+            custom_elements::apply_parser_created_registry_associations(self, &associations);
         }
         outcome
     }
@@ -676,6 +679,16 @@ impl PageScriptHost {
             let mut owner = ContextDocumentParserOwner::new_child(self, scope, document_handle);
             parser.finish(&mut owner)
         };
+        if self
+            .frame_owner_store
+            .current_child_document_owner(child_handle)
+            == Some(owner)
+        {
+            custom_elements::apply_parser_created_registry_associations(
+                self,
+                &finish_signals.parser_created_registry_associations,
+            );
+        }
         self.queue_live_child_parser_discovery_signals(
             scope,
             child_handle,

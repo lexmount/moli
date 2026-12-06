@@ -1,6 +1,7 @@
 use super::parser_handoff_attributes::append_parser_custom_element_token_attributes;
 use super::parser_handoff_definition::{
-    ParserCustomElementDefinitionMatch, lookup_parser_custom_element_definition_for_token,
+    ParserCustomElementDefinitionMatch, has_null_custom_element_registry_attribute,
+    lookup_parser_custom_element_definition_for_token,
 };
 use super::parser_handoff_direct::construct_parser_created_custom_element_direct;
 use super::{
@@ -65,9 +66,7 @@ pub(crate) fn create_and_enqueue_fragment_parser_custom_element(
     create_candidate: impl FnOnce(DomHandle, String, String, Option<String>) -> DomHandle,
 ) -> Option<DomHandle> {
     let null_registry = request.namespace == crate::native_bridge::document::XHTML_NS
-        && request.attributes.iter().any(|attribute| {
-            attribute.namespace().is_empty() && attribute.local_name() == "customelementregistry"
-        });
+        && has_null_custom_element_registry_attribute(request.attributes);
     let handle = if null_registry {
         let handle = create_candidate(
             request.document_handle,
