@@ -431,6 +431,7 @@ impl PreparedRendererNavigation {
             work: RendererNavigationWork::Request(DocumentNavigationResponse::Prepared(response)),
             source: Some(source),
             prefix,
+            _history_completion: None,
         }
     }
 
@@ -651,16 +652,13 @@ impl PreparedRendererNavigationResult {
                 }
             }
             network::MaterializedNavigationLoadOutcome::NoDocument(mut progress_gate) => {
-                let _ = conn.clear_pending_navigation_history_update_for_owner(state.owner());
+                conn.clear_pending_navigation_history_update(&state.target_owner);
+                let owner = state.protocol_scope();
                 let mut output = CommandOutputBuffer::default();
                 output.extend_background_events_after_messages(prefix);
                 if let Some(id) = state.web_mcp_invocation.as_ref() {
                     output.extend_background_events_after_messages(
-                        crate::domains::web_mcp::navigation_failed(
-                            conn,
-                            &state.owner,
-                            id.invocation_id,
-                        ),
+                        crate::domains::web_mcp::navigation_failed(conn, &owner, id.invocation_id),
                     );
                 }
                 let mut events = Vec::new();
@@ -668,7 +666,7 @@ impl PreparedRendererNavigationResult {
                     &mut events,
                     &mut progress_gate,
                 );
-                for session_id in conn.subscribed_page_event_session_ids_for_owner(state.owner()) {
+                for session_id in conn.subscribed_page_event_session_ids_for_owner(&owner) {
                     super::emit_navigation_frame_stop_without_commit_background_events(
                         &mut events,
                         session_id.as_deref(),

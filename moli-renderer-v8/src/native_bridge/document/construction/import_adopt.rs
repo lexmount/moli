@@ -1,8 +1,8 @@
 use super::*;
 use crate::native_bridge::DomHandle;
 use crate::native_bridge::document::{
-    AttrReference, detached_native_handle_for_runtime, detached_set_owner_document, object_is_shadow_root,
-    parse_import_node_options, validate_registry_association_for_document,
+    AttrReference, detached_native_handle_for_runtime, detached_set_owner_document,
+    object_is_shadow_root, parse_import_node_options, validate_registry_association_for_document,
 };
 use crate::native_bridge::node::RequiredNodeArgs;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;

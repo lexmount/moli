@@ -43,12 +43,8 @@ impl PendingBeforeUnloadNavigationCommand {
         pending: Result<PendingPageCommand>,
         prefix_events: Vec<BackgroundProtocolEvent>,
     ) -> Self {
-        let termination = NavigationTermination::new(
-            conn,
-            &navigation.state.owner,
-            Some(&navigation.token),
-            &navigation.state,
-        );
+        let termination =
+            NavigationTermination::new(conn, Some(&navigation.token), &navigation.state);
         Self {
             source,
             navigation,
@@ -92,11 +88,10 @@ impl CompletedBeforeUnloadNavigationCommand {
                 continuation.release();
             }
             if let Some(predecessor) = predecessor {
-                let target_id = conn
-                    .target_owner_identity_for_owner(&self.navigation.state.owner)
-                    .and_then(|(_, target_id)| target_id);
-                projection =
-                    Some(conn.renderer_output_projection_receipt(predecessor.clone(), target_id));
+                let target_id = self.navigation.state.target_owner.target_id().to_owned();
+                projection = Some(
+                    conn.renderer_output_projection_receipt(predecessor.clone(), Some(target_id)),
+                );
                 context
                     .context_mut()
                     .set_renderer_output_predecessor(predecessor);
@@ -155,50 +150,50 @@ impl PreparedBeforeUnloadNavigation {
             prefix_events,
             ..
         } = self;
-        let owner = navigation.state.owner.clone();
-        if conn.accepts_pending_document_navigation_for_owner(&owner, &navigation.token)
+        let target = &navigation.state.target_owner;
+        if conn.accepts_pending_document_navigation(target, &navigation.token)
             && conn.target_page_residence_identity_is_current(&source)
             && matches!(allowed, Ok(true))
         {
-            let command_id = navigation.state.navigate_id;
+            let command_id = navigation.state.reply_command_id();
+            let owner = navigation.state.protocol_scope();
             let start = start_prepared_main_document_navigation(conn, navigation, prefix_events);
             return BeforeUnloadNavigationStep::Continue(
                 finish_started_navigation_command_for_parts(conn, command_id, owner, start, &[]),
             );
         }
-        let prepared =
-            if conn.accepts_pending_document_navigation_for_owner(&owner, &navigation.token) {
-                let message = allowed.err().map_or_else(
-                    || "Navigation aborted".to_owned(),
-                    |error| error.to_string(),
-                );
-                let failure = network::materialize_navigation_failure_preserving_committed_document(
-                    conn,
-                    &navigation.state,
-                    message,
-                );
-                PreparedRendererNavigationResult::prepare_materialized(
-                    conn,
-                    navigation.token,
-                    navigation.state,
-                    failure,
-                    context,
-                    output_mode,
-                    prefix_events,
-                )
-            } else {
-                // Stale cleanup belongs to this original request. It must not
-                // announce a network request or mutate a replacement Document.
-                PreparedRendererNavigationResult::prepare_with_output(
-                    conn,
-                    navigation.token,
-                    navigation.state,
-                    Err(moli_fetch::FetchCancelled.into()),
-                    context,
-                    output_mode,
-                    prefix_events,
-                )
-            };
+        let prepared = if conn.accepts_pending_document_navigation(target, &navigation.token) {
+            let message = allowed.err().map_or_else(
+                || "Navigation aborted".to_owned(),
+                |error| error.to_string(),
+            );
+            let failure = network::materialize_navigation_failure_preserving_committed_document(
+                conn,
+                &navigation.state,
+                message,
+            );
+            PreparedRendererNavigationResult::prepare_materialized(
+                conn,
+                navigation.token,
+                navigation.state,
+                failure,
+                context,
+                output_mode,
+                prefix_events,
+            )
+        } else {
+            // Stale cleanup belongs to this original request. It must not
+            // announce a network request or mutate a replacement Document.
+            PreparedRendererNavigationResult::prepare_with_output(
+                conn,
+                navigation.token,
+                navigation.state,
+                Err(moli_fetch::FetchCancelled.into()),
+                context,
+                output_mode,
+                prefix_events,
+            )
+        };
         BeforeUnloadNavigationStep::Stop(prepared)
     }
 }

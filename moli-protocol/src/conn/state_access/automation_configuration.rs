@@ -870,7 +870,6 @@ mod tests {
     }
 
     struct OwnedAutomationRenderer {
-        waiting_for_renderer: Vec<crate::ProtocolSchedulerWork>,
         receiver: moli_core::RendererOutputTransportReceiver,
         scheduler_ready: std::sync::Arc<tokio::sync::Notify>,
         waiting_for_renderer: Vec<crate::ProtocolSchedulerWork>,
