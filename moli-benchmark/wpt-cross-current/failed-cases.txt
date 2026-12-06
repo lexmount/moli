@@ -2140,7 +2140,6 @@ css/selectors/parsing/parse-part.html
 css/selectors/parsing/parse-slotted.html
 css/selectors/selectors-4/lang-singleton-subtag-matching.html
 css/selectors/webkit-pseudo-element.html
-custom-elements/upgrading/upgrade-custom-element-error-event.html
 density-size-correction/density-corrected-image-in-canvas.html
 density-size-correction/density-corrected-natural-size.html
 document-policy/reporting/sync-xhr-reporting.html
@@ -2177,7 +2176,6 @@ domparsing/DOMParser-parseFromString-url.html
 domparsing/DOMParser-parseFromString-xml-internal-subset.html
 domparsing/DOMParser-parseFromString-xml.html
 domparsing/XMLSerializer-serializeToString.html
-domparsing/insert_adjacent_html.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
 domparsing/tentative/positional-methods-with-trusted-types.html
 domparsing/tentative/positional-methods.html
@@ -2493,7 +2491,6 @@ html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https.h
 html/cross-origin-embedder-policy/coep-on-response-from-service-worker.https.html
 html/cross-origin-embedder-policy/service-worker-cache-storage.https.html
 html/cross-origin-opener-policy/coop-navigate-same-origin-csp-sandbox.html
-html/dom/documents/dom-tree-accessors/nameditem-02.html
 html/dom/documents/dom-tree-accessors/nameditem-names.html
 html/dom/elements/global-attributes/dir-slots-directionality.html
 html/dom/elements/the-innertext-and-outertext-properties/getter.html
@@ -2638,13 +2635,9 @@ html/semantics/forms/form-submission-target/rel-button-target.html
 html/semantics/forms/form-submission-target/rel-form-target.html
 html/semantics/forms/form-submission-target/rel-input-target.html
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html
-html/semantics/forms/the-select-element/customizable-select/option-disabled-optgroup.html
 html/semantics/forms/the-select-element/customizable-select/picker-icon-animation.html
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html
-html/semantics/forms/the-select-element/customizable-select/select-value-selectedOption.html
-html/semantics/forms/the-select-element/customizable-select/selectedcontent-insertion-removal.html
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-mutations.html
-html/semantics/forms/the-select-element/customizable-select/selectedcontent-nested.html
 html/semantics/forms/the-select-element/show-picker-cross-origin-iframe.html
 html/semantics/interactive-elements/the-dialog-element/abspos-dialog-layout.html
 html/semantics/interactive-elements/the-dialog-element/centering.html
