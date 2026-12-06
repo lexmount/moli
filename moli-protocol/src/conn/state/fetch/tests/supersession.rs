@@ -392,7 +392,7 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         Some("SID-A".to_owned()),
         first.body,
     );
-    let old = transfers.start_body_read("response").unwrap();
+    let old = transfers.start_body_materialization("response").unwrap();
     first.chunks.send(b"old".to_vec()).unwrap();
     drop(first.chunks);
     first.completion.send(Ok(())).unwrap();
@@ -407,11 +407,11 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         Some("SID-A".to_owned()),
         second.body,
     );
-    let current = transfers.start_body_read("response").unwrap();
+    let current = transfers.start_body_materialization("response").unwrap();
     assert!(transfers.finish_body_read(old).is_none());
     assert!(!second.cancellation.is_cancelled());
     assert!(
-        transfers.start_body_read("response").is_none(),
+        transfers.start_body_materialization("response").is_none(),
         "the second read still owns the body"
     );
     second.chunks.send(b"new".to_vec()).unwrap();
@@ -421,8 +421,9 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         transfers
             .finish_body_read(current.materialize(1024).await)
             .unwrap()
+            .result
             .unwrap(),
-        Some(b"new".to_vec())
+        b"new".to_vec()
     );
     assert!(transfers.get("response").unwrap().is_pending());
     assert!(

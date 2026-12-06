@@ -40,6 +40,7 @@ impl From<CapturedBody> for ProtocolResponseBody {
 }
 
 impl ProtocolResponseBody {
+    #[cfg(test)]
     pub(crate) fn captured(&self) -> Option<&CapturedBody> {
         match self {
             Self::Captured(body) => Some(body),

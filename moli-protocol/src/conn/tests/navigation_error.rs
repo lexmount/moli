@@ -529,6 +529,7 @@ async fn fetch_body_stream_read_preserves_error_type_and_paused_transfer() {
     let error = transfers
         .finish_body_read(read.wait().await.completed)
         .expect("the request is still registered")
+        .result
         .expect_err("partial transport failure must fail the stream read");
     assert_eq!(
         transfers

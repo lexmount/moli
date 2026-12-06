@@ -47,7 +47,7 @@ async fn detach_fetch_handler(socket: &mut CdpSocket, id: u64, session_id: &str)
 enum PausedBody {
     Untouched,
     Materialized,
-    Reading,
+    Reading { disconnect: bool },
     StreamTaken,
 }
 
@@ -62,8 +62,10 @@ async fn websocket_cdp_disable_releases_materialized_document_response() {
 }
 
 #[tokio::test]
-async fn websocket_cdp_disable_cancels_pending_document_body_read() {
-    verify_response_pause_removal(PausedBody::Reading).await;
+async fn websocket_cdp_pending_document_body_read_survives_handler_removal() {
+    for disconnect in [false, true] {
+        verify_response_pause_removal(PausedBody::Reading { disconnect }).await;
+    }
 }
 
 #[tokio::test]
@@ -155,7 +157,7 @@ async fn verify_response_pause_removal(body: PausedBody) {
                 "{disabled:?}"
             );
         }
-        PausedBody::Reading => {
+        PausedBody::Reading { disconnect } => {
             send_cdp_command_without_wait(
                 &mut interceptor,
                 3,
@@ -170,32 +172,42 @@ async fn verify_response_pause_removal(body: PausedBody) {
                 barrier.iter().all(|message| message["id"] != 3),
                 "{barrier:?}"
             );
-            let mut disabled = send_cdp_command(
-                &mut interceptor,
-                5,
-                "Fetch.disable",
-                Some(&handler),
-                json!({}),
-            )
-            .await;
-            assert_eq!(
-                disabled.last().unwrap()["result"],
-                json!({}),
-                "{disabled:?}"
-            );
-            if disabled.iter().all(|message| message["id"] != 3) {
-                disabled.extend(recv_until_id(&mut interceptor, 3).await);
+            if disconnect {
+                super::navigation_and_load_progress::close_navigation_socket(&mut interceptor)
+                    .await;
+                release_tail.notify_one();
+            } else {
+                for (id, method) in [(5, "Fetch.disable"), (6, "Fetch.enable")] {
+                    let reply =
+                        send_cdp_command(&mut interceptor, id, method, Some(&handler), json!({}))
+                            .await;
+                    assert_eq!(reply.last().unwrap()["result"], json!({}), "{reply:?}");
+                    assert!(reply.iter().all(|message| message["id"] != 3), "{reply:?}");
+                }
+                let stale = send_cdp_command(
+                    &mut interceptor,
+                    7,
+                    "Fetch.continueResponse",
+                    Some(&handler),
+                    json!({"requestId": request_id}),
+                )
+                .await;
+                assert_eq!(
+                    stale.last().unwrap()["error"]["message"],
+                    "RequestNotFound",
+                    "{stale:?}"
+                );
+                release_tail.notify_one();
+                let messages = recv_until_id(&mut interceptor, 3).await;
+                let read = messages.last().unwrap();
+                assert_eq!(read["sessionId"], handler);
+                let response = &read["result"];
+                assert_eq!(response["base64Encoded"], true, "{messages:?}");
+                let decoded = BASE64_STANDARD
+                    .decode(response["body"].as_str().unwrap())
+                    .unwrap();
+                assert!(String::from_utf8_lossy(&decoded).contains("head tail</main>"));
             }
-            let replies: Vec<_> = disabled
-                .iter()
-                .filter(|message| message["id"] == 3)
-                .collect();
-            assert_eq!(replies.len(), 1, "{disabled:?}");
-            assert_eq!(replies[0]["sessionId"], handler);
-            assert_eq!(
-                replies[0]["error"]["message"], "RequestNotFound",
-                "{disabled:?}"
-            );
         }
         PausedBody::StreamTaken => {
             let opened = send_cdp_command(
@@ -265,7 +277,6 @@ async fn verify_response_pause_removal(body: PausedBody) {
         .collect();
     assert_eq!(terminal.len(), 1, "{observed:?}");
     let expected_error = match body {
-        PausedBody::Reading => Some("Fetch interception disabled"),
         PausedBody::StreamTaken => Some("Target detached"),
         _ => None,
     };
@@ -299,7 +310,7 @@ async fn verify_response_pause_removal(body: PausedBody) {
 }
 
 #[tokio::test]
-async fn websocket_cdp_auth_handler_removal_forwards_challenge_and_preserves_401() {
+async fn websocket_cdp_auth_handler_removal_forwards_challenge_then_uses_default() {
     let requests = Arc::new(AtomicUsize::new(0));
     let fixture = Router::new().route(
         "/auth",
@@ -387,7 +398,7 @@ async fn websocket_cdp_auth_handler_removal_forwards_challenge_and_preserves_401
             network_id = message["params"]["requestId"].as_str().map(str::to_owned);
         }
         replied |= message["id"] == 6;
-        finished |= message["method"] == "Network.loadingFinished"
+        finished |= message["method"] == "Network.loadingFailed"
             && network_id
                 .as_deref()
                 .is_some_and(|id| message["params"]["requestId"] == id);
@@ -396,18 +407,19 @@ async fn websocket_cdp_auth_handler_removal_forwards_challenge_and_preserves_401
     .await;
     let reply = observed.iter().find(|message| message["id"] == 6).unwrap();
     assert_eq!(reply["sessionId"], target.session_id);
-    assert!(reply["result"].get("errorText").is_none(), "{observed:?}");
-    assert!(reply["result"]["loaderId"].is_string(), "{observed:?}");
-    assert_eq!(
-        cdp_runtime_evaluate_string(
-            &mut driver,
-            &target.session_id,
-            7,
-            "document.querySelector('main').textContent",
-        )
-        .await,
-        "original challenge"
-    );
+    let error = "net::ERR_INVALID_AUTH_CREDENTIALS";
+    assert_eq!(reply["result"]["errorText"], error, "{observed:?}");
+    let terminals: Vec<_> = observed
+        .iter()
+        .filter(|message| {
+            matches!(
+                message["method"].as_str(),
+                Some("Network.loadingFinished" | "Network.loadingFailed")
+            ) && message["params"]["requestId"].as_str() == network_id.as_deref()
+        })
+        .collect();
+    assert_eq!(terminals.len(), 1, "{observed:?}");
+    assert_eq!(terminals[0]["params"]["errorText"], error, "{observed:?}");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     let _ = first.close(None).await;
     let _ = second.close(None).await;

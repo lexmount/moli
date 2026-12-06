@@ -1595,7 +1595,14 @@ impl TestContext {
                     );
                     return false;
                 }
-                CdpCommandTaskStep::Pending(pending) => {
+                CdpCommandTaskStep::Pending(mut pending) => {
+                    // The actor admits owner tasks published during dispatch
+                    // before polling the command that may wait for their reply.
+                    Box::pin(self.route_test_scheduler_causal_batch(
+                        std::mem::take(protocol_events),
+                        pending.take_scheduler_events(),
+                    ))
+                    .await;
                     // Keep the test scheduler's pending-command boundary shaped
                     // like production. Some domain completions carry a complete
                     // renderer Page build, so composing both futures inline can

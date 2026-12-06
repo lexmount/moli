@@ -169,8 +169,8 @@ pub use dispatch::{CdpCommandTaskStep, CompletedCdpCommandDispatch, PendingCdpCo
 pub(crate) use downloads::{DownloadCommandError, SharedDownloadRegistry};
 pub(crate) use fetch_support::{
     ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead,
-    CompletedFetchResponseBodyStreamReadDispatch, NavigationResponseStageOverride,
-    PendingDocumentBodyRead, PendingFetchResponseBodyStreamRead,
+    CompletedFetchResponseBodyStreamReadDispatch, FinishedDocumentBodyRead,
+    NavigationResponseStageOverride, PendingDocumentBodyRead, PendingFetchResponseBodyStreamRead,
     PendingFetchResponseBodyStreamReadDispatch, PendingFetchResponseBodyStreamReadStart,
     PendingSubresourceFetchResidence,
 };

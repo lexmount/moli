@@ -265,7 +265,14 @@ async fn dropping_a_completed_response_handoff_does_not_cancel_its_registered_pa
             wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
             let responses = ctx.sent.iter().filter(|message| message["id"] == 2).count();
             assert_eq!(responses, 1, "the registered pause must retain the sole navigation result");
-            ctx.expect_result(2, json!({"frameId": "TID-1", "loaderId": LOADER_ID}), Some("SID-1"));
+            let result = take_response_by_id(&mut ctx, 2);
+            assert_eq!(result["result"]["frameId"], "TID-1");
+            assert_eq!(result["result"]["loaderId"], LOADER_ID);
+            if response_stage {
+                assert!(result["result"].get("errorText").is_none());
+            } else {
+                assert_eq!(result["result"]["errorText"], "net::ERR_INVALID_AUTH_CREDENTIALS");
+            }
             assert!(completions.try_recv().is_err());
         }
         server.abort();
@@ -275,8 +282,7 @@ async fn dropping_a_completed_response_handoff_does_not_cancel_its_registered_pa
 #[tokio::test(flavor = "multi_thread")]
 async fn get_response_body_success_queued_before_supersession_cannot_restore_the_old_request() {
     use crate::domains::fetch::{
-        CompletedFetchCommandOperation, FetchCommandTaskStep, complete_pending_fetch_command,
-        try_start_fetch_command_dispatch,
+        FetchCommandTaskStep, complete_pending_fetch_command, try_start_fetch_command_dispatch,
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -324,16 +330,20 @@ async fn get_response_body_success_queued_before_supersession_cannot_restore_the
         else {
             panic!("getResponseBody must hand its body to the read task");
         };
-        // Materialization succeeds, but its completion has not yet returned to
-        // the owner. Supersession must reject this queued success too.
-        let completed = read.wait().await;
-        assert!(matches!(
-            &completed.completed,
-            CompletedFetchCommandOperation::MaterializeResponseBody(read)
-                if matches!(read.as_ref(), super::super::body_stream::CompletedFetchBodyRead::Transfer { completed, .. }
-                    if matches!(completed.result(), Ok(Some(super::super::body_stream::MaterializedFetchBody::Transfer(value)))
-                        if value == &json!({"body": "cmVzcG9uc2UgYm9keQ==", "base64Encoded": true})))
-        ));
+        // Hold the ready body before its owner turn. Supersession must reject
+        // it even though the read already reached EOF.
+        let body_read = ctx.with_fixture(|conn| {
+            conn.take_scheduler_events()
+                .into_iter()
+                .find_map(|event| match event {
+                    crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
+                        Some(pending)
+                    }
+                    _ => None,
+                })
+                .expect("the navigation owns the body read")
+        });
+        let ready = body_read.wait().await;
         ctx.process_async(
             json!({"id": 4, "sessionId": "SID-1", "method": "Page.navigate",
             "params": {"url": format!("http://{addr}/current")}}),
@@ -360,6 +370,8 @@ async fn get_response_body_success_queued_before_supersession_cannot_restore_the
             )
             .await;
         }
+        ctx.with_fixture(|conn| conn.complete_owned_protocol_scheduler_work(ready));
+        let completed = read.wait().await;
         let plan = ctx.with_fixture(|conn| complete_pending_fetch_command(conn, completed));
         plan.emit_into(&mut ctx.sent, Some(3), Some("SID-1"));
         assert_eq!(

@@ -3307,7 +3307,15 @@ async fn continue_with_auth_default_aborts_pending_navigation() {
     }))
     .await;
     ctx.expect_result(76, json!({}), Some("SID-1"));
-    ctx.expect_error(74, -32000, "Fetch auth challenge aborted");
+    wait_until_scheduler_message(&mut ctx, "authentication failure", |message| {
+        message["id"] == 74
+    })
+    .await;
+    let navigation = take_response_by_id(&mut ctx, 74);
+    assert_eq!(
+        navigation["result"]["errorText"],
+        "net::ERR_INVALID_AUTH_CREDENTIALS"
+    );
     ctx.with_fixture(|conn| {
         let bc = conn.browser_context.as_ref().expect("browser context");
         assert!(
@@ -3780,10 +3788,6 @@ async fn verify_https_proxy_connect_auth_challenge(disable: bool) {
         }))
         .await;
         ctx.expect_result(883, json!({}), Some("SID-1"));
-        wait_until_scheduler_message(&mut ctx, "proxy CONNECT navigation failure", |message| {
-            message["id"] == json!(881)
-        })
-        .await;
     } else {
         ctx.process_async(json!({
             "id": 883,
@@ -3797,6 +3801,10 @@ async fn verify_https_proxy_connect_auth_challenge(disable: bool) {
         .await;
         ctx.expect_result(883, json!({}), Some("SID-1"));
     }
+    wait_until_scheduler_message(&mut ctx, "proxy CONNECT navigation failure", |message| {
+        message["id"] == 881
+    })
+    .await;
 
     let response = ctx
         .sent
@@ -3825,19 +3833,18 @@ async fn verify_https_proxy_connect_auth_challenge(disable: bool) {
                 && message["params"]["requestId"] == json!(network_request_id)
         })
         .expect("proxy CONNECT navigation failure event");
-    assert_eq!(
-        failed["params"]["errorText"],
+    let expected_error = if disable {
+        "net::ERR_INVALID_AUTH_CREDENTIALS"
+    } else {
         "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
-    );
+    };
+    assert_eq!(failed["params"]["errorText"], expected_error);
     let navigate = ctx
         .sent
         .iter()
         .find(|message| message["id"] == json!(881))
         .expect("Page.navigate terminal result");
-    assert_eq!(
-        navigate["result"]["errorText"],
-        "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
-    );
+    assert_eq!(navigate["result"]["errorText"], expected_error);
 
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     proxy_server.abort();

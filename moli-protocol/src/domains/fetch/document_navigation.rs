@@ -12,6 +12,9 @@ use moli_core::page::RendererSyntheticResponseBody;
 use super::document_request::{PreparedFulfilledNavigation, RedirectNavigation};
 use super::{FetchCommandTaskStep, PreparedFetchNavigationResponse};
 
+const INVALID_AUTH_CREDENTIALS: &str = "net::ERR_INVALID_AUTH_CREDENTIALS";
+const HTTP_RESPONSE_CODE_FAILURE: &str = "net::ERR_HTTP_RESPONSE_CODE_FAILURE";
+
 pub(crate) enum DocumentNavigationResponse {
     Prepared(PreparedFetchNavigationResponse),
     Request(Box<super::document_request::PreparedInterceptedNavigationRequest>),
@@ -62,7 +65,7 @@ pub(super) fn finish_untracked_navigation(
     accept_navigation_action(untracked_navigation_output(state, events))
 }
 
-fn resume_response(
+pub(super) fn resume_response(
     conn: &mut CdpConnection,
     token: Option<DocumentNavigationToken>,
     state: NavigationDispatchState,
@@ -246,15 +249,16 @@ pub(super) fn continue_navigation_response(
 fn prepare_auth_challenge_response(
     conn: &mut CdpConnection,
     pending: crate::conn::PendingFetchAuthNavigation,
+    accept_challenge_response: bool,
 ) -> (
     PreparedFetchNavigationResponse,
     Vec<crate::conn::BackgroundProtocolEvent>,
 ) {
     let (pending, response) = super::auth::canceled_auth_response(pending);
-    if response
+    let failed_connect = response
         .observation_journal()
-        .terminal_response_is_failed_proxy_connect()
-    {
+        .terminal_response_is_failed_proxy_connect();
+    if !accept_challenge_response || failed_connect {
         let head = response.response();
         let progress = network::fetch_navigation_network_progress(
             conn,
@@ -270,10 +274,15 @@ fn prepare_auth_challenge_response(
             &head.headers,
             false,
         );
+        let error = if accept_challenge_response {
+            HTTP_RESPONSE_CODE_FAILURE
+        } else {
+            INVALID_AUTH_CREDENTIALS
+        };
         return (
-            PreparedFetchNavigationResponse::Result(Ok(NavigationLoadOutcome::network_failure(
-                "net::ERR_HTTP_RESPONSE_CODE_FAILURE".to_owned(),
-            ))),
+            PreparedFetchNavigationResponse::Result(Err(
+                crate::automation::DevToolsRequestFailure::Failed(error.to_owned()).into(),
+            )),
             events,
         );
     }
@@ -299,7 +308,7 @@ fn prepare_auth_challenge_response(
     let Some(token) = pending.document_navigation_token.as_ref() else {
         return (PreparedFetchNavigationResponse::Superseded, Vec::new());
     };
-    // Default authentication without credentials uses the received challenge response.
+    // CancelAuth allows the received HTTP response to commit.
     let (response, journal) = response.into_parts_with_observation_journal();
     let (head, body) = response.into_body();
     let body = body
@@ -324,8 +333,29 @@ pub(super) fn cancel_navigation_auth(
     conn: &mut CdpConnection,
     pending: crate::conn::PendingFetchAuthNavigation,
 ) -> CommandOutputPlan {
+    settle_navigation_auth(conn, pending, true)
+}
+
+pub(super) fn default_navigation_auth(
+    conn: &mut CdpConnection,
+    mut pending: crate::conn::PendingFetchAuthNavigation,
+) -> CommandOutputPlan {
+    if let Some(event) = super::auth::forward_navigation_auth_challenge(conn, &mut pending) {
+        let mut plan = CommandOutputPlan::default();
+        plan.push_background_event(event);
+        return plan;
+    }
+    settle_navigation_auth(conn, pending, false)
+}
+
+fn settle_navigation_auth(
+    conn: &mut CdpConnection,
+    pending: crate::conn::PendingFetchAuthNavigation,
+    accept_challenge_response: bool,
+) -> CommandOutputPlan {
     let token = pending.document_navigation_token.clone();
     let state = pending.navigation.clone();
-    let (response, events) = prepare_auth_challenge_response(conn, pending);
+    let (response, events) =
+        prepare_auth_challenge_response(conn, pending, accept_challenge_response);
     resume_response(conn, token, state, response, events)
 }
