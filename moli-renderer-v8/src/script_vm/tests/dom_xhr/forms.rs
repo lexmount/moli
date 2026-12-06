@@ -44,6 +44,70 @@ fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
 }
 
 #[test]
+fn datalist_options_follow_the_html_namespace_in_live_and_detached_documents() {
+    let mut vm = new_parsed_test_vm("https://datalist-options.test/", "<!doctype html>");
+    let result = vm
+        .eval(
+            r#"
+[document, document.implementation.createHTMLDocument("")].map(owner => {
+  const datalist = owner.createElement("datalist");
+  owner.body.append(datalist);
+  const html = owner.createElement("option");
+  html.id = "html";
+  const foreign = owner.createElementNS("urn:test", "option");
+  foreign.id = "foreign";
+  const prefixed = owner.createElementNS("http://www.w3.org/1999/xhtml", "p:option");
+  prefixed.id = "prefixed";
+  const wrapper = owner.createElement("div");
+  wrapper.append(prefixed);
+  datalist.append(html, foreign, wrapper);
+
+  const options = datalist.options;
+  const ids = () => Array.from(options, option => option.id).join(",");
+  const before = ids();
+  html.remove();
+  return [before, ids(), options === datalist.options].join("|");
+}).join(";")
+"#,
+        )
+        .expect("datalist options should evaluate in both documents");
+    assert_eq!(
+        result,
+        "html,prefixed|prefixed|true;html,prefixed|prefixed|true"
+    );
+}
+
+#[test]
+fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-decimal-step-base.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = '0.1';
+  input.max = '0.9';
+  input.step = '0.2';
+  input.value = '0.4';
+  const read = () => input.value + ':' + input.validity.stepMismatch;
+  const up = [read()];
+  input.stepUp();
+  up.push(read());
+  input.stepDown(3);
+  up.push(read());
+  return up.join('|');
+})()
+"#,
+        )
+        .expect("step fractional range controls from a nonzero minimum");
+    assert_eq!(result, "0.5:false|0.7:false|0.1:false");
+}
+
+#[test]
 fn range_overflow_uses_the_same_effective_maximum_as_sanitization() {
     let mut vm = new_parsed_test_vm(
         "https://range-overflow-effective-max.test/base.html",
@@ -77,36 +141,6 @@ fn range_overflow_uses_the_same_effective_maximum_as_sanitization() {
         result,
         "10,false,true,true,false|0,false,true,true,false|0,true,false,false,true"
     );
-}
-
-#[test]
-fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
-    let mut vm = new_parsed_test_vm(
-        "https://range-decimal-step-base.test/base.html",
-        "<!doctype html><body>",
-    );
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  const input = document.createElement('input');
-  input.type = 'range';
-  input.min = '0.1';
-  input.max = '0.9';
-  input.step = '0.2';
-  input.value = '0.4';
-  const read = () => input.value + ':' + input.validity.stepMismatch;
-  const up = [read()];
-  input.stepUp();
-  up.push(read());
-  input.stepDown(3);
-  up.push(read());
-  return up.join('|');
-})()
-"#,
-        )
-        .expect("step fractional range controls from a nonzero minimum");
-    assert_eq!(result, "0.5:false|0.7:false|0.1:false");
 }
 
 #[test]
