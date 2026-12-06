@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use crate::{
     document_runtime::{
         ConnectedLoadCompletion, ConnectedStyleEventElementKind,
         LinkedStylesheetImportGraphCompletion, LiveStylesheetImportLoadCompletion,
-        ReadyConnectedStyleLoad,
+        ReadyConnectedStyleLoad, StylesheetLinkClient,
     },
     frame_owner_model::FrameDocumentTaskOwner,
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
@@ -28,6 +30,7 @@ pub(crate) type RendererPageStylesheetTaskOwner = super::RendererPageMainDocumen
 #[derive(Debug)]
 pub(crate) enum RendererPageStylesheetCompletion {
     Blocking(StylesheetCompletion),
+    ReusedLink(Arc<StylesheetLinkClient>),
     Connected(ConnectedLoadCompletion),
     LinkedImport(LinkedStylesheetImportGraphCompletion),
     LiveImport(LiveStylesheetImportLoadCompletion),
@@ -151,6 +154,13 @@ impl RendererPageStylesheetTaskProducer {
         completion: ConnectedLoadCompletion,
     ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
         self.send_networking_completion(RendererPageStylesheetCompletion::Connected(completion))
+    }
+
+    pub(crate) fn send_reused_link_completion(
+        &self,
+        load: Arc<StylesheetLinkClient>,
+    ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
+        self.send_networking_completion(RendererPageStylesheetCompletion::ReusedLink(load))
     }
 
     fn send_networking_completion(

@@ -125,6 +125,19 @@ impl DocumentRuntime {
             .extend(terminals);
     }
 
+    pub(crate) fn apply_reused_stylesheet_link_completion(
+        &mut self,
+        load: Arc<StylesheetLinkClient>,
+    ) {
+        if self.dom_host.is_connected(load.owner())
+            && let Some(client) = self.promote_stylesheet_link_client_if_ready(load)
+        {
+            self.stylesheet_lifecycle
+                .ready_stylesheet_link_client_terminals
+                .push_back(client);
+        }
+    }
+
     fn promote_stylesheet_link_client_candidates(
         &mut self,
         candidates: Vec<Arc<StylesheetLinkClient>>,

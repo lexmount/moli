@@ -555,16 +555,26 @@ fn element_stylesheet_cache_ignores_reflection_and_spoofing() {
     )
     .expect("element stylesheet cache setup should evaluate");
     let link = cssom_element_handle_by_id(&vm, "private-slot-link");
-    install_linked_stylesheet_for_test(
-        &mut vm,
-        link,
+    let linked_source = crate::style_engine::StyloStylesheetSource::new(
+        ".linkreal { color: rgb(4, 5, 6); }".to_owned(),
         linked_url.clone(),
-        crate::style_engine::StyloStylesheetSource::new(
-            ".linkreal { color: rgb(4, 5, 6); }".to_owned(),
-            linked_url.clone(),
-        )
-        .with_sheet_url(linked_url),
-    );
+    )
+    .with_sheet_url(linked_url.clone());
+    install_linked_stylesheet_for_test(&mut vm, link, linked_url.clone(), linked_source.clone());
+    vm.eval(
+        r#"
+{
+  const probe = globalThis.__styleSheetPrivateSlotProbe;
+  probe.linkSheet = probe.link.sheet;
+  probe.link.disabled = true;
+  probe.ownerCleared = probe.linkSheet.ownerNode === null;
+  probe.link.disabled = false;
+  probe.linkUnavailableWhileReloading = probe.link.sheet === null;
+}
+"#,
+    )
+    .expect("stylesheet reload should start after changing disabled");
+    install_linked_stylesheet_for_test(&mut vm, link, linked_url, linked_source);
 
     let result = vm
         .eval(
@@ -582,13 +592,12 @@ fn element_stylesheet_cache_ignores_reflection_and_spoofing() {
     link,
     linkInitialNames,
     linkPrototypeSheet,
-    linkOwnSheet
+    linkOwnSheet,
+    linkSheet,
+    ownerCleared,
+    linkUnavailableWhileReloading
   } = globalThis.__styleSheetPrivateSlotProbe;
   delete globalThis.__styleSheetPrivateSlotProbe;
-  const linkSheet = link.sheet;
-  link.disabled = true;
-  const ownerCleared = linkSheet.ownerNode === null;
-  link.disabled = false;
   const replacementLinkSheet = link.sheet;
   const oldOwnerStayedCleared = linkSheet.ownerNode === null;
 
@@ -603,7 +612,7 @@ fn element_stylesheet_cache_ignores_reflection_and_spoofing() {
     linkSpoofedNames: internalNames(link),
     linkPublicSpoof: link[internal] === linkOwnSheet,
     linkReturnedReal: linkSheet !== linkOwnSheet && linkSheet !== linkPrototypeSheet,
-    linkUnavailableWhileReloading: link.sheet === null,
+    linkUnavailableWhileReloading,
     linkReplacementCreated: replacementLinkSheet !== linkSheet && replacementLinkSheet.ownerNode === link,
     linkRule: linkSheet.cssRules[0].cssText,
     ownerCleared,
@@ -616,7 +625,7 @@ fn element_stylesheet_cache_ignores_reflection_and_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"styleInitialNames":"","styleSpoofedNames":"__moliStyleSheet","stylePublicSpoof":true,"styleReturnedReal":true,"styleStable":true,"styleRule":".real { color: rgb(1, 2, 3); }","linkInitialNames":"","linkSpoofedNames":"__moliStyleSheet","linkPublicSpoof":true,"linkReturnedReal":true,"linkUnavailableWhileReloading":false,"linkReplacementCreated":true,"linkRule":".linkreal { color: rgb(4, 5, 6); }","ownerCleared":true,"oldOwnerStayedCleared":true}"#
+        r#"{"styleInitialNames":"","styleSpoofedNames":"__moliStyleSheet","stylePublicSpoof":true,"styleReturnedReal":true,"styleStable":true,"styleRule":".real { color: rgb(1, 2, 3); }","linkInitialNames":"","linkSpoofedNames":"__moliStyleSheet","linkPublicSpoof":true,"linkReturnedReal":true,"linkUnavailableWhileReloading":true,"linkReplacementCreated":true,"linkRule":".linkreal { color: rgb(4, 5, 6); }","ownerCleared":true,"oldOwnerStayedCleared":true}"#
     );
 }
 #[test]

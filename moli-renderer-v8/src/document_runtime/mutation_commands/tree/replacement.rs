@@ -2,7 +2,7 @@ use super::policy::TreeMutationSourceProfile;
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
     dom::native::Node,
-    mutation_coordinator::ConnectedScriptMutationPolicy,
+    mutation_coordinator::{ConnectedScriptMutationPolicy, DomMutationSource},
     native_bridge::PageScriptHost,
 };
 
@@ -59,12 +59,18 @@ impl DocumentRuntime {
             })
             .unwrap_or_default();
         let source_profile = source_profile.suppressing_observers();
+        // Replacing stylesheet text is one update. The insertion supplies
+        // the final Contents change after the old children have been removed.
+        let replaces_stylesheet_text = self.dom_host.is_inline_style_sheet_owner(parent)
+            && node.is_some_and(|node| self.dom_host.node(node).is_some_and(Node::is_text));
+        let mut deferred_style_contents = Vec::new();
         if !removed.is_empty()
             && !self.remove_all_children_with_source_profile(
                 scope,
                 host_ptr,
                 parent,
                 source_profile,
+                replaces_stylesheet_text.then_some(&mut deferred_style_contents),
             )
         {
             return false;
@@ -81,6 +87,14 @@ impl DocumentRuntime {
             None => true,
         };
         if !inserted {
+            self.finish_stylesheet_owner_changes(
+                scope,
+                host_ptr,
+                DomMutationSource::JsDomApi,
+                &deferred_style_contents,
+                &[],
+                &[],
+            );
             return false;
         }
         if self.dom_host.mutation_records_enabled() && (!removed.is_empty() || !added.is_empty()) {

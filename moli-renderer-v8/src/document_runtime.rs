@@ -116,7 +116,8 @@ pub(crate) use stylesheet_runtime::{
     ConnectedStyleEventElementKind, ConnectedStyleLoadEventAdmission, ConnectedStyleLoadEventPlan,
     ConnectedStyleLoadPrimeResult, InstallLinkedStylesheet, NativeModulepreloadLinkFetchOutcome,
     OwnerlessStylesheetAdmissionError, PendingNativeModulepreloadLinkEvent,
-    PreparedLinkedStylesheetResource, ReadyConnectedStyleLoad, StylesheetLinkClientTerminal,
+    PreparedLinkedStylesheetResource, ReadyConnectedStyleLoad, StylesheetLinkClient,
+    StylesheetLinkClientTerminal,
 };
 use stylesheet_runtime::{
     LinkedStylesheetImportGraphs, QueuedConnectedStyleLoad, StylesheetLinkClientIndex,

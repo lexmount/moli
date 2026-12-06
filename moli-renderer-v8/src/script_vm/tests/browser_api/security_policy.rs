@@ -857,14 +857,14 @@ globalThis.__blockedInlineStyle.events.length
     );
     assert_eq!(
         inline_tasks::drain_inline_csp_page_tasks_for_test(&mut vm).await,
-        2,
-        "text replacement processes removal of the old text and insertion of the new text"
+        1,
+        "text replacement processes the final stylesheet contents once"
     );
     assert!(inline_tasks::drain_inline_style_page_tasks_for_test(&mut vm).await);
     assert_eq!(
         vm.eval("JSON.stringify(globalThis.__blockedInlineStyle.events)")
             .expect("second blocked processing error should be observable"),
-        r#"[{"type":"error","target":true,"bubbles":false,"cancelable":false},{"type":"error","target":true,"bubbles":false,"cancelable":false},{"type":"error","target":true,"bubbles":false,"cancelable":false}]"#
+        r#"[{"type":"error","target":true,"bubbles":false,"cancelable":false},{"type":"error","target":true,"bubbles":false,"cancelable":false}]"#
     );
 }
 
