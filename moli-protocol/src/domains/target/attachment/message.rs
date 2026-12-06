@@ -104,12 +104,13 @@ impl PreparedTargetMessage {
     }
 
     fn into_workflow(self, access: ProtocolStateHandle) -> PreparedCommandWorkflow {
+        let retained = self.command.continues_after_session_detachment();
         let recovery = self.command.recovery_scope();
         let owner = self.command.output_owner();
         let session_id = self.session_id.clone();
         let strip = self.strip_implicit_session;
         let failure_access = access.clone();
-        PreparedCommandWorkflow::new(move |mut context| async move {
+        let workflow = PreparedCommandWorkflow::new(move |mut context| async move {
             match self
                 .run_using(&mut ProtocolWorkflowDriver::new(access), &mut context)
                 .await
@@ -118,11 +119,15 @@ impl PreparedTargetMessage {
                 Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
             }
         })
-        .cancel_on_waiter_drop()
         .with_start_terminal(CommandOutputPlan::success())
         .with_failure_cleanup(move |response| {
             recovery_workflow(failure_access, recovery, owner, session_id, strip, response)
-        })
+        });
+        if retained {
+            workflow
+        } else {
+            workflow.cancel_on_waiter_drop()
+        }
     }
 
     async fn run_using(
@@ -130,7 +135,9 @@ impl PreparedTargetMessage {
         driver: &mut ProtocolWorkflowDriver,
         context: &mut CommandWorkflowContext,
     ) -> Result<()> {
-        let completed = if let Some(closed) = self.closed {
+        let completed = if let Some(closed) = self.closed
+            && !self.command.continues_after_session_detachment()
+        {
             tokio::select! {
                 result = Box::pin(self.command.run_using(driver)) => result?,
                 () = closed.wait() => return Err(NestedTargetSessionClosed.into()),

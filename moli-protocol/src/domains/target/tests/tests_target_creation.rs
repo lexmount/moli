@@ -3947,3 +3947,121 @@ async fn create_target_rejects_focus_in_background() {
         assert!(bc.has_no_background_targets());
     });
 }
+
+#[tokio::test]
+async fn target_creation_and_activation_finish_after_the_requesting_session_detaches() {
+    for nested in [false, true] {
+        let mut ctx = TestContext::new();
+        ctx.process_async(json!({"id": 71, "method": "Target.createBrowserContext"}))
+            .await;
+        let context_id = take_response_by_id(&mut ctx, 71)["result"]["browserContextId"].clone();
+        ctx.process_async(
+            json!({"id": 72, "method": "Target.createTarget", "params": {
+                "url": "about:blank", "browserContextId": context_id,
+            }}),
+        )
+        .await;
+        let origin = take_response_by_id(&mut ctx, 72)["result"]["targetId"].clone();
+        assert!(origin.is_string());
+        let url = "data:text/html,%3Cmain%3Eadmitted%20target%3C%2Fmain%3E";
+        finish_target_operation_after_detach(
+            &mut ctx,
+            &origin,
+            nested,
+            "Target.createTarget",
+            json!({
+                "url": url, "browserContextId": context_id, "background": true,
+            }),
+        )
+        .await;
+        ctx.process_async(json!({"id": 76, "method": "Target.getTargets"}))
+            .await;
+        let targets = take_response_by_id(&mut ctx, 76);
+        let created = targets["result"]["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["browserContextId"] == context_id && target["url"] == url)
+            .expect("the admitted target remains discoverable after detach")["targetId"]
+            .clone();
+        ctx.process_async(json!({"id": 77, "method": "Target.attachToTarget", "params": {"targetId": created, "flatten": true}})).await;
+        let observer = take_response_by_id(&mut ctx, 77)["result"]["sessionId"].clone();
+        ctx.process_and_wait_for_response_async(
+            json!({"id": 78, "sessionId": observer, "method": "Runtime.evaluate", "params": {
+                "expression": "document.querySelector('main').textContent", "returnByValue": true,
+            }}),
+        )
+        .await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 78)["result"]["result"]["value"],
+            "admitted target"
+        );
+
+        finish_target_operation_after_detach(
+            &mut ctx,
+            &origin,
+            nested,
+            "Target.activateTarget",
+            json!({"targetId": created}),
+        )
+        .await;
+        ctx.process_and_wait_for_response_async(
+            json!({"id": 79, "sessionId": observer, "method": "Runtime.evaluate", "params": {
+                "expression": "document.visibilityState", "returnByValue": true,
+            }}),
+        )
+        .await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 79)["result"]["result"]["value"],
+            "visible"
+        );
+    }
+}
+
+async fn finish_target_operation_after_detach(
+    ctx: &mut TestContext,
+    origin: &serde_json::Value,
+    nested: bool,
+    method: &str,
+    params: serde_json::Value,
+) {
+    use crate::conn::{CdpCommandTaskStep, CommandDispatchContext, ParsedCdpCommand};
+
+    ctx.process_async(json!({"id": 73, "method": "Target.attachToTarget", "params": {"targetId": origin, "flatten": !nested}})).await;
+    let session = take_response_by_id(ctx, 73)["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let command = if nested {
+        json!({"id": 74, "method": "Target.sendMessageToTarget", "params": {
+            "sessionId": session, "message": json!({"id": 1, "method": method, "params": params}).to_string(),
+        }})
+    } else {
+        json!({"id": 74, "sessionId": session, "method": method, "params": params})
+    };
+    let command = ParsedCdpCommand::from_serializable(command).unwrap();
+    let mut dispatch = CommandDispatchContext::default();
+    let CdpCommandTaskStep::Pending(pending) = ctx.with_fixture(|conn| {
+        conn.start_parsed_command_dispatch_with_context(&command, &mut dispatch)
+    }) else {
+        panic!("{method} must retain the admitted target transition through its native wait");
+    };
+    assert!(
+        pending.continues_after_session_detachment(),
+        "{method} belongs to the target"
+    );
+    ctx.process_async(
+        json!({"id": 75, "method": "Target.detachFromTarget", "params": {"sessionId": session}}),
+    )
+    .await;
+    assert_eq!(take_response_by_id(ctx, 75)["result"], json!({}));
+    assert!(ctx.with_fixture(|conn| !conn.has_attached_devtools_session(&session)));
+    let (_, events) = ctx
+        .complete_command_task_step_with_context_for_test(
+            CdpCommandTaskStep::Pending(pending),
+            &mut dispatch,
+        )
+        .await;
+    ctx.route_direct_command_output_for_test(Vec::new(), events)
+        .await;
+}

@@ -34,6 +34,12 @@ pub(crate) struct PreparedProtocolCommand {
 }
 
 impl PreparedProtocolCommand {
+    pub(crate) fn continues_after_session_detachment(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(PendingCdpCommandDispatch::continues_after_session_detachment)
+    }
+
     pub(crate) fn for_automation_navigation(
         conn: &mut CdpConnection,
         command: crate::automation::AutomationCommand,
@@ -816,6 +822,7 @@ impl ProtocolWorkflowState<'_> {
         context: &mut CommandWorkflowContext,
     ) {
         let outcome = finish_command(self.connection, completed);
+        let session_id = session_id.filter(|id| self.connection.has_attached_devtools_session(id));
         let output = crate::domains::target::retain_target_message_output(
             self.connection,
             outcome,

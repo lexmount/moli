@@ -17,7 +17,7 @@ impl Drop for ReleaseOnDrop {
 }
 
 #[tokio::test]
-async fn creation_owns_surface_wait_and_preserves_events_after_waiter_or_ready_loss() {
+async fn creation_owns_renderer_wait_and_preserves_events_after_waiter_or_ready_loss() {
     for phase in 0..3 {
         let mut fixture = TestContext::new();
         let mut browser = BrowserContext::new("BID-opening".into());
@@ -33,17 +33,6 @@ async fn creation_owns_surface_wait_and_preserves_events_after_waiter_or_ready_l
                 crate::conn::CdpTargetFilter::default_target_discovery(),
             )
         });
-        let command = ParsedCdpCommand::parse_str(
-            r#"{"id":1810,"method":"Target.createTarget","params":{"url":"about:blank"}}"#,
-        )
-        .unwrap();
-        let mut dispatch = CommandDispatchContext::default();
-        let CdpCommandTaskStep::Pending(pending) = fixture.with_fixture(|conn| {
-            conn.start_parsed_command_dispatch_with_context(&command, &mut dispatch)
-        }) else {
-            panic!("creation prepares its initial Document before installation");
-        };
-        let completed = pending.wait().await;
         let (entered, waiting) = tokio::sync::oneshot::channel();
         let (release, held) = std::sync::mpsc::channel();
         let (gate, guard) = fixture.with_fixture(|conn| {
@@ -70,16 +59,17 @@ async fn creation_owns_surface_wait_and_preserves_events_after_waiter_or_ready_l
             .await
             .unwrap()
             .unwrap();
-        let owner = fixture.state;
-        let handle = owner.handle();
-        let CdpCommandTaskStep::Pending(workflow) = handle
-            .with_state(|state| {
-                state.complete_command_dispatch_with_context(completed, &mut dispatch)
-            })
-            .unwrap()
-        else {
-            panic!("surface updates wait behind the old Page's Native gate");
+        let command = ParsedCdpCommand::parse_str(
+            r#"{"id":1810,"method":"Target.createTarget","params":{"url":"about:blank"}}"#,
+        )
+        .unwrap();
+        let mut dispatch = CommandDispatchContext::default();
+        let CdpCommandTaskStep::Pending(workflow) = fixture.with_fixture(|conn| {
+            conn.start_parsed_command_dispatch_with_context(&command, &mut dispatch)
+        }) else {
+            panic!("creation owns its first renderer wait");
         };
+        let handle = fixture.handle();
         assert_eq!(workflow.kind_name(), "Workflow");
         let mut waiting = Box::pin(workflow.wait());
         assert!(waiting.as_mut().now_or_never().is_none());

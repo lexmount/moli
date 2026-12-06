@@ -4,6 +4,13 @@ use super::ProtocolWorkflowState;
 use crate::conn::{CompletedSessionPageUpdates, TargetSurfaceUpdate};
 
 impl ProtocolWorkflowState<'_> {
+    pub(crate) fn finish_target_command_activation(
+        self,
+        output: Result<crate::domains::target::activation::TargetActivationOutput>,
+    ) -> crate::domains::command_output::CommandOutputPlan {
+        crate::domains::target::activation::activation_result_plan(self.connection, output)
+    }
+
     pub(crate) fn finish_target_surface_update(
         self,
         browser_context_id: String,
