@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn loaded_font_changes_update_live_pseudo_element_ch_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-relative-units.test/",
+        r#"<!doctype html><style>
+            #probe { font: 24px "Metric Alias", monospace }
+            #probe::before { content: 'text'; font: 1ch monospace }
+        </style><div id="probe"></div>"#,
+    );
+    vm.eval(
+        "globalThis.pseudoStyle = getComputedStyle(document.getElementById('probe'), '::before')",
+    )
+    .unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "12px");
+
+    let (_, wide) = selection_order::order_font_data();
+    vm.eval(&format!(
+        "globalThis.metricFace = new FontFace('Metric Alias', Uint8Array.from(atob('{wide}'), c => c.charCodeAt(0))); \
+         document.fonts.add(metricFace)"
+    ))
+    .unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "24px");
+
+    vm.eval("metricFace.unicodeRange = 'U+0041'").unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "12px");
+    vm.eval("metricFace.unicodeRange = 'U+0030'").unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "24px");
+
+    vm.eval("document.fonts.delete(metricFace)").unwrap();
+    assert_eq!(vm.eval("pseudoStyle.fontSize").unwrap(), "12px");
+}
+
+#[test]
 fn font_set_queries_normalize_reversed_computed_descriptor_ranges() {
     let mut vm = new_storage_test_vm("https://font-query-reversed.test/");
     let url = fixture_font_url();
