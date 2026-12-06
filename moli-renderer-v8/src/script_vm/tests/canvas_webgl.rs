@@ -140,6 +140,53 @@ fn create_image_bitmap_captures_html_canvas_pixels_at_call_time() {
 }
 
 #[test]
+fn create_image_bitmap_crops_and_resizes_existing_bitmap_pixels() {
+    let mut vm = new_storage_test_vm("https://image-bitmap-transforms.test/");
+    vm.exec(
+        r#"
+(async () => {
+    const data = new Uint8ClampedArray(4 * 3 * 4);
+    for (let i = 0; i < 12; ++i) data.set([i * 16, 0, 0, 255], i * 4);
+    const source = await createImageBitmap(new ImageData(data, 4, 3));
+    const clone = await createImageBitmap(source);
+    const cropped = await createImageBitmap(source, 3, 2, -2, -1);
+    const padded = await createImageBitmap(source, -1, 1, 2, 1);
+    const resized = await createImageBitmap(source, {resizeWidth: 2, resizeHeight: 1});
+    const proportional = await createImageBitmap(source, {resizeWidth: 2});
+    const combined = await createImageBitmap(source, 1, 1, 2, 1, {
+        resizeWidth: 4, resizeQuality: 'pixelated'
+    });
+    const readBitmap = bitmap => {
+        const {width, height} = bitmap;
+        const ctx = new OffscreenCanvas(width, height).getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        const bytes = ctx.getImageData(0, 0, width, height).data;
+        return [width, height, ...Array.from(bytes).filter((_, i) => i % 4 === 0 || i % 4 === 3)];
+    };
+    const errorName = promise => promise.then(() => 'resolved', error => error.name);
+    const zeroCrop = await errorName(createImageBitmap(source, 0, 0, 0, 1));
+    const zeroResize = await errorName(createImageBitmap(source, {resizeHeight: 0}));
+    const invalidCrop = await errorName(createImageBitmap(source, 1, 1, 2));
+    const closedDuringConversion = await errorName(createImageBitmap(source, {
+        get resizeWidth() { source.close(); return 2; }
+    }));
+    globalThis.bitmapTransforms = [
+        readBitmap(cropped), readBitmap(padded), readBitmap(resized),
+        [proportional.width, proportional.height], readBitmap(combined),
+        [clone.width, clone.height], zeroCrop, zeroResize, invalidCrop, closedDuringConversion
+    ];
+})()
+"#,
+        None,
+    )
+    .expect("ImageBitmap transforms should resolve");
+    assert_eq!(
+        vm.eval("JSON.stringify(bitmapTransforms)").unwrap(),
+        r#"[[2,1,80,255,96,255],[2,1,0,0,64,255],[2,1,72,255,104,255],[2,2],[4,2,80,255,80,255,96,255,96,255,80,255,80,255,96,255,96,255],[4,3],"RangeError","InvalidStateError","TypeError","InvalidStateError"]"#
+    );
+}
+
+#[test]
 fn canvas_html_and_offscreen_draw_with_modern_fill_and_stroke_colors() {
     let mut vm = new_storage_test_vm("https://canvas-css-colors.test/");
     let result = vm
