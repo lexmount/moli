@@ -229,6 +229,14 @@ fn realtime_css_images_load_during_rendering_and_repaint_with_retained_layout() 
         server.await.unwrap();
         wait_for_css_image(&mut page, &loader, &mut wake, &image_url).await;
 
+        let timing = page.vm_mut().eval(&format!(
+            "JSON.stringify(performance.getEntriesByName({image_url:?}).map(entry => [entry.initiatorType, entry.responseStatus, entry.encodedBodySize, entry.decodedBodySize]))"
+        )).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&timing).unwrap(),
+            serde_json::json!([["css", 200, svg.len(), svg.len()]])
+        );
+
         let Reply::Captured(ready) = page
             .capture_screencast_frame(request(Some(pending.visual_state)))
             .unwrap()

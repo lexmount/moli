@@ -1091,12 +1091,16 @@ impl ScriptVm {
     pending.load.request_client().web_security_disabled(),
 )
                                 });
+                                let body_size = parkable_image.as_ref().map_or_else(
+                                    || observable_response.body_bytes().len(),
+                                    |image| image.len(),
+                                );
                                 let entry = timing.completed_for_request(
     &pending.info.url,
     &pending.request_origin,
     pending.request_mode,
     &observable_response.head(),
-    observable_response.body_bytes().len(),
+    body_size,
     Some(&filter),
     pending.load.request_client().web_security_disabled(),
 );
