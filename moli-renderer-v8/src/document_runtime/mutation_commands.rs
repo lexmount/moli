@@ -2205,6 +2205,7 @@ impl DocumentRuntime {
 
 pub(crate) struct RuntimeMutationApplyResult {
     changed: bool,
+    source: crate::mutation_coordinator::DomMutationSource,
     document_followups_deferred_to_parser_owner: bool,
     meta_refresh_candidates: Vec<super::meta_refresh::MetaRefreshMutationCandidate>,
     devtools_dom_mutations: Vec<super::devtools_mutations::DevToolsDomMutationFact>,
@@ -2255,8 +2256,9 @@ pub(super) fn finish_runtime_mutation_effects(
     runtime: &mut DocumentRuntime,
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    result: RuntimeMutationApplyResult,
+    mut result: RuntimeMutationApplyResult,
 ) -> bool {
+    runtime.finish_stylesheet_mutation_effects(scope, host_ptr, &mut result);
     let RuntimeMutationApplyResult {
         changed,
         document_followups_deferred_to_parser_owner,
@@ -2268,9 +2270,6 @@ pub(super) fn finish_runtime_mutation_effects(
         svg_use_mutations,
         disconnected_svg_use_roots,
         changed_slots,
-        stylesheet_owner_changes,
-        inline_style_attribute_csp_mutations,
-        connected_style_csp_roots,
         changed_text_controls,
         selectedcontent_updates,
         option_selectedness_changes,
@@ -2278,6 +2277,7 @@ pub(super) fn finish_runtime_mutation_effects(
         media_selection_resumes,
         number_list_attribute_projections,
         svg_animation_documents,
+        ..
     } = result;
 
     unsafe { &mut *host_ptr }.disconnect_css_transitions(scope, &disconnected_roots);
@@ -2355,71 +2355,103 @@ pub(super) fn finish_runtime_mutation_effects(
         runtime.finish_meta_refresh_mutation_candidates(scope, host_ptr, meta_refresh_candidates);
     }
 
+    for candidate in runtime_script_start_candidates {
+        finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
+    }
+
     // Native removal already hid these popovers. Clean up their stack entries.
     for popover in removed_open_popovers {
         crate::native_bridge::element::remove_popover_stack_entry(scope, host_ptr, popover);
     }
     unsafe { &mut *host_ptr }.queue_slotchange_events(scope, &changed_slots);
 
-    if !document_followups_deferred_to_parser_owner {
-        if changed {
-            runtime.apply_style_csp_mutation_followups(
-                scope,
-                host_ptr,
-                &inline_style_attribute_csp_mutations,
-                &connected_style_csp_roots,
-                &stylesheet_owner_changes,
-            );
+    runtime.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
+    changed
+}
+
+impl DocumentRuntime {
+    fn finish_stylesheet_mutation_effects(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        result: &mut RuntimeMutationApplyResult,
+    ) {
+        if !result.changed || result.document_followups_deferred_to_parser_owner {
+            return;
         }
-        runtime.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
+        let stylesheet_owner_changes = std::mem::take(&mut result.stylesheet_owner_changes);
+        let attribute_mutations = std::mem::take(&mut result.inline_style_attribute_csp_mutations);
+        let connected_roots = std::mem::take(&mut result.connected_style_csp_roots);
+        self.finish_stylesheet_owner_changes(
+            scope,
+            host_ptr,
+            result.source,
+            &stylesheet_owner_changes,
+            &attribute_mutations,
+            &connected_roots,
+        );
     }
-    if changed
-        && !document_followups_deferred_to_parser_owner
-        && !stylesheet_owner_changes.is_empty()
-    {
-        // Capture script metadata at the actual DOM API boundary; native parser
-        // priming below can then remain independent of a Window realm.
+
+    fn finish_stylesheet_owner_changes(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        source: crate::mutation_coordinator::DomMutationSource,
+        stylesheet_owner_changes: &[crate::dom::native::DomStylesheetOwnerChange],
+        attribute_mutations: &[InlineStyleAttributeCspMutation],
+        connected_roots: &[DomHandle],
+    ) {
+        if stylesheet_owner_changes.is_empty()
+            && attribute_mutations.is_empty()
+            && connected_roots.is_empty()
+        {
+            return;
+        }
+        self.apply_style_csp_mutation_followups(
+            scope,
+            host_ptr,
+            attribute_mutations,
+            connected_roots,
+            stylesheet_owner_changes,
+        );
+        self.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
+        if stylesheet_owner_changes.is_empty() {
+            return;
+        }
+
+        // Capture request metadata while the initiating Window is available.
         let sources = stylesheet_owner_changes
             .iter()
             .map(|change| {
                 let owner = change.owner();
                 (
                     owner,
-                    runtime.capture_connected_style_request_source(
+                    self.capture_connected_style_request_source(
                         scope,
                         unsafe { &mut *host_ptr },
                         owner,
+                        source,
                     ),
                 )
             })
             .collect::<HashMap<_, _>>();
-        let mut prime_result = runtime.prime_stylesheet_owner_runtime_changes(
+        let mut prime_result = self.prime_stylesheet_owner_runtime_changes(
             host_ptr,
-            &stylesheet_owner_changes,
+            stylesheet_owner_changes,
             &sources,
         );
         crate::native_bridge::document::apply_stylesheet_owner_css_projections(
             scope,
             unsafe { &*host_ptr },
-            &stylesheet_owner_changes,
+            stylesheet_owner_changes,
         );
         let completed_clients = prime_result.take_completed_stylesheet_clients();
-        runtime.settle_stylesheet_link_clients_in_current_scope(scope, host_ptr, completed_clients);
-        runtime.start_connected_modulepreloads_in_current_scope(scope, host_ptr, &mut prime_result);
-        runtime
-            .pending_connected_style_load_prime_result
+        self.settle_stylesheet_link_clients_in_current_scope(scope, host_ptr, completed_clients);
+        self.start_connected_modulepreloads_in_current_scope(scope, host_ptr, &mut prime_result);
+        self.pending_connected_style_load_prime_result
             .extend(prime_result);
     }
 
-    // Synchronous script execution observes the stylesheets prepared by this insertion.
-    for candidate in runtime_script_start_candidates {
-        finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
-    }
-
-    changed
-}
-
-impl DocumentRuntime {
     pub(super) fn prime_stylesheet_owner_runtime_changes(
         &mut self,
         host_ptr: *mut PageScriptHost,
@@ -2428,7 +2460,7 @@ impl DocumentRuntime {
     ) -> ConnectedStyleLoadPrimeResult {
         let mut prime_result = ConnectedStyleLoadPrimeResult::default();
         let prepared_owner_changes =
-            self.prepare_stylesheet_owner_runtime_changes(stylesheet_owner_changes);
+            self.prepare_stylesheet_owner_runtime_changes(stylesheet_owner_changes, sources);
         let (canceled_load_event_bindings, prepared_owner_changes) =
             prepared_owner_changes.into_parts();
         let changed_documents =
@@ -2733,6 +2765,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         super::devtools_mutations::capture_devtools_dom_mutation_facts(dom_host, effects);
     RuntimeMutationApplyResult {
         changed: effects.did_change(),
+        source: options.source,
         document_followups_deferred_to_parser_owner,
         meta_refresh_candidates,
         devtools_dom_mutations,

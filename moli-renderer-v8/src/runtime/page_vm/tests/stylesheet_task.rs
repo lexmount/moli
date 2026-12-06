@@ -188,17 +188,13 @@ fn stylesheet_checkpoint_marker(page_vm: &mut PageVm, marker: &str) -> anyhow::R
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn insertion_scripts_observe_ready_stylesheets_before_the_link_event() {
+async fn connected_data_stylesheet_waits_for_networking_after_post_connection_steps() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let document_url = Url::parse("https://example.com/stylesheet-post-connection").unwrap();
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
-        let href = "data:text/css,article%7Bcolor:red%7D";
-        complete_stylesheet_preload_for_cache_hit(&mut page_vm, &mut wake_rx, &loader, href)
-            .await?;
-
         assert_eq!(
             page_vm.vm_mut().eval(
                 r#"
@@ -206,18 +202,30 @@ globalThis.styleObservations = [];
 globalThis.dataStylesheet = document.createElement("link");
 dataStylesheet.rel = "stylesheet";
 dataStylesheet.href = "data:text/css,article%7Bcolor:red%7D";
-dataStylesheet.addEventListener("load", () => styleObservations.push("load"));
+dataStylesheet.addEventListener("load", () => styleObservations.push(dataStylesheet.sheet.cssRules.length));
 const script = document.createElement("script");
-script.textContent = `styleObservations.push(dataStylesheet.sheet?.cssRules.length ?? "missing")`;
-document.body.append(script, dataStylesheet);
+script.textContent = `styleObservations.push(dataStylesheet.isConnected, dataStylesheet.sheet?.cssRules.length ?? null)`;
+document.body.append(script, dataStylesheet, document.createElement("iframe"));
 JSON.stringify(styleObservations)
 "#,
             )?,
-            "[1]",
+            "[true,null]",
         );
 
+        page_vm
+            .vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &loader,
+                )
+                .await?
+        );
         let event = take_next_link_element_event_task_for_test(&mut page_vm)
-            .expect("the ready stylesheet should queue its load event");
+            .expect("the connected data stylesheet should queue its load event");
         page_vm
             .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
                 crate::page_task_queue::RendererPageDomManipulationTask::ConnectedStyleEvent(event),
@@ -226,7 +234,7 @@ JSON.stringify(styleObservations)
             .await?;
         assert_eq!(
             page_vm.vm_mut().eval("JSON.stringify(styleObservations)")?,
-            r#"[1,"load"]"#,
+            "[true,null,1]",
         );
         Ok::<_, anyhow::Error>(())
     })
@@ -235,7 +243,7 @@ JSON.stringify(styleObservations)
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn completed_data_preload_settles_new_stylesheet_client_synchronously() {
+async fn completed_data_preload_settles_new_stylesheet_client_on_networking_turn() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
@@ -247,7 +255,7 @@ async fn completed_data_preload_settles_new_stylesheet_client_synchronously() {
             .await?;
 
         let href = serde_json::to_string(href)?;
-        let synchronous_state = page_vm.vm_mut().eval(&format!(
+        let insertion_state = page_vm.vm_mut().eval(&format!(
             r#"
 globalThis.__completedCacheHitEvents = [];
 const cachedTarget = document.createElement("div");
@@ -268,24 +276,32 @@ document.head.append(cachedStyle);
 "#,
         ))?;
         assert_eq!(
-            synchronous_state,
-            "[object CSSStyleSheet]|rgb(1, 2, 3)|",
-            "a completed cache hit must install and style in the same append call while its link event remains asynchronous"
+            insertion_state,
+            "[object Null]|rgb(0, 0, 0)|",
+            "a completed cache hit must wait to install its stylesheet"
         );
 
         assert!(
             page_vm
-                .take_stylesheet_networking_body_task_for_test()
-                .is_none(),
-            "a completed cache hit must not manufacture another physical Networking terminal"
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "[Object.prototype.toString.call(cachedStyle.sheet), getComputedStyle(cachedTarget).color].join('|')"
+            )?,
+            "[object CSSStyleSheet]|rgb(1, 2, 3)"
         );
         assert!(
-            page_vm.has_ready_dom_manipulation_task_for_test(),
-            "client admission must publish the later link event without an external parser retry"
+            !page_vm.has_ready_page_networking_task(),
+            "a completed cache hit must reuse its physical response"
         );
 
         let event = take_next_link_element_event_task_for_test(&mut page_vm)
-            .expect("the synchronously settled stylesheet should retain one link event");
+            .expect("the stylesheet should publish one link event after processing the response");
         page_vm
             .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
                 crate::page_task_queue::RendererPageDomManipulationTask::ConnectedStyleEvent(event),
@@ -343,8 +359,22 @@ document.head.append(first);
 ].join("|")
 "#,
             ))?,
-            "[object CSSStyleSheet]|rgb(21, 22, 23)|",
-            "the first client must complete the shared data import graph before its asynchronous event"
+            "[object Null]|rgb(0, 0, 0)|",
+            "the first client must wait for its response task"
+        );
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "[Object.prototype.toString.call(first.sheet), getComputedStyle(target).color].join('|')"
+            )?,
+            "[object CSSStyleSheet]|rgb(21, 22, 23)"
         );
         let first_event = take_next_link_element_event_task_for_test(&mut page_vm)
             .expect("the first data import client should publish one load event");
@@ -374,12 +404,26 @@ document.head.append(second);
 ].join("|")
 "#,
             ))?,
-            "[object CSSStyleSheet]|rgb(21, 22, 23)|first-load",
-            "a late client must synchronously install the retained data import graph"
+            "[object Null]|rgb(21, 22, 23)|first-load",
+            "a late client must wait for its response task"
+        );
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "[Object.prototype.toString.call(second.sheet), second.sheet.cssRules[0].styleSheet.cssRules.length].join('|')"
+            )?,
+            "[object CSSStyleSheet]|1"
         );
         assert!(
             !page_vm.has_ready_page_networking_task(),
-            "late data graph installation must not create another Networking task"
+            "the late client must reuse the completed import graph"
         );
 
         let second_event = take_next_link_element_event_task_for_test(&mut page_vm)
@@ -3160,6 +3204,17 @@ async fn shared_blocking_fetch_publishes_parser_and_link_event_tasks() {
             Url::parse("https://example.com/shared-stylesheet-parser-continuation").unwrap();
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+        let stylesheet_url = Url::parse("data:text/css,body%7Bcolor%3Agreen%7D")?;
+        let href = serde_json::to_string(stylesheet_url.as_str())?;
+        // Both links adopt one pending response from speculative discovery.
+        page_vm
+            .vm_mut()
+            .document_runtime
+            .preload_stylesheet(
+                stylesheet_url,
+                crate::stylesheet_blocking::StylesheetFetchOptions::default(),
+            )
+            .expect("the stylesheet preload should be admitted");
         let owner = page_vm
             .vm()
             .current_main_document_task_owner()
@@ -3169,22 +3224,22 @@ async fn shared_blocking_fetch_publishes_parser_and_link_event_tasks() {
             .document_runtime
             .activate_main_parser_continuation(owner);
 
-        page_vm.vm_mut().eval(
+        page_vm.vm_mut().eval(&format!(
             r#"
 globalThis.__blockingLinkEvents = [];
-// Use parser-created links so these data responses exercise the async
-// settlement path before the shared parser continuation becomes runnable.
-const href = "data:text/css,body%7Bcolor%3Argb(4%2C%205%2C%206)%7D";
-for (const id of ["first", "second"]) {
-  document.head.insertAdjacentHTML("beforeend",
-    `<link id="${id}" rel="stylesheet" href="${href}">`);
-  document.getElementById(id).addEventListener("load", () => {
+for (const id of ["first", "second"]) {{
+  const blocking = document.createElement("link");
+  blocking.id = id;
+  blocking.rel = "stylesheet";
+  blocking.href = {href};
+  blocking.addEventListener("load", () => {{
     globalThis.__blockingLinkEvents.push(id);
-  });
-}
+  }});
+  document.head.append(blocking);
+}}
 "queued"
 "#,
-        )?;
+        ))?;
         let blocking_inputs = [
             parser_captured_stylesheet_input_for_test(&page_vm, "first"),
             parser_captured_stylesheet_input_for_test(&page_vm, "second"),
@@ -3636,11 +3691,11 @@ async fn parser_blocking_link_error_event_finishes_before_script_release() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn fresh_data_stylesheet_is_visible_after_insertion_before_its_load_event() {
+async fn fresh_data_stylesheet_is_visible_after_response_before_its_load_event() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
         let document_url = Url::parse("https://example.com/fresh-data-stylesheet")?;
-        let (mut page_vm, _resource_source, _wake_rx) =
+        let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         let state = page_vm.vm_mut().eval(
             r#"
@@ -3653,7 +3708,26 @@ document.head.append(link);
 JSON.stringify([link.sheet?.cssRules.length, sheetEvents.length])
 "#,
         )?;
-        assert_eq!(state, "[1,0]");
+        assert_eq!(state, "[null,0]");
+
+        page_vm
+            .vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion,
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval("JSON.stringify([link.sheet?.cssRules.length, sheetEvents.length])")?,
+            "[1,0]"
+        );
 
         let event = take_next_link_element_event_task_for_test(&mut page_vm)
             .expect("an installed stylesheet should queue its load event");
@@ -3667,5 +3741,5 @@ JSON.stringify([link.sheet?.cssRules.length, sheetEvents.length])
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("fresh data stylesheet should settle during insertion");
+    .expect("fresh data stylesheet should settle before its load event");
 }

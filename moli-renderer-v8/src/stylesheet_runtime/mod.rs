@@ -44,14 +44,15 @@ pub(crate) use linked_import_graph::LinkedStylesheetImportGraphCompletion;
 pub(super) use linked_import_graph::{
     LinkedStylesheetImportGraphAdmission, LinkedStylesheetImportGraphs,
 };
+pub(crate) use load::ConnectedLoadOperation;
 pub(super) use load::{
     ConnectedLinkReadinessFetchOptions, ConnectedLoadParameters, InlineStyleImportSource,
-    QueuedConnectedStyleLoad, ReadyConnectedStyleLoadOperation, StylesheetLinkClient,
+    QueuedConnectedStyleLoad, ReadyConnectedStyleLoadOperation,
 };
-pub(crate) use load::{ConnectedLoadOperation, StylesheetLinkClientTerminal};
 pub(crate) use load::{ConnectedStyleEventElementKind, ReadyConnectedStyleLoad};
 pub(crate) use load::{ConnectedStyleLoadEventAdmission, ConnectedStyleLoadEventPlan};
 pub(crate) use load::{NativeModulepreloadLinkFetchOutcome, PendingNativeModulepreloadLinkEvent};
+pub(crate) use load::{StylesheetLinkClient, StylesheetLinkClientTerminal};
 pub(super) use owner_state::{StylesheetOwnerCspDisposition, StylesheetOwnerRuntimeStates};
 pub(crate) use source_install::{InstallLinkedStylesheet, PreparedLinkedStylesheetResource};
 
