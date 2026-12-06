@@ -931,7 +931,7 @@ impl DocumentRuntime {
         let Some(element) = self.dom_host.node(owner).and_then(Node::as_element) else {
             return;
         };
-        let source = self.dom_host.text_content(owner).unwrap_or_default();
+        let source = self.dom_host.dom().child_text_content(owner);
         let nonce = element.cryptographic_nonce().map(str::to_owned);
         let is_declarative_css_module =
             super::stylesheet_runtime::is_declarative_css_module_style_element(element);
