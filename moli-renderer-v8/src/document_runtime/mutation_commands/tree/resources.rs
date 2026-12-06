@@ -29,7 +29,6 @@ pub(super) struct InsertionSubtreePlan {
     svg_uses: Vec<DomHandle>,
     pub(super) may_have_image_relevant_picture_source: bool,
     pub(super) may_have_lazy_media: bool,
-    pub(super) may_have_media_sources: bool,
     pub(super) may_have_text_tracks: bool,
     pub(super) may_have_options: bool,
     pub(super) may_have_nonce: bool,
@@ -89,9 +88,7 @@ impl DocumentRuntime {
             &insertion_plan.image_relevant_mutation_plan,
             request_initiator_type,
         );
-        if insertion_plan.subtree_plan.may_have_lazy_media
-            || insertion_plan.subtree_plan.may_have_media_sources
-        {
+        if insertion_plan.subtree_plan.may_have_lazy_media {
             self.queue_inserted_media_loads(scope, host_ptr, insertion_plan.insertion_roots);
         }
         if insertion_plan.subtree_plan.may_have_text_tracks {
@@ -192,12 +189,8 @@ impl DocumentRuntime {
                     plan.may_have_images = true;
                 }
                 match element.local_name() {
-                    "img" => {
+                    "img" | "source" => {
                         plan.may_have_image_relevant_picture_source = true;
-                    }
-                    "source" => {
-                        plan.may_have_image_relevant_picture_source = true;
-                        plan.may_have_media_sources = true;
                     }
                     "audio" | "video" => {
                         plan.may_have_lazy_media = true;
@@ -321,6 +314,33 @@ impl DocumentRuntime {
         );
     }
 
+    pub(in crate::document_runtime::mutation_commands) fn run_media_source_insertion_steps(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        insertion_plan: &TreeInsertionPlan<'_>,
+    ) {
+        for &source in &insertion_plan.source_elements {
+            let Some(parent) = self.dom_host.parent_node(source) else {
+                continue;
+            };
+            if self
+                .dom_host
+                .node(parent)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    (element.is_html_audio() || element.is_html_video())
+                        && !element.has_attribute_ns("", "src")
+                        && element.media_network_state() == 0
+                })
+            {
+                // Starting selection updates networkState before scripts run.
+                // Candidate discovery still waits for stable state.
+                crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, parent);
+            }
+        }
+    }
+
     fn queue_inserted_media_loads(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -339,19 +359,6 @@ impl DocumentRuntime {
                 })
             {
                 push_unique_handle(&mut media, handle);
-            } else if self.dom_host.is_html_element_named(handle, "source")
-                && let Some(parent) = self.dom_host.parent_node(handle)
-                && self
-                    .dom_host
-                    .node(parent)
-                    .and_then(Node::as_element)
-                    .is_some_and(|element| {
-                        (element.is_html_element("audio") || element.is_html_element("video"))
-                            && !element.has_attribute_ns("", "src")
-                            && element.media_network_state() == 0
-                    })
-            {
-                push_unique_handle(&mut media, parent);
             }
             self.push_child_handles(&mut stack, handle);
         }

@@ -233,6 +233,7 @@ impl DocumentRuntime {
         }
         self.sync_insertion_adoption_context(scope, host_ptr, insertion_plan);
         if profile.queue_resource_followups {
+            self.run_media_source_insertion_steps(scope, host_ptr, insertion_plan);
             self.queue_tree_insertion_resource_followups(
                 scope,
                 host_ptr,
