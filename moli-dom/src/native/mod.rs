@@ -17,6 +17,7 @@ pub mod serialization_probe;
 
 use std::sync::Arc;
 
+pub use attributes::parse_html_legacy_font_size;
 use document::DocumentKind;
 pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
