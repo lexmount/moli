@@ -34,6 +34,7 @@ mod transfer;
 mod types;
 
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
+pub(super) use content_patch::ContentPatchMarkers;
 pub use content_patch::HtmlContentPatchPlan;
 pub use focus::DomFocusStateChange;
 pub use html_serialization::{

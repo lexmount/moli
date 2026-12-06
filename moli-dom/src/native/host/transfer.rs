@@ -109,8 +109,7 @@ impl DomHost {
         for (old, owner) in &plan.nodes {
             let mut node = source
                 .dom
-                .nodes
-                .take(old.index())
+                .take_node_for_transfer(*old)
                 .expect("preflight retained every source node");
             if let Some(document) = node.owner_document() {
                 source_documents.insert(*old, document);
@@ -120,7 +119,7 @@ impl DomHost {
                 TransferDocument::TemplateContents => template_document,
             };
             node.remap_for_transfer(handles[old], document, &handles);
-            self.dom.nodes.push(node);
+            self.dom.push_node(node);
         }
         self.transfer_shadow_bindings_from(source, &handles);
         self.dom
