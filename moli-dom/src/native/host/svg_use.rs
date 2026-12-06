@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::native::document::SvgUseResourceDocument;
 
 use super::{
     DomHandle, DomHost, MutationScope, Node, ShadowRootInit, ShadowRootKind, ShadowRootState,
-    SvgUseInstance,
+    SvgUseInstance, types::SvgUseHostsBySource,
 };
 
 impl DomHost {
@@ -132,6 +132,54 @@ impl DomHost {
                     && !self.is_svg_use_instance_member(handle)
             })
             .collect()
+    }
+
+    /// Binding sources include nested instances. Reconcile them through the
+    /// author use that owns the expansion and its budget.
+    pub fn svg_use_hosts_affected_by_sources(&self, changes: &[DomHandle]) -> Vec<DomHandle> {
+        if changes.is_empty() {
+            return Vec::new();
+        }
+        let mut sources = self.svg_use_hosts_by_source.borrow_mut();
+        let sources = sources.get_or_insert_with(|| {
+            let mut sources = Box::<SvgUseHostsBySource>::default();
+            for (&host, state) in self.shadow_roots_by_host.borrow().iter() {
+                if let ShadowRootKind::SvgUse(instance) = &state.kind {
+                    sources.entry(instance.source_root).or_default().push(host);
+                }
+            }
+            sources
+        });
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let mut visited = HashSet::new();
+        let mut affected = HashSet::new();
+        for &change in changes {
+            let ancestors = std::iter::successors(Some(change), |&handle| {
+                let node = self.node(handle)?;
+                node.parent_node()
+                    .or_else(|| node.as_document_fragment()?.host())
+            });
+            for source in ancestors.take_while(|&source| visited.insert(source)) {
+                if let Some(hosts) = sources.get(&source) {
+                    affected.extend(hosts.iter().map(|&host| self.svg_use_author_host(host)));
+                }
+            }
+        }
+        let mut affected = affected.into_iter().collect::<Vec<_>>();
+        affected.sort_unstable_by_key(|host| host.index());
+        affected
+    }
+
+    fn svg_use_author_host(&self, mut host: DomHandle) -> DomHandle {
+        while let Some(root) = self.containing_shadow_root(host)
+            && matches!(self.shadow_root_kind(root), Some(ShadowRootKind::SvgUse(_)))
+            && let Some(parent) = self.shadow_root_host(root)
+        {
+            host = parent;
+        }
+        host
     }
 
     /// Create the private tree for one resolved SVG reference. Reusing the

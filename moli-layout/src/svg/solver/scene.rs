@@ -1449,10 +1449,9 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             return Some(None);
         };
         let mut effects = self.clip_and_filter(element, computed, viewport, bounds, true);
-        if has_mask(computed) {
-            let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
-                return None;
-            };
+        // CSS image masks and layer lists have no SVG mask projection here.
+        // Keep the source geometry and its independently resolved effects.
+        if let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() {
             let mode = computed.get_svg().mask_mode.0.first()?;
             let layout = svg_mask_layout(self.reads, element, reference, *mode, viewport, bounds)?;
             effects.mask = Some(self.shape_mask(&layout, depth)?);

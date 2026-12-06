@@ -22,4 +22,4 @@ pub fn default_svg_languages() -> Cow<'static, [String]> {
 
 pub use inert_document::{SvgImageDocument, SvgImageDocumentError};
 pub use style_values::{overrides_presentation_attribute, specified_svg_url_is_local};
-pub use use_tree::{local_reference_target, reconcile_svg_use_reference};
+pub use use_tree::{SvgUseResolver, local_reference_target, reconcile_svg_use_reference};
