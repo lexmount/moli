@@ -76,4 +76,13 @@ pub(crate) fn apply_parser_mutation_effects(
         }
     }
     owner.finish_parser_mutation_effects(scope, host_ptr, prepared);
+
+    for &select in effects.selectedcontent_updates() {
+        if !unsafe { &*host_ptr }.is_multiple_select(select) {
+            continue;
+        }
+        owner.ensure_parser_reaction_queue(host_ptr);
+        unsafe { &mut *host_ptr }
+            .rebuild_selectedcontents_appending_to_current_reaction_queue(scope, host_ptr, select);
+    }
 }
