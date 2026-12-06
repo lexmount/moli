@@ -450,12 +450,6 @@ pub(crate) struct FinishedDocumentBodyRead<T> {
 }
 
 impl<T: Send + 'static> CompletedDocumentBodyRead<T> {
-    pub(crate) fn capture_failed(&self) -> bool {
-        self.result
-            .as_ref()
-            .is_err_and(|error| error.is::<StreamingDocumentBodyCaptureFailed>())
-    }
-
     pub(crate) async fn map_result_in_worker<U: Send + 'static>(
         self,
         operation: impl FnOnce(T) -> Result<U> + Send + 'static,
@@ -978,6 +972,17 @@ impl PausedDocumentTransfer {
             )
     }
 
+    pub(crate) fn original_response_failure(&self) -> Option<&anyhow::Error> {
+        let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = &self.state
+        else {
+            return None;
+        };
+        match body.as_ref() {
+            DocumentBodySource::Failed { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+
     pub(crate) fn prepare_response(
         self,
         conn: &mut CdpConnection,
@@ -988,6 +993,9 @@ impl PausedDocumentTransfer {
             unreachable!("response continuation requires an available body");
         };
         let (mut head, body, journal, progress) = match *body {
+            DocumentBodySource::Failed { error, .. } => {
+                return PreparedFetchNavigationResponse::Result(Err(error));
+            }
             DocumentBodySource::BufferedRaw {
                 response,
                 network_observation_journal,
@@ -1168,7 +1176,7 @@ impl PausedDocumentTransfer {
         mut self,
         handle: String,
     ) -> Result<PendingFetchResponseOpenedBodyStream, Box<Self>> {
-        if !self.can_resume_original_response() {
+        if !self.can_resume_original_response() || self.original_response_failure().is_some() {
             return Err(Box::new(self));
         }
         let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = self.state
@@ -1250,6 +1258,11 @@ impl ActiveDocumentBodyStreamState {
 
 #[derive(Debug)]
 pub enum DocumentBodySource {
+    Failed {
+        head: ResponseHead,
+        body_progress_source: MainDocumentBodyProgressSource,
+        error: anyhow::Error,
+    },
     BufferedRaw {
         requested_url: Url,
         request_method: String,
@@ -1386,6 +1399,7 @@ impl DocumentBodySource {
             }
             source @ Self::CapturedRaw { .. } => source,
             Self::StreamingRaw { .. } => unreachable!("live streams retain their transport"),
+            Self::Failed { .. } => unreachable!("a failed response has no body to share"),
         };
         let Self::CapturedRaw { body, .. } = &source else {
             unreachable!()
@@ -1398,7 +1412,7 @@ impl DocumentBodySource {
         match self {
             Self::BufferedRaw { response, .. } => response.head(),
             Self::StreamingRaw { response, .. } => response.head(),
-            Self::CapturedRaw { head, .. } => head.clone(),
+            Self::CapturedRaw { head, .. } | Self::Failed { head, .. } => head.clone(),
         }
     }
 
@@ -1409,6 +1423,10 @@ impl DocumentBodySource {
                 ..
             }
             | Self::CapturedRaw {
+                body_progress_source,
+                ..
+            }
+            | Self::Failed {
                 body_progress_source,
                 ..
             } => body_progress_source.clone(),
@@ -1423,6 +1441,21 @@ impl DocumentBodySource {
         limit: usize,
     ) -> Result<(Vec<u8>, Self), (anyhow::Error, Self)> {
         match self {
+            Self::Failed {
+                head,
+                body_progress_source,
+                error,
+            } => {
+                let message = anyhow::Error::msg(format!("{error:#}"));
+                Err((
+                    message,
+                    Self::Failed {
+                        head,
+                        body_progress_source,
+                        error,
+                    },
+                ))
+            }
             source @ Self::BufferedRaw { .. } => {
                 let (source, body) = source.into_shared_buffered_body();
                 match body
@@ -1444,17 +1477,14 @@ impl DocumentBodySource {
                 let preserved_head = response.head();
                 let (head, body) = match capture_streaming_raw_response(response).await {
                     Ok(captured) => captured,
-                    Err(message) => {
+                    Err(error) => {
+                        let error = error.context(StreamingDocumentBodyCaptureFailed);
                         return Err((
-                            message.context(StreamingDocumentBodyCaptureFailed),
-                            Self::CapturedRaw {
-                                requested_url,
-                                request_method,
-                                request_headers,
+                            anyhow::Error::msg(format!("{error:#}")),
+                            Self::Failed {
                                 head: preserved_head,
-                                body: CapturedBody::from_bytes(Vec::new()),
-                                network_observation_journal,
                                 body_progress_source,
+                                error,
                             },
                         ));
                     }

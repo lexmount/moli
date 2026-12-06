@@ -65,7 +65,7 @@ pub(super) fn finish_untracked_navigation(
     accept_navigation_action(untracked_navigation_output(state, events))
 }
 
-pub(super) fn resume_response(
+fn resume_response(
     conn: &mut CdpConnection,
     token: Option<DocumentNavigationToken>,
     state: NavigationDispatchState,
@@ -249,7 +249,9 @@ pub(super) fn continue_navigation_response(
         return Ok(untracked_navigation_output(state, Vec::new()));
     }
     transfer.override_response_head(response_code, response_headers);
-    if let Some(handler) = super::navigation::next_navigation_response_handler(conn, &mut transfer)
+    if transfer.original_response_failure().is_none()
+        && let Some(handler) =
+            super::navigation::next_navigation_response_handler(conn, &mut transfer)
     {
         let mut plan = CommandOutputPlan::default();
         if let Some(event) =
