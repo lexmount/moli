@@ -4765,7 +4765,7 @@ fn nested_initial_about_blank_iframe_dispatches_load_without_navigation() {
 }
 
 #[test]
-fn child_joint_history_pushes_accumulate_across_distinct_frames() {
+fn child_joint_history_pushes_drop_steps_from_removed_frames() {
     let mut vm = new_storage_test_vm("https://joint-child-length.test/page.html");
 
     vm.exec(
@@ -4818,7 +4818,7 @@ globalThis.__secondJointLengthFrame = second;
 "#,
         )
         .expect("second child history push should evaluate"),
-        "2|3|3"
+        "1|2|2"
     );
 }
 

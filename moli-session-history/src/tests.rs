@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn restored_child_keeps_surviving_steps_and_skips_replaced_forward_history() {
+    let mut history = JointSessionHistory::default();
+    let root = SessionHistoryContextId::ROOT;
+    let child = SessionHistoryContextId::allocate();
+    history.attach(root, None, entry("top", "top"));
+    history.attach(child, Some(root), entry("first", "child"));
+    let first = history.current_step();
+    history.push(child, entry("second", "child"));
+    let second = history.current_step();
+    history.push(child, entry("discarded", "child"));
+    let saved = history.context_entries(child);
+    history.detach(child);
+    assert!(!history.has_context_entries(child));
+    let back = history.plan_traversal(second).unwrap();
+    assert_eq!(history.commit_traversal(&back), Some(-1));
+    history.push(root, entry("new", "new"));
+    let replacement = history.current_step();
+
+    history.restore_context(child, root, &saved);
+    assert!(history.entry(child).is_none());
+    assert_eq!(history.entry_at(second, child), Some(&saved[1].1));
+    assert_eq!(history.entry_at(saved[2].0, child), None);
+    assert_eq!(history.context_entries(child), saved[..2]);
+    assert!(history.has_context_entries(child));
+    let removed = history.remove_child_history(child);
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].step, second);
+    assert_eq!(removed[0].predecessor, first);
+    assert_eq!(history.current_step(), replacement);
+    assert_eq!(history.step_by_delta(-1), Some(first));
+}
+
+#[test]
 fn restored_contexts_require_readmission_only_when_the_transition_changes() {
     let mut history = JointSessionHistory::default();
     let root = SessionHistoryContextId::ROOT;
@@ -326,6 +359,58 @@ fn joint_steps_follow_commit_order_and_navigation_traversal_uses_nearest_step() 
     );
     assert!(!history.contains_entry(a, &entry("a2", "a").key));
     assert!(!history.contains_entry(b, &entry("b1", "b").key));
+}
+
+#[test]
+fn removing_child_history_keeps_parent_and_sibling_steps() {
+    let mut history = JointSessionHistory::default();
+    let root = SessionHistoryContextId::ROOT;
+    let child = SessionHistoryContextId::allocate();
+    let nested = SessionHistoryContextId::allocate();
+    let sibling = SessionHistoryContextId::allocate();
+    history.attach(root, None, entry("top", "top"));
+    history.attach(child, Some(root), entry("child0", "child"));
+    history.attach(nested, Some(child), entry("nested0", "nested"));
+    history.attach(sibling, Some(root), entry("sibling0", "sibling"));
+    let first = history.current_step();
+    history.push(child, entry("child1", "child"));
+    let child_first = history.current_step();
+    history.push(sibling, entry("sibling1", "sibling"));
+    let sibling_step = history.current_step();
+    history.push(nested, entry("nested1", "nested"));
+    let nested_step = history.current_step();
+    history.detach(nested);
+    history.push(root, entry("top2", "top"));
+    let last = history.current_step();
+    let back = history.plan_traversal(nested_step).unwrap();
+    history.commit_traversal(&back).unwrap();
+    let forward = history.plan_traversal(last).unwrap();
+
+    assert_eq!(
+        history.remove_child_history(child),
+        [
+            RemovedSessionHistoryStep {
+                index: 1,
+                step: child_first,
+                predecessor: first
+            },
+            RemovedSessionHistoryStep {
+                index: 3,
+                step: nested_step,
+                predecessor: sibling_step
+            },
+        ]
+    );
+    assert_eq!(
+        history.position(),
+        SessionHistoryPosition::new(1, 3).unwrap()
+    );
+    assert_eq!(history.current_step(), sibling_step);
+    assert_eq!(history.entry(sibling), Some(&entry("sibling1", "sibling")));
+    assert!(history.context_entries(child).is_empty());
+    assert!(history.commit_traversal(&forward).is_none());
+    assert_eq!(history.step_by_delta(1), Some(last));
+    assert_eq!(history.step_by_delta(-1), Some(first));
 }
 
 #[test]
