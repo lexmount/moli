@@ -2637,8 +2637,7 @@ impl PageScriptHost {
             }
             if self
                 .dom_host()
-                .shadow_root_uses_null_custom_element_registry(candidate)
-                .unwrap_or(false)
+                .node_keeps_custom_element_registry_null(candidate)
             {
                 return Some(CustomElementRegistryAssociation::Null);
             }

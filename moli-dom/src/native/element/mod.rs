@@ -395,6 +395,14 @@ impl Element {
         self.rare_data.custom_element_state()
     }
 
+    pub fn keeps_custom_element_registry_null(&self) -> bool {
+        self.rare_data.keeps_custom_element_registry_null()
+    }
+
+    pub fn mark_keep_custom_element_registry_null(&mut self) {
+        self.rare_data.mark_keep_custom_element_registry_null();
+    }
+
     pub fn custom_element_is_name(&self) -> Option<&DomStringValue> {
         self.rare_data.custom_element_is_name()
     }

@@ -667,15 +667,29 @@ impl<'a> XmlLiveTreeSinkTarget<'a> {
                 )
             })
             .collect::<Vec<_>>();
+        let namespace = name.ns.to_string();
+        let keep_registry_null = namespace == "http://www.w3.org/1999/xhtml"
+            && attributes.iter().any(|attribute| {
+                attribute.namespace().is_empty()
+                    && attribute.local_name() == "customelementregistry"
+            });
         let node_id = self.construction.create_element(
             &mut self.dom_host,
             self.document_handle,
             name.local.to_string(),
-            name.ns.to_string(),
+            namespace,
             name.prefix.as_ref().map(|prefix| prefix.to_string()),
         );
         self.dom_host
             .add_attrs_if_missing_for_parser(node_id, attributes);
+        if keep_registry_null
+            && let Some(element) = self
+                .dom_host
+                .node_mut(node_id)
+                .and_then(|node| node.data_mut().as_element_mut())
+        {
+            element.mark_keep_custom_element_registry_null();
+        }
         XmlParseHandle::new(node_id, Some(element_name))
     }
 
