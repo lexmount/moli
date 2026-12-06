@@ -913,9 +913,10 @@ fn child_list_record_belongs_to_replacement(
     }
     record_added_nodes.is_empty()
         && !record_removed_nodes.is_empty()
-        && record_removed_nodes
-            .iter()
-            .all(|node| removed_nodes.contains(node))
+        && (record_removed_nodes.as_ref() == removed_nodes
+            || record_removed_nodes
+                .iter()
+                .all(|node| removed_nodes.contains(node)))
 }
 
 impl MutationObserverRegistration {

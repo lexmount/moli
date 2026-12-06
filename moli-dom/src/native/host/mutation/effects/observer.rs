@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::{DomAttributeMutation, DomChildListMutation, DomHandle, DomMutationEffects};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,10 +45,11 @@ impl DomMutationRecordBatch {
         target: DomHandle,
         removed_nodes: &[DomHandle],
     ) {
-        if removed_nodes.is_empty() {
+        if removed_nodes.is_empty() || self.records.is_empty() {
             return;
         }
 
+        let removed_handles = removed_nodes.iter().copied().collect::<HashSet<_>>();
         let mut coalesced_nodes = Vec::new();
         self.records.retain(|record| {
             if record.target != target {
@@ -59,7 +62,7 @@ impl DomMutationRecordBatch {
                 || mutation
                     .removed_nodes()
                     .iter()
-                    .any(|node| !removed_nodes.contains(node))
+                    .any(|node| !removed_handles.contains(node))
             {
                 return true;
             }

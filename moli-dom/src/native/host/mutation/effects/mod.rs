@@ -195,6 +195,14 @@ impl DomMutationEffects {
         self.stylesheet_owners.merge(other.stylesheet_owners);
         self.observer_records.merge(other.observer_records);
     }
+
+    /// Preserve the per-child style facts of an ordered batch of distinct removals.
+    pub fn merge_distinct_child_removal(&mut self, mut other: Self) {
+        self.style
+            .child_list_mutations
+            .append(&mut other.style.child_list_mutations);
+        self.merge(other);
+    }
 }
 
 #[cfg(test)]

@@ -2082,14 +2082,17 @@ async fn inline_svg_use_retries_an_over_budget_source_after_it_shrinks() {
             const byId = id => document.getElementById(id);
             const large = byId('large');
             const svg = byId('svg');
-            // All the comments count toward the instance node budget. The
-            // wrapper keeps the later structural edit to one removed subtree.
-            large.innerHTML = '<g>' + '<!--filler-->'.repeat(65536)
-                + '</g><rect width="12" height="12" fill="red"/>';
-            const small = large.lastElementChild;
+            large.innerHTML = '<rect/>'.repeat(65535)
+                + '<rect width="12" height="12" fill="red"/>';
+            const small = document.createElementNS(svg.namespaceURI, 'rect');
+            small.setAttribute('width', '12');
+            small.setAttribute('height', '12');
+            small.setAttribute('fill', 'red');
             svg.insertAdjacentHTML('beforeend', '<use id="icon" href="#large"/>');
             const icon = byId('icon');
             const width = node => node.getBBox().width;
+            const observer = new MutationObserver(() => {});
+            observer.observe(large, {childList:true});
         "##,
         )?;
         assert_eq!(page.vm_mut().eval("width(icon)")?, "0");
@@ -2103,13 +2106,20 @@ async fn inline_svg_use_retries_an_over_budget_source_after_it_shrinks() {
             .eval("byId('noise').setAttribute('width','4')")?;
         assert_eq!(reconciled(&page), 0);
 
-        // The removed subtree contains no IDs or use elements.
+        // Bulk removal leaves the ID binding stable and publishes a single
+        // mutation record even with enough children to exceed the SVG budget.
         assert_eq!(
-            page.vm_mut()
-                .eval("large.firstElementChild.remove(); width(icon)")?,
-            "12"
+            page.vm_mut().eval(
+                r#"
+                large.replaceChildren(small);
+                const records = observer.takeRecords();
+                JSON.stringify([width(icon), records.length, records[0].addedNodes.length,
+                    records[0].removedNodes.length])
+                "#
+            )?,
+            "[12,1,1,65536]"
         );
-        assert_eq!(reconciled(&page), 1);
+        assert_eq!(reconciled(&page), 2);
         assert_eq!(
             page.vm_mut().eval(
                 r##"

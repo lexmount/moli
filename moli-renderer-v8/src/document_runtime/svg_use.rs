@@ -58,6 +58,13 @@ impl SvgUseSubscriptions {
 }
 
 impl DocumentRuntime {
+    pub(super) fn observes_svg_use_source_content(&self, node: DomHandle) -> bool {
+        let subscriptions = &self.svg_use_subscriptions.consumers;
+        !subscriptions.is_empty()
+            && svg_use_source_ancestors(&self.dom_host, node)
+                .any(|source| subscriptions.contains_key(&SvgUseDependency::Source(source)))
+    }
+
     /// Resolve local references in the affected author tree scopes. Resource
     /// Document references use the same instance binding after admission.
     pub(super) fn reconcile_svg_use_mutations(
@@ -74,11 +81,7 @@ impl DocumentRuntime {
         if !subscriptions.is_empty() {
             let mut visited = HashSet::new();
             for &changed in &mutations.source_changes {
-                let ancestors = std::iter::successors(Some(changed), |&handle| {
-                    let node = self.dom_host.node(handle)?;
-                    node.parent_node()
-                        .or_else(|| node.as_document_fragment()?.host())
-                });
+                let ancestors = svg_use_source_ancestors(&self.dom_host, changed);
                 for source in ancestors.take_while(|&source| visited.insert(source)) {
                     if let Some(consumers) = subscriptions.get(&SvgUseDependency::Source(source)) {
                         candidates.extend(consumers);
@@ -183,6 +186,17 @@ impl DocumentRuntime {
         );
         invalidated
     }
+}
+
+fn svg_use_source_ancestors(
+    dom: &DomHost,
+    node: DomHandle,
+) -> impl Iterator<Item = DomHandle> + '_ {
+    std::iter::successors(Some(node), |&handle| {
+        let node = dom.node(handle)?;
+        node.parent_node()
+            .or_else(|| node.as_document_fragment()?.host())
+    })
 }
 
 pub(super) fn svg_use_mutations(dom: &DomHost, effects: &DomMutationEffects) -> SvgUseMutations {
