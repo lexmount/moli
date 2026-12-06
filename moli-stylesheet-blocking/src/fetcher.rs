@@ -22,7 +22,7 @@ use crate::types::{
 pub struct StylesheetFetchOptions {
     parameters: Arc<StylesheetFetchOptionsData>,
     render_blocking: bool,
-    parser_data_load: bool,
+    synchronous_data_load: bool,
 }
 
 // Scheduling at request admission does not change which response can be reused.
@@ -86,7 +86,7 @@ impl StylesheetFetchOptions {
                 quirks_mode_mime_compatibility: false,
             }),
             render_blocking: false,
-            parser_data_load: false,
+            synchronous_data_load: false,
         }
     }
 
@@ -99,13 +99,13 @@ impl StylesheetFetchOptions {
         self.render_blocking
     }
 
-    pub(crate) fn with_parser_data_load(mut self, parser_data_load: bool) -> Self {
-        self.parser_data_load = parser_data_load;
+    pub fn with_synchronous_data_load(mut self, synchronous_data_load: bool) -> Self {
+        self.synchronous_data_load = synchronous_data_load;
         self
     }
 
-    pub fn parser_data_load(&self) -> bool {
-        self.parser_data_load
+    pub fn synchronous_data_load(&self) -> bool {
+        self.synchronous_data_load
     }
 
     pub fn with_quirks_mode_mime_compatibility(mut self, enabled: bool) -> Self {
@@ -145,7 +145,7 @@ impl StylesheetFetchOptions {
                 ..Default::default()
             }),
             render_blocking: false,
-            parser_data_load: false,
+            synchronous_data_load: false,
         }
     }
 

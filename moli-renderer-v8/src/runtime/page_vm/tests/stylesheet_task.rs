@@ -67,6 +67,25 @@ async fn wait_for_stylesheet_source(
     );
 }
 
+async fn spawn_stylesheet_http_server(paths: &[&'static str]) -> (Url, JoinHandle<()>) {
+    let responses = paths
+        .iter()
+        .map(|&path| {
+            (
+                path,
+                "HTTP/1.1 200 OK",
+                "body { color: green; }".to_owned(),
+                Duration::ZERO,
+            )
+        })
+        .collect();
+    let (base_url, server) = spawn_path_response_http_server(responses).await;
+    (
+        Url::parse(&format!("{base_url}/fixture.html")).expect("stylesheet fixture URL"),
+        server,
+    )
+}
+
 async fn complete_stylesheet_preload_for_cache_hit(
     page_vm: &mut PageVm,
     wake_rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
@@ -166,6 +185,49 @@ fn stylesheet_checkpoint_marker(page_vm: &mut PageVm, marker: &str) -> anyhow::R
     page_vm
         .vm_mut()
         .eval_without_microtask_checkpoint_for_test(&format!("String(globalThis.{marker})"))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn connected_data_stylesheet_is_visible_during_post_connection_steps() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let document_url = Url::parse("https://example.com/stylesheet-post-connection").unwrap();
+        let (mut page_vm, _resource_source, _wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"
+globalThis.styleObservations = [];
+globalThis.dataStylesheet = document.createElement("link");
+dataStylesheet.rel = "stylesheet";
+dataStylesheet.href = "data:text/css,article%7Bcolor:red%7D";
+dataStylesheet.addEventListener("load", () => styleObservations.push("load"));
+const script = document.createElement("script");
+script.textContent = `styleObservations.push(dataStylesheet.sheet?.cssRules.length ?? "missing")`;
+document.body.append(script, dataStylesheet, document.createElement("iframe"));
+JSON.stringify(styleObservations)
+"#,
+            )?,
+            "[1]",
+        );
+
+        let event = take_next_link_element_event_task_for_test(&mut page_vm)
+            .expect("the connected data stylesheet should queue its load event");
+        page_vm
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                crate::page_task_queue::RendererPageDomManipulationTask::ConnectedStyleEvent(event),
+                &loader,
+            )
+            .await?;
+        assert_eq!(
+            page_vm.vm_mut().eval("JSON.stringify(styleObservations)")?,
+            r#"[1,"load"]"#,
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("stylesheet post-connection test should run");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1344,7 +1406,7 @@ async fn completed_client_settlement_does_not_consume_an_unselected_physical_com
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url = Url::parse("https://example.com/stylesheet-physical-residence").unwrap();
+        let (document_url, server) = spawn_stylesheet_http_server(&["/style.css"]).await;
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         page_vm.vm_mut().eval(
@@ -1352,7 +1414,7 @@ async fn completed_client_settlement_does_not_consume_an_unselected_physical_com
 globalThis.__unselectedPhysicalEvents = [];
 const physical = document.createElement("link");
 physical.rel = "stylesheet";
-physical.href = "data:text/css,.unselected%7Bcolor%3Agreen%7D";
+physical.href = "/style.css";
 physical.addEventListener("load", () => __unselectedPhysicalEvents.push("load"));
 document.head.append(physical);
 "queued"
@@ -1384,6 +1446,7 @@ document.head.append(physical);
             page_vm.has_ready_dom_manipulation_task_for_test(),
             "selecting the physical completion should publish its later link event"
         );
+        server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -1395,14 +1458,14 @@ async fn stylesheet_networking_body_leaves_checkpoint_and_runtime_residence_unto
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url = Url::parse("https://example.com/stylesheet-body-boundary").unwrap();
+        let (document_url, server) = spawn_stylesheet_http_server(&["/style.css"]).await;
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         page_vm.vm_mut().eval(
             r#"
 const link = document.createElement("link");
 link.rel = "stylesheet";
-link.href = "data:text/css,body%7Bcolor%3Argb(1%2C%202%2C%203)%7D";
+link.href = "/style.css";
 document.head.append(link);
 "queued"
 "#,
@@ -1444,6 +1507,7 @@ document.head.append(link);
             outcome.action.into_page_task_completion(),
             PageTaskCompletion::CheckpointOnly
         ));
+        server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -1455,8 +1519,7 @@ async fn selected_stylesheet_networking_terminal_checkpoints_without_dispatching
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url =
-            Url::parse("https://example.com/selected-stylesheet-completion").unwrap();
+        let (document_url, server) = spawn_stylesheet_http_server(&["/style.css"]).await;
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         page_vm.vm_mut().eval(
@@ -1464,7 +1527,7 @@ async fn selected_stylesheet_networking_terminal_checkpoints_without_dispatching
 globalThis.__selectedStylesheetEvents = [];
 const link = document.createElement("link");
 link.rel = "stylesheet";
-link.href = "data:text/css,body%7Bcolor%3Agreen%7D";
+link.href = "/style.css";
 link.addEventListener("load", () => __selectedStylesheetEvents.push("load"));
 document.head.append(link);
 "queued"
@@ -1514,6 +1577,7 @@ document.head.append(link);
             page_vm.has_ready_dom_manipulation_task_for_test(),
             "the later link load event should remain scheduler-visible",
         );
+        server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -1525,8 +1589,7 @@ async fn stale_claimed_stylesheet_terminal_does_not_checkpoint_replacement_docum
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url =
-            Url::parse("https://example.com/stale-stylesheet-completion").unwrap();
+        let (document_url, server) = spawn_stylesheet_http_server(&["/style.css"]).await;
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         let retired_owner = page_vm
@@ -1537,7 +1600,7 @@ async fn stale_claimed_stylesheet_terminal_does_not_checkpoint_replacement_docum
             r#"
 const retired = document.createElement("link");
 retired.rel = "stylesheet";
-retired.href = "data:text/css,body%7Bcolor%3Ared%7D";
+retired.href = "/style.css";
 retired.addEventListener("load", () => {
   throw new Error("retired stylesheet event must not reach the replacement Document");
 });
@@ -1587,6 +1650,7 @@ document.head.append(retired);
             !page_vm.has_ready_dom_manipulation_task_for_test(),
             "a retired completion must not publish an element event for the replacement Document",
         );
+        server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -2982,7 +3046,8 @@ async fn stylesheet_tasks_keep_the_document_owner_captured_before_document_open(
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url = Url::parse("https://example.com/stylesheet-document-open").unwrap();
+        let (document_url, server) =
+            spawn_stylesheet_http_server(&["/retired.css", "/style.css"]).await;
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         let retired_owner = page_vm
@@ -2996,7 +3061,7 @@ globalThis.__exactStyleEvents = [];
 const retired = document.createElement("link");
 retired.id = "retired-style";
 retired.rel = "stylesheet";
-retired.href = "data:text/css,body%7Bcolor%3Ared%7D";
+retired.href = "/retired.css";
 retired.addEventListener("load", () => __exactStyleEvents.push("retired"));
 document.head.append(retired);
 "queued"
@@ -3006,6 +3071,7 @@ document.head.append(retired);
             .vm_mut()
             .prime_document_lifecycle_and_publish_stylesheets();
         assert!(page_vm.vm().document_runtime.has_pending_style_loads());
+        wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
         page_vm.vm_mut().eval(
             r#"
 document.open();
@@ -3020,7 +3086,6 @@ document.close();
             .expect("replacement main Document owner should exist");
         assert_ne!(retired_owner, current_owner);
 
-        wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
         assert!(
             page_vm
                 .run_exact_selected_page_task_for_test(
@@ -3040,7 +3105,7 @@ document.close();
             r#"
 const current = document.createElement("link");
 current.rel = "stylesheet";
-current.href = "data:text/css,body%7Bcolor%3Agreen%7D";
+current.href = "/style.css";
 current.addEventListener("load", () => __exactStyleEvents.push("current"));
 document.head.append(current);
 "queued"
@@ -3075,6 +3140,7 @@ document.head.append(current);
             page_vm.vm_mut().eval("__exactStyleEvents.join('|')")?,
             "current"
         );
+        server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -3090,6 +3156,17 @@ async fn shared_blocking_fetch_publishes_parser_and_link_event_tasks() {
             Url::parse("https://example.com/shared-stylesheet-parser-continuation").unwrap();
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+        let stylesheet_url = Url::parse("data:text/css,body%7Bcolor%3Agreen%7D")?;
+        let href = serde_json::to_string(stylesheet_url.as_str())?;
+        // Both links adopt one pending response from speculative discovery.
+        page_vm
+            .vm_mut()
+            .document_runtime
+            .preload_stylesheet(
+                stylesheet_url,
+                crate::stylesheet_blocking::StylesheetFetchOptions::default(),
+            )
+            .expect("the stylesheet preload should be admitted");
         let owner = page_vm
             .vm()
             .current_main_document_task_owner()
@@ -3099,22 +3176,22 @@ async fn shared_blocking_fetch_publishes_parser_and_link_event_tasks() {
             .document_runtime
             .activate_main_parser_continuation(owner);
 
-        page_vm.vm_mut().eval(
+        page_vm.vm_mut().eval(&format!(
             r#"
 globalThis.__blockingLinkEvents = [];
-for (const id of ["first", "second"]) {
+for (const id of ["first", "second"]) {{
   const blocking = document.createElement("link");
   blocking.id = id;
   blocking.rel = "stylesheet";
-  blocking.href = "data:text/css,body%7Bcolor%3Argb(4%2C%205%2C%206)%7D";
-  blocking.addEventListener("load", () => {
+  blocking.href = {href};
+  blocking.addEventListener("load", () => {{
     globalThis.__blockingLinkEvents.push(id);
-  });
+  }});
   document.head.append(blocking);
-}
+}}
 "queued"
 "#,
-        )?;
+        ))?;
         let blocking_inputs = [
             parser_captured_stylesheet_input_for_test(&page_vm, "first"),
             parser_captured_stylesheet_input_for_test(&page_vm, "second"),
@@ -3435,7 +3512,7 @@ async fn dynamic_stylesheet_completion_does_not_publish_a_parser_continuation() 
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url = Url::parse("https://example.com/dynamic-stylesheet-event").unwrap();
+        let (document_url, server) = spawn_stylesheet_http_server(&["/style.css"]).await;
         let (mut page_vm, _resource_source, mut wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         let owner = page_vm
@@ -3452,7 +3529,7 @@ async fn dynamic_stylesheet_completion_does_not_publish_a_parser_continuation() 
 globalThis.__dynamicStyleEvents = [];
 const dynamicStyle = document.createElement("link");
 dynamicStyle.rel = "stylesheet";
-dynamicStyle.href = "data:text/css,body%7Bcolor%3Argb(1%2C%202%2C%203)%7D";
+dynamicStyle.href = "/style.css";
 dynamicStyle.addEventListener("load", () => __dynamicStyleEvents.push("load"));
 document.head.append(dynamicStyle);
 "queued"
@@ -3487,6 +3564,7 @@ document.head.append(dynamicStyle);
             page_vm.vm_mut().eval("__dynamicStyleEvents.join('|')")?,
             "load"
         );
+        server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
     .await

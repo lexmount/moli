@@ -266,12 +266,13 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         } else {
             None
         };
+        let resolve_synchronous_data = options.synchronous_data_load() && url.scheme() == "data";
         let prepared = moli_stylesheet_blocking::PreparedStylesheetFetch::new(
             self.fetch_stylesheet_resource(document_url, url, options.clone()),
         );
-        // A parser-created alternate sheet can be available before the next
-        // script even when it does not block the parser.
-        let prepared = if options.parser_data_load() {
+        // A local response can install the sheet before the next script runs.
+        // The link's load event still has its own task.
+        let prepared = if resolve_synchronous_data {
             prepared.resolve_if_ready()
         } else {
             prepared

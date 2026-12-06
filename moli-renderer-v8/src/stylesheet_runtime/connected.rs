@@ -116,17 +116,17 @@ pub(crate) struct ConnectedStyleLoadPrimeResult {
     completed_stylesheet_clients: Vec<StylesheetLinkClientTerminal>,
 }
 
-/// One DOM-derived connected-style operation awaiting lifecycle commit.
-///
-/// The plan contains no `ContextHost` state and owns no load-delay token. Its
-/// caller must commit `event_plan` and apply the result synchronously, before
-/// running script or another DOM mutation.
 #[derive(Clone, Debug, Default)]
 pub(in crate::document_runtime) struct ConnectedStyleRequestSource {
     pub(super) csp_source_location: Option<ContentSecurityPolicySourceLocation>,
     pub(super) resource_timing_initiator: Option<crate::context_bootstrap::ResourceTimingInitiator>,
 }
 
+/// One DOM-derived connected-style operation awaiting lifecycle commit.
+///
+/// The plan contains no `ContextHost` state and owns no load-delay token. Its
+/// caller must commit `event_plan` and apply the result synchronously, before
+/// running script or another DOM mutation.
 #[derive(Debug)]
 pub(crate) struct PreparedConnectedStyleLoad {
     owner: DomHandle,
@@ -134,8 +134,7 @@ pub(crate) struct PreparedConnectedStyleLoad {
     remember_before_initial_scan: bool,
     event_plan: ConnectedStyleLoadEventPlan,
     document_referrer_policy: Option<String>,
-    csp_source_location: Option<ContentSecurityPolicySourceLocation>,
-    resource_timing_initiator: Option<crate::context_bootstrap::ResourceTimingInitiator>,
+    request_source: Option<ConnectedStyleRequestSource>,
 }
 
 #[derive(Debug)]
@@ -193,8 +192,7 @@ impl PreparedConnectedStyleLoad {
         &mut self,
         source: ConnectedStyleRequestSource,
     ) {
-        self.csp_source_location = source.csp_source_location;
-        self.resource_timing_initiator = source.resource_timing_initiator;
+        self.request_source = Some(source);
     }
 
     fn new(
@@ -209,8 +207,7 @@ impl PreparedConnectedStyleLoad {
             remember_before_initial_scan,
             event_plan,
             document_referrer_policy: None,
-            csp_source_location: None,
-            resource_timing_initiator: None,
+            request_source: None,
         }
     }
 
@@ -718,10 +715,7 @@ impl DocumentRuntime {
             host_ptr,
             Some(event_admission),
             prepared.document_referrer_policy,
-            Some(ConnectedStyleRequestSource {
-                csp_source_location: prepared.csp_source_location,
-                resource_timing_initiator: prepared.resource_timing_initiator,
-            }),
+            prepared.request_source,
         )
     }
 
@@ -1076,6 +1070,7 @@ impl DocumentRuntime {
         document_referrer_policy: Option<String>,
         source: Option<ConnectedStyleRequestSource>,
     ) -> ConnectedStyleLoadPrimeResult {
+        let from_dom_mutation = source.is_some();
         let ConnectedStyleRequestSource {
             csp_source_location,
             resource_timing_initiator,
@@ -1140,12 +1135,16 @@ impl DocumentRuntime {
             if disposition.is_blocking() {
                 self.note_discovered_live_blocking_stylesheets();
             }
+            let options = disposition.options().clone().with_synchronous_data_load(
+                disposition.options().synchronous_data_load()
+                    || (from_dom_mutation && disposition.url().scheme() == "data"),
+            );
             let fetch = self.stylesheet_lifecycle.fetches.adopt_or_begin_link_load(
                 &stylesheet_fetcher,
                 node_id,
                 document_url.clone(),
                 disposition.url().clone(),
-                disposition.options().clone(),
+                options,
             );
             fetch.set_resource_timing_initiator_url(
                 resource_timing_initiator
