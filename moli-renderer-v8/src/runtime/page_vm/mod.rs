@@ -202,8 +202,6 @@ pub(crate) use page_task_completion::{IntoPageTaskCompletion, PageTaskCompletion
 mod page_bitmap_task;
 mod page_form_navigation;
 mod page_form_navigation_task_completion;
-mod page_text_track_default_mode;
-mod page_text_track_default_mode_task_completion;
 mod page_text_track_load;
 mod page_text_track_load_task_completion;
 mod page_timer;
@@ -280,7 +278,6 @@ pub(crate) use page_service_worker_client_message::AuthorizedCurrentPageServiceW
 pub(crate) use page_service_worker_internal::AuthorizedCurrentPageServiceWorkerInternalTask;
 pub(crate) use page_shared_worker_client_event::AuthorizedCurrentPageSharedWorkerClientEvent;
 pub(crate) use page_storage_event_delivery::AuthorizedCurrentPageStorageEventDelivery;
-pub(crate) use page_text_track_default_mode::AuthorizedCurrentPageTextTrackDefaultMode;
 pub(crate) use page_text_track_load::AuthorizedCurrentPageTextTrackLoad;
 pub(crate) use page_typed_immediate_source::AuthorizedCurrentWindowDocumentTask;
 pub(crate) use page_user_interaction::AuthorizedCurrentPageUserInteractionTask;

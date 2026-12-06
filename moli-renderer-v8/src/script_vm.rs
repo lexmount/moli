@@ -835,7 +835,6 @@ mod bitmap_tasks;
 mod form_navigation;
 mod page_resource_completion_task_completion;
 mod text_search;
-mod text_track_default_mode;
 mod text_track_load;
 mod user_interaction;
 mod view_transition_update;
@@ -851,13 +850,12 @@ pub(crate) use dedicated_worker_client_event_body::DedicatedWorkerClientEventBod
 #[cfg(test)]
 pub(crate) use indexed_db_task_body::IndexedDbStaleTaskCleanupEffect;
 pub(crate) use indexed_db_task_body::IndexedDbTaskBodyEffect;
-pub(crate) use main_document_lifecycle::MainDocumentLifecycleTargetEffect;
 pub(crate) use main_document_lifecycle::{
     MainDocumentLifecycleBody, MainDocumentLifecycleBodyKind, MainDocumentLifecycleCallbackEffect,
     MainDocumentLifecycleCheckpoint, MainDocumentLifecycleCompletion,
     MainDocumentLifecycleEventDispatch, MainDocumentLifecycleExecution,
     MainDocumentLifecycleFailure, MainDocumentLifecycleFollowup, MainDocumentLifecycleStep,
-    MainDocumentLifecycleTargetRejection,
+    MainDocumentLifecycleTargetEffect, MainDocumentLifecycleTargetRejection,
 };
 pub(crate) use native_module::{
     MainDynamicImportGraphFetchBodySettlement, MainNativeModuleSelectedTaskApplication,

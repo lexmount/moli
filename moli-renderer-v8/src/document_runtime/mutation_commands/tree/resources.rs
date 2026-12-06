@@ -373,6 +373,21 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         removal_plan: &TreeRemovalPlan,
     ) {
+        if self
+            .dom_host
+            .is_html_element_named(removal_plan.root, "track")
+            && self
+                .dom_host
+                .node(removal_plan.parent)
+                .and_then(Node::as_element)
+                .is_some_and(|parent| parent.is_html_media())
+        {
+            crate::native_bridge::element::update_text_track_after_tree_change(
+                scope,
+                host_ptr,
+                removal_plan.root,
+            );
+        }
         let mut handles = Vec::new();
         self.collect_subtree_handles_preorder(removal_plan.root, &mut handles);
         for handle in handles {
@@ -409,6 +424,9 @@ impl DocumentRuntime {
             && self.dom_host.first_child(*root).is_none()
         {
             if self.dom_host.is_html_element_named(*root, "track") {
+                crate::native_bridge::element::update_text_track_after_tree_change(
+                    scope, host_ptr, *root,
+                );
                 crate::native_bridge::element::queue_default_text_track_mode_if_needed(
                     scope, host_ptr, *root,
                 );
@@ -427,6 +445,9 @@ impl DocumentRuntime {
             self.push_child_handles(&mut stack, handle);
         }
         for track in tracks {
+            crate::native_bridge::element::update_text_track_after_tree_change(
+                scope, host_ptr, track,
+            );
             crate::native_bridge::element::queue_default_text_track_mode_if_needed(
                 scope, host_ptr, track,
             );

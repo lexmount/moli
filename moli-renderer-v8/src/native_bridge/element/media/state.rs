@@ -300,11 +300,12 @@ pub(crate) fn seek_media_to(
     {
         let runtime = unsafe { &mut *runtime_ptr };
         let duration = runtime.media_duration(handle).unwrap_or(f64::INFINITY);
+        runtime.hide_media_poster(handle);
+        runtime.reset_media_text_track_position(handle);
         runtime.set_media_seeking(handle, true);
         runtime.set_media_current_time(handle, position.max(0.0).min(duration));
     }
     schedule_media_seek_completion(scope, runtime_ptr, handle);
-    refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
 }
 
 fn schedule_media_seek_completion(
@@ -410,6 +411,7 @@ pub(crate) fn dispatch_media_seek_completion(
     {
         unsafe { &mut *runtime_ptr }.update_video_clock(scope, handle);
     }
+    refresh_media_active_text_track_cues(scope, runtime_ptr, handle);
     // The completed seek owns its notification even if timeupdate starts a
     // new seek. Resource replacement still retires it through the load epoch.
     unsafe { &mut *runtime_ptr }.queue_media_seeked(scope, handle);

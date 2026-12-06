@@ -250,6 +250,25 @@ async fn run_next_page_media_element_event_for_test(
     );
 }
 
+async fn run_page_text_track_selection_for_test(
+    page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) {
+    use crate::page_task_queue::RendererPageMediaElementEventTaskKind;
+
+    for kind in [
+        RendererPageMediaElementEventTaskKind::TextTrackListEvent,
+        RendererPageMediaElementEventTaskKind::TextTrackSelection,
+    ] {
+        assert!(
+            page.run_next_media_element_event_of_kind_for_test(kind, loader)
+                .await
+                .expect("text-track media tasks should execute"),
+            "expected the media source's {kind:?} task"
+        );
+    }
+}
+
 /// Drain the finite child semantic bootstrap/lifecycle chain through the
 /// production Page selected-task dispatcher.
 ///
@@ -2125,6 +2144,25 @@ fn finish_main_document_load_for_test(vm: &mut ScriptVm) {
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .unwrap();
     vm.dispatch_main_document_domcontentloaded_lifecycle(owner);
+    if let Some(residence) = vm._page_task_residence_for_executor_test.as_ref()
+        && residence
+            .task_sources()
+            .take_scheduler_task_for_executor_test(|descriptor| {
+                matches!(
+                    descriptor,
+                    crate::page_task_queue::RendererPageReadyDescriptor::DomManipulation {
+                        owner: crate::page_task_queue::RendererPageDomManipulationOwner::CheckDocumentCompletion(target),
+                        ..
+                    } if target.document_owner() == owner
+                )
+            })
+            .is_some()
+    {
+        assert!(matches!(
+            vm.take_main_document_completion_check(owner),
+            Some(crate::frame_owner_model::MainDocumentCompletionCheck::DispatchWindowLoad)
+        ));
+    }
     assert!(
         vm.dispatch_main_document_window_load_lifecycle(owner)
             .unwrap()

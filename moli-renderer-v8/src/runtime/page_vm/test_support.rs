@@ -386,6 +386,19 @@ impl PageVmTaskExecutorTestHarness {
             .await
     }
 
+    pub(crate) async fn run_next_media_element_event_of_kind_for_test(
+        &mut self,
+        kind: crate::page_task_queue::RendererPageMediaElementEventTaskKind,
+        loader: &ResourceRequestClient,
+    ) -> anyhow::Result<bool> {
+        self.selected_task_local_set
+            .run_until(
+                self.page_vm
+                    .run_next_media_element_event_of_kind_for_test(kind, loader),
+            )
+            .await
+    }
+
     pub(crate) async fn run_one_rendering_update_executor_turn(
         &mut self,
         loader: &ResourceRequestClient,

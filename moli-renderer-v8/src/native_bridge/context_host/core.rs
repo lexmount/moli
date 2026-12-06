@@ -618,8 +618,6 @@ impl PageScriptHost {
             webtransport_tasks: super::webtransport_tasks::WebTransportTaskState::default(),
             element_toggle_events: super::element_toggle_events::ElementToggleEventState::default(),
             form_navigations: super::form_navigations::FormNavigationState::default(),
-            text_track_default_modes:
-                super::text_track_default_modes::TextTrackDefaultModeState::default(),
             child_document_script_ready_tasks:
                 super::document_script_ready_inputs::ChildDocumentScriptReadyTaskLedger::default(),
             child_runtime_script_order:
@@ -1263,18 +1261,6 @@ impl PageScriptHost {
             )
             .dom_manipulation()
             .form_navigation()
-    }
-
-    pub(crate) fn page_text_track_default_mode_sender(
-        &self,
-    ) -> crate::page_task_queue::RendererPageTextTrackDefaultModeSender {
-        self.page_task_capabilities
-            .get()
-            .expect(
-                "a live Page Window must install its complete Page task capabilities before queuing text-track default-mode work",
-            )
-            .dom_manipulation()
-            .text_track_default_mode()
     }
 
     pub(crate) fn page_text_track_load_sender(

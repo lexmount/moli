@@ -624,22 +624,21 @@ pub(in crate::native_bridge) use images::{
     image_natural_width_getter_function, image_width_getter_function, image_width_setter_function,
     image_x_getter_function, image_y_getter_function,
 };
-pub(crate) use media::dispatch_text_track_list_change;
 pub(in crate::native_bridge) use media::queue_text_track_load_if_source;
 pub(crate) use media::{
-    MediaLoadEventPhase, apply_default_text_track_mode_for_track, apply_media_resource_selection,
+    MediaLoadEventPhase, apply_default_text_track_modes_for_media, apply_media_resource_selection,
     apply_text_track_load_task, dispatch_media_load_event_phase, dispatch_media_seek_completion,
     dispatch_media_seeking_event, dispatch_text_track_list_event,
     queue_default_text_track_mode_if_needed, queue_media_canplay_after_text_tracks,
     queue_media_load_for_explicit_request, queue_media_load_if_needed,
     queue_media_load_if_source_or_loading_change, queue_media_load_network_terminal_followup,
     queue_revealed_lazy_media_loads, queue_text_track_load_if_needed,
-    queue_text_track_terminal_followup, seek_media_to,
+    queue_text_track_terminal_followup, seek_media_to, update_text_track_after_tree_change,
 };
 pub(super) use media::{
-    apply_default_text_track_modes_for_media, media_add_text_track_callback,
-    media_autoplay_getter_function, media_autoplay_setter_function, media_buffered_getter_function,
-    media_can_play_type_callback, media_controls_getter_function, media_controls_setter_function,
+    advance_media_text_track_cues, media_add_text_track_callback, media_autoplay_getter_function,
+    media_autoplay_setter_function, media_buffered_getter_function, media_can_play_type_callback,
+    media_controls_getter_function, media_controls_setter_function,
     media_cross_origin_getter_function, media_cross_origin_setter_function,
     media_current_time_getter_function, media_current_time_setter_function,
     media_default_muted_getter_function, media_default_muted_setter_function,
