@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::{
-    finish_runtime_mutation_effects, finish_runtime_script_start_candidate,
+    StyloElementState, finish_runtime_mutation_effects, finish_runtime_script_start_candidate,
     tree::{TreeInsertionPlan, TreeInsertionPostConnectionStep, TreeReactionDispatchPolicy},
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
     mutation_coordinator::{
         ConnectedScriptMutationPolicy, RuntimeMutationOptions, ScriptStartRequest,
     },
-    native_bridge::{PageScriptHost, document::XHTML_NS},
+    native_bridge::PageScriptHost,
     util::context_host_ptr_from_global_bridge,
 };
 
@@ -19,17 +19,6 @@ pub(super) struct OptionOwnerSelection {
     option: DomHandle,
     select: DomHandle,
     was_selected: bool,
-}
-
-fn is_excluded_from_selectedcontent(node: &Node) -> bool {
-    node.as_element().is_some_and(|element| {
-        element.is_svg_element("script")
-            || (element.namespace() == XHTML_NS
-                && matches!(
-                    element.local_name(),
-                    "script" | "frame" | "iframe" | "embed" | "object"
-                ))
-    })
 }
 
 fn selectedcontent_update_microtask_callback(
@@ -52,7 +41,7 @@ fn selectedcontent_update_microtask_callback(
         return;
     }
     let runtime: &mut DocumentRuntime = unsafe { &mut *host_ptr };
-    let _ = runtime.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, select);
+    let _ = runtime.rebuild_selectedcontents_in_reaction_scope(scope, host_ptr, select);
 }
 
 impl DocumentRuntime {
@@ -230,15 +219,16 @@ impl DocumentRuntime {
                 TreeInsertionPostConnectionStep::SelectedContent { .. } => self
                     .dom_host
                     .selectedcontent_nearest_ancestor_select(handle),
-                TreeInsertionPostConnectionStep::OptionElement { .. } => {
-                    self.dom_host.option_nearest_ancestor_select(handle)
-                }
+                TreeInsertionPostConnectionStep::OptionElement { .. } => self
+                    .dom_host
+                    .option_nearest_ancestor_select(handle)
+                    .filter(|&select| !self.is_multiple_select(select)),
             };
             // Earlier post-connection steps can queue or consume the update.
             if let Some(select) = select
                 && unsafe { &mut *host_ptr }.take_pending_selectedcontent_update(select)
             {
-                let _ = self.sync_selectedcontents_for_select_appending_to_current_reaction_queue(
+                let _ = self.rebuild_selectedcontents_appending_to_current_reaction_queue(
                     scope, host_ptr, select,
                 );
             }
@@ -270,8 +260,20 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         select: DomHandle,
     ) -> bool {
+        if self.is_multiple_select(select) {
+            return self.sync_multiselect_option_clones(host_ptr, select, None);
+        }
+        self.rebuild_selectedcontents_in_reaction_scope(scope, host_ptr, select)
+    }
+
+    pub(super) fn rebuild_selectedcontents_in_reaction_scope(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+    ) -> bool {
         custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-            self.sync_selectedcontents_for_select_appending_to_current_reaction_queue(
+            self.rebuild_selectedcontents_appending_to_current_reaction_queue(
                 scope, host_ptr, select,
             )
         })
@@ -295,10 +297,11 @@ impl DocumentRuntime {
         let Some(select) = self.dom_host.option_nearest_ancestor_select(option) else {
             return false;
         };
-        if self
-            .dom_host
-            .select_selectedcontent_elements(select)
-            .is_empty()
+        if self.is_multiple_select(select)
+            || self
+                .dom_host
+                .select_selectedcontent_elements(select)
+                .is_empty()
         {
             return false;
         }
@@ -311,9 +314,7 @@ impl DocumentRuntime {
         {
             return false;
         }
-        self.sync_selectedcontents_for_select_appending_to_current_reaction_queue(
-            scope, host_ptr, select,
-        )
+        self.rebuild_selectedcontents_appending_to_current_reaction_queue(scope, host_ptr, select)
     }
 
     fn queue_selectedcontent_updates_for_tree_insertion(
@@ -330,14 +331,12 @@ impl DocumentRuntime {
         );
         let mut selected_options = HashMap::new();
         for &step in &insertion_plan.post_connection_steps {
-            if !self.dom_host.is_connected(step.handle()) {
-                continue;
-            }
+            let connected = self.dom_host.is_connected(step.handle());
             let select = match step {
                 TreeInsertionPostConnectionStep::SelectedContent {
                     handle,
                     previous_select,
-                } => self
+                } if connected => self
                     .dom_host
                     .selectedcontent_nearest_ancestor_select(handle)
                     .filter(|&select| !is_atomic_move || previous_select != Some(select)),
@@ -348,7 +347,16 @@ impl DocumentRuntime {
                     .dom_host
                     .option_nearest_ancestor_select(handle)
                     .filter(|&select| {
-                        if is_atomic_move && previous_select == Some(select) {
+                        if self.is_multiple_select(select) {
+                            // Reordering existing options changes the order of the clones.
+                            return previous_select != Some(select)
+                                || insertion_plan.parent == select
+                                || self
+                                    .dom_host
+                                    .dom()
+                                    .is_ancestor(select, insertion_plan.parent);
+                        }
+                        if !connected || (is_atomic_move && previous_select == Some(select)) {
                             return false;
                         }
                         let selected_option =
@@ -370,7 +378,8 @@ impl DocumentRuntime {
                                 && previous_select != Some(select)
                                 && selected_option.is_some())
                     }),
-                TreeInsertionPostConnectionStep::Script(_)
+                TreeInsertionPostConnectionStep::SelectedContent { .. }
+                | TreeInsertionPostConnectionStep::Script(_)
                 | TreeInsertionPostConnectionStep::ChildFrame(_)
                 | TreeInsertionPostConnectionStep::MetaElement(_) => None,
             };
@@ -386,6 +395,15 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         select: DomHandle,
     ) {
+        if self.is_multiple_select(select)
+            && self
+                .dom_host
+                .node(select)
+                .and_then(Node::as_element)
+                .is_some_and(|element| element.select_children_parsing())
+        {
+            return;
+        }
         if !unsafe { &mut *host_ptr }.mark_pending_selectedcontent_update(select) {
             return;
         }
@@ -414,6 +432,7 @@ impl DocumentRuntime {
         {
             if self.dom_host.option_nearest_ancestor_select(option) != Some(select)
                 && (was_selected
+                    || self.is_multiple_select(select)
                     || !self
                         .dom_host
                         .select_selected_option_elements(select)
@@ -440,6 +459,14 @@ impl DocumentRuntime {
             let Some(select) = self.dom_host.option_nearest_ancestor_select(option) else {
                 continue;
             };
+            if self.is_multiple_select(select) {
+                owners.push(OptionOwnerSelection {
+                    option,
+                    select,
+                    was_selected: false,
+                });
+                continue;
+            }
             let selected_option = *selected_options.entry(select).or_insert_with(|| {
                 self.dom_host
                     .select_selected_option_elements(select)
@@ -465,7 +492,16 @@ impl DocumentRuntime {
         owners
     }
 
-    pub(crate) fn sync_selectedcontents_for_select_appending_to_current_reaction_queue(
+    pub(crate) fn is_multiple_select(&self, select: DomHandle) -> bool {
+        self.dom_host
+            .node(select)
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.is_html_select() && element.has_attribute_ns("", "multiple")
+            })
+    }
+
+    pub(crate) fn rebuild_selectedcontents_appending_to_current_reaction_queue(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
@@ -474,7 +510,11 @@ impl DocumentRuntime {
         let Some(select_element) = self.dom_host.node(select).and_then(Node::as_element) else {
             return false;
         };
-        if !select_element.is_html_select() || select_element.has_attribute("multiple") {
+        if !select_element.is_html_select() {
+            return false;
+        }
+        let multiple = select_element.has_attribute_ns("", "multiple");
+        if multiple && select_element.select_children_parsing() {
             return false;
         }
         let _ = unsafe { &mut *host_ptr }.take_pending_selectedcontent_update(select);
@@ -483,19 +523,73 @@ impl DocumentRuntime {
         if targets.is_empty() {
             return false;
         }
-        let selected_option = self
-            .dom_host
-            .select_selected_option_elements(select)
-            .first()
-            .copied();
+        let options = if multiple {
+            self.dom_host.select_option_elements(select)
+        } else {
+            self.dom_host.select_selected_option_elements(select)
+        };
+        let options = if multiple {
+            &options
+        } else {
+            &options[..options.len().min(1)]
+        };
         let mut changed = false;
         for target in targets {
             changed |= self.clone_selected_option_contents_into_selectedcontent(
-                scope,
-                host_ptr,
-                target,
-                selected_option,
+                scope, host_ptr, target, options, multiple,
             );
+        }
+        changed
+    }
+
+    pub(super) fn sync_multiselect_option_clones(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        changed_option: Option<DomHandle>,
+    ) -> bool {
+        let mut changed = false;
+        for selectedcontent in self.dom_host.select_selectedcontent_elements(select) {
+            let children = self
+                .dom_host
+                .child_handles(selectedcontent)
+                .collect::<Vec<_>>();
+            for child in children {
+                let Some(element) = self.dom_host.node(child).and_then(Node::as_element) else {
+                    continue;
+                };
+                let Some(source) = element
+                    .source_option()
+                    .filter(|&source| changed_option.is_none_or(|option| option == source))
+                else {
+                    continue;
+                };
+                let Some(selected) = self
+                    .dom_host
+                    .node(source)
+                    .and_then(Node::as_element)
+                    .map(|option| option.selected())
+                else {
+                    continue;
+                };
+                if element.selected() == selected {
+                    continue;
+                }
+                let runtime = unsafe { &mut *host_ptr };
+                let old_state = runtime.retained_current_element_state(child);
+                let dirty = element.selected_dirty();
+                if self
+                    .dom_host
+                    .set_selected_state_with_dirty(child, selected, dirty)
+                {
+                    runtime.note_element_state_style_activity_with_old_state(
+                        child,
+                        StyloElementState::CHECKED,
+                        old_state,
+                    );
+                    changed = true;
+                }
+            }
         }
         changed
     }
@@ -505,39 +599,22 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         selectedcontent: DomHandle,
-        selected_option: Option<DomHandle>,
+        options: &[DomHandle],
+        multiple: bool,
     ) -> bool {
-        let Some(document) = self.dom_host.owner_document_handle(selectedcontent) else {
+        let Some((fragment, source_pairs)) =
+            self.dom_host
+                .clone_selectedcontent_options(selectedcontent, options, multiple)
+        else {
             return false;
         };
-        let fragment = self.create_document_fragment_for_document(document);
-        if let Some(option) = selected_option {
-            let source_children = self.dom_host.child_handles(option).collect::<Vec<_>>();
-            for source_child in source_children {
-                if self
-                    .dom_host
-                    .node(source_child)
-                    .is_some_and(is_excluded_from_selectedcontent)
-                {
-                    continue;
-                }
-                let Some(clone) = self.clone_node_before_upgrade(
-                    scope,
-                    host_ptr,
-                    source_child,
-                    true,
-                    Some(is_excluded_from_selectedcontent),
-                ) else {
-                    return false;
-                };
-                if !self
-                    .dom_host
-                    .append_child_without_mutation_effects(fragment, clone)
-                {
-                    return false;
-                }
-            }
-        }
+        self.initialize_cloned_event_handler_content_attributes(scope, host_ptr, fragment);
+        let registry_retargets = custom_elements::registry_association_retargets_for_clone(
+            host_ptr,
+            fragment,
+            &source_pairs,
+        );
+        custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
 
         // Cloning enqueues upgrades before replace-all enqueues reactions for
         // the removed children. Invoke them after both trees are in place.

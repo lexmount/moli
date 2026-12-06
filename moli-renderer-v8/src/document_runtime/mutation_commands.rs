@@ -1995,22 +1995,50 @@ impl DocumentRuntime {
 
     pub(crate) fn set_selected_state_with_dirty(
         &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
+        _scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         selected: bool,
         dirty: bool,
     ) -> bool {
-        let _ = scope;
+        let (changed, changed_option_select) =
+            self.write_option_selected_state(host_ptr, handle, selected, dirty);
+        if changed
+            && let Some(select) =
+                changed_option_select.filter(|&select| self.is_multiple_select(select))
+        {
+            self.sync_multiselect_option_clones(host_ptr, select, Some(handle));
+        }
+        changed
+    }
+
+    pub(crate) fn set_multiselect_option_selected(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        option: DomHandle,
+        selected: bool,
+    ) {
+        self.write_option_selected_state(host_ptr, option, selected, true);
+        self.sync_multiselect_option_clones(host_ptr, select, None);
+    }
+
+    fn write_option_selected_state(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        selected: bool,
+        dirty: bool,
+    ) -> (bool, Option<DomHandle>) {
         let runtime = unsafe { &*host_ptr };
         let old_state = runtime.retained_current_element_state(handle);
-        let validity = self
+        let changed_option_select = self
             .dom_host
             .node(handle)
             .and_then(Node::as_element)
             .filter(|option| option.selected() != selected)
-            .and_then(|_| self.dom_host.option_nearest_ancestor_select(handle))
-            .map(|select| runtime.snapshot_select_validity(select));
+            .and_then(|_| self.dom_host.option_nearest_ancestor_select(handle));
+        let validity = changed_option_select.map(|select| runtime.snapshot_select_validity(select));
         let changed = self
             .dom_host
             .set_selected_state_with_dirty(handle, selected, dirty);
@@ -2023,7 +2051,7 @@ impl DocumentRuntime {
                 old_state,
             );
         }
-        changed
+        (changed, changed_option_select)
     }
 
     pub(crate) fn set_indeterminate_state(
@@ -2298,6 +2326,11 @@ pub(super) fn finish_runtime_mutation_effects(
             StyloElementState::CHECKED,
             None,
         );
+        if let Some(select) = runtime.dom_host().option_nearest_ancestor_select(option)
+            && runtime.is_multiple_select(select)
+        {
+            runtime.sync_multiselect_option_clones(host_ptr, select, Some(option));
+        }
     }
     for radio in radio_checkedness_changes {
         unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
@@ -2315,7 +2348,7 @@ pub(super) fn finish_runtime_mutation_effects(
             unsafe { &mut *host_ptr }
                 .note_element_state_style_activity_with_old_state(element, state, None);
         }
-        let _ = runtime.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, select);
+        let _ = runtime.rebuild_selectedcontents_in_reaction_scope(scope, host_ptr, select);
     }
 
     if !document_followups_deferred_to_parser_owner {

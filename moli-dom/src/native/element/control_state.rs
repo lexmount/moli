@@ -6,7 +6,10 @@ use crate::native::{DomStringValue, NativeNodeId};
 use indexmap::IndexSet;
 use moli_css_parse::ColorWellSpace;
 use moli_html_input_type::{InputType, InputValueMode};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectedFile {
@@ -151,8 +154,10 @@ pub struct ElementControlState {
     checked_dirty: bool,
     selected: Option<bool>,
     selected_dirty: bool,
+    pub(super) source_option: Option<NativeNodeId>,
     output_default_value: Option<String>,
     select_explicit_none: bool,
+    pub(super) select_parser_aborted: Option<Arc<AtomicBool>>,
     indeterminate: bool,
     script: Option<Box<ScriptElementState>>,
     style_children_parsing: bool,
@@ -207,6 +212,10 @@ impl ElementControlState {
         &mut self,
         handles: &HashMap<NativeNodeId, NativeNodeId>,
     ) {
+        // A clone can move independently of the source option to another host.
+        self.source_option = self
+            .source_option
+            .and_then(|source| handles.get(&source).copied());
         if let Some(focused) = self.dialog_previously_focused_element.as_mut() {
             *focused = handles[focused];
         }

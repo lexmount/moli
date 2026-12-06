@@ -16,6 +16,11 @@ pub use interface_names::{
 pub use svg::{SvgElementRef, SvgGeometryRef};
 pub use svg_user_transform::SvgUserTransform;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use super::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 use attribute::{normalized_option_text_content, split_class_names};
 use html5ever::{LocalName, Namespace, Prefix};
@@ -782,6 +787,21 @@ impl Element {
         self.control_state().selected().unwrap_or(false)
     }
 
+    pub fn source_option(&self) -> Option<NativeNodeId> {
+        self.control_state().source_option
+    }
+
+    pub(super) fn set_source_option(&mut self, option: NativeNodeId) {
+        self.control_state_mut().source_option = Some(option);
+    }
+
+    pub fn select_children_parsing(&self) -> bool {
+        self.control_state()
+            .select_parser_aborted
+            .as_ref()
+            .is_some_and(|aborted| !aborted.load(Ordering::Relaxed))
+    }
+
     pub fn output_default_value(&self) -> Option<&str> {
         self.control_state().output_default_value()
     }
@@ -1080,16 +1100,26 @@ impl Element {
             .finish_parsing_script_children(source)
     }
 
-    pub(in crate::native) fn begin_parsing_children(&mut self) -> bool {
+    pub(in crate::native) fn begin_parsing_children(
+        &mut self,
+        parser_aborted: &Arc<AtomicBool>,
+    ) -> bool {
         if self.is_inline_style_element() {
             self.control_state_mut().begin_parsing_style_children();
             true
         } else if self.is_html_element("link") {
             self.control_state_mut().begin_parsing_link_children();
             true
+        } else if self.is_html_select() {
+            self.control_state_mut().select_parser_aborted = Some(Arc::clone(parser_aborted));
+            true
         } else {
             self.is_script_element()
         }
+    }
+
+    pub(super) fn finish_parsing_select_children(&mut self) {
+        self.control_state_mut().select_parser_aborted = None;
     }
 
     pub fn finish_parsing_link_children(&mut self) -> bool {
