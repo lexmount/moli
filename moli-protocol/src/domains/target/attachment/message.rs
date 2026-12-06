@@ -104,7 +104,6 @@ impl PreparedTargetMessage {
     }
 
     fn into_workflow(self, access: ProtocolStateHandle) -> PreparedCommandWorkflow {
-        let wait_lifetime = self.command.wait_lifetime();
         let recovery = self.command.recovery_scope();
         let owner = self.command.output_owner();
         let session_id = self.session_id.clone();
@@ -121,7 +120,6 @@ impl PreparedTargetMessage {
         })
         .cancel_on_waiter_drop()
         .with_start_terminal(CommandOutputPlan::success())
-        .with_wait_lifetime(wait_lifetime)
         .with_failure_cleanup(move |response| {
             recovery_workflow(failure_access, recovery, owner, session_id, strip, response)
         })

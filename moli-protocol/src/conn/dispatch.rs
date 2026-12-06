@@ -194,14 +194,6 @@ impl PendingCdpCommandDispatch {
             || matches!(&self.inner, PendingCdpCommandDispatchKind::Native(pending) if pending.continues_after_session_detachment())
     }
 
-    pub fn wait_lifetime(&self) -> Option<CommandWaitLifetime> {
-        match &self.inner {
-            PendingCdpCommandDispatchKind::Fetch(pending) => pending.wait_lifetime(),
-            PendingCdpCommandDispatchKind::Workflow(pending) => pending.wait_lifetime(),
-            _ => None,
-        }
-    }
-
     fn new(inner: PendingCdpCommandDispatchKind, scheduler_events: Vec<CdpSchedulerEvent>) -> Self {
         Self {
             inner,
@@ -1492,23 +1484,13 @@ impl CdpConnection {
             CompletedCdpCommandDispatchKind::Fetch(completed) => {
                 let command_id = completed.command_id();
                 let session_id = completed.session_id().map(str::to_owned);
-                return match crate::domains::fetch::complete_pending_fetch_command(self, completed)
-                {
-                    crate::domains::fetch::FetchCommandCompletion::Workflow(workflow) => self
-                        .start_command_workflow(
-                            workflow,
-                            command_id,
-                            session_id.as_deref(),
-                            command_context,
-                        ),
-                    crate::domains::fetch::FetchCommandCompletion::Complete(plan) => self
-                        .complete_with_output_plan(
-                            command_context,
-                            plan,
-                            command_id,
-                            session_id.as_deref(),
-                        ),
-                };
+                let plan = crate::domains::fetch::complete_pending_fetch_command(self, completed);
+                return self.complete_with_output_plan(
+                    command_context,
+                    plan,
+                    command_id,
+                    session_id.as_deref(),
+                );
             }
             CompletedCdpCommandDispatchKind::Workflow(completed) => {
                 let command_id = completed.command_id;

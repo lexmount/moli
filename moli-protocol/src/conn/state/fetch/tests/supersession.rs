@@ -317,9 +317,8 @@ async fn failing_a_request_can_take_and_cancel_its_in_progress_body_read() {
     let transfer = fetch
         .take_fetch_response_transfer_for_cancellation("response")
         .unwrap();
-    let (failed_token, _, result) = transfer.fail(moli_fetch::FetchCancelled.into());
+    let (failed_token, _) = transfer.into_navigation();
     assert_eq!(failed_token, Some(token));
-    assert!(result.unwrap_err().is::<moli_fetch::FetchCancelled>());
     assert!(stream.cancellation.is_cancelled());
     drop(stream.chunks);
     stream

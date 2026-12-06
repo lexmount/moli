@@ -55,7 +55,7 @@ async fn response_stage_pause_happens_before_navigation_body_eof() {
 
     tokio::time::timeout(
         std::time::Duration::from_millis(300),
-        ctx.continue_request_and_wait_for_navigation(json!({
+        ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
             "id": 362,
             "method": "Fetch.continueRequest",
             "sessionId": "SID-1",
@@ -93,7 +93,7 @@ async fn response_stage_pause_happens_before_navigation_body_eof() {
     });
 
     tail_tx.send(()).unwrap();
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 363,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -392,7 +392,7 @@ lateBinding("author-script");
     .await;
     ctx.expect_result(36_505, json!({}), Some("SID-1"));
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 36_506,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -596,7 +596,7 @@ async fn response_stage_xml_commit_uses_live_configuration_before_first_author_s
     .await;
     ctx.expect_result(36_555, json!({}), Some("SID-1"));
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 36_556,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -768,7 +768,7 @@ async fn fulfill_request_commit_uses_configuration_added_while_paused_before_aut
         )
         .as_bytes(),
     );
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 36_606,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -1073,7 +1073,7 @@ async fn assert_interleaved_response_heads(pause_old_document: bool) {
         return;
     }
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 368,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -1314,7 +1314,7 @@ async fn response_stage_continue_response_publishes_one_main_document_network_co
     };
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 366,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -1324,7 +1324,7 @@ async fn response_stage_continue_response_publishes_one_main_document_network_co
     ctx.expect_result(366, json!({}), Some("SID-1"));
     take_main_document_response_pause(&mut ctx);
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 367,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -1421,7 +1421,7 @@ async fn continue_response_can_override_status_and_headers() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 352,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -1449,7 +1449,7 @@ async fn continue_response_can_override_status_and_headers() {
     );
     assert_eq!(ctx.take_one()["method"], "Fetch.requestPaused");
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 353,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -1628,7 +1628,7 @@ async fn continue_response_header_override_keeps_streaming_parser_body() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 366,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -1640,7 +1640,7 @@ async fn continue_response_header_override_keeps_streaming_parser_body() {
 
     tokio::time::timeout(
         std::time::Duration::from_secs(4),
-        ctx.process_async(json!({
+        ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
             "id": 367,
             "method": "Fetch.continueResponse",
             "sessionId": "SID-1",
@@ -1744,7 +1744,7 @@ async fn response_stage_navigation_request_paused_includes_synthesized_cookie_he
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 3_533,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -1825,7 +1825,7 @@ async fn continue_response_with_binary_response_headers_overrides_headers() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 356,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -1835,7 +1835,7 @@ async fn continue_response_with_binary_response_headers_overrides_headers() {
     ctx.expect_result(356, json!({}), Some("SID-1"));
     assert_eq!(ctx.take_one()["method"], "Fetch.requestPaused");
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 357,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -1920,7 +1920,7 @@ async fn fail_request_at_response_stage_aborts_navigation() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 327,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2056,7 +2056,7 @@ async fn fulfill_request_at_response_stage_replaces_the_network_response_once() 
         "network",
     );
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 371,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -2169,7 +2169,7 @@ async fn fulfilling_navigation_after_see_other_stores_cookie_at_final_url() {
     let paused = ctx.take_first_matching("final navigation response pause", final_pause);
     assert_eq!(paused["params"]["request"]["method"], "GET");
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 505, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
         "params": {
             "requestId": paused["params"]["requestId"],
@@ -2253,7 +2253,7 @@ async fn take_response_body_as_stream_at_response_stage_returns_stream_and_keeps
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 331,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2330,7 +2330,7 @@ async fn take_response_body_as_stream_at_response_stage_returns_stream_and_keeps
     .await;
     ctx.expect_result(336, json!({}), None);
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 337,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -2404,7 +2404,7 @@ async fn continue_response_rejects_while_response_body_stream_is_active() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 339,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2529,7 +2529,7 @@ async fn io_close_cancels_active_response_body_stream_and_request_id() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 347,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2630,7 +2630,7 @@ async fn get_response_body_does_not_consume_active_response_body_stream() {
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 363,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2790,7 +2790,7 @@ async fn fulfill_request_cancels_active_response_body_stream_and_uses_synthetic_
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 347,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2813,7 +2813,7 @@ async fn fulfill_request_cancels_active_response_body_stream_and_uses_synthetic_
         Some("SID-1"),
     );
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 349,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -2895,7 +2895,7 @@ async fn fail_request_cancels_active_response_body_stream_and_fails_navigation()
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 353,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -2987,7 +2987,7 @@ async fn clear_browser_cache_cancels_active_response_body_stream_without_stale_r
     let paused = take_main_document_request_pause(&mut ctx).await;
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 359,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3144,7 +3144,7 @@ async fn fulfill_request_completes_navigation_with_synthetic_response() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 38,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -3243,18 +3243,28 @@ async fn fulfilled_main_document_network_completion_precedes_early_journal_load(
             }))
             .unwrap();
             let mut context = CommandDispatchContext::default();
-            let CdpCommandTaskStep::Pending(pending) = ctx.with_fixture(|conn| {
+            let CdpCommandTaskStep::Complete(accepted) = ctx.with_fixture(|conn| {
                 conn.start_parsed_command_dispatch_with_context(&command, &mut context)
             }) else {
-                panic!("fulfillment requires the native navigation wait");
+                panic!("fulfillment acknowledges before the target commits");
             };
+            let work = ctx.with_fixture(|conn| conn.take_published_protocol_work())
+                .into_iter()
+                .find(|work| work.kind() == crate::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction)
+                .expect("the target owns the accepted fulfillment");
+            let (messages, scheduler_events) = ctx.route_completed_command_outcome_for_test(accepted).await;
+            ctx.sent.extend(messages);
+            ctx.route_direct_command_output_for_test(Vec::new(), scheduler_events).await;
+            ctx.expect_result(38, json!({}), Some("SID-1"));
+
+            let pending = ctx.with_fixture(|conn| conn.try_start_owned_protocol_scheduler_work(work)).unwrap().unwrap();
             let completed = ctx
                 .route_load_before_navigation_completion_for_test(network_id, pending.wait())
                 .await;
             assert!(
                 !ctx.sent
                     .iter()
-                    .any(|message| message["id"] == 37 || message["id"] == 38),
+                    .any(|message| message["id"] == 37),
                 "the navigation protocol tail is still held"
             );
             assert!(
@@ -3269,25 +3279,8 @@ async fn fulfilled_main_document_network_completion_precedes_early_journal_load(
                     .iter()
                     .any(|message| message["method"] == "Page.loadEventFired")
             );
-            let mut step = ctx.with_fixture(|conn| {
-                conn.complete_command_dispatch_with_context(completed, &mut context)
-            });
-            let outcome = loop {
-                match step {
-                    CdpCommandTaskStep::Complete(outcome) => break outcome,
-                    CdpCommandTaskStep::Pending(pending) => {
-                        let completed = ctx.drive_owned_wait(pending.wait()).await;
-                        step = ctx.with_fixture(|conn| {
-                            conn.complete_command_dispatch_with_context(completed, &mut context)
-                        });
-                    }
-                }
-            };
-            let (messages, scheduler_events) =
-                ctx.route_completed_command_outcome_for_test(outcome).await;
-            ctx.sent.extend(messages);
-            ctx.route_direct_command_output_for_test(Vec::new(), scheduler_events)
-                .await;
+            let (events, scheduler_events) = ctx.with_fixture(|conn| conn.complete_owned_protocol_scheduler_work(completed)).into_protocol_event_parts();
+            ctx.route_direct_command_output_for_test(events, scheduler_events).await;
 
             let relevant: Vec<_> = ctx
                 .sent
@@ -3355,7 +3348,7 @@ async fn fulfill_request_navigation_get_response_body_preserves_binary_bytes() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 44_003,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -3433,7 +3426,7 @@ async fn fulfill_request_document_body_uses_phase_one_parser_semantics() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 392,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -3503,7 +3496,7 @@ async fn fulfill_request_accepts_binary_response_headers() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 42,
         "method": "Fetch.fulfillRequest",
         "sessionId": "SID-1",
@@ -3597,7 +3590,7 @@ async fn continue_request_applies_url_method_headers_and_post_data() {
         .to_owned();
     assert_eq!(paused["params"]["networkId"], LOADER_ID);
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 42,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",

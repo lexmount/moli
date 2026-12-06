@@ -82,7 +82,7 @@ async fn prepare_commit_fixture(
             )
         })
         .unwrap()
-        .run(None)
+        .run()
         .await
         .unwrap()
     } else {

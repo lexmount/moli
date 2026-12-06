@@ -1,7 +1,10 @@
 use anyhow::Result;
 use moli_core::RendererDevToolsPageCommand;
 
-use super::{DrainedFetchRequests, PausedNavigation, navigation::NavigationTermination};
+use super::{
+    DrainedFetchRequests, navigation::NavigationTermination,
+    navigation_interception::PausedNavigation,
+};
 use crate::conn::{
     CdpConnection, CommandOwnerScope, PendingSubresourceFetchAuthRequest,
     PendingSubresourceFetchRequest, PendingSubresourceFetchResponseRequest, ProtocolStateHandle,
@@ -36,7 +39,6 @@ pub(crate) struct PreparedFetchCleanup {
     access: ProtocolStateHandle,
     policy: Option<Result<PendingPageCommand>>,
     navigations: Vec<NavigationCleanup>,
-    resumptions: Vec<(PausedNavigation, Option<NavigationTermination>)>,
     subresources: Vec<PreparedSubresourceCleanup>,
 }
 
@@ -164,8 +166,6 @@ impl PreparedFetchCleanup {
             })
             .collect();
         let mut navigations = Vec::new();
-        let mut resumptions = Vec::new();
-        let resume_documents = resume_navigations && !policy.as_ref().is_some_and(Result::is_err);
         let paused_navigations = requests
             .into_iter()
             .map(|pending| PausedNavigation::Request(Box::new(pending)))
@@ -180,7 +180,7 @@ impl PreparedFetchCleanup {
                     .map(|transfer| PausedNavigation::Response(Box::new(transfer))),
             );
         for mut pending in paused_navigations {
-            if resume_documents && let Some((token, state)) = pending.resumable_source() {
+            if resume_navigations && let Some(state) = pending.resumable_source() {
                 if matches!(reason, FetchCleanupReason::Detached)
                     && state
                         .reply_to
@@ -189,8 +189,19 @@ impl PreparedFetchCleanup {
                 {
                     state.reply_to = None;
                 }
-                let termination = NavigationTermination::new(conn, Some(token), state);
-                resumptions.push((pending, termination));
+                let target_id = state.frame_id.clone();
+                // The handler registration is already revoked. The target can
+                // resume this pause while the renderer policy update settles.
+                if let Some(plan) = pending.resume(conn) {
+                    let events = plan.into_background_events(None, None);
+                    if !events.is_empty() {
+                        conn.publish_renderer_fenced_protocol_output_after(
+                            events,
+                            Vec::new(),
+                            Some(target_id),
+                        );
+                    }
+                }
                 continue;
             }
             let (token, state) = pending.into_navigation();
@@ -232,7 +243,6 @@ impl PreparedFetchCleanup {
             access: conn.protocol_state_access(),
             policy,
             navigations,
-            resumptions,
             subresources,
         }
     }
@@ -315,24 +325,6 @@ impl PreparedFetchCleanup {
         driver: &mut ProtocolWorkflowDriver,
         mut output: FetchCleanupOutput,
     ) -> FetchCleanupOutput {
-        for (pending, mut termination) in self.resumptions {
-            if output.error.is_none() {
-                match driver.with_state(move |state| {
-                    state.resume_fetch_navigation_after_handler_removal(pending)
-                }) {
-                    Ok(Some(plan)) => {
-                        output.plan.extend(plan);
-                        if let Some(termination) = termination.as_mut() {
-                            termination.disarm();
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        output.error.get_or_insert(error);
-                    }
-                }
-            }
-        }
         for navigation in self.navigations {
             output.plan.extend(navigation.plan);
             output.terminations.extend(navigation.termination);

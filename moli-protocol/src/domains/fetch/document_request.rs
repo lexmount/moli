@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 
 use crate::conn::{
-    CdpConnection, NavigationLoadOutcome, PendingFetchNavigation,
-    PendingStreamingDocumentResponseNavigation, PreparedCapturedNavigationResponse,
-    ProtocolWorkflowDriver,
+    BackgroundNavigationBodyCompletionSink, BackgroundNavigationClaimError, CdpConnection,
+    DocumentNavigationToken, NavigationDispatchState, NavigationLoadOutcome,
+    PendingFetchNavigation, PreparedCapturedNavigationResponse, ProtocolWorkflowDriver,
 };
 use crate::domains::{
     command_output::CommandOutputBuffer, command_output::CommandOutputPlan, network,
@@ -50,6 +50,61 @@ pub(crate) enum PreparedFetchNavigationResponse {
     Result(Result<NavigationLoadOutcome>),
     Transferred(CommandOutputPlan),
     Superseded,
+}
+
+impl PreparedFetchNavigationResponse {
+    pub(crate) fn prepare_streaming(
+        conn: &mut CdpConnection,
+        token: Option<&DocumentNavigationToken>,
+        navigation: &NavigationDispatchState,
+        response: NetworkFetchResult<StreamingRawResponse>,
+        progress: network::MainDocumentBodyProgressSource,
+        response_code: Option<u16>,
+        response_headers: Vec<(String, Vec<u8>)>,
+        service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
+    ) -> Self {
+        let Some(token) = token else {
+            return Self::Superseded;
+        };
+        let prepared = if let Some(sender) =
+            conn.background_navigation_completion_sender_for_owner(navigation.owner())
+        {
+            let (response, journal) = response.into_parts_with_observation_journal();
+            match conn.background_streaming_response_navigation_load_job_for_navigation(
+                token,
+                navigation,
+                response,
+                journal,
+                response_code,
+                response_headers,
+                progress,
+            ) {
+                Ok(response) => Ok(response.with_body_completion_sink(
+                    BackgroundNavigationBodyCompletionSink::new(
+                        sender,
+                        token.clone(),
+                        navigation.clone(),
+                    ),
+                )),
+                Err(BackgroundNavigationClaimError::AlreadyClaimed) => {
+                    return Self::Transferred(CommandOutputPlan::default());
+                }
+                Err(BackgroundNavigationClaimError::Stale) => return Self::Superseded,
+            }
+        } else {
+            conn.prepare_streaming_navigation_response(
+                Some(token),
+                navigation,
+                response,
+                progress,
+                response_code,
+                response_headers,
+            )
+        };
+        Self::Streaming(Box::new(prepared.map(|response| {
+            response.with_service_worker_client(service_worker_client)
+        })))
+    }
 }
 
 impl PreparedInterceptedNavigationRequest {
@@ -378,44 +433,15 @@ pub(crate) fn accept_navigation_response(
                     pending.request_cookie_report.as_ref(),
                     false,
                 );
-                let Some(sender) = conn
-                    .background_navigation_completion_sender_for_owner(pending.navigation.owner())
-                else {
-                    return PreparedFetchNavigationResponse::Streaming(Box::new(
-                        conn.prepare_streaming_navigation_response(
-                            Some(&token),
-                            &pending.navigation,
-                            response,
-                            progress,
-                            None,
-                            Vec::new(),
-                        )
-                        .map(|response| {
-                            response.with_service_worker_client(
-                                pending.reserved_service_worker_client.take(),
-                            )
-                        }),
-                    ));
-                };
-                let (response, network_observation_journal) =
-                    response.into_parts_with_observation_journal();
-                super::commands::continue_streaming_document_response_in_background(
+                return PreparedFetchNavigationResponse::prepare_streaming(
                     conn,
-                    sender,
-                    PendingStreamingDocumentResponseNavigation {
-                        reserved_service_worker_client: pending
-                            .reserved_service_worker_client
-                            .take(),
-                        document_navigation_token: pending
-                            .document_navigation_token
-                            .expect("request token"),
-                        navigation: pending.navigation,
-                        response,
-                        network_observation_journal,
-                        body_progress_source: progress,
-                    },
+                    Some(&token),
+                    &pending.navigation,
+                    response,
+                    progress,
                     None,
                     Vec::new(),
+                    pending.reserved_service_worker_client,
                 );
             }
         }

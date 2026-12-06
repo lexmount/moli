@@ -184,7 +184,7 @@ async fn rust_cdp_chromium_import_fetch_fulfill_navigation_without_body() {
         .as_str()
         .unwrap_or_else(|| panic!("paused request id: {paused}"))
         .to_owned();
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 122_008,
         "method": "Fetch.fulfillRequest",
         "sessionId": attached.session_id,

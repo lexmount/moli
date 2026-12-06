@@ -165,7 +165,6 @@ pub(crate) use cookie_owner::{
 };
 pub use dispatch::{CdpCommandTaskStep, CompletedCdpCommandDispatch, PendingCdpCommandDispatch};
 pub(crate) use downloads::{DownloadCommandError, SharedDownloadRegistry};
-pub(crate) use fetch_support::PendingStreamingDocumentResponseNavigation;
 pub(crate) use fetch_support::{
     ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead,
     CompletedFetchResponseBodyStreamReadDispatch, NavigationResponseStageOverride,

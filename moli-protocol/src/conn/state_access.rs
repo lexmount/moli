@@ -317,13 +317,6 @@ impl ProtocolWorkflowState<'_> {
         completed.finish(self.connection)
     }
 
-    pub(crate) fn resume_fetch_navigation_after_handler_removal(
-        self,
-        pending: crate::domains::fetch::PausedNavigation,
-    ) -> Option<crate::domains::command_output::CommandOutputPlan> {
-        pending.resume(self.connection)
-    }
-
     pub(crate) fn start_navigation_renderer_replay(
         self,
         replay: super::state::SessionRendererCallReplay,

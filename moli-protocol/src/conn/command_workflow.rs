@@ -53,7 +53,6 @@ pub(crate) struct PreparedCommandWorkflow {
     start_protocol_events: Vec<super::BackgroundProtocolEvent>,
     start_terminal: Option<CommandOutputPlan>,
     cancel_on_waiter_drop: bool,
-    wait_lifetime: Option<super::CommandWaitLifetime>,
 }
 
 pub(crate) struct CommandWorkflowFailureCleanup(
@@ -82,7 +81,6 @@ impl PreparedCommandWorkflow {
             start_protocol_events: Vec::new(),
             start_terminal: None,
             cancel_on_waiter_drop: false,
-            wait_lifetime: None,
         }
     }
 
@@ -115,14 +113,6 @@ impl PreparedCommandWorkflow {
         self
     }
 
-    pub(crate) fn with_wait_lifetime(
-        mut self,
-        lifetime: Option<super::CommandWaitLifetime>,
-    ) -> Self {
-        self.wait_lifetime = lifetime;
-        self
-    }
-
     pub(crate) fn start(
         self,
         actor_context: &mut CommandDispatchContext,
@@ -140,7 +130,6 @@ impl PreparedCommandWorkflow {
         mut context: CommandWorkflowContext,
         mut scope: CommandWorkflowContextReturn,
     ) -> PendingCommandWorkflowRecovery {
-        let wait_lifetime = self.wait_lifetime.clone();
         if let Some(response) = self.start_terminal {
             context.retain_terminal(response);
         }
@@ -161,7 +150,6 @@ impl PreparedCommandWorkflow {
                 scope,
                 plan: CommandOutputPlan::error(-32000, OwnedProtocolWaitFailure::Cancelled),
                 run: Some((self.run)(context)),
-                wait_lifetime,
             };
         }
         // The task owns a scope without this continuation. Only the original
@@ -182,12 +170,10 @@ impl PreparedCommandWorkflow {
         actor_context.register_command_failure_cleanup(super::CommandFailureCleanup::Workflow(
             scope.clone(),
         ));
-        let mut pending = scope.recover(CommandOutputPlan::error(
+        scope.recover(CommandOutputPlan::error(
             -32000,
             OwnedProtocolWaitFailure::Cancelled,
-        ));
-        pending.wait_lifetime = wait_lifetime;
-        pending
+        ))
     }
 }
 
@@ -200,7 +186,6 @@ pub(crate) struct PendingCommandWorkflowRecovery {
     scope: CommandWorkflowContextReturn,
     plan: CommandOutputPlan,
     run: Option<LocalBoxFuture<'static, CompletedCommandWorkflow>>,
-    wait_lifetime: Option<super::CommandWaitLifetime>,
 }
 
 pub(crate) struct CompletedCommandWorkflow {
@@ -444,16 +429,11 @@ impl CommandWorkflowContextReturn {
             scope: self,
             plan,
             run: None,
-            wait_lifetime: None,
         }
     }
 }
 
 impl PendingCommandWorkflowRecovery {
-    pub(crate) fn wait_lifetime(&self) -> Option<super::CommandWaitLifetime> {
-        self.wait_lifetime.clone()
-    }
-
     pub(crate) fn continues_after_session_detachment(&self) -> bool {
         self.run.is_none()
     }

@@ -37,11 +37,6 @@ impl PendingAutomationCommandDispatch {
             .expect("the owner retains its wait before dispatch")
             .take_scheduler_events()
     }
-    pub fn wait_lifetime(&self) -> Option<crate::CommandWaitLifetime> {
-        self.pending
-            .as_ref()
-            .and_then(|pending| pending.wait_lifetime())
-    }
     pub fn take_wait(&mut self) -> crate::conn::PendingCdpCommandDispatch {
         self.pending
             .take()
