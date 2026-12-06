@@ -1224,6 +1224,16 @@ async fn websocket_bidi_network_continue_response_provides_auth_credentials() {
         );
     }
 
+    let started = continue_messages
+        .iter()
+        .find(|message| {
+            message["method"] == "network.responseStarted"
+                && message["params"]["response"]["status"] == 200
+        })
+        .expect("network.responseStarted after credentials");
+    assert_eq!(started["params"]["context"], json!(context_id));
+    assert_eq!(started["params"]["request"]["url"], json!(auth_url));
+
     let completed = continue_messages
         .iter()
         .find(|message| message["method"] == json!("network.responseCompleted"))

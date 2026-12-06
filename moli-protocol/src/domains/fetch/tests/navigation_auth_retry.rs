@@ -75,7 +75,7 @@ async fn answer_auth(ctx: &mut TestContext, chained: bool, password: Option<&str
         }),
         None => json!({ "response": "CancelAuth" }),
     };
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 2003,
         "method": "Fetch.continueWithAuth",
         "sessionId": session_id,

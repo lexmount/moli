@@ -2,11 +2,11 @@ use anyhow::Result;
 
 use crate::automation::DevToolsNetworkResourceType;
 use crate::conn::{
-    CapturedBody, CdpConnection, CommandOwnerScope, DocumentBodySource, DocumentNavigationToken,
-    FetchAuthChallenge, NavigationDispatchState, NavigationResponseStageOverride,
-    PendingFetchNavigation, PendingSubresourceFetchAuthStage,
-    PendingSubresourceFetchAuthStageChain, PendingSubresourceFetchOwnerKind,
-    TargetFetchAuthRequiredSession, TargetFetchResponseStageSession, decode_data_url_response,
+    CapturedBody, CdpConnection, DocumentBodySource, DocumentNavigationToken, FetchAuthChallenge,
+    NavigationDispatchState, NavigationResponseStageOverride, PendingFetchNavigation,
+    PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
+    PendingSubresourceFetchOwnerKind, TargetFetchAuthRequiredSession,
+    TargetFetchResponseStageSession, decode_data_url_response,
 };
 use crate::domains::{command_output::CommandOutputBuffer, network, page};
 use moli_cookie_jar::StoredCookieQueryReport;
@@ -20,11 +20,9 @@ use super::helpers::{
     navigation_response_stage_request_paused_event, pending_fetch_auth_navigation_required_event,
 };
 
-/// The response obligation moves with the operation taken out of Fetch's
-/// paused-request map. Cancelling that operation must still settle the source
-/// navigation, even when its session differs from the Fetch handler's session.
+/// Settles the source navigation if the operation holding it ends before
+/// completing or transferring it.
 pub(crate) struct NavigationTermination {
-    pub(super) wait_lifetime: Option<crate::conn::CommandWaitLifetime>,
     prepared_commit: Option<crate::conn::PreparedDocumentCommitState>,
     transferred: NavigationResponseTransfer,
     pending: Option<
@@ -48,22 +46,10 @@ impl NavigationResponseTransfer {
 impl NavigationTermination {
     pub(crate) fn new(
         conn: &CdpConnection,
-        fetch_owner: &CommandOwnerScope,
-        token: Option<&DocumentNavigationToken>,
-        navigation: &NavigationDispatchState,
-    ) -> Option<Self> {
-        let mut termination = Self::new_for_target(conn, token, navigation)?;
-        termination.wait_lifetime = conn.fetch_command_wait_lifetime_for_owner(fetch_owner);
-        Some(termination)
-    }
-
-    pub(crate) fn new_for_target(
-        conn: &CdpConnection,
         token: Option<&DocumentNavigationToken>,
         navigation: &NavigationDispatchState,
     ) -> Option<Self> {
         Some(Self {
-            wait_lifetime: None,
             prepared_commit: None,
             transferred: NavigationResponseTransfer::default(),
             pending: Some(Box::new((

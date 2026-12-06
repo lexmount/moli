@@ -63,7 +63,7 @@ impl RendererNavigationSource {
         token: DocumentNavigationToken,
         state: NavigationDispatchState,
     ) -> Self {
-        let mut termination = NavigationTermination::new_for_target(conn, Some(&token), &state);
+        let mut termination = NavigationTermination::new(conn, Some(&token), &state);
         let commit = termination
             .as_mut()
             .map(NavigationTermination::prepare_document_commit)
@@ -279,7 +279,8 @@ impl PreparedRendererNavigation {
                 }
                 PendingPageCommandKind::ContinueNavigationWithoutRequestPause(pending) => {
                     prefix.extend_background_events(pending.prefix_events);
-                    let mut prepared = Self::prepare_fetch_request(conn, pending.pending);
+                    let mut prepared =
+                        Self::prepare_fetch_request(conn, pending.pending, None, None);
                     prepared.prefix = prefix;
                     return prepared;
                 }
@@ -312,6 +313,8 @@ impl PreparedRendererNavigation {
     pub(crate) fn prepare_fetch_request(
         conn: &mut CdpConnection,
         pending: crate::conn::PendingFetchNavigation,
+        auth: Option<moli_core::page::SubresourceAuthCredentials>,
+        prior_journal: Option<moli_fetch::NetworkObservationJournal>,
     ) -> Self {
         let owner = pending.navigation.owner().clone();
         let navigation = RendererNavigationSource::new(
@@ -328,7 +331,8 @@ impl PreparedRendererNavigation {
             .as_ref()
             .map(NavigationTermination::response_transfer)
             .unwrap_or_default();
-        let request = prepare_document_navigation_request(conn, pending, None, None, transfer);
+        let request =
+            prepare_document_navigation_request(conn, pending, auth, prior_journal, transfer);
         Self {
             work: RendererNavigationWork::Request(request),
             source: Some(navigation),
@@ -393,6 +397,7 @@ impl PreparedRendererNavigation {
                 let mut source = self
                     .source
                     .expect("request retains its original navigation");
+                let is_request = matches!(&request, DocumentNavigationResponse::Request(_));
                 let response = match request.prepare(driver).await {
                     PreparedFetchNavigationResponse::Captured(response) => match response {
                         Ok(response) => response.run().await,
@@ -423,6 +428,11 @@ impl PreparedRendererNavigation {
                             .extend(finish.wait_using(driver).await?);
                         return Ok(());
                     }
+                };
+                let response = if is_request {
+                    response.context("failed to continue intercepted navigation")
+                } else {
+                    response
                 };
                 source.finish_response(response, driver, context).await?;
             }
