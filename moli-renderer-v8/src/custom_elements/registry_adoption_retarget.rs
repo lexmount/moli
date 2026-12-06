@@ -35,7 +35,7 @@ pub(crate) fn adoption_plan_before_adoption(
 ) -> CustomElementAdoptionPlan {
     let host = unsafe { &*host_ptr };
     let mut plan = CustomElementAdoptionPlan::default();
-    let mut descendant_policies: Vec<(bool, bool)> = Vec::with_capacity(adoption_targets.len());
+    let mut descendant_retargets: Vec<Option<usize>> = Vec::with_capacity(adoption_targets.len());
     for target in adoption_targets {
         let DomAdoptionTarget {
             handle,
@@ -43,14 +43,11 @@ pub(crate) fn adoption_plan_before_adoption(
             new_document,
             parent,
         } = *target;
-        let (preserve_same_document_inherited, preserve_null_shadow_registry) = parent
-            .map(|parent| descendant_policies[parent])
-            .unwrap_or_else(|| {
-                (
-                    should_preserve_same_document_registry_association(host, handle),
-                    false,
-                )
-            });
+        let parent_retarget = parent.and_then(|parent| descendant_retargets[parent]);
+        let preserve_same_document_inherited = parent.map_or_else(
+            || should_preserve_same_document_registry_association(host, handle),
+            |_| parent_retarget.is_some(),
+        );
         let crosses_document = old_document != new_document;
         if crosses_document {
             plan.targets.push(AdoptionCallbackTarget {
@@ -59,42 +56,65 @@ pub(crate) fn adoption_plan_before_adoption(
                 new_document,
             });
         }
-        let current = host.effective_custom_element_registry_association(handle);
-        let new_document_default =
-            host.default_custom_element_registry_association_for_document(new_document);
-        let preserves_null_shadow_registry = preserve_null_shadow_registry
-            || host
-                .dom_host()
-                .shadow_root_uses_null_custom_element_registry(handle)
-                .unwrap_or(false);
-        let association = match current {
-            CustomElementRegistryAssociation::Registry(key) if key.is_scoped() => current,
-            CustomElementRegistryAssociation::Null if preserves_null_shadow_registry => {
-                CustomElementRegistryAssociation::Null
-            }
-            _ if crosses_document => new_document_default,
-            CustomElementRegistryAssociation::Registry(key)
-                if key.is_document_default_backed() && current != new_document_default =>
-            {
-                new_document_default
-            }
-            _ => current,
-        };
         let has_explicit_association = host.custom_element_registry_association(handle).is_some();
         let should_retarget =
             crosses_document || preserve_same_document_inherited || has_explicit_association;
-        if should_retarget {
-            plan.registry_retargets.push(RegistryAssociationRetarget {
-                handle,
-                association,
-            });
+        if !should_retarget {
+            descendant_retargets.push(None);
+            continue;
         }
-        descendant_policies.push((
-            preserve_same_document_inherited || has_explicit_association || should_retarget,
-            preserves_null_shadow_registry,
-        ));
+
+        let current = host.effective_custom_element_registry_association(handle);
+        let association = if crosses_document {
+            let parent = parent.map(|parent| {
+                let handle = adoption_targets[parent].handle;
+                let registry = parent_retarget
+                    .map(|index| plan.registry_retargets[index].association)
+                    .unwrap_or_else(|| host.effective_custom_element_registry_association(handle));
+                (handle, registry)
+            });
+            registry_after_cross_document_adoption(host, target, current, parent)
+        } else if current.is_document_default_backed_registry() {
+            host.default_custom_element_registry_association_for_document(new_document)
+        } else {
+            current
+        };
+        descendant_retargets.push(Some(plan.registry_retargets.len()));
+        plan.registry_retargets.push(RegistryAssociationRetarget {
+            handle,
+            association,
+        });
     }
     plan
+}
+
+fn registry_after_cross_document_adoption(
+    host: &PageScriptHost,
+    target: &DomAdoptionTarget,
+    current: CustomElementRegistryAssociation,
+    parent: Option<(DomHandle, CustomElementRegistryAssociation)>,
+) -> CustomElementRegistryAssociation {
+    if current.is_scoped_registry() {
+        return current;
+    }
+    let dom = host.dom_host();
+    if current == CustomElementRegistryAssociation::Null {
+        if dom.node_keeps_custom_element_registry_null(target.handle) {
+            return current;
+        }
+        // A null-registry element inside the adopted subtree uses its parent's
+        // updated registry. A detached root, fragment child, or shadow root
+        // uses the new document's registry.
+        if dom.node(target.handle).is_some_and(Node::is_element)
+            && let Some((parent, registry)) = parent
+            && (dom.is_shadow_root(parent)
+                || !dom.node(parent).is_some_and(Node::is_document_fragment))
+        {
+            return registry.effective_global_registry();
+        }
+    }
+    host.effective_custom_element_registry_association(target.new_document)
+        .effective_global_registry()
 }
 
 fn should_preserve_same_document_registry_association(
