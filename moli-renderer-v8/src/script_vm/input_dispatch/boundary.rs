@@ -94,6 +94,7 @@ impl HoveringPointerInput<'_> {
                         scope,
                         runtime_ptr,
                         target,
+                        name,
                         event,
                         self.pointer.pointer_id,
                     );
