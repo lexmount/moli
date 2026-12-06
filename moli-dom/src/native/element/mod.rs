@@ -243,6 +243,25 @@ impl Element {
         self.control_state().explicit_element_references(attribute)
     }
 
+    pub(super) fn reference(&self) -> Option<super::ElementReference> {
+        self.rare_data.reference()
+    }
+
+    pub(super) fn ensure_reference(&mut self) -> super::ElementReference {
+        self.rare_data.ensure_reference()
+    }
+
+    pub(super) fn internals_labelled_by(&self) -> Option<&[super::ElementReference]> {
+        self.rare_data.internals_labelled_by()
+    }
+
+    pub(super) fn set_internals_labelled_by(
+        &mut self,
+        references: Option<Vec<super::ElementReference>>,
+    ) {
+        self.rare_data.set_internals_labelled_by(references);
+    }
+
     pub fn set_explicit_element_references(
         &mut self,
         attribute: &str,

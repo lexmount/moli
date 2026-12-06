@@ -7,6 +7,7 @@ use moli_protocol::automation::{
     DevToolsLocateNodesResult, DevToolsLocateNodesTextMatch, DevToolsQuerySelectorCommand,
     DevToolsQuerySelectorResult, DevToolsReleaseObjectsCommand, DevToolsRemoteHandleId,
     DevToolsResolveNodeCommand, DevToolsResultOwnership, DevToolsScrollIntoViewIfNeededCommand,
+    RendererWebDriverScriptBindings,
 };
 use serde_json::{Value, json};
 
@@ -393,23 +394,27 @@ pub fn get_element_computed_label_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
 ) -> AutomationCommand {
-    AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
-        context: context.command_context(),
-        realm_id: None,
-        world_name: None,
-        object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
-        this_parameter: None,
-        function_declaration: CLASSIC_COMPUTED_LABEL_FUNCTION.to_owned(),
-        arguments: Vec::new(),
-        await_promise: false,
-        user_gesture: false,
-        webdriver_bidi_file_prompt_handler: None,
-        result_ownership: DevToolsResultOwnership::None,
-        object_group: None,
-        preserve_remote_metadata: false,
-        materialize_bidi_script_result: false,
-        serialization_options: None,
-    })
+    AutomationCommand::CallFunctionWithNativeBindings(
+        DevToolsCallFunctionCommand {
+            context: context.command_context(),
+            realm_id: None,
+            world_name: None,
+            object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
+            this_parameter: None,
+            function_declaration: "function(bindings) { return bindings.computedLabel(this); }"
+                .to_owned(),
+            arguments: Vec::new(),
+            await_promise: false,
+            user_gesture: false,
+            webdriver_bidi_file_prompt_handler: None,
+            result_ownership: DevToolsResultOwnership::None,
+            object_group: None,
+            preserve_remote_metadata: false,
+            materialize_bidi_script_result: false,
+            serialization_options: None,
+        },
+        RendererWebDriverScriptBindings::ClassicComputedLabel,
+    )
 }
 
 pub fn get_element_computed_role_command(
@@ -1038,108 +1043,6 @@ const CLASSIC_CLEAR_ELEMENT_FUNCTION: &str = r#"function() {
     element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     element.dispatchEvent(new Event('change', { bubbles: true }));
     return { status: 'success' };
-}"#;
-
-const CLASSIC_COMPUTED_LABEL_FUNCTION: &str = r#"function() {
-    if (!this || this.nodeType !== Node.ELEMENT_NODE || !this.isConnected) {
-        throw new Error('__moli_webdriver_classic_stale_element_reference__');
-    }
-
-    function normalize(value) {
-        return String(value || '').replace(/\s+/g, ' ').trim();
-    }
-
-    function textAlternative(element) {
-        return normalize(element && element.textContent);
-    }
-
-    const labelledBy = normalize(this.getAttribute('aria-labelledby'));
-    if (labelledBy) {
-        const root = this.getRootNode && this.getRootNode();
-        const idOwner = root && typeof root.getElementById === 'function' ? root : this.ownerDocument;
-        const parts = [];
-        for (const id of labelledBy.split(/\s+/)) {
-            const labelledElement = idOwner && idOwner.getElementById(id);
-            const text = textAlternative(labelledElement);
-            if (text) {
-                parts.push(text);
-            }
-        }
-        if (parts.length) {
-            return parts.join(' ');
-        }
-    }
-
-    const ariaLabel = normalize(this.getAttribute('aria-label'));
-    if (ariaLabel) {
-        return ariaLabel;
-    }
-
-    function labelsFor(element) {
-        const labels = [];
-        const id = element.getAttribute('id');
-        if (id) {
-            for (const label of Array.from(element.ownerDocument.getElementsByTagName('label'))) {
-                if (label.getAttribute('for') === id) {
-                    labels.push(label);
-                }
-            }
-        }
-        for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
-            if (String(ancestor.localName || '').toLowerCase() === 'label') {
-                labels.push(ancestor);
-                break;
-            }
-        }
-        return labels;
-    }
-
-    function labelTextFor(element) {
-        const parts = [];
-        for (const label of labelsFor(element)) {
-            const text = textAlternative(label);
-            if (text) {
-                parts.push(text);
-            }
-        }
-        if (parts.length) {
-            return parts.join(' ');
-        }
-        return '';
-    }
-
-    const localName = String(this.localName || '').toLowerCase();
-    const labelledText = labelTextFor(this);
-    if (labelledText) {
-        return labelledText;
-    }
-
-    if (localName === 'input') {
-        const type = String(this.type || 'text').toLowerCase();
-        if (type === 'button' || type === 'submit' || type === 'reset') {
-            const value = normalize(this.value || this.getAttribute('value'));
-            if (value) {
-                return value;
-            }
-        }
-    }
-
-    if (localName === 'img' || localName === 'area') {
-        const alt = normalize(this.getAttribute('alt'));
-        if (alt) {
-            return alt;
-        }
-    }
-
-    if (localName === 'a' && this.hasAttribute('href')) {
-        return textAlternative(this);
-    }
-
-    if (localName === 'button' || /^h[1-6]$/.test(localName)) {
-        return textAlternative(this);
-    }
-
-    return '';
 }"#;
 
 const CLASSIC_COMPUTED_ROLE_FUNCTION: &str = r#"function() {

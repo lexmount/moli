@@ -14,6 +14,31 @@ impl moli_dom::accessibility::AccessibilityStyleSource
     }
 }
 
+impl PageScriptHost {
+    pub(crate) fn with_accessibility_input<T>(
+        &self,
+        handle: DomHandle,
+        read: impl FnOnce(
+            &crate::dom::native::DomHost,
+            &mut moli_dom::accessibility::AccessibilityInput<'_>,
+        ) -> Option<T>,
+    ) -> Option<T> {
+        let mut document = self.dom_host().owner_document_handle(handle)?;
+        let mut frame_state = moli_dom::accessibility::AccessibilityFrameState::Active;
+        while let Some(owner) = self.child_browsing_context_host_for_document_handle(document) {
+            if self.dom_host().is_inert_in_document(owner) {
+                frame_state = moli_dom::accessibility::AccessibilityFrameState::Inert;
+                break;
+            }
+            document = self.dom_host().owner_document_handle(owner)?;
+        }
+        let mut observation = crate::native_bridge::element::StyleObservation::new(self);
+        let mut input =
+            moli_dom::accessibility::AccessibilityInput::new(&mut observation, frame_state);
+        read(self.dom_host(), &mut input)
+    }
+}
+
 impl ScriptVm {
     #[cfg(feature = "devtools")]
     pub(crate) fn accessibility_payloads(
@@ -22,15 +47,17 @@ impl ScriptVm {
         request: moli_dom::accessibility::AccessibilityRequest,
         backend_node_id_for_node: &mut dyn FnMut(DomHandle) -> Option<u32>,
     ) -> Option<Vec<serde_json::Value>> {
-        self.with_accessibility_input(handle, |document, input| {
-            moli_dom::accessibility::accessibility_payloads_for_document(
-                document,
-                input,
-                handle,
-                request,
-                backend_node_id_for_node,
-            )
-        })
+        self._context_host
+            .borrow()
+            .with_accessibility_input(handle, |document, input| {
+                moli_dom::accessibility::accessibility_payloads_for_document(
+                    document,
+                    input,
+                    handle,
+                    request,
+                    backend_node_id_for_node,
+                )
+            })
     }
 
     pub(crate) fn accessibility_nodes(
@@ -39,39 +66,17 @@ impl ScriptVm {
         request: moli_dom::accessibility::AccessibilityRequest,
         backend_node_id_for_node: &mut dyn FnMut(DomHandle) -> Option<u32>,
     ) -> Option<Vec<moli_dom::accessibility::AccessibilityNode>> {
-        self.with_accessibility_input(handle, |document, input| {
-            moli_dom::accessibility::accessibility_nodes_for_document(
-                document,
-                input,
-                handle,
-                request,
-                backend_node_id_for_node,
-            )
-        })
-    }
-
-    fn with_accessibility_input<T>(
-        &self,
-        handle: DomHandle,
-        read: impl FnOnce(
-            &crate::dom::native::DomHost,
-            &mut moli_dom::accessibility::AccessibilityInput<'_>,
-        ) -> Option<T>,
-    ) -> Option<T> {
-        let host = self._context_host.borrow();
-        let mut document = host.dom_host().owner_document_handle(handle)?;
-        let mut frame_state = moli_dom::accessibility::AccessibilityFrameState::Active;
-        while let Some(owner) = host.child_browsing_context_host_for_document_handle(document) {
-            if host.dom_host().is_inert_in_document(owner) {
-                frame_state = moli_dom::accessibility::AccessibilityFrameState::Inert;
-                break;
-            }
-            document = host.dom_host().owner_document_handle(owner)?;
-        }
-        let mut observation = crate::native_bridge::element::StyleObservation::new(&host);
-        let mut input =
-            moli_dom::accessibility::AccessibilityInput::new(&mut observation, frame_state);
-        read(host.dom_host(), &mut input)
+        self._context_host
+            .borrow()
+            .with_accessibility_input(handle, |document, input| {
+                moli_dom::accessibility::accessibility_nodes_for_document(
+                    document,
+                    input,
+                    handle,
+                    request,
+                    backend_node_id_for_node,
+                )
+            })
     }
 
     pub(crate) fn sync_live_document_style_sources(&mut self) {

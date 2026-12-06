@@ -41,6 +41,19 @@ pub fn accessibility_nodes_for_document(
     build_nodes(document, input, node_id, request, backend_node_id_for_node)
 }
 
+pub fn computed_accessible_name(
+    document: &DomHost,
+    input: &mut AccessibilityInput<'_>,
+    node_id: NodeId,
+) -> Option<String> {
+    let node = document.node(node_id)?;
+    let mut projection = AxTreeProjection::new(document, node_id, input)?;
+    // WebDriver uses the standard ARIA attribute spelling. Keep the
+    // compatibility alias used by the inspector's AX tree.
+    projection.allow_legacy_labelledby_attribute = false;
+    ax_name(document, &mut projection, node).ok()
+}
+
 fn build_nodes<T: From<AccessibilityNode>>(
     document: &DomHost,
     input: &mut AccessibilityInput<'_>,

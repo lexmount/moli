@@ -166,16 +166,13 @@ fn ax_element_name(
             document, projection, node_id, traversal, visited,
         )?));
     }
-    if traversal.follows_aria_labelledby()
-        && let Some(labelled_by) = element
-            .attribute("aria-labelledby")
-            .or_else(|| element.attribute("aria-labeledby"))
-    {
-        let tree_scope = ax_tree_scope_root(document, node_id);
-        let label_ids = labelled_by
-            .split_whitespace()
-            .filter_map(|id| ax_element_by_id(document, tree_scope, id))
-            .collect::<Vec<_>>();
+    if traversal.follows_aria_labelledby() {
+        let label_ids = ax_labelled_by_handles(
+            document,
+            node_id,
+            element,
+            projection.allow_legacy_labelledby_attribute,
+        );
         if !label_ids.is_empty() {
             let mut parts = Vec::new();
             for label_id in label_ids {
@@ -205,9 +202,8 @@ fn ax_element_name(
                 .into_iter()
                 .filter_map(|option| {
                     document
-                        .node(option)
-                        .and_then(Node::as_element)
-                        .map(|element| element.option_label(document.dom(), option))
+                        .element(option)
+                        .map(|element| element.option_label(document, option))
                 })
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -504,6 +500,38 @@ fn ax_row_name_comes_from_contents(projection: &AxTreeProjection<'_, '_>, node: 
         }
     }
     false
+}
+
+fn ax_labelled_by_handles(
+    document: &DomHost,
+    owner: NodeId,
+    element: &Element,
+    allow_legacy_labelledby_attribute: bool,
+) -> Vec<NodeId> {
+    if let Some(references) = element.explicit_element_references("aria-labelledby") {
+        return references
+            .iter()
+            .copied()
+            .filter(|&candidate| document.element_reference_is_in_valid_scope(owner, candidate))
+            .collect();
+    }
+    let labelled_by = element.attribute_ns("", "aria-labelledby").or_else(|| {
+        if allow_legacy_labelledby_attribute {
+            element.attribute_ns("", "aria-labeledby")
+        } else {
+            None
+        }
+    });
+    if let Some(labelled_by) = labelled_by {
+        let tree_scope = ax_tree_scope_root(document, owner);
+        return labelled_by
+            .split_whitespace()
+            .filter_map(|id| ax_element_by_id(document, tree_scope, id))
+            .collect();
+    }
+    document
+        .internals_labelled_by_handles(owner)
+        .unwrap_or_default()
 }
 
 fn ax_tree_scope_root(document: &NativeDom, node_id: NodeId) -> NodeId {
