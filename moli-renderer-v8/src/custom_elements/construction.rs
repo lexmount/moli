@@ -32,7 +32,7 @@ pub(crate) struct CustomElementConstructionId {
 pub(super) struct SharedPendingConstruction {
     id: CustomElementConstructionId,
     constructor: v8::Weak<v8::Function>,
-    registry_realm: v8::Weak<v8::Context>,
+    html_interface: &'static str,
     wrapper: v8::Weak<v8::Object>,
     kind: PendingConstructionKind,
     state: Cell<ConstructionState>,
@@ -49,12 +49,17 @@ impl SharedPendingConstruction {
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
     ) -> bool {
+        // The active construction belongs to NewTarget even when its
+        // HTML constructor runs in a different realm from the registry.
         self.state.get() != ConstructionState::Finished
-            && self.registry_realm.to_local(scope) == Some(scope.get_current_context())
             && self
                 .constructor
                 .to_local(scope)
                 .is_some_and(|constructor| constructor.strict_equals(new_target.into()))
+    }
+
+    pub(super) fn html_interface(&self) -> &'static str {
+        self.html_interface
     }
 
     pub(super) fn take<'s>(
@@ -90,7 +95,7 @@ impl CustomElementConstructionStack {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         owner: NativeDomHostId,
-        registry_realm: v8::Local<'_, v8::Context>,
+        html_interface: &'static str,
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
         handle: DomHandle,
@@ -98,7 +103,7 @@ impl CustomElementConstructionStack {
         self.begin_with_kind(
             scope,
             CustomElementConstructionId { owner, handle },
-            registry_realm,
+            html_interface,
             constructor,
             wrapper,
             PendingConstructionKind::ExistingElementUpgrade,
@@ -109,7 +114,7 @@ impl CustomElementConstructionStack {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         owner: NativeDomHostId,
-        registry_realm: v8::Local<'_, v8::Context>,
+        html_interface: &'static str,
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
         handle: DomHandle,
@@ -117,7 +122,7 @@ impl CustomElementConstructionStack {
         self.begin_with_kind(
             scope,
             CustomElementConstructionId { owner, handle },
-            registry_realm,
+            html_interface,
             constructor,
             wrapper,
             PendingConstructionKind::SynchronousCreateElement,
@@ -128,7 +133,7 @@ impl CustomElementConstructionStack {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         id: CustomElementConstructionId,
-        registry_realm: v8::Local<'_, v8::Context>,
+        html_interface: &'static str,
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
         kind: PendingConstructionKind,
@@ -136,7 +141,7 @@ impl CustomElementConstructionStack {
         let view = Rc::new(SharedPendingConstruction {
             id,
             constructor: v8::Weak::new(scope, constructor),
-            registry_realm: v8::Weak::new(scope, registry_realm),
+            html_interface,
             wrapper: v8::Weak::new(scope, wrapper),
             kind,
             state: Cell::new(ConstructionState::Available),
@@ -180,15 +185,18 @@ impl CustomElementConstructionStack {
         result
     }
 
-    pub(super) fn has_pending_wrapper_for(
+    pub(super) fn pending_constructor_interface(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
-        self.stack.iter().any(|pending| {
-            pending.view.state.get() != ConstructionState::Finished
-                && v8::Local::new(scope, &pending.constructor).strict_equals(new_target.into())
-        })
+    ) -> Option<&'static str> {
+        self.stack
+            .iter()
+            .rfind(|pending| {
+                pending.view.state.get() != ConstructionState::Finished
+                    && v8::Local::new(scope, &pending.constructor).strict_equals(new_target.into())
+            })
+            .map(|pending| pending.view.html_interface)
     }
 
     pub(super) fn is_pending_handle(&self, handle: DomHandle) -> bool {
@@ -249,35 +257,42 @@ mod tests {
         target.begin_existing_element_upgrade(
             scope,
             target_owner,
-            context,
+            "HTMLElement",
             function,
             wrapper,
             handle,
         );
-        assert!(!source.has_pending_wrapper_for(scope, function));
+        assert_eq!(source.pending_constructor_interface(scope, function), None);
         let bindings = super::super::CustomElementRegistryBindings::for_isolate(scope);
         {
             let scope = &mut v8::ContextScope::new(scope, other_context);
-            assert!(
-                !bindings.has_pending_construction(scope, function),
-                "a foreign super constructor must not consume another realm's construction"
+            assert_eq!(
+                bindings.pending_constructor_interface(scope, function),
+                Some("HTMLElement")
             );
         }
         source.begin_existing_element_upgrade(
             scope,
             source_owner,
-            context,
+            "HTMLButtonElement",
             function,
             wrapper,
             handle,
         );
-        let Some(PendingCustomElementConstruction::Wrapper(_, id)) =
-            bindings.take_pending_construction(scope, function)
-        else {
-            panic!("nested source construction");
-        };
-        assert_eq!(id.owner, source_owner);
-        assert_eq!(id.handle, handle);
+        {
+            let scope = &mut v8::ContextScope::new(scope, other_context);
+            assert_eq!(
+                bindings.pending_constructor_interface(scope, function),
+                Some("HTMLButtonElement")
+            );
+            let Some(PendingCustomElementConstruction::Wrapper(_, id)) =
+                bindings.take_pending_construction(scope, function)
+            else {
+                panic!("nested source construction");
+            };
+            assert_eq!(id.owner, source_owner);
+            assert_eq!(id.handle, handle);
+        }
         assert!(source.is_already_constructed(handle));
         assert!(!target.is_already_constructed(handle));
         source.discard(handle);
@@ -296,24 +311,33 @@ mod tests {
             Some(PendingCustomElementConstruction::AlreadyConstructed(_))
         ));
         target.discard(handle);
-        assert!(!bindings.has_pending_construction(scope, function));
+        assert_eq!(
+            bindings.pending_constructor_interface(scope, function),
+            None
+        );
         target.begin_synchronous_create_element(
             scope,
             target_owner,
-            other_context,
+            "HTMLElement",
             function,
             wrapper,
             handle,
         );
-        assert!(!bindings.has_pending_construction(scope, function));
         {
             let scope = &mut v8::ContextScope::new(scope, other_context);
-            assert!(bindings.has_pending_construction(scope, function));
+            assert_eq!(
+                bindings.pending_constructor_interface(scope, function),
+                Some("HTMLElement")
+            );
             assert!(matches!(
                 bindings.take_pending_construction(scope, function),
                 Some(PendingCustomElementConstruction::Wrapper(_, _))
             ));
         }
+        assert_eq!(
+            bindings.pending_constructor_interface(scope, function),
+            None
+        );
         target.discard(handle);
     }
 }
