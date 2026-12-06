@@ -201,7 +201,7 @@ impl PageScriptHost {
     ) -> bool {
         self.child_browsing_contexts
             .get(&handle)
-            .is_some_and(|entry| entry.retiring)
+            .is_some_and(|entry| entry.retirement.is_some())
     }
 
     pub(crate) fn refresh_child_browsing_context(
@@ -716,7 +716,7 @@ impl PageScriptHost {
                         pending_download_policy: existing
                             .as_ref()
                             .and_then(|entry| entry.pending_download_policy),
-                        retiring: false,
+                        retirement: None,
                         history_identity,
                         restoring_history: existing
                             .as_ref()
@@ -1004,6 +1004,35 @@ impl PageScriptHost {
         host_ptr: *mut Self,
         root: DomHandle,
     ) {
+        Self::retire_child_browsing_context_subtree(
+            scope,
+            host_ptr,
+            root,
+            ChildHistoryRetirement::Preserve,
+        );
+    }
+
+    /// DOM removal destroys the nested history. Retiring a Document for a
+    /// navigation can leave its child histories available to future traversal.
+    pub(crate) fn drop_removed_child_browsing_context_subtree(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        root: DomHandle,
+    ) {
+        Self::retire_child_browsing_context_subtree(
+            scope,
+            host_ptr,
+            root,
+            ChildHistoryRetirement::Discard,
+        );
+    }
+
+    fn retire_child_browsing_context_subtree(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        root: DomHandle,
+        history: ChildHistoryRetirement,
+    ) {
         let (retirements, _subframe_loading_disablers) = {
             let host = unsafe { &mut *host_ptr };
             let mut handles = Vec::new();
@@ -1021,7 +1050,9 @@ impl PageScriptHost {
                 // A sibling may be prepared by the outer batch but not yet
                 // dismissed. Its Document's unload claim prevents repetition
                 // during self-removal; preparation must not skip its events.
-                entry.retiring = true;
+                if entry.retirement != Some(ChildHistoryRetirement::Discard) {
+                    entry.retirement = Some(history);
+                }
                 let frame_id = entry.frame_id.clone();
                 let owner = host.current_child_document_task_owner(handle);
                 let retirement = ChildWindowRetirement {
@@ -1083,7 +1114,31 @@ impl PageScriptHost {
             }
             let host = unsafe { &mut *host_ptr };
             if host.child_window_retirement_is_current(&retirement) {
+                let removed_history = if host.child_browsing_contexts[&retirement.handle].retirement
+                    == Some(ChildHistoryRetirement::Discard)
+                {
+                    host.remove_child_history(retirement.handle)
+                } else {
+                    None
+                };
                 host.drop_child_browsing_context_handles(vec![retirement.handle]);
+                if let Some((popup, removed_steps)) = removed_history {
+                    if !removed_steps.is_empty() {
+                        host.update_history_delta_positions_after_removal(popup, &removed_steps);
+                    }
+                    let root = popup.map_or(
+                        super::super::OwnerDispatchScope::Top,
+                        super::super::OwnerDispatchScope::LightweightPopup,
+                    );
+                    host.remember_nested_histories(root);
+                    if popup.is_none() && !removed_steps.is_empty() {
+                        crate::context_bootstrap::publish_removed_child_history_steps(
+                            scope,
+                            host_ptr,
+                            &removed_steps,
+                        );
+                    }
+                }
             }
         }
     }

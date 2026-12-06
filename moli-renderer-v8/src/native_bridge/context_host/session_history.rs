@@ -1,6 +1,7 @@
 use super::OwnerDispatchScope;
 use moli_session_history::{
-    JointSessionHistory, NavigationHistoryEntryKey, SessionHistoryContextId, SessionHistoryStepId,
+    JointSessionHistory, NavigationHistoryEntryKey, RemovedSessionHistoryStep,
+    SessionHistoryContextId, SessionHistoryStepId,
 };
 use std::collections::HashMap;
 
@@ -108,11 +109,14 @@ impl RendererSessionHistories {
             return None;
         }
         let pending = self.pending.remove(&popup)?;
-        Some(if pending.committed {
-            pending.step
-        } else {
-            self.get_mut(popup).current_step()
-        })
+        let history = self.get_mut(popup);
+        Some(
+            if pending.committed && history.entries_at(pending.step).is_some() {
+                pending.step
+            } else {
+                history.current_step()
+            },
+        )
     }
 
     pub(crate) fn finish_traversal_without_document_commit(
@@ -133,8 +137,12 @@ impl RendererSessionHistories {
             .rollback
             .as_ref()
             .and_then(|plan| self.get_mut(popup).commit_traversal(plan));
-        let step = if delta.is_some() || !pending.committed {
-            self.get_mut(popup).current_step()
+        let history = self.get_mut(popup);
+        let step = if delta.is_some()
+            || !pending.committed
+            || history.entries_at(pending.step).is_none()
+        {
+            history.current_step()
         } else {
             pending.step
         };
@@ -169,6 +177,17 @@ impl RendererSessionHistories {
             }
         }
     }
+
+    pub(crate) fn remove_child_history(
+        &mut self,
+        owner: OwnerDispatchScope,
+    ) -> Option<(Option<u64>, Vec<RemovedSessionHistoryStep>)> {
+        let context = *self.contexts.get(&owner)?;
+        let popup = self.popup_for_owner(owner);
+        let removed = self.get_mut(popup).remove_child_history(context);
+        Some((popup, removed))
+    }
+
     pub(crate) fn get_mut(&mut self, popup: Option<u64>) -> &mut JointSessionHistory {
         match popup {
             None => &mut self.main,

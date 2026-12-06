@@ -1337,6 +1337,7 @@ pub(crate) use self::window_accessors::{
 
 pub(crate) use session_history::{
     initialize_main_session_history, install_session_history_position,
+    publish_removed_child_history_steps,
 };
 
 pub(crate) fn set_event_private_bool<'s>(

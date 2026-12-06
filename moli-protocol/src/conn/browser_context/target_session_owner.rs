@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use super::*;
-use crate::automation::{AutomationContext, DevToolsNetworkResourceType};
+use crate::automation::{AutomationContext, DevToolsNetworkResourceType, FrontendProtocol};
 use crate::conn::state::{
     BrowserContextPageStorageHandles, BrowserContextResourceStorageHandles, DevToolsSessionState,
     PageNavigationHistoryEntry, PageTargetHost, RendererMainDocumentCommitSeed,
@@ -2775,14 +2775,18 @@ impl CdpConnection {
     pub(crate) fn mark_next_browser_navigation_from_initial_document_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
+        protocol: FrontendProtocol,
     ) {
         let Some(mut target) = self.target_session_owner_mut_for_owner(owner) else {
             return;
         };
         let state = target.target_mut();
-        if state
-            .navigation_history
-            .has_initial_auxiliary_document_entry()
+        let webdriver_initial_document = protocol == FrontendProtocol::WebDriverClassic
+            && state.document.is_on_initial_empty_document() == Some(true);
+        if webdriver_initial_document
+            || state
+                .navigation_history
+                .has_initial_auxiliary_document_entry()
         {
             // Fragment and History API changes leave the initial Document in
             // place. Its placeholder must still be replaced by the first real
@@ -2827,7 +2831,7 @@ impl CdpConnection {
                 .runtime_slot_mut()
                 .supersede_buffered_navigation();
         }
-        target_owner.record_session_history_update(&url, update.update);
+        target_owner.record_session_history_update(&url, update.update.clone());
         target_owner
             .target_mut()
             .navigation_history

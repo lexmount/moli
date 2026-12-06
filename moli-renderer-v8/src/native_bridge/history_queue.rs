@@ -7,7 +7,7 @@ use crate::page_task_queue::{
     RendererPageHistoryTraversalTaskKind, RendererPageNavigationApiTaskId,
     RendererPageNavigationApiTaskKind, RendererPageNavigationApiTaskProducer,
 };
-use moli_session_history::SessionHistoryStepId;
+use moli_session_history::{RemovedSessionHistoryStep, SessionHistoryStepId};
 use moli_webapi::navigation_values::navigation_result_object;
 use std::{
     cell::RefCell,
@@ -531,6 +531,38 @@ impl PageScriptHost {
             && position.borrow().popup == popup
         {
             position.borrow_mut().step = step;
+        }
+    }
+
+    pub(crate) fn update_history_delta_positions_after_removal(
+        &mut self,
+        popup: Option<u64>,
+        removed: &[RemovedSessionHistoryStep],
+    ) {
+        let queue = &self.history_queue;
+        for position in queue
+            .pending_history_traversal_tasks
+            .iter()
+            .chain(queue.deferred_traversals.iter().map(|(_, queued)| queued))
+            .filter_map(|queued| match &queued.action {
+                PendingHistoryTraversalAction::ByDelta { position, .. } => Some(position),
+                _ => None,
+            })
+            .chain(queue.in_flight_delta_positions.get(&popup))
+            .chain(queue.active_delta_position.as_ref())
+        {
+            let mut position = position.borrow_mut();
+            if position.popup != popup {
+                continue;
+            }
+            for step in removed {
+                if position.source_step == step.step {
+                    position.source_step = step.predecessor;
+                }
+                if position.step == step.step {
+                    position.step = step.predecessor;
+                }
+            }
         }
     }
 

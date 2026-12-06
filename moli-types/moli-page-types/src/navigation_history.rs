@@ -174,11 +174,17 @@ pub enum NavigationHistoryMutation {
 /// Traversal is deliberately represented as a delta rather than another URL
 /// insertion: URLs are not stable entry identities and may repeat in a
 /// session-history list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionHistoryUpdateKind {
     Push,
     Replace,
-    Traverse { delta: i64 },
+    Traverse {
+        delta: i64,
+    },
+    /// Old joint step indices, in ascending order, removed with a child navigable.
+    RemoveChildSteps {
+        indices: Box<[usize]>,
+    },
     PruneAllButCurrent,
 }
 
