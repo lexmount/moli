@@ -819,14 +819,6 @@ nestedDocument.body.appendChild(nestedViewportSized);
                 )),
             "child glyph resources must be remapped into the parent snapshot"
         );
-        assert!(
-            !snapshot.svg_images.is_empty()
-                && snapshot.fragments.iter().any(|fragment| matches!(
-                    fragment,
-                    moli_layout::PaintFragment::SvgImage(_)
-                )),
-            "child SVG resources must be remapped into the parent snapshot"
-        );
         let image = moli_paint::raster_snapshot(&snapshot)?;
         let pixel = |x: u32, y: u32| {
             let index = ((y * image.width + x) * 4) as usize;
@@ -842,6 +834,7 @@ nestedDocument.body.appendChild(nestedViewportSized);
         assert_eq!(pixel(85, 24), [0, 255, 255, 255]);
         assert_eq!(pixel(36, 52), [255, 0, 0, 255]);
         assert_eq!(pixel(36, 53), [0, 255, 255, 255]);
+        assert_eq!(pixel(114, 72), [128, 0, 128, 255], "child inline SVG");
 
         // Child overflow is clipped at the iframe content edge rather than
         // painting through its parent padding and border.
@@ -873,6 +866,11 @@ nestedDocument.body.appendChild(nestedViewportSized);
         assert_eq!(scrolled_pixel(70, 24), [0, 255, 255, 255]);
         assert_eq!(scrolled_pixel(110, 24), [0, 128, 0, 255]);
         assert_eq!(scrolled_pixel(136, 24), [255, 255, 0, 255]);
+        assert_eq!(
+            scrolled_pixel(94, 62),
+            [128, 0, 128, 255],
+            "child inline SVG moves with the iframe scroll"
+        );
         Ok::<_, anyhow::Error>(())
     })
     .await
