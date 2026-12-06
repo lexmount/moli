@@ -3286,7 +3286,7 @@ async fn continue_with_auth_default_aborts_pending_navigation() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 75,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3385,7 +3385,7 @@ async fn continue_with_auth_success_clears_pending_auth_navigation() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 83,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3404,7 +3404,7 @@ async fn continue_with_auth_success_clears_pending_auth_navigation() {
         );
     });
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 84,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3497,7 +3497,7 @@ async fn continue_with_auth_retries_navigation_with_basic_proxy_credentials() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 86,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3518,7 +3518,7 @@ async fn continue_with_auth_retries_navigation_with_basic_proxy_credentials() {
         "proxy-area"
     );
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 87,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3595,7 +3595,7 @@ async fn continue_with_auth_retries_navigation_with_digest_proxy_credentials() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 872,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3618,7 +3618,7 @@ async fn continue_with_auth_retries_navigation_with_digest_proxy_credentials() {
         "proxy-digest"
     );
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 873,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3751,7 +3751,7 @@ async fn verify_https_proxy_connect_auth_challenge(disable: bool) {
         .as_str()
         .expect("fetch request id")
         .to_owned();
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 882,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3913,7 +3913,7 @@ async fn continue_with_auth_handles_multi_round_basic_navigation_challenge() {
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
     let network_id = paused["params"]["networkId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 692,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -3928,7 +3928,7 @@ async fn continue_with_auth_handles_multi_round_basic_navigation_challenge() {
     assert!(auth_required["params"].get("networkId").is_none());
     assert_eq!(auth_required["params"]["authChallenge"]["realm"], "round-1");
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 693,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -3953,7 +3953,7 @@ async fn continue_with_auth_handles_multi_round_basic_navigation_challenge() {
         "round-2"
     );
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 694,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -4045,7 +4045,7 @@ async fn continue_with_auth_handles_digest_navigation_challenge() {
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
     let network_id = paused["params"]["networkId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 705,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -4064,7 +4064,7 @@ async fn continue_with_auth_handles_digest_navigation_challenge() {
         "digest-area"
     );
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 706,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -4176,7 +4176,7 @@ async fn continue_with_auth_handles_multi_round_digest_navigation_challenge() {
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
     let network_id = paused["params"]["networkId"].as_str().unwrap().to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 709,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -4195,7 +4195,7 @@ async fn continue_with_auth_handles_multi_round_digest_navigation_challenge() {
         "digest-round-1"
     );
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 710,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",
@@ -4220,7 +4220,7 @@ async fn continue_with_auth_handles_multi_round_digest_navigation_challenge() {
         "digest-round-2"
     );
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 711,
         "method": "Fetch.continueWithAuth",
         "sessionId": "SID-1",

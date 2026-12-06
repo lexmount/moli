@@ -914,7 +914,7 @@ async fn response_stage_document_pattern_pauses_main_document_after_response() {
     let request_id = paused["params"]["requestId"].as_str().unwrap().to_owned();
     ctx.sent.clear();
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 35,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -1088,7 +1088,7 @@ async fn continue_request_with_post_data_marks_network_request_as_having_post_da
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 342,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -1392,7 +1392,7 @@ async fn continue_request_with_intercept_response_pauses_after_response_until_co
 
     assert!(ctx.sent.is_empty());
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 324,
         "method": "Fetch.continueResponse",
         "sessionId": "SID-1",
@@ -1499,7 +1499,7 @@ async fn preload_navigations_can_round_trip_intercepted_text_through_fulfill_req
         );
 
         // Patchright's init-script interception forwards this body as Base64.
-        ctx.process_async(json!({
+        ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
             "id": navigation_id + 3,
             "method": "Fetch.fulfillRequest",
             "sessionId": "SID-1",

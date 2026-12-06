@@ -12,8 +12,8 @@ use anyhow::{Context as _, Result};
 use moli_core::{RendererOutputFence, RendererOutputTransportMessage};
 use moli_protocol::{
     BackgroundNavigationCompletion, BackgroundProtocolEvent, CommandDispatchContext,
-    CommandWaitLifetime, CompletedCdpCommandDispatch, CompletedPageScreencastCapture,
-    ParsedCdpCommand, PendingCdpCommandDispatch,
+    CompletedCdpCommandDispatch, CompletedPageScreencastCapture, ParsedCdpCommand,
+    PendingCdpCommandDispatch,
     conn::{RuntimeInspectorAsyncCompletionReceiver, RuntimeInspectorResponseReady},
 };
 use serde_json::Value;
@@ -32,8 +32,8 @@ use crate::{
 };
 
 use super::command_task::{
-    CommandWaitCompletion, CommandWaitFailure, CommandWaitIdentity, CommandWaitTask,
-    spawn_command_wait, spawn_owned_wait,
+    CommandWaitCompletion, CommandWaitIdentity, CommandWaitTask, spawn_command_wait,
+    spawn_owned_wait,
 };
 use super::frontend_control::CdpFrontendControlState;
 use super::{
@@ -78,7 +78,6 @@ struct InFlightCommandState {
     command_context: CommandDispatchContext,
     pending_turn: u64,
     owner_session_id: Option<String>,
-    wait_lifetime: Option<CommandWaitLifetime>,
     wait_task: CommandWaitTask,
 }
 
@@ -368,11 +367,7 @@ async fn run_cdp_scheduler_actor(
                     .state
                     .with_state(|state| state.has_attached_devtools_session(session_id))
                     .expect("live protocol actor state")
-            }) || state
-                .wait_lifetime
-                .as_ref()
-                .is_some_and(|lifetime| !lifetime.is_active())
-            {
+            }) {
                 state.wait_task.abort();
             }
         }
@@ -1773,7 +1768,6 @@ async fn start_ready_command_dispatch(
                     .map(str::to_owned)
                     .or_else(|| metadata.session_id.clone())
             };
-            let wait_lifetime = pending.wait_lifetime();
             let wait_task =
                 start_pending_command_wait(token, 0, *pending, pending_command_completion_tx);
             in_flight_commands.insert(
@@ -1785,7 +1779,6 @@ async fn start_ready_command_dispatch(
                     command_context,
                     pending_turn: 0,
                     owner_session_id,
-                    wait_lifetime,
                     wait_task,
                 })),
             );
@@ -2226,19 +2219,7 @@ async fn handle_pending_command_completion(
             }
         }),
     };
-    // A successful result may already be queued when its handler is disabled.
-    // Aborting a finished task cannot revoke that result; validate the same
-    // lifetime again before any domain completion can mutate protocol state.
-    let result = if state
-        .wait_lifetime
-        .as_ref()
-        .is_some_and(|lifetime| !lifetime.is_active())
-    {
-        drop(completion.result);
-        Err(CommandWaitFailure::Cancelled)
-    } else {
-        completion.result
-    };
+    let result = completion.result;
     let completion_kind = result
         .as_ref()
         .map_or("WaitFailure", |completed| completed.kind_name());
@@ -2311,9 +2292,6 @@ async fn handle_pending_command_completion(
             if pending.continues_after_session_detachment() {
                 state.owner_session_id = None;
             }
-            // A protected completion/recovery owns its admitted resources.
-            // Do not keep cancelling it with the previous wait's retired owner.
-            state.wait_lifetime = pending.wait_lifetime();
             let token = identity.token;
             state.wait_task = start_pending_command_wait(
                 token,
@@ -2683,7 +2661,6 @@ mod tests {
                             command_context: CommandDispatchContext::new(context),
                             pending_turn: identity.turn,
                             owner_session_id: None,
-                            wait_lifetime: None,
                             wait_task,
                         })),
                     )]);
@@ -2775,7 +2752,6 @@ mod tests {
                         command_context: CommandDispatchContext::new(context),
                         pending_turn: identity.turn,
                         owner_session_id: None,
-                        wait_lifetime: None,
                         wait_task,
                     })),
                 )]);
@@ -2817,128 +2793,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revoked_fetch_handler_rejects_a_success_already_queued_before_reenable() {
+    async fn accepted_fulfillment_survives_handler_reenable_before_target_publication() {
         tokio::task::LocalSet::new().run_until(async {
             for legacy_transport in [false, true] {
-            let (mut scheduler, receivers) = CdpScheduler::new_with_initial_state_runtime_config(
-                moli_protocol::CdpInitialStoragePartition::memory(),
-                moli_core::runtime::NavigationRuntimeConfig::default(),
-            );
-            let (attached, initial_work, predecessor) = scheduler.state.handle().process_message_for_test(&json!({
-                "id": 1, "method": "Target.attachToTarget",
-                "params": {"targetId": moli_protocol::DEFAULT_CDP_PAGE_TARGET_ID, "flatten": true},
-            }).to_string()).await.unwrap().into_protocol_event_parts();
-            assert!(predecessor.is_empty());
-            let attached: Vec<_> = attached.into_iter().map(BackgroundProtocolEvent::into_protocol_message).collect();
-            let session_id = attached.iter().find(|message| message["id"] == 1).unwrap()["result"]["sessionId"].as_str().unwrap().to_owned();
-            for work in initial_work {
-                let moli_protocol::CdpSchedulerEvent::ProtocolTaskPrepared { pending } = work else {
-                    scheduler.apply_scheduler_events(vec![work]);
-                    continue;
-                };
-                let completed = pending.wait().await;
-                let outcome = scheduler.state.with_state(|state| {
-                    state.complete_owned_protocol_scheduler_work(completed)
-                }).unwrap();
-                scheduler.apply_scheduler_events(outcome.into_protocol_event_parts().1);
-            }
-            let enable = json!({"id": 2, "sessionId": session_id, "method": "Fetch.enable", "params": {
-                "patterns": [{"urlPattern": "*held", "requestStage": "Request"}],
-            }});
-            let _ = scheduler.state.handle().process_message_for_test(&enable.to_string()).await.unwrap();
-            let (paused, _, predecessor) = scheduler.state.handle().process_message_for_test(&json!({
-                "id": 3, "sessionId": session_id, "method": "Page.navigate",
-                "params": {"url": "http://unused.example/held"},
-            }).to_string()).await.unwrap().into_protocol_event_parts();
-            assert!(predecessor.is_empty());
-            let paused: Vec<_> = paused.into_iter().map(BackgroundProtocolEvent::into_protocol_message).collect();
-            let request_id = paused.iter().find(|message| message["method"] == "Fetch.requestPaused").unwrap()["params"]["requestId"].clone();
-            let mut command = json!({
-                "id": 4, "sessionId": session_id, "method": "Fetch.fulfillRequest", "params": {
-                    "requestId": request_id, "responseCode": 200,
-                    "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
-                    "body": "PGh0bWw+PHRpdGxlPnF1ZXVlZDwvdGl0bGU+PC9odG1sPg==",
-                },
-            });
-            if legacy_transport {
-                command.as_object_mut().unwrap().remove("sessionId");
-                command = json!({"id": 4,"method":"Target.sendMessageToTarget","params":{
-                    "sessionId":session_id,"message":command.to_string(),
-                }});
-            }
-            let command = ParsedCdpCommand::parse_str(command.to_string()).unwrap();
-            let (step, output_release_permit, command_context) = scheduler.start_command_dispatch(&command);
-            let CommandTaskStep::Pending(pending) = step else { panic!("continuation must own a wait"); };
-            let lifetime = pending.wait_lifetime().expect("Fetch handler lifetime");
-            let completed = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                let wait = pending.wait();
-                tokio::pin!(wait);
-                loop {
-                    tokio::select! {
-                        completed = &mut wait => break completed,
-                        _ = receivers.state_events_ready.notified() => {
-                            scheduler.apply_protocol_state_events();
-                        }
-                    }
+                let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
+                    moli_protocol::CdpInitialStoragePartition::memory(),
+                    moli_core::runtime::NavigationRuntimeConfig::default(),
+                );
+                let handle = scheduler.state.handle();
+                let (attached, initial_work, predecessor) = handle.process_message_for_test(&json!({
+                    "id": 1, "method": "Target.attachToTarget",
+                    "params": {"targetId": moli_protocol::DEFAULT_CDP_PAGE_TARGET_ID, "flatten": true},
+                }).to_string()).await.unwrap().into_protocol_event_parts();
+                assert!(predecessor.is_empty());
+                let session_id = attached.into_iter()
+                    .map(BackgroundProtocolEvent::into_protocol_message)
+                    .find(|message| message["id"] == 1).unwrap()["result"]["sessionId"]
+                    .as_str().unwrap().to_owned();
+                for work in initial_work {
+                    let moli_protocol::CdpSchedulerEvent::ProtocolTaskPrepared { pending } = work else {
+                        scheduler.apply_scheduler_events(vec![work]);
+                        continue;
+                    };
+                    let completed = pending.wait().await;
+                    let outcome = scheduler.state.with_state(|state| {
+                        state.complete_owned_protocol_scheduler_work(completed)
+                    }).unwrap();
+                    scheduler.apply_scheduler_events(outcome.into_protocol_event_parts().1);
                 }
-            }).await.expect("the owned fulfillment completes while state requests are driven");
-            // The wait already succeeded. Abort cannot remove this queued
-            // completion, and the same wire session will immediately re-enable.
-            let _ = scheduler.state.handle().process_message_for_test(&json!({
-                "id": 5, "sessionId": session_id, "method": "Fetch.disable",
-            }).to_string()).await.unwrap();
-            let _ = scheduler.state.handle().process_message_for_test(&enable.to_string()).await.unwrap();
-            assert!(!lifetime.is_active());
-            let identity = CommandWaitIdentity { token: 10, turn: 0 };
-            let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
-            let wait_task = spawn_command_wait(identity, std::future::pending::<CompletedActorWork>(), &completion_tx);
-            let mut in_flight = InFlightCommands::from([(identity.token, InFlightWork::Command(Box::new(InFlightCommandState {
-                metadata: command_metadata(&command),
-
-                output_release_permit, command_context, pending_turn: identity.turn,
-                owner_session_id: Some(session_id.clone()), wait_lifetime: Some(lifetime), wait_task,
-            })))]);
-            let mut inputs = SchedulerInputReceivers::new(receivers);
-            let mut deferred = VecDeque::new();
-            let (response_tx, _response_rx) = mpsc::unbounded_channel();
-            let mut adapter = ProtocolAdapterScheduler::default();
-            assert!(handle_pending_command_completion(
-                &CdpFrontendRouter::new(), &mut scheduler, &mut inputs, &mut deferred,
-                &response_tx, &mut adapter, &completion_tx, &mut in_flight,
-                CommandWaitCompletion { identity, result: Ok(CompletedActorWork::Command(completed)) },
-            ).await);
-            if legacy_transport {
-                let InFlightWork::Command(recovery) = &in_flight[&identity.token] else { panic!("the same entry owns recovery"); };
-                assert!(recovery.wait_lifetime.is_none(), "protected cleanup must not inherit the revoked Fetch lifetime");
-                assert!(recovery.owner_session_id.is_none());
-                let recovery = tokio::time::timeout(std::time::Duration::from_secs(30),async {
+                let enable = json!({"id": 2, "sessionId": session_id, "method": "Fetch.enable", "params": {
+                    "patterns": [{"urlPattern": "*held", "requestStage": "Request"}],
+                }});
+                let _ = handle.process_message_for_test(&enable.to_string()).await.unwrap();
+                let (paused, _, predecessor) = handle.process_message_for_test(&json!({
+                    "id": 3, "sessionId": session_id, "method": "Page.navigate",
+                    "params": {"url": "http://unused.example/held"},
+                }).to_string()).await.unwrap().into_protocol_event_parts();
+                assert!(predecessor.is_empty());
+                let request_id = paused.into_iter().map(BackgroundProtocolEvent::into_protocol_message)
+                    .find(|message| message["method"] == "Fetch.requestPaused")
+                    .unwrap()["params"]["requestId"].clone();
+                let mut command = json!({
+                    "id": 4, "sessionId": session_id, "method": "Fetch.fulfillRequest", "params": {
+                        "requestId": request_id, "responseCode": 200,
+                        "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                        "body": "PGh0bWw+PHRpdGxlPnF1ZXVlZDwvdGl0bGU+PC9odG1sPg==",
+                    },
+                });
+                if legacy_transport {
+                    command.as_object_mut().unwrap().remove("sessionId");
+                    command = json!({"id": 4, "method": "Target.sendMessageToTarget", "params": {
+                        "sessionId": session_id, "message": command.to_string(),
+                    }});
+                }
+                let (accepted, _, _) = handle.process_message_for_test(&command.to_string())
+                    .await.unwrap().into_protocol_event_parts();
+                let accepted: Vec<_> = accepted.into_iter()
+                    .map(BackgroundProtocolEvent::into_protocol_message).collect();
+                assert!(accepted.iter().any(|message| message["id"] == 4 && message["result"] == json!({})), "{accepted:?}");
+                assert!(!accepted.iter().any(|message| message["id"] == 3));
+                let work = scheduler.state.with_state(|state| state.take_published_protocol_work())
+                    .unwrap().into_iter()
+                    .find(|work| work.kind() == moli_protocol::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction)
+                    .expect("the acknowledged fulfillment belongs to the target");
+                let pending = scheduler.state.with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
+                    .unwrap().unwrap().unwrap();
+                let completed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    let wait = pending.wait();
+                    tokio::pin!(wait);
                     loop {
                         tokio::select! {
-                            completion = completion_rx.recv() => {
-                                let completion = completion.unwrap();
-                                // Dropping the obsolete dummy waiter reports its old turn.
-                                if completion.identity.turn != identity.turn { break completion; }
-                            }
-                            _ = inputs.state_events_ready.notified() => scheduler.apply_protocol_state_events(),
+                            completed = &mut wait => break completed,
+                            _ = receivers.state_events_ready.notified() => scheduler.apply_protocol_state_events(),
                         }
                     }
-                }).await.expect("protected cleanup finishes even while the old lifetime stays revoked");
-                assert!(handle_pending_command_completion(
-                    &CdpFrontendRouter::new(),&mut scheduler,&mut inputs,&mut deferred,&response_tx,
-                    &mut adapter,&completion_tx,&mut in_flight,recovery,
-                ).await);
-            }
-            assert!(in_flight.is_empty(), "a revoked queued success cannot start another network wait or cancel recovery forever");
-            if legacy_transport {
-                // The adapter's ordinary workflow already committed the
-                // source before its completed outer reply was queued. Recovery
-                // must release that reply, without inventing a second failure.
-                assert!(!scheduler.state.with_state(|state| state.has_pending_document_navigation_for_session_owner(Some(&session_id))).expect("live protocol actor state"));
-                assert!(inputs.background_navigation_completion_rx.try_recv().is_err());
-            } else {
-                let failed_navigation = inputs.background_navigation_completion_rx.try_recv().expect("dropping the revoked result must settle its source navigation");
-                assert_eq!(failed_navigation.requested_url(), "http://unused.example/held");
-            }
+                }).await.expect("the target finishes its native work");
+
+                let disable = json!({"id": 5, "sessionId": session_id, "method": "Fetch.disable"});
+                for command in [disable, enable] {
+                    let (events, _, _) = handle.process_message_for_test(&command.to_string())
+                        .await.unwrap().into_protocol_event_parts();
+                    assert!(events.into_iter().map(BackgroundProtocolEvent::into_protocol_message)
+                        .any(|message| message["id"] == command["id"] && message["result"] == json!({})));
+                }
+                let (events, _) = scheduler.state.with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
+                    .unwrap().into_protocol_event_parts();
+                let events: Vec<_> = events.into_iter()
+                    .map(BackgroundProtocolEvent::into_protocol_message).collect();
+                let replies: Vec<_> = events.iter().filter(|message| message["id"] == 3).collect();
+                assert_eq!(replies.len(), 1, "{events:?}");
+                assert_eq!(replies[0]["sessionId"], session_id);
+                assert!(replies[0]["result"]["loaderId"].is_string(), "{replies:?}");
+                assert!(receivers.background_navigation_completion_rx.try_recv().is_err());
             }
         }).await;
     }

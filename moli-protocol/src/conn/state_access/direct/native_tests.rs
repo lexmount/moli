@@ -644,6 +644,32 @@ async fn run_direct_fetch_command(
 #[tokio::test]
 async fn fetch_document_continuations_complete_with_direct_state_and_no_mailbox() {
     use serde_json::json;
+
+    async fn finish_target_navigation(handle: &ProtocolStateHandle) -> Vec<serde_json::Value> {
+        let work = handle
+            .with_state(|state| state.take_published_protocol_work())
+            .unwrap()
+            .into_iter()
+            .find(|work| {
+                work.kind()
+                    == crate::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction
+            })
+            .expect("the target must own the accepted Fetch action");
+        let pending = handle
+            .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), pending.wait())
+            .await
+            .expect("target navigation continuation");
+        handle
+            .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
+            .unwrap()
+            .into_parts()
+            .0
+    }
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -725,35 +751,8 @@ async fn fetch_document_continuations_complete_with_direct_state_and_no_mailbox(
             completed.iter().find(|message| message["id"] == 3).unwrap()["result"],
             json!({})
         );
-        if method == "continueRequest" {
-            assert_eq!(workflows, 0, "Fetch ACK must be finite");
-            let work = handle
-                .with_state(|state| state.take_published_protocol_work())
-                .unwrap()
-                .into_iter()
-                .find(|work| work.kind() == crate::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction)
-                .expect("the target must own the accepted request");
-            let pending = handle
-                .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), pending.wait())
-                .await
-                .expect("target navigation continuation");
-            completed.extend(
-                handle
-                    .with_state(|state| state.complete_owned_protocol_scheduler_work(resumed))
-                    .unwrap()
-                    .into_parts()
-                    .0,
-            );
-        } else {
-            assert!(
-                workflows > 0,
-                "{action} must use its owned protocol completion"
-            );
-        }
+        assert_eq!(workflows, 0, "Fetch ACK must be finite for {method}");
+        completed.extend(finish_target_navigation(&handle).await);
         if action == "continueResponse" {
             let response_id = completed
                 .iter()
@@ -771,14 +770,15 @@ async fn fetch_document_continuations_complete_with_direct_state_and_no_mailbox(
                         .unwrap()
             );
             assert!(!completed.iter().any(|message| message["id"] == 2));
-            let (response, workflows) = run_direct_fetch_command(&handle,
+            let (mut response, workflows) = run_direct_fetch_command(&handle,
                 json!({"id":4,"sessionId":"SID-direct-fetch","method":"Fetch.continueResponse","params":{"requestId":response_id,"responseCode":201,"responseHeaders":[{"name":"Content-Type","value":"text/html"}]}})
             ).await;
-            assert!(workflows > 0);
+            assert_eq!(workflows, 0, "continueResponse must ACK before committing");
             assert_eq!(
                 response.iter().find(|message| message["id"] == 4).unwrap()["result"],
                 json!({})
             );
+            response.extend(finish_target_navigation(&handle).await);
             assert_eq!(
                 response
                     .iter()

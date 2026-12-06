@@ -338,7 +338,14 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
             }}),
         ),
     };
-    send_cdp_command_without_wait(&mut socket, 8, method, Some(&session.session_id), params).await;
+    let accepted =
+        send_cdp_command(&mut socket, 8, method, Some(&session.session_id), params).await;
+    assert_eq!(
+        accepted.last().unwrap()["result"],
+        json!({}),
+        "{accepted:?}"
+    );
+    observed.extend(accepted);
     if digest {
         timeout(Duration::from_secs(10), auth_requested.notified())
             .await
@@ -361,12 +368,6 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
             )
             .await
             .expect("the source frontend must progress during Digest transport"),
-        );
-        assert!(
-            observed
-                .iter()
-                .any(|message| message["id"] == 8 && message["result"] == json!({})),
-            "Digest credentials must be accepted while headers are held: {observed:?}"
         );
         release_auth.notify_one();
     }
@@ -437,12 +438,6 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
     );
     match finish {
         Finish::Load => {
-            if !digest {
-                assert!(
-                    !observed.iter().any(|message| message["id"] == 8),
-                    "continuation ACK preceded its commit: {observed:?}"
-                );
-            }
             release.notify_one();
             if held_tail {
                 timeout(Duration::from_secs(10), tail_requested.notified())
@@ -452,8 +447,10 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
                     message["method"] == "Network.responseReceived" && message["params"]["response"]["url"].as_str().is_some_and(|url| url.ends_with("/app.js"))
                 })).await.expect("the first request's native output must publish while the second script still blocks adoption"));
                 assert!(
-                    !observed.iter().any(|message| message["id"] == 8),
-                    "the controlled native commit must still be waiting"
+                    !observed
+                        .iter()
+                        .any(|message| message["method"] == "Page.domContentEventFired"),
+                    "DOMContentLoaded must wait for the second parser script"
                 );
                 release_tail.notify_one();
             }
@@ -488,9 +485,7 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
                 "{disabled:?}"
             );
             observed.extend(disabled);
-            if digest {
-                release.notify_one();
-            }
+            release.notify_one();
         }
     }
     let mut expected_ids = vec![6, 8];
@@ -515,16 +510,7 @@ async fn verify(continuation: Continuation, finish: Finish, intercept_script: bo
         );
     }
     match finish {
-        Finish::Disable if !digest => {
-            release.notify_one();
-        }
         Finish::Load | Finish::Disable => {
-            assert!(
-                observed
-                    .iter()
-                    .any(|message| message["id"] == 8 && message["result"] == json!({})),
-                "{observed:?}"
-            );
             assert_eq!(
                 cdp_runtime_evaluate_string(
                     &mut socket,

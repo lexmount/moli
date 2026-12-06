@@ -29,7 +29,7 @@ async fn begin_navigation(ctx: &mut TestContext, url: &str, intercept_response: 
             && message["params"].get("responseStatusCode").is_none()
     });
     let network_id = paused["params"]["networkId"].as_str().unwrap().to_owned();
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 2001,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -75,7 +75,7 @@ async fn answer_auth(ctx: &mut TestContext, chained: bool, password: Option<&str
         }),
         None => json!({ "response": "CancelAuth" }),
     };
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 2003,
         "method": "Fetch.continueWithAuth",
         "sessionId": session_id,
@@ -250,7 +250,7 @@ async fn verify_auth_retry_limit(endpoint: AuthEndpoint, intercept_response: boo
                 message["method"] == json!("Fetch.requestPaused")
                     && message["params"]["responseStatusCode"] == json!(200)
             });
-            ctx.process_async(json!({
+            ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
                 "id": 2004, "method": "Fetch.continueResponse", "sessionId": paused["sessionId"],
                 "params": { "requestId": paused["params"]["requestId"] }
             }))

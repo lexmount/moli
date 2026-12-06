@@ -264,7 +264,6 @@ impl PreparedProtocolCommand {
     pub(crate) fn into_workflow(self, access: ProtocolStateHandle) -> PreparedCommandWorkflow {
         let recovery = self.recovery_scope();
         let owner = self.output_owner();
-        let wait_lifetime = self.wait_lifetime();
         let failure_access = access.clone();
         PreparedCommandWorkflow::new(move |mut context| async move {
             let result = self
@@ -276,7 +275,6 @@ impl PreparedProtocolCommand {
             }
         })
         .cancel_on_waiter_drop()
-        .with_wait_lifetime(wait_lifetime)
         .with_failure_cleanup(move |response| {
             recover_owned_command(failure_access, recovery, owner, response)
         })
@@ -303,12 +301,6 @@ impl PreparedProtocolCommand {
 
     pub(crate) fn output_owner(&self) -> CommandOwnerScope {
         self.owner.clone()
-    }
-
-    pub(crate) fn wait_lifetime(&self) -> Option<crate::conn::CommandWaitLifetime> {
-        self.pending
-            .as_ref()
-            .and_then(PendingCdpCommandDispatch::wait_lifetime)
     }
 
     pub(crate) fn recover(

@@ -8,9 +8,10 @@ use url::Url;
 
 use super::{
     CapturedBody, CapturedBodyWriter, CdpConnection, DocumentNavigationToken,
-    NavigationDispatchState, NavigationLoadOutcome,
+    NavigationDispatchState,
 };
 use crate::automation::{DevToolsNetworkInterceptId, DevToolsNetworkResourceType};
+use crate::domains::fetch::PreparedFetchNavigationResponse;
 use crate::domains::network::MainDocumentBodyProgressSource;
 use moli_cookie_jar::StoredCookieQueryReport;
 use moli_core::page::{
@@ -808,16 +809,6 @@ impl PendingDocumentBodyRead {
     }
 }
 
-pub(crate) struct PendingStreamingDocumentResponseNavigation {
-    pub(crate) reserved_service_worker_client:
-        Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    pub(crate) document_navigation_token: DocumentNavigationToken,
-    pub(crate) navigation: NavigationDispatchState,
-    pub(crate) response: StreamingRawResponse,
-    pub(crate) network_observation_journal: NetworkObservationJournal,
-    pub(crate) body_progress_source: MainDocumentBodyProgressSource,
-}
-
 impl PausedDocumentTransfer {
     pub(crate) fn with_service_worker_client(
         mut self,
@@ -877,15 +868,13 @@ impl PausedDocumentTransfer {
             )
     }
 
-    // The caller selects background ACK-before-EOF handling when available.
-    // Otherwise the same owned preparation accepts captured or streaming bodies.
     #[allow(clippy::result_large_err)]
     pub(crate) fn prepare_response(
-        mut self,
+        self,
         conn: &mut CdpConnection,
         response_code: Option<u16>,
         response_headers: Vec<(String, Vec<u8>)>,
-    ) -> Result<crate::domains::fetch::PreparedFetchNavigationResponse, Self> {
+    ) -> Result<PreparedFetchNavigationResponse, Self> {
         if self.response_body_taken_as_stream {
             return Err(self);
         }
@@ -928,26 +917,19 @@ impl PausedDocumentTransfer {
                 body_progress_source,
                 ..
             } => {
-                return Ok(
-                    crate::domains::fetch::PreparedFetchNavigationResponse::Streaming(Box::new(
-                        conn.prepare_streaming_navigation_response(
-                            self.document_navigation_token.as_ref(),
-                            &self.navigation,
-                            NetworkFetchResult::with_observation_journal(
-                                response,
-                                network_observation_journal,
-                            ),
-                            body_progress_source,
-                            response_code,
-                            response_headers,
-                        )
-                        .map(|response| {
-                            response.with_service_worker_client(
-                                self.reserved_service_worker_client.take(),
-                            )
-                        }),
-                    )),
-                );
+                return Ok(PreparedFetchNavigationResponse::prepare_streaming(
+                    conn,
+                    self.document_navigation_token.as_ref(),
+                    &self.navigation,
+                    NetworkFetchResult::with_observation_journal(
+                        response,
+                        network_observation_journal,
+                    ),
+                    body_progress_source,
+                    response_code,
+                    response_headers,
+                    self.reserved_service_worker_client,
+                ));
             }
         };
         if let Some(status) = response_code {
@@ -967,16 +949,11 @@ impl PausedDocumentTransfer {
                 .as_deref()
                 .map(|previous_headers| InterceptedResponseKind::Continue { previous_headers }),
         );
-        Ok(
-            crate::domains::fetch::PreparedFetchNavigationResponse::Captured(response.map(
-                |response| {
-                    Box::new(
-                        response
-                            .with_service_worker_client(self.reserved_service_worker_client.take()),
-                    )
-                },
-            )),
-        )
+        Ok(PreparedFetchNavigationResponse::Captured(response.map(
+            |response| {
+                Box::new(response.with_service_worker_client(self.reserved_service_worker_client))
+            },
+        )))
     }
 
     pub(crate) fn prepare_synthetic_response(
@@ -1146,74 +1123,6 @@ impl PausedDocumentTransfer {
                 response_body_taken_as_stream: true,
             },
         })
-    }
-
-    pub(crate) fn into_pending_streaming_document_response_navigation(
-        self,
-    ) -> Result<PendingStreamingDocumentResponseNavigation, Box<Self>> {
-        if self.response_body_taken_as_stream {
-            return Err(Box::new(self));
-        }
-        let Self {
-            reserved_service_worker_client,
-            fetch_request_id,
-            interception_session_id,
-            interception_owner_kind,
-            document_navigation_token,
-            navigation,
-            state,
-            response_body_taken_as_stream,
-        } = self;
-        let (document_navigation_token, body) = match (document_navigation_token, state) {
-            (
-                Some(token),
-                PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)),
-            ) if matches!(body.as_ref(), DocumentBodySource::StreamingRaw { .. }) => (token, body),
-            (document_navigation_token, state) => {
-                return Err(Box::new(Self {
-                    reserved_service_worker_client,
-                    fetch_request_id,
-                    interception_session_id,
-                    interception_owner_kind,
-                    document_navigation_token,
-                    navigation,
-                    state,
-                    response_body_taken_as_stream,
-                }));
-            }
-        };
-        let DocumentBodySource::StreamingRaw {
-            response,
-            network_observation_journal,
-            body_progress_source,
-            ..
-        } = *body
-        else {
-            unreachable!("the response was checked before transferring it")
-        };
-        Ok(PendingStreamingDocumentResponseNavigation {
-            reserved_service_worker_client,
-            document_navigation_token,
-            navigation,
-            response,
-            network_observation_journal,
-            body_progress_source,
-        })
-    }
-
-    // Err returns the unconsumed transfer for another continuation path;
-    // keep that ownership handoff allocation-free.
-
-    pub(crate) fn fail(
-        self,
-        error: anyhow::Error,
-    ) -> (
-        Option<DocumentNavigationToken>,
-        NavigationDispatchState,
-        Result<NavigationLoadOutcome>,
-    ) {
-        let (token, navigation) = self.into_navigation();
-        (token, navigation, Err(error))
     }
 }
 

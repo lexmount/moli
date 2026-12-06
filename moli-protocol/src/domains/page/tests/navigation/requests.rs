@@ -100,7 +100,7 @@ async fn continue_request_completes_paused_navigation_before_commit_events() {
         .to_owned();
     ctx.sent.clear();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 243,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -433,7 +433,7 @@ async fn stop_loading_aborts_paused_auth_navigation() {
     let network_id = paused["params"]["networkId"].clone();
     ctx.sent.clear();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 256,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",

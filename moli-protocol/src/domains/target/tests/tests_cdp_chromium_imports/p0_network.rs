@@ -801,7 +801,11 @@ async fn rust_cdp_p0_document_response_stage_get_body_then_continue() {
     );
 
     continue_paused_response(&mut ctx, &page, 155_008, &paused).await;
-    let navigation = take_response_by_id(&mut ctx, 155_006);
+    let navigation = ctx
+        .wait_for_scheduler_message("continued Document navigation", |message| {
+            message["id"] == 155_006
+        })
+        .await;
     assert_eq!(navigation["result"]["frameId"], page.target_id);
     assert!(
         navigation["result"]["loaderId"].as_str().is_some(),
@@ -861,7 +865,11 @@ async fn rust_cdp_p0_document_response_stage_fulfill_overrides_body() {
     )
     .await;
 
-    let navigation = take_response_by_id(&mut ctx, 156_006);
+    let navigation = ctx
+        .wait_for_scheduler_message("fulfilled Document navigation", |message| {
+            message["id"] == 156_006
+        })
+        .await;
     assert_eq!(navigation["result"]["frameId"], page.target_id);
     let text = page
         .evaluate_string(&mut ctx, 156_008, "document.body.textContent")
@@ -961,7 +969,11 @@ async fn rust_cdp_p0_document_redirect_response_stage_get_body_then_continue() {
     );
 
     continue_paused_response(&mut ctx, &page, 160_008, &paused).await;
-    let navigation = take_response_by_id(&mut ctx, 160_006);
+    let navigation = ctx
+        .wait_for_scheduler_message("continued redirect navigation", |message| {
+            message["id"] == 160_006
+        })
+        .await;
     assert_eq!(navigation["result"]["frameId"], page.target_id);
     assert!(
         navigation["result"]["loaderId"].as_str().is_some(),

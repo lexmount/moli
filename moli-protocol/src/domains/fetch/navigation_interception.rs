@@ -191,16 +191,14 @@ pub(super) fn resume_navigation_request(
     Some(plan)
 }
 
-pub(crate) enum PausedNavigation {
+pub(super) enum PausedNavigation {
     Request(Box<PendingFetchNavigation>),
     Auth(Box<PendingFetchAuthNavigation>),
     Response(Box<PausedDocumentTransfer>),
 }
 
 impl PausedNavigation {
-    pub(super) fn resumable_source(
-        &mut self,
-    ) -> Option<(&DocumentNavigationToken, &mut NavigationDispatchState)> {
+    pub(super) fn resumable_source(&mut self) -> Option<&mut NavigationDispatchState> {
         let (token, state) = match self {
             Self::Request(pending) => (
                 pending.document_navigation_token.as_ref(),
@@ -215,7 +213,7 @@ impl PausedNavigation {
             }
             Self::Response(_) => return None,
         };
-        Some((token?, state))
+        token.map(|_| state)
     }
 
     pub(super) fn into_navigation(
@@ -228,13 +226,15 @@ impl PausedNavigation {
         }
     }
 
-    pub(crate) fn resume(self, conn: &mut CdpConnection) -> Option<CommandOutputPlan> {
+    pub(super) fn resume(self, conn: &mut CdpConnection) -> Option<CommandOutputPlan> {
         match self {
             Self::Request(pending) => resume_navigation_request(conn, *pending),
             Self::Auth(mut pending) => {
-                let token = pending.document_navigation_token.as_ref()?.clone();
-                let state = pending.navigation.clone();
-                if !conn.accepts_pending_document_navigation_for_owner(state.owner(), &token) {
+                let token = pending.document_navigation_token.as_ref()?;
+                if !conn.accepts_pending_document_navigation_for_owner(
+                    pending.navigation.owner(),
+                    token,
+                ) {
                     return None;
                 }
                 if let Some(event) =
@@ -244,48 +244,26 @@ impl PausedNavigation {
                     plan.push_background_event(event);
                     return Some(plan);
                 }
-                let (response, events) =
-                    super::document_navigation::prepare_auth_challenge_response(conn, *pending);
-                if let super::PreparedFetchNavigationResponse::Transferred(plan) = response {
-                    return Some(plan);
-                }
-                conn.resume_fetch_navigation_response_in_background(token, state, response, events);
-                Some(CommandOutputPlan::default())
+                Some(super::document_navigation::cancel_navigation_auth(
+                    conn, *pending,
+                ))
             }
             Self::Response(transfer) => {
                 let transfer = *transfer;
-                let token = transfer.navigation_token()?.clone();
-                let state = transfer.navigation().clone();
-                if !conn.accepts_pending_document_navigation_for_owner(state.owner(), &token) {
+                let token = transfer.navigation_token()?;
+                if !conn.accepts_pending_document_navigation_for_owner(
+                    transfer.navigation().owner(),
+                    token,
+                ) {
                     return None;
                 }
-                let transfer = if let Some(sender) =
-                    conn.background_navigation_completion_sender_for_owner(state.owner())
-                {
-                    match transfer.into_pending_streaming_document_response_navigation() {
-                        Ok(pending) => {
-                            super::commands::continue_streaming_document_response_in_background(
-                                conn,
-                                sender,
-                                pending,
-                                None,
-                                Vec::new(),
-                            );
-                            return Some(CommandOutputPlan::default());
-                        }
-                        Err(transfer) => *transfer,
-                    }
-                } else {
-                    transfer
-                };
-                let response = transfer.prepare_response(conn, None, Vec::new()).ok()?;
-                conn.resume_fetch_navigation_response_in_background(
-                    token,
-                    state,
-                    response,
+                super::document_navigation::continue_navigation_response(
+                    conn,
+                    transfer,
+                    None,
                     Vec::new(),
-                );
-                Some(CommandOutputPlan::default())
+                )
+                .ok()
             }
         }
     }

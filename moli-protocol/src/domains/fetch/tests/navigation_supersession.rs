@@ -1,5 +1,4 @@
 use super::*;
-use crate::domains::fetch::FetchCommandCompletion;
 
 #[tokio::test]
 async fn fulfill_document_protocol_tail_rejoins_after_wait_cancellation_and_ready_loss() {
@@ -24,39 +23,29 @@ async fn fulfill_document_protocol_tail_rejoins_after_wait_cancellation_and_read
                     "body": STANDARD.encode("<title>owned tail</title><p>fulfilled</p>")}
             })).unwrap();
             let mut context = CommandDispatchContext::default();
-            let CdpCommandTaskStep::Pending(native) = ctx.with_fixture(|conn| conn.start_parsed_command_dispatch_with_context(&request, &mut context)) else {
-                panic!("fulfillment prepares and commits outside protocol state");
+            let CdpCommandTaskStep::Complete(accepted) = ctx.with_fixture(|conn| conn.start_parsed_command_dispatch_with_context(&request, &mut context)) else {
+                panic!("fulfillment acknowledges before the target commits");
             };
-            let mut native = Box::pin(native.wait());
-            let native = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                (&mut native).await
-            }).await.unwrap();
-            let CdpCommandTaskStep::Pending(tail) = ctx.with_fixture(|conn| conn.complete_command_dispatch_with_context(native, &mut context)) else {
-                panic!("the protocol tail hands its waits back to the actor");
-            };
-            let mut wait = Box::pin(tail.wait());
+            let work = ctx.with_fixture(|conn| conn.take_published_protocol_work())
+                .into_iter()
+                .find(|work| work.kind() == crate::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction)
+                .expect("the target owns the accepted fulfillment");
+            let (mut messages, scheduler_events) = ctx.route_completed_command_outcome_for_test(accepted).await;
+            let sent_start = ctx.sent.len();
+            ctx.route_direct_command_output_for_test(Vec::new(), scheduler_events).await;
+            let pending = ctx.with_fixture(|conn| conn.try_start_owned_protocol_scheduler_work(work)).unwrap().unwrap();
+            let mut wait = Box::pin(pending.clone().wait());
             if cancel_phase == 1 {
                 drop(wait.as_mut().now_or_never());
             }
             if cancel_phase == 2 {
-                let completed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                    (&mut wait).await
-                }).await.unwrap();
+                let completed = tokio::time::timeout(std::time::Duration::from_secs(10), ctx.drive_owned_wait(&mut wait)).await.unwrap();
                 drop(completed);
             }
             drop(wait);
-            let CdpCommandTaskStep::Pending(recovery) = ctx.with_fixture(|conn| conn.complete_failed_command_wait_with_context(
-                Some(3), Some("SID-1"), "controlled fulfillment waiter cancellation", &mut context,
-            )) else { panic!("the original command resumes its admitted protocol tail") };
-            let mut recovery = Box::pin(recovery.wait());
-            let completed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                (&mut recovery).await
-            }).await.unwrap();
-            let CdpCommandTaskStep::Complete(outcome) = ctx.with_fixture(|conn| conn.complete_command_dispatch_with_context(completed, &mut context)
-                ) else { panic!("no wait remains") };
-            let (mut messages, scheduler_events) = ctx.route_completed_command_outcome_for_test(outcome).await;
-            let sent_start = ctx.sent.len();
-            ctx.route_direct_command_output_for_test(Vec::new(), scheduler_events).await;
+            let completed = tokio::time::timeout(std::time::Duration::from_secs(10), ctx.drive_owned_wait(pending.wait())).await.unwrap();
+            let (events, scheduler_events) = ctx.with_fixture(|conn| conn.complete_owned_protocol_scheduler_work(completed)).into_protocol_event_parts();
+            ctx.route_direct_command_output_for_test(events, scheduler_events).await;
             if !messages.iter().any(|message| message["method"] == "Page.frameStoppedLoading") {
                 wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
             }
@@ -73,7 +62,11 @@ async fn fulfill_document_protocol_tail_rejoins_after_wait_cancellation_and_read
 }
 
 #[tokio::test]
-async fn disable_cleanup_reports_policy_failure_after_settling_its_navigation() {
+async fn disable_cleanup_reports_policy_failure_while_the_target_resumes_navigation() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = Router::new().route("/paused", get(|| async { "resumed" }));
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     let mut ctx = TestContext::new();
     ctx.with_fixture(|conn| {
         conn.install_browser_context_fixture_for_test(attached_browser_context())
@@ -82,9 +75,7 @@ async fn disable_cleanup_reports_policy_failure_after_settling_its_navigation() 
         .await;
     ctx.process_async(json!({"id": 1, "sessionId": "SID-1", "method": "Fetch.enable"}))
         .await;
-    start_request_pause(&mut ctx, 2, "SID-1", "http://example.test/paused").await;
-    let (sender, mut completions) = tokio::sync::mpsc::unbounded_channel();
-    ctx.with_fixture(|conn| conn.set_background_navigation_completion_sender(sender));
+    start_request_pause(&mut ctx, 2, "SID-1", &format!("http://{address}/paused")).await;
     let (pending, policy) = ctx.with_fixture(|conn| {
         conn.start_disable_fetch_for_session_owner(Some("SID-1"))
             .unwrap()
@@ -92,8 +83,8 @@ async fn disable_cleanup_reports_policy_failure_after_settling_its_navigation() 
     drop(policy);
     let owner =
         ctx.with_fixture(|conn| crate::conn::CommandOwnerScope::capture(conn, Some("SID-1")));
-    // The handler and its requests have already been removed. A failed native
-    // policy update must still drain the original source obligation.
+    // The native renderer policy update and the target's decision about the
+    // drained pause have separate outcomes.
     let cleanup = ctx.with_fixture(|conn| {
         crate::domains::fetch::cleanup::PreparedFetchCleanup::new(
             conn,
@@ -115,24 +106,26 @@ async fn disable_cleanup_reports_policy_failure_after_settling_its_navigation() 
         .into_iter()
         .map(crate::conn::BackgroundProtocolEvent::into_protocol_message)
         .collect::<Vec<_>>();
-    assert_eq!(
-        messages.iter().filter(|message| message["id"] == 2).count(),
-        1
-    );
-    assert_eq!(
-        messages.iter().find(|message| message["id"] == 2).unwrap()["error"]["message"],
-        "Fetch interception disabled"
-    );
     assert!(
         messages.iter().find(|message| message["id"] == 3).unwrap()["error"]["message"]
             .as_str()
             .unwrap()
             .contains("controlled policy rejection")
     );
-    assert!(
-        completions.try_recv().is_err(),
-        "consumed cleanup must disarm its cancellation reply"
+    let scheduler_events = ctx.with_fixture(crate::conn::CdpConnection::take_scheduler_events);
+    ctx.route_direct_command_output_for_test(Vec::new(), scheduler_events)
+        .await;
+    wait_until_scheduler_message(&mut ctx, "navigation after handler removal", |message| {
+        message["id"] == 2
+    })
+    .await;
+    ctx.expect_result(
+        2,
+        json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
+        Some("SID-1"),
     );
+    assert!(!ctx.sent.iter().any(|message| message["id"] == 2));
+    server.abort();
 }
 
 #[tokio::test]
@@ -367,11 +360,7 @@ async fn get_response_body_success_queued_before_supersession_cannot_restore_the
             )
             .await;
         }
-        let FetchCommandCompletion::Complete(plan) =
-            ctx.with_fixture(|conn| complete_pending_fetch_command(conn, completed))
-        else {
-            panic!("a response body read completes in one finite state turn");
-        };
+        let plan = ctx.with_fixture(|conn| complete_pending_fetch_command(conn, completed));
         plan.emit_into(&mut ctx.sent, Some(3), Some("SID-1"));
         assert_eq!(
             take_response_by_id(&mut ctx, 3)["error"]["message"],
@@ -529,7 +518,7 @@ async fn supersession_retires_an_auth_pause_without_client_credentials() {
     });
     ctx.process_async(json!({"id": 1, "sessionId": "SID-1", "method": "Fetch.enable", "params": {"handleAuthRequests": true}})).await;
     let old = start_request_pause(&mut ctx, 2, "SID-1", &format!("http://{addr}/")).await;
-    ctx.continue_request_and_wait_for_navigation(json!({"id": 3, "sessionId": "SID-1", "method": "Fetch.continueRequest", "params": {"requestId": old}})).await;
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({"id": 3, "sessionId": "SID-1", "method": "Fetch.continueRequest", "params": {"requestId": old}})).await;
     assert!(
         ctx.sent
             .iter()

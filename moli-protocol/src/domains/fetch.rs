@@ -12,7 +12,7 @@ mod document_request;
 mod helpers;
 mod navigation;
 mod navigation_interception;
-pub(crate) use navigation_interception::{PausedNavigation, prepare_navigation_request_pause};
+pub(crate) use navigation_interception::prepare_navigation_request_pause;
 mod params;
 mod patterns;
 mod state;
@@ -186,11 +186,6 @@ pub(crate) enum FetchCommandTaskStep {
     Complete(CommandOutputPlan),
 }
 
-pub(crate) enum FetchCommandCompletion {
-    Complete(CommandOutputPlan),
-    Workflow(crate::conn::PreparedCommandWorkflow),
-}
-
 enum ResourceFetchCompletion {
     Enable,
     AddNetworkIntercept {
@@ -219,11 +214,6 @@ enum ResourceFetchCompletion {
 
 enum PendingFetchCommandOperation {
     Cleanup(Box<cleanup::PreparedFetchCleanup>),
-    DocumentNavigation {
-        pending: Box<document_navigation::PendingDocumentNavigation>,
-        termination: Option<navigation::NavigationTermination>,
-        wait_lifetime: Option<crate::conn::CommandWaitLifetime>,
-    },
     Resource {
         pending: moli_core::page::PendingResourceCommand,
         finish: ResourceFetchCompletion,
@@ -233,10 +223,6 @@ enum PendingFetchCommandOperation {
 
 enum CompletedFetchCommandOperation {
     Cleanup(Box<cleanup::CompletedFetchCleanup>),
-    DocumentNavigation {
-        completed: Box<document_navigation::CompletedDocumentNavigation>,
-        termination: Option<navigation::NavigationTermination>,
-    },
     Resource {
         completed: Box<Result<moli_core::page::CompletedResourceCommand>>,
         finish: ResourceFetchCompletion,
@@ -272,16 +258,6 @@ impl FetchCommandOutput {
         self.plan.extend(plan);
     }
 
-    fn extend_plan_as_background_events(
-        &mut self,
-        plan: CommandOutputPlan,
-        command_id: Option<u64>,
-        session_id: Option<&str>,
-    ) {
-        self.plan
-            .extend(plan.into_background_event_plan(command_id, session_id));
-    }
-
     fn set_renderer_output_predecessor(&mut self, predecessor: moli_core::RendererOutputFence) {
         self.plan.set_renderer_output_predecessor(predecessor);
     }
@@ -307,15 +283,6 @@ impl FetchCommandOutput {
 }
 
 impl PendingFetchCommandDispatch {
-    pub(crate) fn wait_lifetime(&self) -> Option<crate::conn::CommandWaitLifetime> {
-        match &self.pending {
-            PendingFetchCommandOperation::DocumentNavigation { wait_lifetime, .. } => {
-                wait_lifetime.clone()
-            }
-            _ => None,
-        }
-    }
-
     fn new(
         conn: &CdpConnection,
         command_id: Option<u64>,
@@ -343,17 +310,6 @@ impl PendingFetchCommandDispatch {
             PendingFetchCommandOperation::Cleanup(pending) => {
                 let completed = Box::pin(pending.wait()).await;
                 CompletedFetchCommandOperation::Cleanup(Box::new(completed))
-            }
-            PendingFetchCommandOperation::DocumentNavigation {
-                pending,
-                termination,
-                ..
-            } => {
-                let completed = Box::pin(pending.wait()).await;
-                CompletedFetchCommandOperation::DocumentNavigation {
-                    completed: Box::new(completed),
-                    termination,
-                }
             }
             PendingFetchCommandOperation::Resource { pending, finish } => {
                 CompletedFetchCommandOperation::Resource {
@@ -715,26 +671,15 @@ fn network_intercept_fetch_config(
 pub(crate) fn complete_pending_fetch_command(
     conn: &mut CdpConnection,
     completed: CompletedFetchCommandDispatch,
-) -> FetchCommandCompletion {
+) -> CommandOutputPlan {
     let owner = completed.owner_scope;
-    let plan = match completed.completed {
-        CompletedFetchCommandOperation::DocumentNavigation {
-            completed,
-            termination,
-        } => {
-            return FetchCommandCompletion::Workflow(document_navigation::complete_owned(
-                conn.protocol_state_access(),
-                *completed,
-                termination,
-            ));
-        }
+    match completed.completed {
         CompletedFetchCommandOperation::Cleanup(cleanup) => cleanup.into_command_plan(),
         CompletedFetchCommandOperation::MaterializeResponseBody(read) => read.finish(conn, &owner),
         CompletedFetchCommandOperation::Resource { completed, finish } => {
             complete_resource_fetch_command(conn, &owner, *completed, finish)
         }
-    };
-    FetchCommandCompletion::Complete(plan)
+    }
 }
 
 fn complete_resource_fetch_command(

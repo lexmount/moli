@@ -7,10 +7,7 @@ use crate::automation::{
     DevToolsFailInterceptedRequestCommand, DevToolsFulfillInterceptedRequestCommand,
     DevToolsRequestFailure, DevToolsRequestId, FrontendProtocol,
 };
-use crate::conn::{
-    BackgroundNavigationBodyCompletionSink, BackgroundNavigationClaimError, CdpConnection, Cmd,
-    CommandOwnerScope, PendingStreamingDocumentResponseNavigation,
-};
+use crate::conn::{CdpConnection, Cmd, CommandOwnerScope};
 use crate::domains::command_output::CommandOutputPlan;
 use crate::domains::{activity, page};
 use anyhow::Context as _;
@@ -566,19 +563,11 @@ fn start_devtools_fail_intercepted_request_command(
     );
 
     if let Some(pending) = take_pending_navigation(conn, owner, action_session_id, &request_id) {
-        if let Some(token) = pending.document_navigation_token {
-            return super::document_navigation::start_failure(
-                conn,
-                command_id,
-                owner,
-                token,
-                pending.navigation,
-                failure.into(),
-            );
-        }
-        return super::document_navigation::finish_untracked_navigation(
-            &pending.navigation,
-            Vec::new(),
+        return super::document_navigation::fail_navigation(
+            conn,
+            pending.document_navigation_token,
+            pending.navigation,
+            failure.into(),
         );
     }
 
@@ -670,18 +659,8 @@ fn start_devtools_fail_intercepted_request_command(
         action_session_id,
         &request_id,
     ) {
-        let (token, state, response) = transfer.fail(failure.into());
-        if let Some(token) = token {
-            return super::document_navigation::start_failure(
-                conn,
-                command_id,
-                owner,
-                token,
-                state,
-                response.expect_err("failed transfer"),
-            );
-        }
-        return super::document_navigation::finish_untracked_navigation(&state, Vec::new());
+        let (token, state) = transfer.into_navigation();
+        return super::document_navigation::fail_navigation(conn, token, state, failure.into());
     }
 
     pending_request_action_output_plan(conn, owner, &request_id, validate_request_id)
@@ -951,16 +930,12 @@ fn start_devtools_fulfill_intercepted_request_command(
     }
 
     if let Some(pending) = take_pending_navigation(conn, owner, action_session_id, &request_id) {
-        return super::document_navigation::start_fulfill(
+        return super::document_navigation::fulfill_navigation_request(
             conn,
-            command_id,
-            owner,
-            super::document_navigation::DocumentFulfillment::Navigation {
-                pending: Box::new(pending),
-                response_code,
-                response_headers: response_headers.clone(),
-                decoded_body,
-            },
+            pending,
+            response_code,
+            response_headers,
+            decoded_body,
         );
     }
 
@@ -974,16 +949,12 @@ fn start_devtools_fulfill_intercepted_request_command(
                 CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR,
             ));
         }
-        return super::document_navigation::start_fulfill(
+        return super::document_navigation::fulfill_navigation_response(
             conn,
-            command_id,
-            owner,
-            super::document_navigation::DocumentFulfillment::ResponseTransfer {
-                transfer: Box::new(transfer),
-                response_code,
-                response_headers,
-                decoded_body,
-            },
+            transfer,
+            response_code,
+            response_headers,
+            decoded_body,
         );
     }
 
@@ -1351,39 +1322,23 @@ fn start_devtools_continue_intercepted_response_command(
         conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
         let _ = &command.response_phrase;
-        let transfer_response_headers = response_headers.clone().unwrap_or_default();
-        let transfer =
-            if let Some(sender) = conn.background_navigation_completion_sender_for_owner(owner) {
-                match transfer.into_pending_streaming_document_response_navigation() {
-                    Ok(pending) => {
-                        // Chromium ACKs Fetch.continueResponse when the response-stage
-                        // pause is released; parser/DCL/body completion continues
-                        // asynchronously. Keep streaming main-document bodies on the
-                        // same background completion path as Page.navigate so the
-                        // command result never waits for body EOF.
-                        continue_streaming_document_response_in_background(
-                            conn,
-                            sender,
-                            pending,
-                            response_code,
-                            transfer_response_headers,
-                        );
-                        return FetchCommandTaskStep::Complete(CommandOutputPlan::success());
-                    }
-                    Err(transfer) => *transfer,
-                }
-            } else {
-                transfer
-            };
-        return super::document_navigation::start_continue_response(
+        return match super::document_navigation::continue_navigation_response(
             conn,
-            command_id,
-            owner,
-            request_id,
             transfer,
             response_code,
-            transfer_response_headers,
-        );
+            response_headers.unwrap_or_default(),
+        ) {
+            Ok(plan) => super::document_navigation::accept_navigation_action(plan),
+            Err(transfer) => {
+                conn.register_pending_fetch_response_transfer_for_owner(
+                    owner, request_id, transfer,
+                );
+                FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                    -32000,
+                    "ResponseBodyStreamActive",
+                ))
+            }
+        };
     }
     if let Some(pending) = take_pending_subresource_response_request_for_action_session(
         conn,
@@ -1571,56 +1526,6 @@ pub(super) fn complete_continue_response_command(
             out.extend_background_events(events);
         }
     }
-}
-
-pub(super) fn continue_streaming_document_response_in_background(
-    conn: &mut CdpConnection,
-    sender: tokio::sync::mpsc::UnboundedSender<page::BackgroundNavigationCompletion>,
-    pending: PendingStreamingDocumentResponseNavigation,
-    response_code: Option<u16>,
-    response_headers: Vec<(String, Vec<u8>)>,
-) {
-    let PendingStreamingDocumentResponseNavigation {
-        reserved_service_worker_client,
-        document_navigation_token,
-        navigation,
-        response,
-        network_observation_journal,
-        body_progress_source,
-    } = pending;
-    let job = match conn.background_streaming_response_navigation_load_job_for_navigation(
-        &document_navigation_token,
-        &navigation,
-        response,
-        network_observation_journal,
-        response_code,
-        response_headers,
-        body_progress_source,
-    ) {
-        Ok(job) => job.with_service_worker_client(reserved_service_worker_client),
-        Err(BackgroundNavigationClaimError::AlreadyClaimed) => return,
-        Err(BackgroundNavigationClaimError::Stale) => {
-            let _ = sender.send(page::BackgroundNavigationCompletion::new(
-                document_navigation_token,
-                navigation,
-                Err(moli_fetch::FetchCancelled.into()),
-            ));
-            return;
-        }
-    };
-    tokio::task::spawn_local(async move {
-        let body_completion_sink = BackgroundNavigationBodyCompletionSink::new(
-            sender.clone(),
-            document_navigation_token.clone(),
-            navigation.clone(),
-        );
-        let navigation_result = job.run(Some(body_completion_sink)).await;
-        let _ = sender.send(page::BackgroundNavigationCompletion::new(
-            document_navigation_token,
-            navigation,
-            navigation_result,
-        ));
-    });
 }
 
 #[cfg(test)]

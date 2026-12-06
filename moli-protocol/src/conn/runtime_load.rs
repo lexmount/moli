@@ -1011,6 +1011,7 @@ pub(crate) struct BackgroundNavigationLoadJob {
 
 pub(crate) struct PreparedStreamingNavigationResponse {
     reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
+    body_completion_sink: Option<BackgroundNavigationBodyCompletionSink>,
     engine: NavigationEngine,
     page_reservation: RendererDocumentPreparationTarget,
     load_inputs: TargetNavigationLoadInputs,
@@ -1331,10 +1332,15 @@ impl PreparedStreamingNavigationResponse {
         self
     }
 
-    pub(crate) async fn run(
+    pub(crate) fn with_body_completion_sink(
         mut self,
-        body_completion_sink: Option<BackgroundNavigationBodyCompletionSink>,
-    ) -> Result<NavigationLoadOutcome> {
+        sink: BackgroundNavigationBodyCompletionSink,
+    ) -> Self {
+        self.body_completion_sink = Some(sink);
+        self
+    }
+
+    pub(crate) async fn run(mut self) -> Result<NavigationLoadOutcome> {
         let mut engine = self.engine;
         if let Some(resource_runtime) = self.shared_resource_runtime.take()
             && let Err(error) = engine.adopt_registered_resource_runtime(resource_runtime)
@@ -1353,7 +1359,7 @@ impl PreparedStreamingNavigationResponse {
             self.response_code,
             self.response_headers_override,
             self.body_progress_source,
-            body_completion_sink,
+            self.body_completion_sink,
             self.reserved_service_worker_client,
             CommittedDocumentResourceSource::Synthetic,
             self.reply_boundary,
@@ -2740,6 +2746,7 @@ impl CdpConnection {
             response.into_parts_with_observation_journal();
         Ok(PreparedStreamingNavigationResponse {
             reserved_service_worker_client: None,
+            body_completion_sink: None,
             engine,
             page_reservation,
             load_inputs,
@@ -2780,6 +2787,7 @@ impl CdpConnection {
             self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
         Ok(PreparedStreamingNavigationResponse {
             reserved_service_worker_client: None,
+            body_completion_sink: None,
             engine,
             page_reservation,
             load_inputs,

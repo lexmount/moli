@@ -89,13 +89,6 @@ impl CdpConnection {
             .then_some(state)
     }
 
-    pub(crate) fn fetch_command_wait_lifetime_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<crate::conn::CommandWaitLifetime> {
-        self.fetch_command_wait_lifetime_for_target_session(owner, owner.session_id())
-    }
-
     pub(crate) fn fetch_command_wait_lifetime_for_target_session(
         &self,
         owner: &CommandOwnerScope,

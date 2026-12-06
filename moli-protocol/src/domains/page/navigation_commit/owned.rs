@@ -334,25 +334,33 @@ impl PreparedNavigationProtocolCompletion {
     }
 
     pub(crate) async fn run_into_context(
-        mut self,
+        self,
         driver: &mut ProtocolWorkflowDriver,
         context: &mut CommandWorkflowContext,
     ) -> Result<()> {
         let output_mode = self.output_mode;
-        let cleanup = NavigationProtocolCleanup::default();
-        let completed = match self.run_inner(driver, context, cleanup.clone()).await {
-            Ok(completed) => completed,
-            Err(error) => {
-                cleanup.recover(driver, context).await;
-                return Err(error);
-            }
-        };
+        let completed = self.prepare_publication(driver, context).await?;
         context.with_state(driver, move |state, context| {
             let output = state
                 .publish_prepared_navigation_protocol_completion(completed, context.context_mut());
             output_mode.retain_projected(context, output);
         })?;
         Ok(())
+    }
+
+    pub(crate) async fn prepare_publication(
+        mut self,
+        driver: &mut ProtocolWorkflowDriver,
+        context: &mut CommandWorkflowContext,
+    ) -> Result<CompletedNavigationProtocolCompletion> {
+        let cleanup = NavigationProtocolCleanup::default();
+        match self.run_inner(driver, context, cleanup.clone()).await {
+            Ok(completed) => Ok(completed),
+            Err(error) => {
+                cleanup.recover(driver, context).await;
+                Err(error)
+            }
+        }
     }
 
     async fn run_inner(
@@ -464,6 +472,7 @@ impl CompletedNavigationProtocolCompletion {
             );
         });
         output.extend_background_events_after_messages(events.into_background_events());
+        conn.settle_background_navigation_completion(&self.token);
         self.output_mode.project(&self.state, output.into_plan())
     }
 }

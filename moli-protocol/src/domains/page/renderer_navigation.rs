@@ -136,6 +136,18 @@ impl RendererNavigationSource {
                         prefix,
                     )
                 })?;
+                if matches!(output_mode, super::NavigationCommandOutput::Background) {
+                    // Keep the response prefix available to native commit output
+                    // until the scheduler can publish the final navigation plan.
+                    let completion = prepared.prepare_publication(driver, context).await?;
+                    context.defer_owner_turn_completion(move |state, context| {
+                        let output = state
+                            .publish_prepared_navigation_protocol_completion(completion, context);
+                        self.disarm();
+                        output
+                    });
+                    return Ok(());
+                }
                 prepared.run_into_context(driver, context).await?;
             }
             response => {
@@ -404,7 +416,7 @@ impl PreparedRendererNavigation {
                         Err(error) => Err(error),
                     },
                     PreparedFetchNavigationResponse::Streaming(response) => match *response {
-                        Ok(response) => response.run(None).await,
+                        Ok(response) => response.run().await,
                         Err(error) => Err(error),
                     },
                     PreparedFetchNavigationResponse::Result(response) => response,
@@ -661,7 +673,7 @@ impl PreparedPageNavigationCompletion {
                     Err(error) => Err(error),
                 },
                 PreparedFetchNavigationResponse::Streaming(response) => match *response {
-                    Ok(response) => response.run(None).await,
+                    Ok(response) => response.run().await,
                     Err(error) => Err(error),
                 },
                 PreparedFetchNavigationResponse::Result(response) => response,

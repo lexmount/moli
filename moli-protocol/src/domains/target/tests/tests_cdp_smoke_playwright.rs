@@ -252,7 +252,7 @@ async fn fulfill_popup_document_and_evaluate(
         .expect("paused request id")
         .to_owned();
 
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": base,
         "method": "Fetch.fulfillRequest",
         "sessionId": popup_session_id,
@@ -349,7 +349,7 @@ async fn rust_cdp_playwright_route_fulfill_underlying_navigation_response_contra
     }))
     .await;
     let request_id = paused_request_id(&mut ctx, "Document");
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 82_007,
         "method": "Fetch.fulfillRequest",
         "sessionId": attached.session_id,
@@ -407,7 +407,7 @@ async fn rust_cdp_playwright_route_continue_underlying_document_contract() {
     }))
     .await;
     let request_id = paused_request_id(&mut ctx, "Document");
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 83_007,
         "method": "Fetch.continueRequest",
         "sessionId": attached.session_id,
@@ -457,7 +457,7 @@ async fn rust_cdp_playwright_route_abort_underlying_navigation_contract() {
     }))
     .await;
     let request_id = paused_request_id(&mut ctx, "Document");
-    ctx.process_async(json!({
+    ctx.resolve_fetch_pause_and_wait_for_navigation(json!({
         "id": 84_007,
         "method": "Fetch.failRequest",
         "sessionId": attached.session_id,

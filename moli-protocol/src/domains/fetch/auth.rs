@@ -382,20 +382,16 @@ pub(super) fn start_devtools_continue_with_auth_command_for_pending(
                 plan.push_background_event(event);
                 return Some(FetchCommandTaskStep::Complete(plan));
             }
-            if let Some(token) = pending.document_navigation_token {
-                return Some(super::document_navigation::start_failure(
-                    conn,
-                    command_id,
-                    owner,
-                    token,
-                    pending.navigation,
-                    NavigationAuthAborted.into(),
-                ));
-            }
-            super::document_navigation::finish_untracked_navigation(&pending.navigation, Vec::new())
+            super::document_navigation::fail_navigation(
+                conn,
+                pending.document_navigation_token,
+                pending.navigation,
+                NavigationAuthAborted.into(),
+            )
         }
         DevToolsAuthChallengeAction::Cancel => {
-            super::document_navigation::start_cancel_auth(conn, command_id, owner, pending)
+            let plan = super::document_navigation::cancel_navigation_auth(conn, pending);
+            super::document_navigation::accept_navigation_action(plan)
         }
         DevToolsAuthChallengeAction::ProvideCredentials => {
             let Some(auth) = request_auth_for_challenge(
