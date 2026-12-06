@@ -140,7 +140,7 @@ async fn beforeunload_reaches_active_document_before_replacement_adoption() {
                 ..
             } = commit_fixture(true).await;
             let old_agent = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                     .unwrap()
                     .renderer_devtools_agent_token()
             });
@@ -153,7 +153,7 @@ async fn beforeunload_reaches_active_document_before_replacement_adoption() {
             // A direct owner command runs behind the native commit. Keep the
             // commit future unpolled so protocol cannot yet adopt its new agent.
             let native_barrier = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                     .unwrap()
                     .start_runtime_realm_inventory()
                     .unwrap()
@@ -176,12 +176,17 @@ async fn beforeunload_reaches_active_document_before_replacement_adoption() {
             // A newer navigation cancels the old task before its ready native
             // result is adopted. This is the Page.navigate overlap window.
             let successor = ctx.with_fixture(|conn| {
-                conn.start_document_navigation_for_owner(&navigation.owner, "LID-successor".into())
-                    .unwrap()
+                conn.start_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    "LID-successor".into(),
+                )
+                .unwrap()
             });
             drop(pending_commit);
             let beforeunload = ctx.with_fixture(|conn| {
-                let page = conn.loaded_page_mut_for_owner(&navigation.owner).unwrap();
+                let page = conn
+                    .loaded_page_mut_for_owner(&navigation.protocol_scope())
+                    .unwrap();
                 assert_eq!(page.renderer_devtools_agent_token(), old_agent);
                 assert!(page.renderer_agent_attachment_id().is_some());
                 page.start_check_main_document_beforeunload().unwrap()
@@ -195,12 +200,10 @@ async fn beforeunload_reaches_active_document_before_replacement_adoption() {
             .unwrap();
             assert_eq!(completed.bool_reply_value(), Some(true));
             ctx.with_fixture(|conn| {
-                assert!(
-                    conn.accepts_pending_document_navigation_for_owner(
-                        &navigation.owner,
-                        &successor,
-                    )
-                );
+                assert!(conn.accepts_pending_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    &successor,
+                ));
             });
         })
         .await;
@@ -241,7 +244,7 @@ async fn prepared_network_policy_reaches_native_document_before_commit_publicati
                     assert!(completion.navigation.is_ok(), "native Document must exist before updating its policy");
                     ctx.with_fixture(|conn| {
                         assert!(conn
-                            .runtime_session_owner_slot_for_owner(&navigation.owner)
+                            .runtime_session_owner_slot_for_owner(&navigation.protocol_scope())
                             .unwrap()
                             .page_slot()
                             .prepared_document_output_binding()
@@ -249,7 +252,7 @@ async fn prepared_network_policy_reaches_native_document_before_commit_publicati
                     });
                     let pending = ctx.with_fixture(|conn| {
                         if fetch {
-                            conn.start_enable_fetch_for_owner(&navigation.owner, false, Vec::new())
+                            conn.start_enable_fetch_for_owner(&navigation.protocol_scope(), false, Vec::new())
                         } else {
                             conn.start_set_blocked_url_patterns_for_session_owner(
                                 Some("SID-1"),
@@ -271,7 +274,7 @@ async fn prepared_network_policy_reaches_native_document_before_commit_publicati
                         .unwrap();
                     ctx.with_fixture(|conn| {
                         assert!(conn
-                            .runtime_session_owner_slot_for_owner(&navigation.owner)
+                            .runtime_session_owner_slot_for_owner(&navigation.protocol_scope())
                             .unwrap()
                             .page_slot()
                             .prepared_document_output_binding()
@@ -1791,14 +1794,17 @@ async fn stale_replacement_completion_keeps_newer_document_parser_handoff() {
                 .await
                 .unwrap();
             let previous_agent = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                     .unwrap()
                     .renderer_devtools_agent_token()
             });
             let stale_completion = commit.complete(token, navigation.clone(), Ok(loaded));
             let successor = ctx.with_fixture(|conn| {
-                conn.start_document_navigation_for_owner(&navigation.owner, "LID-newer".into())
-                    .unwrap()
+                conn.start_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    "LID-newer".into(),
+                )
+                .unwrap()
             });
             let mut newer = navigation.clone();
             newer.loader_id = successor.loader_id.clone();
@@ -1833,7 +1839,7 @@ async fn stale_replacement_completion_keeps_newer_document_parser_handoff() {
                     .is_none()
             );
             let newer_agent = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&newer.owner)
+                conn.loaded_page_mut_for_owner(&newer.protocol_scope())
                     .unwrap()
                     .renderer_devtools_agent_token()
             });
@@ -1855,13 +1861,18 @@ async fn stale_replacement_completion_keeps_newer_document_parser_handoff() {
                 .unwrap();
             let retained = ctx
                 .with_fixture(|conn| {
-                    let page = conn.loaded_page_mut_for_owner(&newer.owner).unwrap();
+                    let page = conn
+                        .loaded_page_mut_for_owner(&newer.protocol_scope())
+                        .unwrap();
                     assert_eq!(page.renderer_devtools_agent_token(), newer_agent);
                     page.take_committed_document_post_response_continuation()
                 })
                 .expect("a stale completion must not release the newer adopted Document's parser");
             assert!(ctx.with_fixture(|conn| {
-                conn.accepts_pending_document_navigation_for_owner(&newer.owner, &successor)
+                conn.accepts_pending_document_navigation_for_owner(
+                    &newer.protocol_scope(),
+                    &successor,
+                )
             }));
             retained.release();
         })
@@ -1874,10 +1885,13 @@ async fn superseded_adopted_replacement_releases_its_parser_before_beforeunload(
         .run_until(async {
             let (mut ctx, initial, mut navigation) = super::navigation_error::navigation_fixture();
             ctx.with_fixture(|conn| {
-                conn.finish_renderer_document_navigation_for_owner(&navigation.owner, &initial)
-                    .unwrap();
+                conn.finish_renderer_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    &initial,
+                )
+                .unwrap();
                 conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-                    &navigation.owner,
+                    &navigation.protocol_scope(),
                     &initial.loader_id,
                 );
             });
@@ -1885,7 +1899,7 @@ async fn superseded_adopted_replacement_releases_its_parser_before_beforeunload(
                 .await;
             let token = ctx.with_fixture(|conn| {
                 conn.start_document_navigation_for_owner(
-                    &navigation.owner,
+                    &navigation.protocol_scope(),
                     navigation.loader_id.clone(),
                 )
                 .unwrap()
@@ -1908,7 +1922,7 @@ async fn superseded_adopted_replacement_releases_its_parser_before_beforeunload(
                 panic!("background job must retain its native DocumentCommit boundary");
             };
             let old_agent = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                     .unwrap()
                     .renderer_devtools_agent_token()
             });
@@ -1929,15 +1943,18 @@ async fn superseded_adopted_replacement_releases_its_parser_before_beforeunload(
                     .is_none()
             );
             let adopted_agent = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                     .unwrap()
                     .renderer_devtools_agent_token()
             });
             assert_ne!(adopted_agent, old_agent);
             let completion = commit.complete(token, navigation.clone(), Ok(loaded));
             let successor = ctx.with_fixture(|conn| {
-                conn.start_document_navigation_for_owner(&navigation.owner, "LID-successor".into())
-                    .unwrap()
+                conn.start_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    "LID-successor".into(),
+                )
+                .unwrap()
             });
             let mut output = crate::conn::CommandDispatchContext::default();
             let (mut context, _) = crate::conn::CommandWorkflowContext::take_from(
@@ -1957,7 +1974,7 @@ async fn superseded_adopted_replacement_releases_its_parser_before_beforeunload(
                 .unwrap();
 
             let pending = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                     .unwrap()
                     .start_check_main_document_beforeunload()
                     .unwrap()
@@ -1970,17 +1987,15 @@ async fn superseded_adopted_replacement_releases_its_parser_before_beforeunload(
             assert_eq!(completed.bool_reply_value(), Some(true));
             ctx.with_fixture(|conn| {
                 assert_eq!(
-                    conn.loaded_page_mut_for_owner(&navigation.owner)
+                    conn.loaded_page_mut_for_owner(&navigation.protocol_scope())
                         .unwrap()
                         .renderer_devtools_agent_token(),
                     adopted_agent
                 );
-                assert!(
-                    conn.accepts_pending_document_navigation_for_owner(
-                        &navigation.owner,
-                        &successor,
-                    )
-                );
+                assert!(conn.accepts_pending_document_navigation_for_owner(
+                    &navigation.protocol_scope(),
+                    &successor,
+                ));
             });
         })
         .await;

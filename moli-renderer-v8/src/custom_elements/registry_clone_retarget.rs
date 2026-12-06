@@ -7,7 +7,11 @@ use super::{
     },
     registry_retarget::should_record_import_clone_registry_association,
 };
-use crate::{document_runtime::DomHandle, dom::native::Node, native_bridge::PageScriptHost};
+use crate::{
+    document_runtime::DomHandle,
+    dom::native::{Element, Node},
+    native_bridge::PageScriptHost,
+};
 
 pub(crate) fn registry_association_retargets_for_import_clone(
     host_ptr: *mut PageScriptHost,
@@ -37,15 +41,17 @@ pub(crate) fn registry_association_retargets_for_import_clone(
                     fallback_registry,
                 )
             };
-            retargets.push(RegistryAssociationRetarget { handle: clone, association });
+            retargets.push(RegistryAssociationRetarget {
+                handle: clone,
+                association,
+            });
         }
         let child_fallback_registry = if fallback_registry != CustomElementRegistryAssociation::Null
             && sources.get(&clone).is_some_and(|&source| {
                 dom.node_keeps_custom_element_registry_null(source)
                     && host.effective_custom_element_registry_association(source)
                         == CustomElementRegistryAssociation::Null
-            })
-        {
+            }) {
             CustomElementRegistryAssociation::Null
         } else {
             fallback_registry
@@ -55,9 +61,10 @@ pub(crate) fn registry_association_retargets_for_import_clone(
                 .map(|child| (child, child_fallback_registry)),
         );
         // Shadow descendants are cloned without the light tree's fallback registry.
-        stack.extend(dom.shadow_root_handle(clone).map(|shadow| {
-            (shadow, CustomElementRegistryAssociation::Null)
-        }));
+        stack.extend(
+            dom.shadow_root_handle(clone)
+                .map(|shadow| (shadow, CustomElementRegistryAssociation::Null)),
+        );
     }
     retargets
 }
