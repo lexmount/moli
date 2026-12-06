@@ -18,8 +18,7 @@ mod source_location;
 mod string_value;
 mod svg_user_transform;
 
-#[cfg(test)]
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 pub use attributes::parse_html_legacy_font_size;
 use document::DocumentKind;
@@ -47,7 +46,7 @@ pub use host::{
 };
 use host::{ContentPatchMarkers, StylesheetCandidateRegistries};
 pub use host::{
-    FragmentTarget, HostElementSnapshot, HtmlContentPatchPlan, LabelAssociation, ShadowRootBindingSnapshot,
+    ElementReference, FragmentTarget, HostElementSnapshot, HtmlContentPatchPlan, LabelAssociation, ShadowRootBindingSnapshot,
     ShadowRootInclusion, ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile,
     ShadowRootRegistryAttributePolicy, SvgUseInstance,
 };
@@ -84,6 +83,7 @@ pub struct NativeDom {
     tree_version: u64,
     stylesheet_candidate_registries: StylesheetCandidateRegistries,
     content_patch_markers: ContentPatchMarkers,
+    element_reference_handles: Option<Arc<HashMap<ElementReference, NativeNodeId>>>,
     pending_base_url_documents: Vec<NativeNodeId>,
     parse_errors: Vec<String>,
 }
@@ -99,6 +99,7 @@ impl Clone for NativeDom {
             tree_version: self.tree_version,
             stylesheet_candidate_registries: self.stylesheet_candidate_registries.clone(),
             content_patch_markers: self.content_patch_markers.clone(),
+            element_reference_handles: self.element_reference_handles.clone(),
             pending_base_url_documents: self.pending_base_url_documents.clone(),
             parse_errors: self.parse_errors.clone(),
         }
@@ -145,6 +146,7 @@ impl NativeDom {
             tree_version: 0,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             content_patch_markers: ContentPatchMarkers::default(),
+            element_reference_handles: None,
             pending_base_url_documents: Vec::new(),
             parse_errors: Vec::new(),
         }
@@ -166,6 +168,7 @@ impl NativeDom {
             tree_version: 0,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             content_patch_markers: ContentPatchMarkers::default(),
+            element_reference_handles: None,
             pending_base_url_documents: Vec::new(),
             parse_errors: Vec::new(),
         }
@@ -362,12 +365,20 @@ impl NativeDom {
 
     fn push_node(&mut self, node: Node) {
         self.content_patch_markers.insert_node(&node);
+        if let Some(reference) = node.as_element().and_then(Element::reference) {
+            self.index_element_reference(reference, node.id());
+        }
         self.nodes.push(node);
     }
 
     fn take_node_for_transfer(&mut self, handle: NativeNodeId) -> Option<Node> {
         let node = self.nodes.take(handle.index())?;
         self.content_patch_markers.remove_node(&node);
+        if let Some(reference) = node.as_element().and_then(Element::reference)
+            && let Some(handles) = &mut self.element_reference_handles
+        {
+            Arc::make_mut(handles).remove(&reference);
+        }
         Some(node)
     }
 

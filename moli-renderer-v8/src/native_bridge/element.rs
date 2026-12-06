@@ -1988,37 +1988,6 @@ fn aria_element_reference_handle_for_owner(
         .or_else(|| (reference.runtime_ptr == owner_runtime_ptr).then_some(reference.handle))
 }
 
-fn aria_element_reference_is_in_valid_scope(
-    runtime: &PageScriptHost,
-    owner: DomHandle,
-    candidate: DomHandle,
-) -> bool {
-    if !node_is_element(runtime, candidate) {
-        return false;
-    }
-    let Some(candidate_root) = runtime.dom_host().root_node_handle(candidate) else {
-        return false;
-    };
-    let Some(mut owner_root) = runtime.dom_host().root_node_handle(owner) else {
-        return false;
-    };
-    loop {
-        if candidate_root == owner_root {
-            return true;
-        }
-        if !runtime.dom_host().is_shadow_root(owner_root) {
-            return false;
-        }
-        let Some(host) = runtime.dom_host().shadow_root_host(owner_root) else {
-            return false;
-        };
-        let Some(next_root) = runtime.dom_host().root_node_handle(host) else {
-            return false;
-        };
-        owner_root = next_root;
-    }
-}
-
 fn aria_element_by_id_including_disconnected(
     runtime: &PageScriptHost,
     owner: DomHandle,
@@ -2075,7 +2044,9 @@ fn aria_element_reference_handles(
             references
                 .into_iter()
                 .filter(|candidate| {
-                    aria_element_reference_is_in_valid_scope(runtime, owner, *candidate)
+                    runtime
+                        .dom_host()
+                        .element_reference_is_in_valid_scope(owner, *candidate)
                 })
                 .collect(),
         ),
@@ -2314,7 +2285,10 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
     };
     // IDL getters reflect the host even if its shadow target is missing.
     // Only actions that use the reference follow the target chain.
-    aria_element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
+    runtime
+        .dom_host()
+        .element_reference_is_in_valid_scope(owner, candidate)
+        .then_some(candidate)
 }
 
 pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_handle(

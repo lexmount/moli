@@ -5,7 +5,7 @@ use html5ever::{LocalName, Namespace};
 use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState, Prefix, SvgUserTransform};
 use crate::forms::{InputType, InputValueSanitizationContext};
-use crate::native::{DomStringValue, NativeNodeId, SourceLocation};
+use crate::native::{DomStringValue, ElementReference, NativeNodeId, SourceLocation};
 
 static EMPTY_CONTROL_STATE: LazyLock<ElementControlState> =
     LazyLock::new(ElementControlState::default);
@@ -27,6 +27,8 @@ struct ElementRareDataPayload {
     custom_element_state: Option<CustomElementState>,
     // Qualified name lookups only need this atom on prefixed elements.
     prefix: Option<Prefix>,
+    reference: Option<ElementReference>,
+    internals_labelled_by: Option<Box<[ElementReference]>>,
     custom_element_is_name: Option<DomStringValue>,
     keep_custom_element_registry_null: bool,
     parser_associated_form_owner: Option<NativeNodeId>,
@@ -43,6 +45,8 @@ impl ElementRareDataPayload {
             && self.svg_state.is_none()
             && self.custom_element_state.is_none()
             && self.prefix.is_none()
+            && self.reference.is_none()
+            && self.internals_labelled_by.is_none()
             && self.custom_element_is_name.is_none()
             && !self.keep_custom_element_registry_null
             && self.parser_associated_form_owner.is_none()
@@ -54,6 +58,30 @@ impl ElementRareDataPayload {
 }
 
 impl ElementRareData {
+    pub(super) fn reference(&self) -> Option<ElementReference> {
+        self.payload.as_deref()?.reference
+    }
+
+    pub(super) fn ensure_reference(&mut self) -> ElementReference {
+        *self
+            .payload_mut()
+            .reference
+            .get_or_insert_with(ElementReference::new)
+    }
+
+    pub(super) fn internals_labelled_by(&self) -> Option<&[ElementReference]> {
+        self.payload.as_deref()?.internals_labelled_by.as_deref()
+    }
+
+    pub(super) fn set_internals_labelled_by(&mut self, references: Option<Vec<ElementReference>>) {
+        if let Some(references) = references {
+            self.payload_mut().internals_labelled_by = Some(references.into_boxed_slice());
+        } else if let Some(payload) = &mut self.payload {
+            payload.internals_labelled_by = None;
+            self.release_empty_payload();
+        }
+    }
+
     pub(super) fn native_node_references(&self) -> Vec<NativeNodeId> {
         let Some(payload) = self.payload.as_deref() else {
             return Vec::new();
@@ -124,13 +152,7 @@ impl ElementRareData {
                 svg_state: None,
                 custom_element_state,
                 prefix,
-                custom_element_is_name: None,
-                keep_custom_element_registry_null: false,
-                parser_associated_form_owner: None,
-                template_contents: None,
-                svg_user_transform: None,
-                attribute_utf16_units: Vec::new(),
-                attribute_source_locations: Vec::new(),
+                ..ElementRareDataPayload::default()
             })),
         }
     }
