@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 
 use crate::conn::{
-    BackgroundNavigationBodyCompletionSink, BackgroundNavigationClaimError, CdpConnection,
-    DocumentNavigationToken, NavigationDispatchState, NavigationLoadOutcome,
-    PendingFetchNavigation, PreparedCapturedNavigationResponse, ProtocolWorkflowDriver,
+    BackgroundNavigationClaimError, CdpConnection, DocumentNavigationToken,
+    NavigationDispatchState, NavigationLoadOutcome, PendingFetchNavigation,
+    PreparedCapturedNavigationResponse, ProtocolWorkflowDriver,
 };
 use crate::domains::{
     command_output::CommandOutputBuffer, command_output::CommandOutputPlan, network,
@@ -17,7 +17,7 @@ use moli_fetch::{
 
 use super::{
     helpers::{extract_auth_challenge, populate_auth_challenge_origin},
-    navigation::{self, NavigationResponseTransfer},
+    navigation,
 };
 
 /// The paused navigation's request and retry budget leave shared state
@@ -30,7 +30,6 @@ pub(crate) struct PreparedInterceptedNavigationRequest {
     buffered: bool,
     handle_auth: bool,
     prior_journal: Option<NetworkObservationJournal>,
-    transferred: NavigationResponseTransfer,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -46,7 +45,7 @@ pub(crate) enum FetchNavigationResponse {
 
 pub(crate) enum PreparedFetchNavigationResponse {
     Captured(Result<Box<PreparedCapturedNavigationResponse>>),
-    Streaming(Box<Result<crate::conn::PreparedStreamingNavigationResponse>>),
+    Streaming(Box<crate::conn::PreparedStreamingNavigationResponse>),
     Result(Result<NavigationLoadOutcome>),
     Transferred(CommandOutputPlan),
     Superseded,
@@ -66,44 +65,22 @@ impl PreparedFetchNavigationResponse {
         let Some(token) = token else {
             return Self::Superseded;
         };
-        let prepared = if let Some(sender) =
-            conn.background_navigation_completion_sender_for_owner(navigation.owner())
-        {
-            let (response, journal) = response.into_parts_with_observation_journal();
-            match conn.background_streaming_response_navigation_load_job_for_navigation(
-                token,
-                navigation,
-                response,
-                journal,
-                response_code,
-                response_headers,
-                progress,
-            ) {
-                Ok(response) => Ok(response.with_body_completion_sink(
-                    BackgroundNavigationBodyCompletionSink::new(
-                        sender,
-                        token.clone(),
-                        navigation.clone(),
-                    ),
-                )),
-                Err(BackgroundNavigationClaimError::AlreadyClaimed) => {
-                    return Self::Transferred(CommandOutputPlan::default());
-                }
-                Err(BackgroundNavigationClaimError::Stale) => return Self::Superseded,
+        match conn.prepare_streaming_navigation_response(
+            token,
+            navigation,
+            response,
+            progress,
+            response_code,
+            response_headers,
+        ) {
+            Ok(response) => Self::Streaming(Box::new(
+                response.with_service_worker_client(service_worker_client),
+            )),
+            Err(BackgroundNavigationClaimError::AlreadyClaimed) => {
+                Self::Transferred(CommandOutputPlan::default())
             }
-        } else {
-            conn.prepare_streaming_navigation_response(
-                Some(token),
-                navigation,
-                response,
-                progress,
-                response_code,
-                response_headers,
-            )
-        };
-        Self::Streaming(Box::new(prepared.map(|response| {
-            response.with_service_worker_client(service_worker_client)
-        })))
+            Err(BackgroundNavigationClaimError::Stale) => Self::Superseded,
+        }
     }
 }
 
@@ -113,7 +90,6 @@ impl PreparedInterceptedNavigationRequest {
         mut pending: PendingFetchNavigation,
         auth: Option<SubresourceAuthCredentials>,
         prior_journal: Option<NetworkObservationJournal>,
-        transferred: NavigationResponseTransfer,
     ) -> Self {
         let handle_auth = conn.target_fetch_matches_auth_required_for_owner(
             pending.navigation.owner(),
@@ -166,7 +142,6 @@ impl PreparedInterceptedNavigationRequest {
             buffered,
             handle_auth,
             prior_journal,
-            transferred,
         }
     }
 
@@ -291,7 +266,6 @@ impl PreparedInterceptedNavigationRequest {
                     request = executor;
                 }
                 Ok(RedirectNavigation::Paused(plan)) => {
-                    self.transferred.mark_transferred();
                     return PreparedFetchNavigationResponse::Transferred(*plan);
                 }
                 Ok(RedirectNavigation::Superseded) => {
@@ -301,19 +275,12 @@ impl PreparedInterceptedNavigationRequest {
             }
         };
         let result = driver.with_state(move |state| {
-            let result = state.accept_fetch_navigation_response(
+            state.accept_fetch_navigation_response(
                 self.pending,
                 response,
                 self.handle_auth,
                 self.prior_journal,
-            );
-            if matches!(result, PreparedFetchNavigationResponse::Transferred(_)) {
-                // The original pause map or background navigation owns the
-                // source reply now, even if this command is cancelled before
-                // its completion is consumed by the actor.
-                self.transferred.mark_transferred();
-            }
-            result
+            )
         });
         result.unwrap_or_else(|error| PreparedFetchNavigationResponse::Result(Err(error)))
     }

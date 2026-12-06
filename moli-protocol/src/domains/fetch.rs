@@ -798,4 +798,3 @@ mod tests;
 pub(crate) use document_navigation::{
     DocumentNavigationResponse, prepare_document_navigation_request,
 };
-pub(crate) use navigation::NavigationTermination;

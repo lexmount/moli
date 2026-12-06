@@ -120,7 +120,9 @@ pub use state_access::{
     BackgroundPreparedNavigationCommit, ProtocolOwnerClosed, ProtocolStateHandle,
     ProtocolStateOwner, ProtocolWorkflowState,
 };
-pub(crate) use state_access::{PreparedDocumentCommitState, ProtocolWorkflowDriver};
+pub(crate) use state_access::{
+    NavigationTermination, PreparedDocumentCommitState, ProtocolWorkflowDriver,
+};
 mod target;
 mod top_level_navigation_work;
 

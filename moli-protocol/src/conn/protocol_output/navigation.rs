@@ -10,8 +10,8 @@ use crate::conn::{
     BackgroundPreparedNavigationCommit, CdpCommandTaskStep, CdpConnection,
     CdpRendererOwnerTurnOutcome, CdpTurnOutcome, CommandDispatchContext, CommandFailureCleanup,
     CommandWorkflowContext, CompletedCommandWorkflow, DocumentNavigationToken,
-    NavigationDispatchState, PreparedCommandWorkflow, PreparedDocumentCommitState,
-    ProtocolStateHandle, ProtocolWorkflowDriver,
+    NavigationDispatchState, NavigationTermination, PreparedCommandWorkflow,
+    PreparedDocumentCommitState, ProtocolStateHandle, ProtocolWorkflowDriver,
 };
 use crate::domains::{
     command_output::CommandOutputPlan,
@@ -73,30 +73,6 @@ pub(crate) struct PendingBackgroundNavigationProtocol {
     sender: UnboundedSender<BackgroundNavigationCompletion>,
 }
 
-struct BackgroundNavigationSource {
-    pending: Option<(DocumentNavigationToken, NavigationDispatchState)>,
-    sender: UnboundedSender<BackgroundNavigationCompletion>,
-}
-
-impl BackgroundNavigationSource {
-    fn disarm(mut self) {
-        self.pending.take();
-    }
-}
-
-impl Drop for BackgroundNavigationSource {
-    fn drop(&mut self) {
-        if let Some((token, state)) = self.pending.take() {
-            let completion = PreparedDocumentCommitState::new().cancel(token, state);
-            let _ = self
-                .sender
-                .send(BackgroundNavigationCompletion::PreparedDocument(Box::new(
-                    completion,
-                )));
-        }
-    }
-}
-
 impl PendingBackgroundNavigationProtocol {
     fn prepare(
         conn: &CdpConnection,
@@ -116,10 +92,10 @@ impl PendingBackgroundNavigationProtocol {
                     .background_navigation_completion_sender()
             })
             .expect("background completion retains its original owner channel");
-        let obligation = Rc::new(RefCell::new(Some(BackgroundNavigationSource {
-            pending: Some((completion.token.clone(), source.clone())),
-            sender: sender.clone(),
-        })));
+        let termination =
+            NavigationTermination::with_sender(sender.clone(), completion.token.clone(), source)
+                .with_prepared_commit(PreparedDocumentCommitState::new());
+        let obligation = Rc::new(RefCell::new(Some(termination)));
         let failure_obligation = obligation.clone();
         let cleanup = NavigationProtocolCleanup::default();
         let failure_cleanup = cleanup.clone();
@@ -130,7 +106,7 @@ impl PendingBackgroundNavigationProtocol {
             let prepared = context.with_state(&mut driver, move |state, context| {
                 let prepared = state.prepare_navigation_protocol_completion(completion, context);
                 if prepared.source_terminal_is_retained()
-                    && let Some(obligation) = admitted_obligation.borrow_mut().take()
+                    && let Some(mut obligation) = admitted_obligation.borrow_mut().take()
                 {
                     obligation.disarm();
                 }
@@ -140,7 +116,7 @@ impl PendingBackgroundNavigationProtocol {
                 Ok(prepared) => {
                     prepared
                         .run(&mut driver, context, cleanup, move || {
-                            if let Some(obligation) = obligation.borrow_mut().take() {
+                            if let Some(mut obligation) = obligation.borrow_mut().take() {
                                 obligation.disarm();
                             }
                         })

@@ -47,12 +47,6 @@ async fn prepare_commit_fixture(
         });
     }
     navigation.requested_url = Url::parse("https://example.test/prepared").unwrap();
-    ctx.with_fixture(|conn| {
-        conn.runtime_session_owner_slot_mut_for_owner(navigation.owner())
-            .unwrap()
-            .claim_background_navigation_completion(&token, None)
-            .unwrap()
-    });
     let prepared = if let Some(html) = streamed_html {
         let (chunks_tx, chunks_rx) = mpsc::unbounded_channel();
         chunks_tx.send(html.as_bytes().to_vec()).unwrap();
@@ -73,7 +67,7 @@ async fn prepare_commit_fixture(
         );
         ctx.with_fixture(|conn| {
             conn.prepare_streaming_navigation_response(
-                Some(&token),
+                &token,
                 &navigation,
                 moli_fetch::NetworkFetchResult::without_request_observation(response),
                 Default::default(),
@@ -87,6 +81,10 @@ async fn prepare_commit_fixture(
         .unwrap()
     } else {
         ctx.with_fixture(|conn| {
+            conn.runtime_session_owner_slot_mut_for_owner(navigation.owner())
+                .unwrap()
+                .claim_background_navigation_completion(&token, None)
+                .unwrap();
             let (load_inputs, head) = conn
                 .prepare_synthetic_navigation_head(
                     Some(&token),
