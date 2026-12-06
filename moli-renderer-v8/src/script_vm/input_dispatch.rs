@@ -51,11 +51,12 @@ use crate::native_bridge::element::{
     construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_public_event, drag_start_frame_input_surface_hit_test,
     draggable_source_at_point, input_surface_hit_test, is_disabled_form_control,
-    observable_input_hit_test, perform_auxiliary_link_default_action,
-    perform_clipboard_key_default_action, perform_drop_default_action,
-    perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
-    perform_mouse_focus_default_action, perform_scrollbar_scroll_default_action,
-    perform_text_input, perform_wheel_scroll_default_action, replace_contenteditable_selection,
+    light_dismiss_popovers_for_pointer_event, observable_input_hit_test,
+    perform_auxiliary_link_default_action, perform_clipboard_key_default_action,
+    perform_drop_default_action, perform_implicit_submission_from_control,
+    perform_latched_wheel_scroll_default_action, perform_mouse_focus_default_action,
+    perform_scrollbar_scroll_default_action, perform_text_input,
+    perform_wheel_scroll_default_action, replace_contenteditable_selection,
     replace_text_control_selection, select_contenteditable_contents,
     text_control_set_selection_range_internal,
     text_control_set_selection_range_with_direction_internal, text_control_value, update_focus,
@@ -679,12 +680,14 @@ fn dispatch_native_pointer_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut crate::native_bridge::PageScriptHost,
     target: DomHandle,
+    event_name: &str,
     event: v8::Local<'s, v8::Object>,
     pointer_id: i32,
 ) -> NodePublicEventDispatchOutcome {
     // The native event recipient determines the pointer's active document. Authored
     // dispatchEvent() and compatibility mouse events must not change this identity.
     unsafe { &mut *runtime_ptr }.record_pointer_input_target(pointer_id, target);
+    light_dismiss_popovers_for_pointer_event(scope, runtime_ptr, event_name, target);
     dispatch_public_event(scope, runtime_ptr, target, event)
 }
 
@@ -720,6 +723,7 @@ pub(super) fn dispatch_pointer_hover_boundary_event(
             scope,
             runtime_ptr,
             boundary.handle,
+            pointer_name,
             event,
             pointer.pointer_id,
         );
@@ -803,6 +807,7 @@ fn dispatch_pointer_capture_events<'s>(
                 scope,
                 runtime_ptr,
                 capture_event.target,
+                capture_event.event_name,
                 event,
                 pointer_id,
             );
@@ -829,6 +834,7 @@ fn dispatch_pointer_capture_events<'s>(
                     scope,
                     runtime_ptr,
                     lost_target,
+                    "lostpointercapture",
                     event,
                     pointer_id,
                 );
@@ -1124,6 +1130,7 @@ fn dispatch_touch_pointer_boundary_events(
                 scope,
                 runtime_ptr,
                 previous_handle,
+                "pointerout",
                 event,
                 pointer.pointer_id,
             );
@@ -1149,6 +1156,7 @@ fn dispatch_touch_pointer_boundary_events(
                 scope,
                 runtime_ptr,
                 previous_handle,
+                "pointerleave",
                 event,
                 pointer.pointer_id,
             );
@@ -1176,6 +1184,7 @@ fn dispatch_touch_pointer_boundary_events(
                 scope,
                 runtime_ptr,
                 current_handle,
+                "pointerover",
                 event,
                 pointer.pointer_id,
             );
@@ -1201,6 +1210,7 @@ fn dispatch_touch_pointer_boundary_events(
                 scope,
                 runtime_ptr,
                 current_handle,
+                "pointerenter",
                 event,
                 pointer.pointer_id,
             );
@@ -2232,6 +2242,7 @@ impl ScriptVm {
                     scope,
                     runtime_ptr,
                     pointer_dispatch_target.handle,
+                    "pointerrawupdate",
                     event,
                     pointer_id,
                 );
@@ -2297,6 +2308,7 @@ impl ScriptVm {
                     scope,
                     runtime_ptr,
                     pointer_dispatch_handle,
+                    pointer_event_name,
                     event,
                     pointer_id,
                 );
@@ -3267,6 +3279,7 @@ impl ScriptVm {
                         scope,
                         runtime_ptr,
                         pointer_handle,
+                        pointer_event_name,
                         event,
                         pointer_id,
                     );
