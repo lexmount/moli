@@ -40,8 +40,10 @@ impl ResponseProgress {
         *self.inner.timing.lock()
     }
 
-    pub(crate) fn mark_fetch_started(&self, start: Instant) {
-        self.inner.timing.lock().fetch_started_at = Some(start);
+    pub(crate) fn mark_fetch_started(&self, first_hop: Option<Instant>, selected_hop: Instant) {
+        let mut timing = self.inner.timing.lock();
+        timing.first_fetch_started_at = first_hop;
+        timing.fetch_started_at = Some(selected_hop);
     }
 
     pub(crate) fn mark_request_started(&self, connection: Option<moli_curl::CurlConnectionTiming>) {
@@ -200,6 +202,7 @@ pub struct FetchResponseTiming {
     service_worker_router: ServiceWorkerRouterTiming,
     service_worker_started_at: Option<Instant>,
     service_worker_dispatched_at: Option<Instant>,
+    first_fetch_started_at: Option<Instant>,
     fetch_started_at: Option<Instant>,
     body_sizes: Option<FetchResponseBodySizes>,
     request_started_at: Option<Instant>,
@@ -247,6 +250,11 @@ impl FetchResponseTiming {
 
     pub fn service_worker_dispatched_at(self) -> Option<Instant> {
         self.service_worker_dispatched_at
+    }
+
+    /// The original hop's start, when this transfer observed the request from its first hop.
+    pub fn first_fetch_started_at(self) -> Option<Instant> {
+        self.first_fetch_started_at
     }
 
     /// Start of the selected HTTP hop, retained through transparent transport
