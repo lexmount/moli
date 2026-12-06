@@ -53,6 +53,7 @@ pub(in crate::document_runtime::mutation_commands) struct TreeInsertionPlan<'a> 
         Vec<OptionOwnerSelection>,
     pub(in crate::document_runtime::mutation_commands) cleared_select_before_insert:
         Option<DomHandle>,
+    pub(super) source_elements: Vec<DomHandle>,
     pub(in crate::document_runtime::mutation_commands) post_connection_steps:
         Vec<TreeInsertionPostConnectionStep>,
 }
@@ -139,7 +140,7 @@ impl DocumentRuntime {
         } else {
             None
         };
-        let post_connection_steps = self.tree_insertion_post_connection_steps(insertion_roots);
+        let (source_elements, post_connection_steps) = self.tree_insertion_steps(insertion_roots);
         let adoption = self.tree_adoption_plan_before_insert(host_ptr, insertion_roots, parent);
         let lifecycle_connected_roots_before_insert: Vec<DomHandle> = insertion_roots
             .iter()
@@ -163,34 +164,38 @@ impl DocumentRuntime {
             option_selectedness_before_insert,
             option_owner_selections,
             cleared_select_before_insert,
+            source_elements,
             post_connection_steps,
         }
     }
 
-    fn tree_insertion_post_connection_steps(
+    fn tree_insertion_steps(
         &self,
         roots: &[DomHandle],
-    ) -> Vec<TreeInsertionPostConnectionStep> {
+    ) -> (Vec<DomHandle>, Vec<TreeInsertionPostConnectionStep>) {
         let mut stack = roots.iter().rev().copied().collect::<Vec<_>>();
-        let mut steps = Vec::new();
+        let mut source_elements = Vec::new();
+        let mut post_connection_steps = Vec::new();
         while let Some(handle) = stack.pop() {
             let Some(node) = self.dom_host.node(handle) else {
                 continue;
             };
             if node.is_script_element() {
-                steps.push(TreeInsertionPostConnectionStep::Script(handle));
+                post_connection_steps.push(TreeInsertionPostConnectionStep::Script(handle));
             } else if let Some(element) = node.as_element() {
-                if element.is_html_element("iframe") || element.is_html_element("frame") {
-                    steps.push(TreeInsertionPostConnectionStep::ChildFrame(handle));
+                if element.is_html_element("source") {
+                    source_elements.push(handle);
+                } else if element.is_html_element("iframe") || element.is_html_element("frame") {
+                    post_connection_steps.push(TreeInsertionPostConnectionStep::ChildFrame(handle));
                 } else if element.is_html_element("selectedcontent") {
-                    steps.push(TreeInsertionPostConnectionStep::SelectedContent {
+                    post_connection_steps.push(TreeInsertionPostConnectionStep::SelectedContent {
                         handle,
                         previous_select: self
                             .dom_host
                             .selectedcontent_nearest_ancestor_select(handle),
                     });
                 } else if element.is_html_option() {
-                    steps.push(TreeInsertionPostConnectionStep::OptionElement {
+                    post_connection_steps.push(TreeInsertionPostConnectionStep::OptionElement {
                         handle,
                         previous_select: self.dom_host.option_nearest_ancestor_select(handle),
                     });
@@ -202,6 +207,6 @@ impl DocumentRuntime {
                 stack.push(shadow_root);
             }
         }
-        steps
+        (source_elements, post_connection_steps)
     }
 }

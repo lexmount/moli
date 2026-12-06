@@ -30,6 +30,7 @@ impl DocumentRuntime {
             option_selectedness_before_insert: None,
             option_owner_selections: Vec::new(),
             cleared_select_before_insert: None,
+            source_elements: Vec::new(),
             post_connection_steps: Vec::new(),
         };
         if !plan.subtree_plan.details.is_empty() {
