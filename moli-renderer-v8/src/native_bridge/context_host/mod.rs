@@ -87,6 +87,8 @@ pub(crate) use child_frame_runtime::{
 mod child_frame_snapshots;
 mod child_frames;
 mod close_watchers;
+#[cfg(feature = "devtools")]
+pub(crate) use close_watchers::RegisteredCloseWatcher;
 mod core;
 mod dialogs;
 mod document_domain;

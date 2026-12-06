@@ -340,6 +340,47 @@ fn close_watcher_native_group_snapshot_survives_mutation_inside_cancel() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn close_watcher_request_skips_reopened_popover_in_its_snapshot() {
+    let mut vm = close_watcher_input_vm();
+    vm.eval(
+        r#"
+        globalThis.hint = document.createElement('div');
+        hint.popover = 'hint';
+        document.body.append(hint);
+        hint.showPopover();
+        globalThis.manual = document.createElement('div');
+        manual.popover = 'manual';
+        document.body.append(manual);
+        manual.showPopover();
+
+        record('script').oncancel = () => {
+          hint.hidePopover();
+          hint.showPopover();
+        };
+        globalThis.openPopovers = () => [hint, manual].map(element => element.matches(':popover-open'));
+    "#,
+    )
+    .unwrap();
+
+    close_watcher_key(&mut vm, "keydown", "Escape");
+    assert_eq!(
+        vm.eval("events.join('|')").unwrap(),
+        "script:cancel:false:true|script:close:true"
+    );
+    assert_eq!(
+        vm.eval("JSON.stringify(openPopovers())").unwrap(),
+        "[true,true]"
+    );
+
+    close_watcher_key(&mut vm, "keydown", "Escape");
+    assert_eq!(
+        vm.eval("JSON.stringify(openPopovers())").unwrap(),
+        "[false,true]"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn close_watcher_mouse_and_touch_activate_at_their_respective_input_phases() {
     for touch in [false, true] {
         let mut vm = new_parsed_test_vm(
