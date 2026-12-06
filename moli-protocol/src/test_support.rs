@@ -21,6 +21,17 @@ pub fn command_response_flush_observer(
         .expect("test command owns a flush permit")
 }
 
+/// Selects the adapter-owned reply path for a scheduler test command.
+pub fn adapter_reply_dispatch_context(
+    response_flush: crate::CommandResponseFlushContext,
+) -> crate::CommandDispatchContext {
+    let mut context = crate::CommandDispatchContext::new(response_flush);
+    context.set_terminal_response_delivery_override(
+        moli_page_types::RendererInspectorResponseDelivery::AdapterReply,
+    );
+    context
+}
+
 /// A completed command carrying only scheduler wakes. Adapter tests can retain
 /// this output while the connection still owns all published work.
 pub fn command_output_with_scheduler_events(

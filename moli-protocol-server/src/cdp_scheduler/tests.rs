@@ -28,7 +28,7 @@ use moli_protocol_cdp_defs::LocalCdpEvent;
 use serde_json::json;
 
 use super::{
-    CdpScheduler, ProtocolOutputSequence, ProtocolSchedulerStep, ReadyProtocolTurn,
+    CdpScheduler, ProtocolOutputSequence, ProtocolSchedulerStep, QueuedWork, ReadyProtocolTurn,
     SchedulerQueues, WorkQueue, devtools_navigation_lifecycle_milestone,
     drain_pending_background_events, page_screencast_interval,
 };
@@ -1269,6 +1269,7 @@ fn delayed_command_wake_cannot_hold_or_reorder_published_work() {
         .queues
         .work_queue(WorkQueue::BrowserOutput)
         .iter()
+        .filter_map(QueuedWork::protocol)
         .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(sequences, [1, 2]);
@@ -1444,6 +1445,7 @@ fn command_dependent_retirement_does_not_block_its_targets_output() {
                 .queues
                 .work_queue(WorkQueue::OwnerAction)
                 .front()
+                .and_then(QueuedWork::protocol)
                 .is_some_and(|work| work.publish_sequence().get() == 1)
         );
         permit.finish();
@@ -2029,7 +2031,13 @@ async fn navigation_tail_waits_for_native_delivery_independently_of_source_facts
 
 fn ready_work(scheduler: &CdpScheduler) -> Option<(WorkQueue, u64)> {
     match scheduler.next_ready_turn()? {
-        ReadyProtocolTurn::Work(queue, sequence) => Some((queue, sequence.get())),
+        ReadyProtocolTurn::Work(queue, index) => Some((
+            queue,
+            scheduler.queues.work_queue(queue)[index]
+                .protocol()?
+                .publish_sequence()
+                .get(),
+        )),
         ReadyProtocolTurn::RendererOutput(_) => None,
     }
 }
@@ -2123,7 +2131,7 @@ fn renderer_output_handoff_keeps_before_and_after_response_order() {
 fn concrete_renderer_output_precedes_work_published_by_the_same_ingress() {
     let publication = renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
-    let mut queues = SchedulerQueues::default();
+    let mut queues = SchedulerQueues::<std::convert::Infallible>::default();
     queues.enqueue_renderer_output_publication(
         cursor,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
@@ -2135,6 +2143,7 @@ fn concrete_renderer_output_precedes_work_published_by_the_same_ingress() {
         queues
             .work_queue(WorkQueue::BrowserOutput)
             .front()
+            .and_then(QueuedWork::protocol)
             .unwrap()
             .publish_sequence()
             .get(),
@@ -2423,7 +2432,7 @@ fn ordinary_protocol_work_is_ready_without_a_permission_turn() {
         panic!("expected frozen output");
     };
     let work = scheduler.queues.take_work(queue, sequence);
-    assert_eq!(work.publish_sequence().get(), 1);
+    assert_eq!(work.protocol().unwrap().publish_sequence().get(), 1);
     assert_eq!(
         scheduler.next_protocol_scheduler_step(),
         ProtocolSchedulerStep::Wait
@@ -2442,6 +2451,7 @@ fn concrete_protocol_output_preserves_protocol_publish_order() {
         .queues
         .work_queue(WorkQueue::BrowserOutput)
         .iter()
+        .filter_map(QueuedWork::protocol)
         .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(sequences, [1, 2]);
@@ -2450,7 +2460,7 @@ fn concrete_protocol_output_preserves_protocol_publish_order() {
 #[test]
 #[should_panic(expected = "protocol work must be admitted in exact publication order")]
 fn concrete_protocol_output_rejects_duplicate_publication_sequence() {
-    let mut queues = SchedulerQueues::default();
+    let mut queues = SchedulerQueues::<std::convert::Infallible>::default();
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(1, "FRAME-1"));
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(1, "FRAME-1-DUPLICATE"));
 }
@@ -2458,7 +2468,7 @@ fn concrete_protocol_output_rejects_duplicate_publication_sequence() {
 #[test]
 #[should_panic(expected = "protocol work must be admitted in exact publication order")]
 fn concrete_protocol_output_rejects_missing_earlier_publication() {
-    let mut queues = SchedulerQueues::default();
+    let mut queues = SchedulerQueues::<std::convert::Infallible>::default();
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(2, "FRAME-2"));
 }
 
@@ -2577,6 +2587,7 @@ async fn background_navigation_blocks_only_its_target_protocol_residences() {
         .queues
         .work_queue(WorkQueue::BrowserOutput)
         .iter()
+        .filter_map(QueuedWork::protocol)
         .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(remaining_sequences, [1]);
@@ -2622,6 +2633,7 @@ async fn bounded_drain_skips_another_targets_navigation_gate() {
         .queues
         .work_queue(WorkQueue::BrowserOutput)
         .iter()
+        .filter_map(QueuedWork::protocol)
         .map(|work| work.publish_sequence().get())
         .collect::<Vec<_>>();
     assert_eq!(remaining_sequences, [1]);
@@ -2687,6 +2699,7 @@ fn unattributed_fence_wait_does_not_block_an_independent_target() {
                 .queues
                 .work_queue(WorkQueue::BrowserOutput)
                 .front()
+                .and_then(QueuedWork::protocol)
                 .is_some_and(|work| work.publish_sequence().get() == 1)
         );
     }
@@ -2753,7 +2766,7 @@ async fn target_retirement_waits_for_its_command_but_not_the_load_it_cancels() {
             let _ = scheduler.complete_next_protocol_residence();
         }
         assert_eq!(scheduler.queues.protocol_residence_len(), 1);
-        assert!(scheduler.queues.work_queue(WorkQueue::BrowserOutput).front().is_some_and(|work| work.is_root_frame_stopped_loading()));
+        assert!(scheduler.queues.work_queue(WorkQueue::BrowserOutput).front().and_then(QueuedWork::protocol).is_some_and(ProtocolSchedulerWork::is_root_frame_stopped_loading));
     }
     }).await;
 }
