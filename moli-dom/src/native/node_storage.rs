@@ -29,13 +29,18 @@ impl NativeNodeStorage {
     }
 
     pub(super) fn get(&self, index: usize) -> Option<&Node> {
-        let chunk = self.chunks.get(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?.as_ref()?;
+        let chunk = self
+            .chunks
+            .get(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?
+            .as_ref()?;
         chunk.get(index % NATIVE_DOM_NODE_CHUNK_CAPACITY)?.as_ref()
     }
 
     pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut Node> {
         let chunks = Arc::make_mut(&mut self.chunks);
-        let chunk = chunks.get_mut(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?.as_mut()?;
+        let chunk = chunks
+            .get_mut(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?
+            .as_mut()?;
         Arc::make_mut(chunk)
             .get_mut(index % NATIVE_DOM_NODE_CHUNK_CAPACITY)?
             .as_mut()
@@ -80,8 +85,7 @@ impl NativeNodeStorage {
             // Reserve the index of a fully vacant chunk without keeping its storage.
             let chunk = &mut chunks[index];
             if chunk.as_ref().is_some_and(|nodes| {
-                nodes.len() == NATIVE_DOM_NODE_CHUNK_CAPACITY
-                    && nodes.iter().all(Option::is_none)
+                nodes.len() == NATIVE_DOM_NODE_CHUNK_CAPACITY && nodes.iter().all(Option::is_none)
             }) {
                 *chunk = None;
             }
@@ -230,7 +234,10 @@ mod tests {
             .zip(snapshot.chunks.iter())
             .enumerate()
         {
-            assert_eq!(Arc::ptr_eq(live.as_ref().unwrap(), frozen.as_ref().unwrap()), index != 1);
+            assert_eq!(
+                Arc::ptr_eq(live.as_ref().unwrap(), frozen.as_ref().unwrap()),
+                index != 1
+            );
         }
     }
 }

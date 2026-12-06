@@ -137,17 +137,23 @@ pub fn svg_geometry_for_viewport<S: SvgLayoutSource>(
         return None;
     }
     let optional_length = |property: SvgPropertyId| {
-        if let Some(value) =
-            style.and_then(|style| resolve_svg_geometry_length(style, viewport, property))
-        {
-            return match value {
-                SvgUsedLength::Length(value) => Some(value),
-                SvgUsedLength::Auto => None,
+        let length = if let Some(length) = source.sampled_geometry_length(node, property) {
+            length
+        } else {
+            if let Some(value) =
+                style.and_then(|style| resolve_svg_geometry_length(style, viewport, property))
+            {
+                return match value {
+                    SvgUsedLength::Length(value) => Some(value),
+                    SvgUsedLength::Auto => None,
+                };
+            }
+            let SvgAttributeState::Valid(SvgValue::Length(length)) =
+                element.base_value(property)?
+            else {
+                return None;
             };
-        }
-        let SvgAttributeState::Valid(SvgValue::Length(length)) = element.base_value(property)?
-        else {
-            return None;
+            length
         };
         if !length.value.is_finite() {
             return None;

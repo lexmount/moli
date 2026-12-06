@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Instant};
 use indexmap::IndexSet;
 use moli_svg::{
     SvgAnimationInstanceTimes, SvgAnimationRestart, SvgAnimationSample, SvgAnimationTiming,
-    SvgPresentationClock, parse_clock_value,
+    SvgAttributeGrammar, SvgPresentationClock, parse_clock_value,
 };
 use style::values::{
     animated::{Animate, Procedure},
@@ -51,6 +51,7 @@ struct FragmentEffects {
     targets: HashMap<DomHandle, Vec<DomHandle>>,
     animations: IndexSet<DomHandle>,
     has_style_animations: bool,
+    has_geometry_length_animations: bool,
     syncbase: Option<syncbase::SyncbaseSchedule>,
     event_bases: eventbase::EventbaseConditions,
 }
@@ -406,6 +407,7 @@ impl PageScriptHost {
         let mut targets: HashMap<DomHandle, Vec<DomHandle>> = HashMap::new();
         let mut animations = IndexSet::new();
         let mut has_style_animations = false;
+        let mut has_geometry_length_animations = false;
         let mut nodes = vec![root];
         while let Some(handle) = nodes.pop() {
             let Some(node) = dom.node(handle) else {
@@ -418,12 +420,24 @@ impl PageScriptHost {
                 animations.insert(handle);
                 if let Some(target) = self.svg_animation_target(handle) {
                     targets.entry(target).or_default().push(handle);
-                    has_style_animations |= dom.element(handle).is_some_and(|element| {
-                        element
-                            .attribute_ns("", "attributeName")
-                            .and_then(styles::animated_style_property)
-                            .is_some()
-                    });
+                    if let Some(attribute) = dom
+                        .element(handle)
+                        .and_then(|element| element.attribute_ns("", "attributeName"))
+                    {
+                        has_style_animations |=
+                            styles::animated_style_property(attribute).is_some();
+                        has_geometry_length_animations |=
+                            matches!(node.local_name(), Some("animate" | "set"))
+                                && dom.svg_element(target).is_some_and(|element| {
+                                    element.as_geometry().is_some()
+                                        && element
+                                            .descriptor()
+                                            .attribute_named("", attribute)
+                                            .is_some_and(|spec| {
+                                                spec.grammar == SvgAttributeGrammar::Length
+                                            })
+                                });
+                    }
                 }
             }
             if node.local_name() == Some("switch") {
@@ -460,10 +474,19 @@ impl PageScriptHost {
                 targets,
                 animations,
                 has_style_animations,
+                has_geometry_length_animations,
                 syncbase,
                 event_bases,
             },
         );
+    }
+
+    pub(crate) fn has_svg_geometry_length_animations(&self, handle: DomHandle) -> bool {
+        let Some(root) = self.svg_animation_fragment(handle) else {
+            return false;
+        };
+        self.ensure_svg_fragment_effects(root);
+        self.svg_smil.borrow().effects[&root].has_geometry_length_animations
     }
 
     /// Native path sampling is applied to an observation's typed style, shared

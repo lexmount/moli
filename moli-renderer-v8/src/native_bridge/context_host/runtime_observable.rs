@@ -114,6 +114,7 @@ impl PageScriptHost {
         {
             store.retire_execution_state_for_realm(realm_token);
         }
+        self.retire_event_callbacks_matching(|identity| identity.realm_token() == realm_token);
         let timers = self.cancel_timers_for_context_token(realm_token);
         let bindings = self.retire_runtime_binding_context_token(realm_token);
         let images = self.retire_image_decode_requests_for_context_token(realm_token);
@@ -261,7 +262,6 @@ impl PageScriptHost {
         drop(std::mem::take(&mut self.view_transition_updates));
         drop(std::mem::take(&mut self.media_element_events));
         drop(std::mem::take(&mut self.element_toggle_events));
-        self.child_window_event_listeners.clear();
         drop(std::mem::take(&mut self.event_callbacks));
         self.bridge.abort.clear_for_context_teardown();
     }
@@ -561,7 +561,7 @@ impl PageScriptHost {
         self.retire_animation_frame_owner(owner);
         self.video_frame_callbacks.retire_owner(owner);
         self.storage_event_recipients.remove(&owner);
-        self.retire_event_callbacks_for_execution_context(owner);
+        self.retire_event_callbacks_matching(|identity| identity.owner() == owner);
         self.close_watcher_managers.remove(&owner);
         self.user_activations.remove(&owner);
         crate::observer_runtime::retire_execution_context_owner(self, owner);

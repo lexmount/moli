@@ -57,6 +57,7 @@ mod redraw;
 mod tree;
 mod user_transform;
 
+pub(crate) use builders::sampled_svg_geometry_length;
 pub(crate) use number_list_attributes::{
     NumberListAttributeProjection, apply_number_list_attribute_projections,
     collect_number_list_attribute_projections,

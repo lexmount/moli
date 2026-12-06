@@ -74,7 +74,13 @@ impl DocumentRuntime {
                 }
             }
         }
-        if insertion_plan.subtree_plan.may_have_images {
+        if insertion_plan.adoption.crosses_documents() {
+            // Even insertion into a detached parent changes the image's document.
+            // Release the previous load delay and select sources in the new one.
+            for &root in insertion_plan.insertion_roots {
+                self.queue_resource_loads_after_owner_document_change(scope, host_ptr, root);
+            }
+        } else if insertion_plan.subtree_plan.may_have_images {
             self.queue_inserted_image_loads(
                 scope,
                 host_ptr,

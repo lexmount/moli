@@ -116,12 +116,7 @@ impl PageScriptHost {
             .child_runtime_script_order
             .register(owner, script_handle, mode);
         let accepted = if kind == ScriptKind::Module {
-            self.queue_child_module_script_for_current_document(
-                child_handle,
-                script_handle,
-                Default::default(),
-                script,
-            )
+            self.queue_child_module_script_for_current_document(child_handle, script_handle, script)
         } else {
             self.queue_child_external_classic_document_script_for_current_document(
                 child_handle,

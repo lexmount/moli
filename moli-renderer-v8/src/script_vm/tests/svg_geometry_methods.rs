@@ -169,10 +169,10 @@ fn svg_geometric_stroke_uses_the_current_path_and_stroke_style() {
             if (hit(NaN, 20)) throw Error('nonfinite coordinate');
 
             path.style.display = 'none';
-            if (hit(20, 20)) throw Error('display none');
+            if (!hit(20, 20)) throw Error('stroke geometry is independent of display');
             path.style.display = '';
             path.remove();
-            if (hit(20, 20)) throw Error('detached path');
+            if (!hit(20, 20)) throw Error('detached path with computable geometry');
             return true;
             })()"#,
         )

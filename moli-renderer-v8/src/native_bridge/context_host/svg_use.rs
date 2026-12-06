@@ -180,7 +180,7 @@ impl PageScriptHost {
             return None;
         }
         self.retire_svg_use_client(element);
-        let delay = self.accept_image_load_delay(element, key.document, true)?;
+        let delay = self.accept_image_load_delay(element, true)?;
         self.svg_use_resources.next_sequence += 1;
         let sequence = self.svg_use_resources.next_sequence;
         self.svg_use_resources.clients.insert(

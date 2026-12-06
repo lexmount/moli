@@ -196,7 +196,7 @@ impl ImageDecodeCoordinator {
     /// metadata. Use the same admission and retained-byte budget as workers.
     pub(super) fn decode_for_canvas(
         &self,
-        metadata: ImageDecodeMetadata,
+        descriptor: &ImageResponseDescriptor,
         encoded: &moli_parkable_image::ParkableImage,
     ) -> Result<Arc<DecodedImage>, String> {
         let _job = self
@@ -205,7 +205,20 @@ impl ImageDecodeCoordinator {
             .admit_job(encoded.len())
             .map_err(|error| format!("canvas image decode admission failed: {error:?}"))?;
         let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
-        decode_image(&self.inner.budget, metadata, &snapshot, None)
+        let metadata = descriptor.decode_metadata;
+        let estimate = metadata
+            .retained_byte_len(snapshot.len())
+            .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
+        let permit = self
+            .budget()
+            .reserve_decoded(estimate)
+            .map_err(|error| format!("decoded image budget rejected the resource: {error:?}"))?;
+        match decode_snapshot(snapshot, metadata, descriptor.svg_base_url.clone(), permit)? {
+            DecodeAttempt::Ready(image) => Ok(image),
+            DecodeAttempt::NeedBudget(..) => {
+                Err("decoded SVG image exceeds the canvas decode budget".into())
+            }
+        }
     }
 
     pub(super) fn submit(
@@ -484,44 +497,6 @@ impl crate::native_bridge::PageScriptHost {
     pub(crate) fn image_decode_budget_for_test(&self) -> SharedDecodeBudget {
         self.image_resources.decode.inner.budget.clone()
     }
-}
-
-fn decode_image(
-    budget: &SharedDecodeBudget,
-    metadata: ImageDecodeMetadata,
-    snapshot: &[u8],
-    base_url: Option<Arc<url::Url>>,
-) -> Result<Arc<DecodedImage>, String> {
-    let retained_bytes = metadata
-        .retained_byte_len(snapshot.len())
-        .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
-    let mut permit = budget
-        .reserve_decoded(retained_bytes)
-        .map_err(|error| format!("decoded image budget rejected the resource: {error:?}"))?;
-    let content = match metadata {
-        ImageDecodeMetadata::Raster(metadata) => {
-            let decoded = moli_image::decode_raster_image_with_metadata(snapshot, metadata)
-                .map_err(|error| error.to_string())?;
-            DecodedImageContent::Raster(decoded.into())
-        }
-        ImageDecodeMetadata::Svg(_) => {
-            let base = base_url.as_deref().cloned().unwrap_or_else(|| {
-                url::Url::parse("about:blank").expect("valid inert SVG base URL")
-            });
-            let decoded = moli_svg_dom::SvgImageDocument::parse(snapshot, base)
-                .map_err(|error| error.to_string())?;
-            permit
-                .resize(retained_bytes.max(decoded.retained_byte_estimate(snapshot.len())))
-                .map_err(|error| {
-                    format!("decoded SVG image budget rejected the resource: {error:?}")
-                })?;
-            DecodedImageContent::Svg {
-                document: Arc::new(decoded),
-                base_url,
-            }
-        }
-    };
-    Ok(Arc::new(DecodedImage::new(content, permit)))
 }
 
 #[cfg(test)]
