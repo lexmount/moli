@@ -180,6 +180,43 @@ fn inert_modal_dialog_clears_focus_outside_its_subtree() {
 }
 
 #[test]
+fn closing_dialog_without_previous_focus_unfocuses_its_descendant() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-close-without-previous-focus.test/",
+        "<!doctype html><button>Outside</button><dialog><input></dialog>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  const input = dialog.querySelector('input');
+  const outside = document.querySelector('button');
+  let blurs = 0;
+  input.addEventListener('blur', () => ++blurs);
+  const results = [document.activeElement === document.body];
+  for (const show of ['showModal', 'show']) {
+    dialog[show]();
+    input.focus();
+    results.push(document.activeElement === input);
+    dialog.close();
+    results.push(document.activeElement === document.body);
+  }
+  results.push(blurs === 2);
+
+  dialog.show();
+  outside.focus();
+  dialog.close();
+  results.push(document.activeElement === outside);
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("closing a dialog without previous focus should complete");
+    assert_eq!(result, "true|true|true|true|true|true|true");
+}
+
+#[test]
 fn closing_dialog_restores_its_previously_focused_element() {
     let mut vm = new_storage_test_vm("https://dialog-focus-restoration.test/");
 

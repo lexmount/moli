@@ -473,7 +473,7 @@ pub(super) fn restore_dialog_focus_after_close(
     dialog: DomHandle,
     was_modal: bool,
 ) {
-    let (previously_focused, should_restore) = {
+    let (previously_focused, focus_is_inside_dialog) = {
         let runtime = unsafe { &*runtime_ptr };
         let previously_focused = runtime
             .dom_host()
@@ -483,12 +483,21 @@ pub(super) fn restore_dialog_focus_after_close(
         let focus_is_inside_dialog = runtime
             .active_element_handle()
             .is_some_and(|active| flat_tree_contains(runtime, dialog, active));
-        (previously_focused, was_modal || focus_is_inside_dialog)
+        (previously_focused, focus_is_inside_dialog)
     };
     let _ = unsafe { &mut *runtime_ptr }
         .dom_host_mut()
         .set_dialog_previously_focused_element(dialog, None);
-    let Some(previously_focused) = previously_focused.filter(|_| should_restore) else {
+    let Some(previously_focused) =
+        previously_focused.filter(|_| was_modal || focus_is_inside_dialog)
+    else {
+        if focus_is_inside_dialog
+            && let Some(document) = unsafe { &*runtime_ptr }
+                .dom_host()
+                .owner_document_handle(dialog)
+        {
+            clear_focused_element_if_unavailable(scope, runtime_ptr, document);
+        }
         return;
     };
     if let Err(error) = focus_element_with_options(scope, runtime_ptr, previously_focused, true) {
