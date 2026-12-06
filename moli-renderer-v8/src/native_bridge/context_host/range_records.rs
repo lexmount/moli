@@ -800,6 +800,7 @@ impl PageScriptHost {
         removed_child: DomHandle,
         index: u32,
         previous_sibling: Option<DomHandle>,
+        state_preserving_move: bool,
     ) {
         self.update_sequential_focus_starting_points_for_child_removal(
             parent,
@@ -835,6 +836,7 @@ impl PageScriptHost {
             removed_child,
             index,
             previous_sibling,
+            state_preserving_move,
         );
     }
 

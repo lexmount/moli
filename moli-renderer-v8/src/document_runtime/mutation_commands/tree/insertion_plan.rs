@@ -67,6 +67,7 @@ pub(super) enum TreeInsertionSelectednessPolicy {
 pub(super) struct TreeInsertionPlanOptions {
     reference_child: Option<DomHandle>,
     selectedness_policy: TreeInsertionSelectednessPolicy,
+    state_preserving_move: bool,
 }
 
 impl TreeInsertionPlan<'_> {
@@ -96,6 +97,15 @@ impl TreeInsertionPlanOptions {
         Self {
             reference_child,
             selectedness_policy,
+            state_preserving_move: false,
+        }
+    }
+
+    pub(super) fn move_before(reference_child: Option<DomHandle>) -> Self {
+        Self {
+            reference_child,
+            selectedness_policy: TreeInsertionSelectednessPolicy::Skip,
+            state_preserving_move: true,
         }
     }
 }
@@ -111,7 +121,12 @@ impl DocumentRuntime {
         let live_range_plan = if unsafe { &mut *host_ptr }
             .needs_live_tree_boundary_updates(insertion_roots.iter().copied())
         {
-            Some(self.live_range_pre_insert_plan(parent, insertion_roots, options.reference_child))
+            Some(self.live_range_pre_insert_plan(
+                parent,
+                insertion_roots,
+                options.reference_child,
+                options.state_preserving_move,
+            ))
         } else {
             None
         };
