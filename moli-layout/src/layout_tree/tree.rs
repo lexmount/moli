@@ -4,11 +4,12 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
+    num::NonZeroU32,
     ops::Deref,
     sync::Arc,
 };
 
-use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition};
+use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, pass::InlineSvgViewport};
 
 use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
@@ -78,6 +79,8 @@ pub struct FrozenLayoutBox<N> {
     /// or box-sizing/writing-mode when an ordinary read reuses an older layout
     /// snapshot. This is interpretation metadata, not another copy of sizes.
     pub(crate) css_sizing: Option<CssSizing>,
+    /// Index into this tree's SVG layout publication.
+    pub(crate) svg_layout: Option<InlineSvgLayoutId>,
     pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,
 }
 
@@ -126,16 +129,6 @@ impl LayoutTreeRetentionMetrics {
         }
     }
 
-    fn without(self, other: Self) -> Self {
-        Self {
-            box_count: self.box_count.saturating_sub(other.box_count),
-            fragment_count: self.fragment_count.saturating_sub(other.fragment_count),
-            estimated_geometry_bytes: self
-                .estimated_geometry_bytes
-                .saturating_sub(other.estimated_geometry_bytes),
-        }
-    }
-
     pub fn validate(self) -> Result<(), LayoutError> {
         validate_retention_metrics(self)
     }
@@ -159,51 +152,102 @@ pub enum ScrollProjectionRefresh {
     Changed,
 }
 
-/// Canonical SVG results and their node ownership for one layout publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InlineSvgLayoutId(NonZeroU32);
+
+impl InlineSvgLayoutId {
+    fn from_index(index: usize) -> Self {
+        Self(NonZeroU32::new(u32::try_from(index + 1).expect("too many SVG layouts")).unwrap())
+    }
+
+    fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PublishedSvgLayout<N> {
+    pub(crate) root: N,
+    pub(crate) viewport: InlineSvgViewport,
+    pub(crate) result: Option<Arc<crate::SvgLayoutResult<N>>>,
+}
+
+/// Measured viewports and solved layouts in one publication. Boxes address
+/// their slot directly. Source lookups also serve DOM geometry queries.
 #[derive(Clone)]
 pub(crate) struct PublishedSvgLayouts<N> {
-    results: HashMap<N, Arc<crate::SvgLayoutResult<N>>>,
-    owners: HashMap<N, (N, usize)>,
+    pub(crate) layouts: Vec<PublishedSvgLayout<N>>,
+    roots: HashMap<N, InlineSvgLayoutId>,
+    owners: HashMap<N, (InlineSvgLayoutId, usize)>,
     payload: LayoutTreeRetentionMetrics,
 }
 
 impl<N: Copy + Debug + Eq + Hash> PublishedSvgLayouts<N> {
     pub(crate) fn new() -> Self {
         Self {
-            results: HashMap::new(),
+            layouts: Vec::new(),
+            roots: HashMap::new(),
             owners: HashMap::new(),
             payload: LayoutTreeRetentionMetrics::default(),
         }
     }
 
-    pub(crate) fn insert(&mut self, root: N, result: Arc<crate::SvgLayoutResult<N>>) {
+    pub(crate) fn measure(
+        &mut self,
+        root: N,
+        viewport: InlineSvgViewport,
+    ) -> Option<InlineSvgLayoutId> {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.roots.entry(root) else {
+            return None;
+        };
+        let id = InlineSvgLayoutId::from_index(self.layouts.len());
+        entry.insert(id);
+        self.layouts.push(PublishedSvgLayout {
+            root,
+            viewport,
+            result: None,
+        });
+        Some(id)
+    }
+
+    pub(crate) fn insert(&mut self, id: InlineSvgLayoutId, result: Arc<crate::SvgLayoutResult<N>>) {
+        let layout = &mut self.layouts[id.index()];
+        debug_assert!(layout.result.is_none(), "each measured SVG has one result");
         for (index, element) in result.elements.iter().copied().enumerate().skip(1) {
-            self.owners.insert(element, (root, index));
+            self.owners.insert(element, (id, index));
         }
         self.payload = self.payload.combined(result.retention_metrics());
-        let previous = self.results.insert(root, result);
-        debug_assert!(previous.is_none(), "each SVG result has one measured owner");
+        layout.result = Some(result);
+    }
+
+    pub(crate) fn at(&self, id: InlineSvgLayoutId) -> &PublishedSvgLayout<N> {
+        &self.layouts[id.index()]
     }
 
     pub(crate) fn result(&self, root: N) -> Option<&Arc<crate::SvgLayoutResult<N>>> {
-        self.results.get(&root)
+        self.at(*self.roots.get(&root)?).result.as_ref()
     }
 
     fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
-        let keys = self
-            .results
+        let layouts = self
+            .layouts
             .capacity()
-            .saturating_mul(std::mem::size_of::<(N, Arc<crate::SvgLayoutResult<N>>)>());
-        let owners = self
-            .owners
+            .saturating_mul(size_of::<PublishedSvgLayout<N>>());
+        let roots = self
+            .roots
             .capacity()
-            .saturating_mul(std::mem::size_of::<(N, (N, usize))>());
+            .saturating_mul(size_of::<(N, InlineSvgLayoutId)>());
         self.payload.combined(LayoutTreeRetentionMetrics {
             estimated_geometry_bytes: size_of::<Self>()
-                .saturating_add(keys)
-                .saturating_add(owners),
+                .saturating_add(layouts)
+                .saturating_add(roots)
+                .saturating_add(Self::owner_index_bytes(self.owners.capacity())),
             ..Default::default()
         })
+    }
+
+    fn owner_index_bytes(capacity: usize) -> usize {
+        capacity.saturating_mul(size_of::<(N, (InlineSvgLayoutId, usize))>())
     }
 }
 
@@ -236,7 +280,6 @@ pub struct FrozenLayoutTree<N> {
     /// principal box but can still nominate rendered descendants for scroll.
     pub scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
     pub object_geometry: Vec<LayoutObjectGeometry<N>>,
-    pub(crate) svg_viewports: HashMap<N, crate::pass::InlineSvgViewport>,
     pub(crate) published_svg_layouts: Option<Box<PublishedSvgLayouts<N>>>,
     viewport_coordinate_space: FrozenCoordinateSpace,
     pub clip_chain: Vec<LayoutClipNode>,
@@ -248,23 +291,45 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    pub(crate) fn install_svg_layouts(&mut self, published: Option<Box<PublishedSvgLayouts<N>>>) {
+        debug_assert!(self.published_svg_layouts.is_none());
+        if let Some(svg) = &published {
+            for (index, layout) in svg.layouts.iter().enumerate() {
+                self.boxes[layout.viewport.owner.index()].svg_layout =
+                    Some(InlineSvgLayoutId::from_index(index));
+            }
+        }
+        self.published_svg_layouts = published;
+    }
+
+    pub(crate) fn svg_viewport(&self, source: N) -> Option<&InlineSvgViewport> {
+        let svg = self.published_svg_layouts.as_ref()?;
+        Some(&svg.at(*svg.roots.get(&source)?).viewport)
+    }
+
+    pub(crate) fn svg_viewports(&self) -> impl Iterator<Item = (N, &InlineSvgViewport)> + '_ {
+        self.published_svg_layouts.iter().flat_map(|svg| {
+            svg.layouts
+                .iter()
+                .map(|layout| (layout.root, &layout.viewport))
+        })
+    }
+
     /// The measured viewport of an inline SVG whose object quads are needed
     /// for the first time in this publication.
     pub fn pending_svg_viewport(&self, source: N) -> Option<LayoutSize> {
-        self.svg_viewports
-            .get(&source)
+        self.svg_viewport(source)
             .filter(|svg| !svg.geometry_projected)
             .map(|svg| svg.size)
     }
 
     pub fn pending_svg_viewports(&self) -> impl Iterator<Item = (N, LayoutSize)> + '_ {
-        self.svg_viewports
-            .iter()
-            .filter_map(|(&source, svg)| (!svg.geometry_projected).then_some((source, svg.size)))
+        self.svg_viewports()
+            .filter_map(|(source, svg)| (!svg.geometry_projected).then_some((source, svg.size)))
     }
 
     pub fn has_svg_viewports(&self) -> bool {
-        !self.svg_viewports.is_empty()
+        self.published_svg_layouts.is_some()
     }
 
     pub fn svg_layout_result(&self, root: N) -> Option<&Arc<crate::SvgLayoutResult<N>>> {
@@ -277,8 +342,8 @@ where
         if let Some(input) = frozen.result(source) {
             return input.dom_metrics(0);
         }
-        let &(root, index) = frozen.owners.get(&source)?;
-        frozen.result(root)?.dom_metrics(index)
+        let &(id, index) = frozen.owners.get(&source)?;
+        frozen.at(id).result.as_ref()?.dom_metrics(index)
     }
 
     /// The used CSS viewport of an outer SVG and its placement in this
@@ -295,8 +360,8 @@ where
         &self,
     ) -> impl Iterator<Item = (N, (LayoutSize, LayoutTransform2D))> + '_ {
         self.css_layout_trees()
-            .flat_map(|tree| tree.svg_viewports.keys().copied())
-            .filter_map(|root| Some((root, self.svg_viewport_coordinates(root)?)))
+            .flat_map(|tree| tree.svg_viewports())
+            .filter_map(|(root, _)| Some((root, self.svg_viewport_coordinates(root)?)))
     }
 
     /// Whether a published CSS subtree inside SVG owns this source.
@@ -309,8 +374,12 @@ where
         source: N,
     ) -> Option<(N, &crate::InlineSvgEmbeddedLayout<N>)> {
         let frozen = self.published_svg_layouts.as_ref()?;
-        let &(root, index) = frozen.owners.get(&source)?;
-        Some((root, frozen.result(root)?.embedded_layout_for_slot(index)?))
+        let &(id, index) = frozen.owners.get(&source)?;
+        let layout = frozen.at(id);
+        Some((
+            layout.root,
+            layout.result.as_ref()?.embedded_layout_for_slot(index)?,
+        ))
     }
 
     pub(super) fn css_layout_trees(&self) -> impl Iterator<Item = &Self> {
@@ -319,12 +388,17 @@ where
         std::iter::from_fn(move || {
             let tree = first.take().or_else(|| pending.pop())?;
             if let Some(svg) = &tree.published_svg_layouts {
-                pending.extend(svg.results.values().flat_map(|input| {
-                    input
-                        .embedded
+                pending.extend(
+                    svg.layouts
                         .iter()
-                        .map(|embedding| embedding.tree.as_ref())
-                }));
+                        .filter_map(|layout| layout.result.as_ref())
+                        .flat_map(|input| {
+                            input
+                                .embedded
+                                .iter()
+                                .map(|embedding| embedding.tree.as_ref())
+                        }),
+                );
             }
             Some(tree)
         })
@@ -334,7 +408,7 @@ where
         &self,
         source: N,
     ) -> Option<(LayoutSize, FrozenCoordinateSpace)> {
-        let viewport = self.svg_viewports.get(&source)?;
+        let viewport = self.svg_viewport(source)?;
         let geometry = self.box_geometry(viewport.owner)?;
         let mut space = self.coordinate_space(geometry.coordinate_space)?;
         let content = geometry.content_box;
@@ -354,9 +428,9 @@ where
         element: N,
     ) -> Option<(N, &Arc<crate::SvgLayoutResult<N>>)> {
         let frozen = self.published_svg_layouts.as_ref()?;
-        let &(root, _) = frozen.owners.get(&element)?;
-        self.pending_svg_viewport(root)?;
-        Some((root, frozen.result(root)?))
+        let &(id, _) = frozen.owners.get(&element)?;
+        let layout = frozen.at(id);
+        (!layout.viewport.geometry_projected).then_some((layout.root, layout.result.as_ref()?))
     }
 
     pub fn append_inline_svg_geometry(
@@ -393,15 +467,17 @@ where
             return Ok(());
         }
 
+        let svg = self
+            .published_svg_layouts
+            .as_mut()
+            .expect("pending SVG layouts");
         let mut additional = 0usize;
-        let mut result_count = 0;
         let mut owner_count = 0usize;
         let mut payload = LayoutTreeRetentionMetrics::default();
         for layout in &layouts {
             additional = additional.saturating_add(layout.objects.len());
-            match (self.svg_layout_result(layout.root), &layout.result) {
+            match (svg.result(layout.root), &layout.result) {
                 (None, Some(result)) => {
-                    result_count += 1;
                     owner_count =
                         owner_count.saturating_add(result.elements.len().saturating_sub(1));
                     payload = payload.combined(result.retention_metrics());
@@ -434,21 +510,15 @@ where
             .combined(geometry_cost(estimated_growth))
             .validate()?;
 
-        // Stage only when the owner indexes need to grow. Appending a lookup
-        // result to existing capacity can commit directly after validation.
-        let previous = self.published_svg_layouts.as_deref();
-        let staged = if result_count != 0
-            && previous.is_none_or(|previous| {
-                result_count > previous.results.capacity() - previous.results.len()
-                    || owner_count > previous.owners.capacity() - previous.owners.len()
-            }) {
-            let mut staged = previous.cloned().unwrap_or_else(PublishedSvgLayouts::new);
-            staged.results.reserve(result_count);
-            staged.owners.reserve(owner_count);
-            if let Some(previous) = previous {
-                updated = updated.without(previous.retention_metrics());
-            }
-            updated = updated.combined(staged.retention_metrics());
+        // Measured viewports already own slots. Only the descendant lookup
+        // may need to grow when a result becomes available.
+        let owner_capacity = svg.owners.capacity();
+        let staged = if owner_count > owner_capacity - svg.owners.len() {
+            let mut staged = svg.owners.clone();
+            staged.reserve(owner_count);
+            updated.estimated_geometry_bytes = updated.estimated_geometry_bytes.saturating_add(
+                PublishedSvgLayouts::<N>::owner_index_bytes(staged.capacity() - owner_capacity),
+            );
             updated
                 .combined(geometry_cost(estimated_growth))
                 .validate()?;
@@ -467,24 +537,19 @@ where
         }
 
         if let Some(staged) = staged {
-            self.published_svg_layouts = Some(Box::new(staged));
+            svg.owners = staged;
         }
         for layout in layouts {
+            let id = svg.roots[&layout.root];
             if let Some(result) = layout.result
-                && self.svg_layout_result(layout.root).is_none()
+                && svg.at(id).result.is_none()
             {
-                self.published_svg_layouts
-                    .as_mut()
-                    .expect("reserved SVG result indexes")
-                    .insert(layout.root, result);
+                svg.insert(id, result);
             }
 
-            let svg = self
-                .svg_viewports
-                .get_mut(&layout.root)
-                .expect("pending measured SVG");
-            svg.geometry_projected = true;
-            let owner = svg.owner;
+            let viewport = &mut svg.layouts[id.index()].viewport;
+            viewport.geometry_projected = true;
+            let owner = viewport.owner;
             let geometry = &self.boxes[owner.index()].geometry;
             self.object_geometry
                 .extend(layout.objects.into_iter().map(|(source, quad)| {
@@ -510,13 +575,15 @@ where
             return Ok(());
         };
         let updates = published
-            .results
+            .layouts
             .iter()
-            .filter_map(|(&root, result)| {
-                self.pending_svg_viewport(root)?;
+            .filter_map(|layout| {
+                if layout.viewport.geometry_projected {
+                    return None;
+                }
                 Some(crate::SvgLayoutUpdate {
-                    root,
-                    objects: project(result),
+                    root: layout.root,
+                    objects: project(layout.result.as_ref()?),
                     result: None,
                 })
             })
@@ -585,9 +652,6 @@ where
             ))
             .saturating_add(allocation::<LayoutObjectGeometry<N>>(
                 self.object_geometry.capacity(),
-            ))
-            .saturating_add(allocation::<(N, crate::pass::InlineSvgViewport)>(
-                self.svg_viewports.capacity(),
             ))
             .saturating_add(allocation::<(N, LayoutOutputBoxId)>(
                 self.scroll_proxy_links.capacity(),
@@ -768,7 +832,6 @@ where
             split_inline_boxes: HashMap::new(),
             scroll_proxy_links,
             object_geometry: Vec::new(),
-            svg_viewports: HashMap::new(),
             published_svg_layouts: None,
             viewport_coordinate_space,
             clip_chain,

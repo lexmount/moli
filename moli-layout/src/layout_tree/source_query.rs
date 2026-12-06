@@ -1075,6 +1075,7 @@ mod tests {
                 #[cfg(feature = "molio")]
                 pseudo: None,
                 css_sizing: None,
+                svg_layout: None,
                 resolved_grid_tracks: None,
             }],
             vec![
@@ -1089,16 +1090,29 @@ mod tests {
         )
     }
 
-    fn add_svg_viewport(tree: &mut FrozenLayoutTree<u8>, source: u8) {
-        tree.svg_viewports.insert(
-            source,
-            crate::pass::InlineSvgViewport {
-                owner: LayoutOutputBoxId::from_index(0),
-                size: crate::LayoutSize::new(100.0, 100.0),
-                clips_overflow: false,
-                geometry_projected: false,
-            },
-        );
+    fn measure_svg_viewports(tree: &mut FrozenLayoutTree<u8>, roots: &[u8]) {
+        let mut svg = Box::new(crate::layout_tree::PublishedSvgLayouts::new());
+        for (index, &source) in roots.iter().enumerate() {
+            let owner = LayoutOutputBoxId::from_index(index);
+            if index != 0 {
+                let mut layout_box = tree.boxes[0].clone();
+                layout_box.geometry.id = owner;
+                layout_box.geometry.fragments.clear();
+                layout_box.coordinate_space.owner = Some(owner);
+                tree.boxes.push(layout_box);
+            }
+            svg.measure(
+                source,
+                crate::pass::InlineSvgViewport {
+                    owner,
+                    size: crate::LayoutSize::new(100.0, 100.0),
+                    clips_overflow: false,
+                    geometry_projected: false,
+                },
+            )
+            .unwrap();
+        }
+        tree.install_svg_layouts(Some(svg));
     }
 
     fn svg_layout_with_embedded_css(source: u8) -> std::sync::Arc<crate::SvgLayoutResult<u8>> {
@@ -1132,11 +1146,12 @@ mod tests {
     #[test]
     fn svg_projection_preserves_the_published_layout_and_embedded_box_owner() {
         let mut tree = inline_fragment_tree();
-        add_svg_viewport(&mut tree, 10);
+        measure_svg_viewports(&mut tree, &[10]);
         let layout = svg_layout_with_embedded_css(10);
         tree.published_svg_layouts
-            .get_or_insert_with(|| Box::new(crate::layout_tree::PublishedSvgLayouts::new()))
-            .insert(10, layout.clone());
+            .as_mut()
+            .unwrap()
+            .insert(tree.boxes[0].svg_layout.unwrap(), layout.clone());
         let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
 
         let mut page_metrics = tree.retention_metrics();
@@ -1171,8 +1186,10 @@ mod tests {
     #[test]
     fn svg_layout_budget_rejects_a_new_result_without_publishing_its_quads() {
         let mut tree = inline_fragment_tree();
-        add_svg_viewport(&mut tree, 10);
-        add_svg_viewport(&mut tree, 20);
+        measure_svg_viewports(&mut tree, &[10, 20]);
+        let first = tree.boxes[0].svg_layout.unwrap();
+        let second = tree.boxes[1].svg_layout.unwrap();
+        assert_ne!(first, second);
         let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
         let update = |root| {
             vec![crate::SvgLayoutUpdate {
@@ -1217,6 +1234,9 @@ mod tests {
         tree.append_inline_svg_geometry_with_metrics(0, update(20), &mut local)
             .unwrap();
         assert_eq!(local, tree.retention_metrics());
+        let svg = tree.published_svg_layouts.as_ref().unwrap();
+        assert_eq!(svg.at(first).result.as_ref().unwrap().elements[0], 10);
+        assert_eq!(svg.at(second).result.as_ref().unwrap().elements[0], 20);
         assert_eq!(tree.client_rects_for_source(21), vec![quad]);
         assert!(tree.principal_box_for_source(22).is_some());
     }

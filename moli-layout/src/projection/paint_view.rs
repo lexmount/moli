@@ -142,8 +142,16 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
                             return image.clone().map(Cow::Owned);
                         }
                         if layout.input.is_none() {
-                            layout.input =
-                                svg.frozen.and_then(|frozen| frozen.result(source)).cloned();
+                            layout.input = svg
+                                .frozen
+                                .and_then(|frozen| match &self.geometry {
+                                    PaintGeometry::LayoutPass { .. } => frozen.result(source),
+                                    PaintGeometry::Published { boxes, .. } => {
+                                        let owner = self.world.output_id(id);
+                                        frozen.at(boxes[owner.index()].svg_layout?).result.as_ref()
+                                    }
+                                })
+                                .cloned();
                         }
                         let input = layout.resolve(svg.retain_world, |options| {
                             (svg.solve)(

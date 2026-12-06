@@ -33,7 +33,7 @@ pub(super) struct EmbeddedCssPlacement {
 
 impl<N: Copy + Debug + Eq + Hash> EmbeddedCssLayout<'_, N> {
     pub(super) fn placement(&self) -> Option<EmbeddedCssPlacement> {
-        let viewport = *self.parent.svg_viewports.get(&self.svg)?;
+        let viewport = *self.parent.svg_viewport(self.svg)?;
         let (_, svg_space) = self.parent.local_svg_viewport_space(self.svg)?;
         Some(EmbeddedCssPlacement {
             viewport,
@@ -98,7 +98,7 @@ impl<'tree, N: Copy + Debug + Eq + Hash> LayoutSourceView<'tree, N> {
     ) -> impl Iterator<Item = (&'tree FrozenLayoutTree<N>, LayoutOutputBoxId)> + '_ {
         start.into_iter().map(|start| (self.tree, start)).chain(
             self.embeddings.iter().rev().filter_map(|embedding| {
-                let viewport = embedding.parent.svg_viewports.get(&embedding.svg)?;
+                let viewport = embedding.parent.svg_viewport(embedding.svg)?;
                 Some((embedding.parent, viewport.owner))
             }),
         )

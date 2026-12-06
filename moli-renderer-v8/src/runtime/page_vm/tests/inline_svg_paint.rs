@@ -449,6 +449,47 @@ async fn inline_svg_foreign_object_geometry_and_hit_testing_share_the_embedded_l
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_first_and_all_hits_share_paint_order_across_boxes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page_vm = test_page_vm_with_loader_and_document_url(
+                &loader, Vec::new(), Url::parse("https://example.com/svg-hit-order.html")?,
+            );
+            let vm = page_vm.vm_mut();
+            vm.set_layout_policy(policy);
+            vm.eval(r##"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `
+                    <svg width="80" height="40" style="position:absolute;left:0;top:0">
+                        <defs><clipPath id="crop"><rect width="20" height="40"/></clipPath></defs>
+                        <rect id="base" width="80" height="40"/>
+                        <g clip-path="url(#crop)">
+                            <rect id="clipped" width="80" height="40"/>
+                        </g>
+                        <rect id="ignored" width="80" height="40" pointer-events="none"/>
+                    </svg>
+                    <svg width="80" height="40" style="position:absolute;left:100px;top:0">
+                        <rect id="right" width="80" height="40"/>
+                    </svg>
+                    <div id="overlay" style="position:absolute;left:0;top:0;width:10px;height:40px;z-index:1"></div>
+                `;
+                const hits = x => [
+                    document.elementFromPoint(x,15)?.id,
+                    document.elementsFromPoint(x,15).map(node => node.id).filter(Boolean),
+                ];
+            "##)?;
+            assert_eq!(
+                vm.eval("JSON.stringify([5,15,40,120].map(hits))")?,
+                r#"[["overlay",["overlay","clipped","base"]],["clipped",["clipped","base"]],["base",["base"]],["right",["right"]]]"#,
+                "{policy:?}",
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("single hits should select the first target of the full hit list");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_svg_layout_context_reuses_unrelated_boxes_and_scenes() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

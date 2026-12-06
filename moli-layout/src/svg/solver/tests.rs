@@ -176,10 +176,9 @@ fn svg_solver_reuses_a_clean_subtree_when_earlier_siblings_change_its_indices() 
             .1
             .bounding_rect();
         assert_eq!(bounds, LayoutRect::new(20.0, 2.0, 8.0, 6.0));
-        assert_eq!(
-            input.hits_at(viewport, LayoutPoint::new(24.0, 4.0), false)[0].source,
-            stable,
-        );
+        let mut hits = Vec::new();
+        input.append_hits_at(viewport, LayoutPoint::new(24.0, 4.0), false, &mut hits);
+        assert_eq!(hits[0].source, stable);
         let slot = input
             .elements
             .iter()
@@ -223,13 +222,12 @@ fn svg_solver_projects_the_same_use_instance_for_bounds_paint_and_hits() {
                 .any(|&(id, quad)| id == node && quad.bounding_rect() == rect)
         );
     }
-    let hit = input.hits_at(viewport, LayoutPoint::new(160.0, 20.0), false);
-    assert_eq!(hit[0].source, use_element);
-    assert!(
-        input
-            .hits_at(viewport, LayoutPoint::new(215.0, 65.0), false)
-            .is_empty()
-    );
+    let mut hits = Vec::new();
+    input.append_hits_at(viewport, LayoutPoint::new(160.0, 20.0), false, &mut hits);
+    assert_eq!(hits[0].source, use_element);
+    hits.clear();
+    input.append_hits_at(viewport, LayoutPoint::new(215.0, 65.0), false, &mut hits);
+    assert!(hits.is_empty());
     for (kind, x) in [
         (SvgBoundsKind::Object, 5.0),
         (SvgBoundsKind::TransformReference, 2.0),
