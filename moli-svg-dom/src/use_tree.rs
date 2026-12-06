@@ -45,7 +45,13 @@ impl<'a> SvgUseReconciliation<'a> {
 #[derive(Default)]
 pub struct SvgUseResolver {
     targets: HashMap<NativeNodeId, HashMap<Arc<str>, Option<NativeNodeId>>>,
-    lookups: Option<HashSet<(NativeNodeId, Arc<str>)>>,
+    dependencies: Option<HashSet<SvgUseDependency>>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum SvgUseDependency {
+    Fragment { scope: NativeNodeId, id: Arc<str> },
+    Source(NativeNodeId),
 }
 
 pub fn reconcile_svg_use_reference(
@@ -133,15 +139,15 @@ fn reconcile_svg_use_instance(
 }
 
 impl SvgUseResolver {
-    pub fn tracking_lookups() -> Self {
+    pub fn tracking_dependencies() -> Self {
         Self {
-            lookups: Some(HashSet::new()),
+            dependencies: Some(HashSet::new()),
             ..Self::default()
         }
     }
 
-    pub fn take_lookups(&mut self) -> HashSet<(NativeNodeId, Arc<str>)> {
-        self.lookups
+    pub fn take_dependencies(&mut self) -> HashSet<SvgUseDependency> {
+        self.dependencies
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
@@ -179,8 +185,8 @@ impl SvgUseResolver {
                 (id, target)
             }
         };
-        if let Some(lookups) = &mut self.lookups {
-            lookups.insert((scope, id));
+        if let Some(dependencies) = &mut self.dependencies {
+            dependencies.insert(SvgUseDependency::Fragment { scope, id });
         }
         let source = target?;
         // Targets that contain the same <use> would recursively instantiate it.
@@ -192,6 +198,11 @@ impl SvgUseResolver {
             current = dom.node(handle).and_then(Node::parent_node);
         }
         dom.svg_element(source)?;
+        // A later source edit can make an expansion fit the node budget.
+        // Record its dependency even when no private instance is built.
+        if let Some(dependencies) = &mut self.dependencies {
+            dependencies.insert(SvgUseDependency::Source(source));
+        }
         Some(source)
     }
 }

@@ -225,12 +225,13 @@ Rechenintensive Browser-Operationen sind in Moli standardmäßig deaktiviert und
 | Modus oder Option | Verhalten |
 | --- | --- |
 | Standard | `LayoutPolicy::Mock` — deterministische, formatkompatible Geometrie, kein echtes Layout und kein Zeichnen |
-| `--layout` | `LayoutPolicy::OnDemand` — echtes Layout, Geometrie, Hit-Testing, Koordinateneingaben, Screenshots und Screencast |
+| `--layout` | `LayoutPolicy::Lazy` — echtes Layout, Geometrie, Hit-Testing, Koordinateneingaben, Screenshots und Screencast |
+| `--realtime` | `LayoutPolicy::Realtime` — Hält die abfragbare Bildschirmgeometrie aktuell und verwendet gültige Layoutdaten erneut |
 | `--resource` | Alle optionalen visuellen und Medienressourcengruppen laden |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | Eine bestimmte optionale Ressourcengruppe einzeln aktivieren |
 | `--profile-dir`, `--http-cache-dir`, `--cookie` | Persistenz gezielt aktivieren, je nach Bedarf des Workloads |
 
-Das Layoutergebnis ist ein bei Bedarf erzeugter Snapshot, kein dauerhaft gepflegter Zustand: Die erste Geometrieanfrage (Kaltstart) baut aus dem aktuellen DOM/Stil einen temporären Arbeitsbaum auf und friert dessen kanonische Geometrie in einen unveränderlichen, vom DOM unabhängigen `FrozenLayoutTree` ein — nur dieser jeweils neueste Baum wird vorgehalten. Normale Geometrieabfragen können ihn auch nach Seitenänderungen weiterverwenden; Screenshots und Screencasts dagegen bauen jedes Mal neu auf, ersetzen den eingefrorenen Baum und greifen nie auf alte Zeichenergebnisse zurück.
+Bei Bedarf wird das aktuelle Layout mit der ersten Geometrieabfrage berechnet und als Snapshot verfügbar gemacht. Gewöhnliche Geometrieabfragen nutzen den letzten Snapshot bis zur nächsten expliziten Aktualisierung, etwa für einen Screenshot. Der Echtzeitmodus hält die abfragbare Geometrie bei Dokumentänderungen aktuell und verwendet weiterhin gültige Layoutdaten erneut. Ein Screencast überspringt mithilfe eines Tokens für den visuellen Zustand Frames mit unveränderten Eingaben.
 
 ## Architektur
 
@@ -243,7 +244,7 @@ Moli ist ein eigenständiger Browser-Kernel, kein Chromium-Wrapper. Er ist in Ru
 - Taffy + Parley — Box- und Textlayout
 - AnyRender/Vello CPU und das Rust-Bildökosystem — Software-Rendering
 
-Dokument und Stil haben genau eine verbindliche Datenquelle: die Integration aus nativem DOM und Stylo. Jede echte Aktualisierung baut daraus einen temporären Arbeitsbaum auf, erzeugt und verbraucht bei Bedarf einen frischen Paint-Snapshot und friert die endgültige Box- und Fragmentgeometrie in einen kompakten `FrozenLayoutTree` ein. Anschließend verwirft sie Arbeitsbaum, Stilreferenzen, Layout-Caches, Diagnosedaten und Paint-Zustand wieder. Quellzuordnung und Hit-Test-Kandidaten werden bei Abfragen jeweils aus dem eingefrorenen Baum abgeleitet. Das System kennt weder einen inkrementell gepflegten Layoutbaum noch einen Damage-Graph, keine beibehaltene Displayliste, keinen GPU-Compositor und kein persistentes Fenster.
+Das native DOM und Stylo liefern die Eingaben für jeden Layoutdurchlauf. Das Layout bei Bedarf gibt seinen Arbeitsbaum nach der Berechnung frei. Im Echtzeitmodus behält das Dokument den Arbeitsbaum und die numerischen Caches für inkrementelle Aktualisierungen. Jeder veröffentlichte Bildschirm-Snapshot enthält einen DOM-unabhängigen `FrozenLayoutTree` mit Box- und Fragmentgeometrie, berechneten SVG-Layouts und den in SVG-`foreignObject`-Elementen eingebetteten CSS-Layouts. Geometrieabfragen, Scrollen, Hit-Testing und Observer nutzen diesen Baum. Für Bildschirmaufnahmen enthält ein `PaintSnapshot` die benötigten Zeichenressourcen. Der Echtzeitmodus kann die Zeicheneingaben des aktuellen Snapshots zum erneuten Zeichnen vorhalten.
 
 ## Benchmarks
 

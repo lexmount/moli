@@ -542,6 +542,9 @@ impl PageScriptHost {
                 .main()
                 .is_some_and(|member| member.owner == Some(owner));
         layout.latest_layout.retire_owner(document, owner);
+        if let Some(slot) = layout.document_layout_mut(document, self.document_handle()) {
+            slot.svg_viewports = None;
+        }
         if is_main && !layout.has_reusable_layout() {
             self.dom_host().track_layout_changes(None);
         }
@@ -633,7 +636,14 @@ impl PageScriptHost {
             self.invalidate_layout_projection();
             self.request_realtime_rendering_opportunity();
         } else if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
-            self.document_layout_state.borrow_mut().svg_viewport_sample = None;
+            let mut layout = self.document_layout_state.borrow_mut();
+            if let Some(document) = target.and_then(|node| self.layout_document_for_source(node)) {
+                if let Some(slot) = layout.document_layout_mut(document, self.document_handle()) {
+                    slot.svg_viewports = None;
+                }
+            } else {
+                layout.clear_svg_viewports();
+            }
         }
     }
 

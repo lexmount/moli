@@ -191,15 +191,12 @@ pub struct DomHost {
     pub(super) manual_slot_assignments: RefCell<HashMap<DomHandle, Vec<DomHandle>>>,
     pub(super) child_browsing_context_host_candidates: RefCell<Vec<DomHandle>>,
     pub(super) svg_use_candidates: RefCell<Option<Box<IndexSet<DomHandle>>>>,
-    pub(super) svg_use_hosts_by_source: RefCell<Option<Box<SvgUseHostsBySource>>>,
     pub(super) shadow_disabled_custom_element_definitions: RefCell<HashSet<String>>,
     pub(super) element_focus: Cell<super::focus::ElementFocus>,
     pub(super) hovered_elements: RefCell<IndexSet<DomHandle>>,
     pub(super) mutation_observer_records_enabled: Cell<bool>,
     pub(super) devtools_mutation_records_enabled: Cell<bool>,
 }
-
-pub(super) type SvgUseHostsBySource = HashMap<DomHandle, Vec<DomHandle>>;
 
 #[derive(Debug, Clone)]
 pub(super) struct CachedConnectedShadowRoots {

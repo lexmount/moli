@@ -3,8 +3,7 @@ use std::collections::HashMap;
 #[cfg(feature = "devtools")]
 use moli_layout::RetainedLayoutWorld;
 use moli_layout::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutSize,
-    LayoutTransform2D, LayoutViewport,
+    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
 };
 
 use super::layout_snapshot::LatestLayoutTreeCache;
@@ -34,24 +33,6 @@ struct CachedInferredFrameStyleViewport {
     viewport: StyleViewport,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct SvgViewportSampleKey {
-    pub(super) document: DomHandle,
-    pub(super) root: DomHandle,
-    pub(super) viewport: LayoutViewport,
-    pub(super) environment: StyloStyleEnvironment,
-    pub(super) dom: u64,
-    pub(super) style: u64,
-    pub(super) stylesheets: u64,
-    pub(super) visual: u64,
-    pub(super) resources: u64,
-}
-
-pub(super) struct SvgViewportSample {
-    pub(super) key: SvgViewportSampleKey,
-    pub(super) coordinates: (LayoutSize, LayoutTransform2D),
-}
-
 /// Layout-facing state whose lifetime is bounded by exactly one main Document.
 ///
 /// `ScriptVm` outlives `document.open()`, so the main-document owner
@@ -70,8 +51,6 @@ pub(super) struct DocumentLayoutState {
     embedded_web_fonts: Option<Box<HashMap<DomHandle, DocumentWebFontState>>>,
     visual_state_generation: u64,
     pub(super) latest_layout: LatestLayoutTreeCache,
-    /// Reuse a live SVG query's used viewport while its page inputs are current.
-    pub(super) svg_viewport_sample: Option<Box<SvgViewportSample>>,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout
@@ -249,13 +228,38 @@ impl DocumentLayoutState {
     }
 
     pub(super) fn layout_resource_revision(&self, document: DomHandle, main: DomHandle) -> u64 {
+        self.document_layout(document, main)
+            .map_or(0, |slot| slot.resource_revision)
+    }
+
+    pub(super) fn document_layout(
+        &self,
+        document: DomHandle,
+        main: DomHandle,
+    ) -> Option<&DocumentLayout> {
         if document == main {
-            self.latest_layout.main.resource_revision
+            Some(&self.latest_layout.main)
         } else {
-            self.latest_layout
-                .embedded
-                .get(&document)
-                .map_or(0, |slot| slot.resource_revision)
+            self.latest_layout.embedded.get(&document)
+        }
+    }
+
+    pub(super) fn document_layout_mut(
+        &mut self,
+        document: DomHandle,
+        main: DomHandle,
+    ) -> Option<&mut DocumentLayout> {
+        if document == main {
+            Some(&mut self.latest_layout.main)
+        } else {
+            self.latest_layout.embedded.get_mut(&document)
+        }
+    }
+
+    pub(super) fn clear_svg_viewports(&mut self) {
+        self.latest_layout.main.svg_viewports = None;
+        for slot in self.latest_layout.embedded.values_mut() {
+            slot.svg_viewports = None;
         }
     }
 
@@ -367,6 +371,7 @@ impl DocumentLayoutState {
     }
 
     pub(super) fn clear_latest_layout(&mut self) {
+        self.clear_svg_viewports();
         self.latest_layout.clear();
         self.mark_visual_state_dirty();
     }
