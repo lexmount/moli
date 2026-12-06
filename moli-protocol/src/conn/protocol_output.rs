@@ -296,6 +296,11 @@ impl CdpConnection {
                         .all(|fence| self.renderer_output_cursor_is_projected(fence.cursor())),
                     "materialized protocol output cannot cross its concrete renderer predecessor"
                 );
+                // The adapter delivers this whole batch in the current turn.
+                // It can observe the receipt again only after routing it.
+                if let Some(complete) = output.on_delivery {
+                    complete();
+                }
                 output.events
             }
             #[cfg(feature = "test-support")]
