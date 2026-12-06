@@ -1,4 +1,6 @@
-use super::super::{dom_binding_timing_started, record_dom_binding_timing};
+use super::super::{
+    dom_binding_timing_started, finish_runtime_mutation_effects, record_dom_binding_timing,
+};
 use super::{
     custom_element_lifecycle::DisabledFieldsetLegend,
     focus::TreeFocusRemovalPlan,
@@ -10,7 +12,9 @@ use super::{
 use crate::{
     custom_elements,
     document_runtime::{DocumentRuntime, DomHandle},
-    dom::native::{DomMutationEffects, Node},
+    dom::native::{
+        DomMutationEffects, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, Node,
+    },
     mutation_coordinator::RuntimeMutationOptions,
     native_bridge::PageScriptHost,
 };
@@ -146,6 +150,7 @@ impl DocumentRuntime {
             host_ptr,
             parent,
             TreeMutationSourceProfile::js_dom_api_appending_to_current_reaction_queue(),
+            None,
         )
     }
 
@@ -158,6 +163,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
         profile: TreeMutationSourceProfile,
+        deferred_style_contents: Option<&mut Vec<DomStylesheetOwnerChange>>,
     ) -> bool {
         let children = self.dom_host.child_handles(parent).collect::<Vec<_>>();
         // Capture form state before any splice: even a read-only selectedness
@@ -199,13 +205,25 @@ impl DocumentRuntime {
             combined_effects.coalesce_child_list_removals(parent, &removed_children);
         }
 
-        let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
+        let mut result = self.apply_runtime_mutation_effects_before_runtime_followups(
             scope,
             host_ptr,
             combined_effects,
             RuntimeMutationOptions::js_dom_api(),
             prepublished_removals,
         );
+        if let Some(deferred) = deferred_style_contents {
+            result.stylesheet_owner_changes.retain(|change| {
+                if change.owner() == parent
+                    && matches!(change.kind(), DomStylesheetOwnerChangeKind::Contents)
+                {
+                    deferred.push(change.clone());
+                    return false;
+                }
+                true
+            });
+        }
+        let changed = finish_runtime_mutation_effects(self, scope, host_ptr, result);
         if changed {
             for removal_plan in &removal_plans {
                 self.dispatch_tree_removal_side_effects_after_change(

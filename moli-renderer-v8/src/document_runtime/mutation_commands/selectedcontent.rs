@@ -87,7 +87,7 @@ impl DocumentRuntime {
         } else {
             Vec::new()
         };
-        let result = self.apply_runtime_mutation_effects_before_runtime_followups(
+        let mut result = self.apply_runtime_mutation_effects_before_runtime_followups(
             scope,
             host_ptr,
             effects,
@@ -95,6 +95,8 @@ impl DocumentRuntime {
             prepublished_removals,
         );
         if result.did_change() {
+            // Insertion makes the stylesheet available before any post-connection script.
+            self.finish_stylesheet_mutation_effects(scope, host_ptr, &mut result);
             self.run_tree_insertion_post_connection_steps(
                 scope,
                 host_ptr,
