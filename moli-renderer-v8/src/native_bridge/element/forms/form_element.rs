@@ -1029,7 +1029,7 @@ fn form_named_candidate_source(
         Some(LiveCollectionQueryKind::FormControlsByName)
     } else if element.is_html_element("img")
         && scope.owner.is_some()
-        && nearest_form_ancestor(runtime, candidate) == scope.owner
+        && runtime.dom_host().builtin_form_associated_owner(candidate) == scope.owner
     {
         Some(LiveCollectionQueryKind::FormImagesByName)
     } else {
@@ -1043,17 +1043,6 @@ fn sort_form_named_matches(runtime: &PageScriptHost, matches: &mut [DomHandle]) 
             .dom_host()
             .compare_handles_in_shadow_including_tree_order(*left, *right)
     });
-}
-
-fn nearest_form_ancestor(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        if runtime.dom_host().is_html_element_named(parent, "form") {
-            return Some(parent);
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    None
 }
 
 fn is_array_index_property_name(value: &str) -> bool {
