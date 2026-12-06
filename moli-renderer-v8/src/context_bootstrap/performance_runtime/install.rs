@@ -256,9 +256,11 @@ pub(super) fn build_lazy_performance_subobject_in_current_realm<'s>(
         }
         super::lazy_subobjects::PerformanceSubobject::Navigation => {
             let navigation_type = performance_navigation_type_seed(scope, performance);
+            let redirect_count =
+                super::navigation_timing::legacy_navigation_redirect_count(scope, performance);
             PerformanceNavigationObjectDeclaration::new(
                 performance_navigation_legacy_type(&navigation_type),
-                0.0,
+                redirect_count as f64,
             )
             .bind(scope)
             .map_err(|error| anyhow!("failed to bind PerformanceNavigation object: {error}"))?
@@ -657,6 +659,7 @@ fn performance_timing_snapshot<'s>(
         performance_slot_number(scope, performance, PERFORMANCE_TIME_ORIGIN_SLOT).unwrap_or(0.0),
     );
     let mut snapshot = PerformanceTimingSnapshot::new(time_origin);
+    super::navigation_timing::project_legacy_redirect_timing(scope, performance, &mut snapshot);
     if let Some((start, end)) =
         super::navigation_timing::previous_document_unload_times(scope, performance)
     {

@@ -856,7 +856,7 @@ impl RuntimeOwner {
         job.request.prepare_accept_header(&self.config);
         job.response_progress = job.cancel_handle.begin_response_progress();
         job.response_progress
-            .mark_fetch_started(job.hop.started_at(&job.request));
+            .mark_fetch_started(job.hop.first_started_at, job.hop.started_at(&job.request));
         if job.cancel_handle.is_cancelled() {
             return Err((
                 job.response_tx,
@@ -1070,7 +1070,7 @@ impl RuntimeOwner {
         job.request.prepare_accept_header(&self.config);
         job.response_progress = job.cancel_handle.begin_response_progress();
         job.response_progress
-            .mark_fetch_started(job.hop.started_at(&job.request));
+            .mark_fetch_started(job.hop.first_started_at, job.hop.started_at(&job.request));
         if job.cancel_handle.is_cancelled() {
             let easy = job.easy.take();
             return Err((
@@ -1325,7 +1325,7 @@ impl RuntimeOwner {
         job.request.prepare_accept_header(&self.config);
         job.response_progress = job.cancel_handle.begin_response_progress();
         job.response_progress
-            .mark_fetch_started(job.hop.started_at(&job.request));
+            .mark_fetch_started(job.hop.first_started_at, job.hop.started_at(&job.request));
         if job.cancel_handle.is_cancelled() {
             let easy = job.easy.take();
             return Err((
@@ -2870,6 +2870,7 @@ fn commit_redirect_hop(
 #[derive(Debug)]
 struct FetchHopClock {
     redirects: usize,
+    first_started_at: Option<Instant>,
     started_at: Instant,
 }
 
@@ -2883,9 +2884,12 @@ impl FetchHopClock {
     }
 
     fn new(request: &Request, cancel: &FetchCancelHandle) -> Self {
+        let redirects = Self::redirect_count(request);
+        let started_at = cancel.fetch_hop_started_at().unwrap_or_else(Instant::now);
         Self {
-            redirects: Self::redirect_count(request),
-            started_at: cancel.fetch_hop_started_at().unwrap_or_else(Instant::now),
+            redirects,
+            first_started_at: (redirects == 0).then_some(started_at),
+            started_at,
         }
     }
 
