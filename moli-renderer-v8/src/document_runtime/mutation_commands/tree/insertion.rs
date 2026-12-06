@@ -411,19 +411,16 @@ impl DocumentRuntime {
         {
             return false;
         }
-        let insertion_plan = self.tree_insertion_plan(
-            parent,
-            insertion_roots,
-            host_ptr,
+        let insertion_options = if is_atomic_move {
+            TreeInsertionPlanOptions::move_before(reference_child)
+        } else {
             TreeInsertionPlanOptions::insert(
                 reference_child,
-                if is_atomic_move {
-                    TreeInsertionSelectednessPolicy::Skip
-                } else {
-                    TreeInsertionSelectednessPolicy::CaptureAndRestore
-                },
-            ),
-        );
+                TreeInsertionSelectednessPolicy::CaptureAndRestore,
+            )
+        };
+        let insertion_plan =
+            self.tree_insertion_plan(parent, insertion_roots, host_ptr, insertion_options);
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
         let (mut effects, prepublished_removals) = match self.tree_insertion_effects_for_roots(
             host_ptr,

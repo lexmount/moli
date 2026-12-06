@@ -1286,20 +1286,20 @@ pub(crate) fn live_ranges_child_insertion(
 pub(crate) fn live_ranges_child_removal(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    dom_host: &crate::dom::native::DomHost,
     parent: super::document_runtime::DomHandle,
     removed_child: super::document_runtime::DomHandle,
     index: u32,
     previous_sibling: Option<super::document_runtime::DomHandle>,
+    state_preserving_move: bool,
 ) {
     update_live_ranges_for_child_removal(
         scope,
         host_ptr,
-        dom_host,
         parent,
         removed_child,
         index,
         previous_sibling,
+        state_preserving_move,
     );
 }
 

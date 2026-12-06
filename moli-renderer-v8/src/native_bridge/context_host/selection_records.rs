@@ -283,14 +283,17 @@ impl SelectionRecordRegistry {
         removed_child: DomHandle,
         index: u32,
         previous_sibling: Option<DomHandle>,
+        state_preserving_move: bool,
     ) {
         let removed_offset = previous_sibling
             .and_then(|previous| dom.child_index(parent, previous))
             .and_then(|previous_index| u32::try_from(previous_index + 1).ok())
             .unwrap_or(index);
-        self.text_controls.retain(|_, selected| {
-            !shadow_including_descendant_or_self(dom, selected.control, removed_child)
-        });
+        if !state_preserving_move {
+            self.text_controls.retain(|_, selected| {
+                !shadow_including_descendant_or_self(dom, selected.control, removed_child)
+            });
+        }
         for record in self.records.values_mut() {
             // Preserve the editing-host caret projection when its host is
             // removed across a shadow boundary. Ordinary observable endpoints
