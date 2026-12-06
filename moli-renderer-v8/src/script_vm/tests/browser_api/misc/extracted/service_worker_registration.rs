@@ -3776,13 +3776,14 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
         });
     "#;
     let worker_v2 = r#"
-        self.addEventListener("install", event => {
-          event.waitUntil(self.skipWaiting());
-        });
         self.addEventListener("activate", event => {
           event.waitUntil(clients.claim());
         });
         self.addEventListener("message", event => {
+          if (event.data === "activate") {
+            event.waitUntil(self.skipWaiting());
+            return;
+          }
           event.ports[0].postMessage(JSON.stringify({ version: "v2" }));
         });
     "#;
@@ -3871,7 +3872,22 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
             const controllerChanged = new Promise(resolve => {
               navigator.serviceWorker.addEventListener("controllerchange", () => resolve(true), { once: true });
             });
+            const updateFound = new Promise(resolve => {
+              reg.addEventListener("updatefound", resolve, { once: true });
+            });
             const restartedReply = await globalThis.__swRestartAskWorker(reg.active);
+            if (restartedReply.topLevelUpdate.outcome !== "resolved") {
+              throw new Error(JSON.stringify(restartedReply.topLevelUpdate));
+            }
+            // Activation can retire v1, so request it after v1 reports the update result.
+            await updateFound;
+            const replacement = reg.waiting || reg.installing;
+            if (replacement.state !== "installed") {
+              await new Promise(resolve => replacement.addEventListener("statechange", () => {
+                if (replacement.state === "installed") resolve();
+              }));
+            }
+            replacement.postMessage("activate");
             await controllerChanged;
             const updatedReply = await globalThis.__swRestartAskWorker(reg.active);
             globalThis.__swRestartStep2Probe = JSON.stringify({
