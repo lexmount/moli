@@ -1211,6 +1211,7 @@ fn node_move_before_preserves_focus_without_synchronous_focusout() {
 
     assert_eq!(result, "button.in/true/true/true|true|button.in,button.in");
 }
+
 #[test]
 fn html_canvas_webgl_context_is_cached_and_kind_locked() {
     let mut vm = new_storage_test_vm("https://webgl-canvas-kind-lock.test/");
