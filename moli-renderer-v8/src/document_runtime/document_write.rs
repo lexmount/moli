@@ -132,6 +132,16 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
             )
     }
 
+    fn document_element_handle_for_document(
+        &mut self,
+        document_handle: DomHandle,
+    ) -> Option<DomHandle> {
+        self.runtime
+            .dom_host()
+            .dom()
+            .document_element_handle_for_document(document_handle)
+    }
+
     fn document_body_handle_for_document(
         &mut self,
         document_handle: DomHandle,

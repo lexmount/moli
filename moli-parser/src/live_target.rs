@@ -152,6 +152,11 @@ pub trait ParserDomReadConsumer {
         handles
     }
 
+    fn document_element_handle_for_document(
+        &mut self,
+        document_handle: NativeNodeId,
+    ) -> Option<NativeNodeId>;
+
     fn document_body_handle_for_document(
         &mut self,
         document_handle: NativeNodeId,
@@ -192,6 +197,8 @@ struct ParserDomReadSink {
     document_order_script_handles: unsafe fn(NonNull<()>, NativeNodeId) -> Vec<NativeNodeId>,
     document_order_stylesheet_candidate_handles_before:
         unsafe fn(NonNull<()>, NativeNodeId, Option<NativeNodeId>) -> Vec<NativeNodeId>,
+    document_element_handle_for_document:
+        unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
     document_body_handle_for_document: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
     document_base_url: unsafe fn(NonNull<()>, NativeNodeId) -> Option<Url>,
     template_contents_handle: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
@@ -309,6 +316,14 @@ impl ParserDomReadSink {
             // consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.document_base_url(document_handle)
         }
+        unsafe fn document_element_handle_for_document_impl<T: ParserDomReadConsumer>(
+            data: NonNull<()>,
+            document_handle: NativeNodeId,
+        ) -> Option<NativeNodeId> {
+            // SAFETY: the consumer remains live and exclusive for the parser operation.
+            unsafe { data.cast::<T>().as_mut() }
+                .document_element_handle_for_document(document_handle)
+        }
         unsafe fn document_body_handle_for_document_impl<T: ParserDomReadConsumer>(
             data: NonNull<()>,
             document_handle: NativeNodeId,
@@ -388,6 +403,7 @@ impl ParserDomReadSink {
             document_order_script_handles: document_order_script_handles_impl::<T>,
             document_order_stylesheet_candidate_handles_before:
                 document_order_stylesheet_candidate_handles_before_impl::<T>,
+            document_element_handle_for_document: document_element_handle_for_document_impl::<T>,
             document_body_handle_for_document: document_body_handle_for_document_impl::<T>,
             document_base_url: document_base_url_impl::<T>,
             template_contents_handle: template_contents_handle_impl::<T>,
@@ -480,6 +496,11 @@ impl ParserDomReadSink {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe { (self.document_base_url)(self.data, document_handle) }
+    }
+
+    fn document_element_handle_for_document(self, document: NativeNodeId) -> Option<NativeNodeId> {
+        // SAFETY: the callback was bound to this live consumer for the parser operation.
+        unsafe { (self.document_element_handle_for_document)(self.data, document) }
     }
 
     fn document_body_handle_for_document(
@@ -1417,6 +1438,16 @@ impl ParserDomReadConsumer for TestMutationEffectCollector<'_> {
         unsafe { &*self.host }.child_handles(node_id).collect()
     }
 
+    fn document_element_handle_for_document(
+        &mut self,
+        document_handle: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        // SAFETY: the test holds the DomHost alive for this parser operation.
+        unsafe { &*self.host }
+            .dom()
+            .document_element_handle_for_document(document_handle)
+    }
+
     fn document_body_handle_for_document(
         &mut self,
         document_handle: NativeNodeId,
@@ -1799,6 +1830,17 @@ impl ParserDomReadConsumer for TestReadTrackingCollector<'_> {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
         unsafe { &*self.host }.owner_document_handle(node_id)
+    }
+
+    fn document_element_handle_for_document(
+        &mut self,
+        document_handle: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        self.record_read_event("document-element");
+        // SAFETY: the test holds the DomHost alive for this parser operation.
+        unsafe { &*self.host }
+            .dom()
+            .document_element_handle_for_document(document_handle)
     }
 
     fn document_body_handle_for_document(
@@ -2350,6 +2392,19 @@ impl ParserStreamHtmlTreeSinkTarget {
         } else {
             self.dom_host()
                 .document_base_url_for_handle(document_handle)
+        }
+    }
+
+    pub(super) fn document_element_handle(&self) -> Option<NativeNodeId> {
+        let document = self.parser_root_node_id();
+        if let Some(owner) = &self.runtime_dom_sinks {
+            owner
+                .dom_read_sink()
+                .document_element_handle_for_document(document)
+        } else {
+            self.dom_host()
+                .dom()
+                .document_element_handle_for_document(document)
         }
     }
 
