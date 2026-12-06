@@ -1164,7 +1164,10 @@ fn start_devtools_navigate_command(
             result_projection,
         );
     }
-    conn.mark_next_browser_navigation_from_initial_document_for_owner(owner);
+    conn.mark_next_browser_navigation_from_initial_document_for_owner(
+        owner,
+        command.context.protocol,
+    );
     start_navigate_to_url_command_with_background_policy(
         conn,
         command_id,

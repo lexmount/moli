@@ -605,3 +605,21 @@ pub(super) fn publish<'s>(
         root_entry_steps,
     });
 }
+
+pub(crate) fn publish_removed_child_history_steps(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    removed: &[moli_session_history::RemovedSessionHistoryStep],
+) {
+    let host = unsafe { &mut *host_ptr };
+    let Some(owner) = owner_for_context(scope, host, SessionHistoryContextId::ROOT, None) else {
+        return;
+    };
+    publish(
+        scope,
+        owner,
+        moli_page_types::SessionHistoryUpdateKind::RemoveChildSteps {
+            indices: removed.iter().map(|step| step.index).collect(),
+        },
+    );
+}

@@ -972,7 +972,7 @@ async fn joint_history_navigation_traverse_uses_nearest_shared_step() {
     );
 }
 #[tokio::test]
-async fn joint_history_pending_cursor_is_shared_and_detached_steps_remain_traversable() {
+async fn joint_history_pending_cursor_is_shared_and_removed_frames_drop_their_steps() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm =
         new_storage_page_task_executor_test_vm_with_loader("https://joint-history.test/", &loader);
@@ -1009,7 +1009,10 @@ async fn joint_history_pending_cursor_is_shared_and_detached_steps_remain_traver
             .unwrap(),
         "a1|b0|4|true|true"
     );
-    vm.eval("document.getElementById('a').remove(); document.getElementById('b').remove(); globalThis.pops=0; onpopstate=()=>pops++; history.back(); 'queued'").unwrap();
+    assert_eq!(
+        vm.eval("document.getElementById('a').remove(); document.getElementById('b').remove(); globalThis.pops=0; onpopstate=()=>pops++; history.back(); history.length").unwrap(),
+        "1"
+    );
     vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
         .await
         .unwrap();
@@ -1265,7 +1268,7 @@ async fn top_history_back_ignores_removed_child_joint_history_entry() {
 
     assert_eq!(
         result,
-        "https://removed-child-joint-back.test/page.html|1|0|2|true"
+        "https://removed-child-joint-back.test/page.html|1|0|1|true"
     );
 }
 #[tokio::test]
@@ -4617,7 +4620,7 @@ fn nested_initial_about_blank_iframe_dispatches_load_without_navigation() {
 }
 
 #[test]
-fn child_joint_history_pushes_accumulate_across_distinct_frames() {
+fn child_joint_history_pushes_drop_steps_from_removed_frames() {
     let mut vm = new_storage_test_vm("https://joint-child-length.test/page.html");
 
     vm.exec(
@@ -4670,7 +4673,7 @@ globalThis.__secondJointLengthFrame = second;
 "#,
         )
         .expect("second child history push should evaluate"),
-        "2|3|3"
+        "1|2|2"
     );
 }
 
