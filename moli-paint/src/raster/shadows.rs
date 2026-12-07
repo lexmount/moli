@@ -1,12 +1,12 @@
-//! Cache compact device-pixel coverage masks for CSS box shadows.
+//! Coverage masks and a compact mask cache for CSS box shadows.
 //!
 //! Like Skia's rounded-rect blur, this keeps corners and straight-edge profiles
 //! in a small alpha mask. The box size and the tint belong to the draw call.
 
 mod blur;
+mod region;
 #[cfg(test)]
 mod tests;
-mod tile;
 
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
@@ -221,8 +221,8 @@ impl ShadowGeometry {
     }
 
     fn compact_key(&self) -> Option<MaskKey> {
-        // Transformed patch edges would be antialiased independently. Use
-        // device-clipped tiles for transformed shadows.
+        // Transformed patch edges would be antialiased independently. Sample
+        // the visible region as a single mask, tiling only large regions.
         if self.to_device != Affine::IDENTITY {
             return None;
         }
@@ -336,7 +336,7 @@ impl MaskScratch {
 }
 
 /// Sample the full convolution footprint, then return coverage for the requested
-/// integer rectangle. The compact mask and device tiles use the same operation.
+/// integer rectangle. Compact masks and visible regions use the same operation.
 fn rasterize_mask_region(
     geometry: MaskGeometry,
     region: Rect,
@@ -639,10 +639,9 @@ pub(crate) fn paint_box_shadow(
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
     let color = to_backend_color(shadow.color);
+    let sharp = finite_nonnegative(shadow.blur_radius) == 0.0;
     if color.components[3] == 0.0
-        || (shadow.blur_radius == 0.0
-            && shadow.spread_radius == 0.0
-            && shadow.offset == moli_layout::PaintPoint::ZERO)
+        || (sharp && shadow.spread_radius == 0.0 && shadow.offset == moli_layout::PaintPoint::ZERO)
     {
         return Ok(());
     }
@@ -671,13 +670,26 @@ pub(crate) fn paint_box_shadow(
     }
 
     scene.push_clip_layer(geometry.to_device, &geometry.clip());
+    if sharp {
+        let caster = geometry.mask.caster;
+        let path = if geometry.mask.inset {
+            let mut path = rect_path(geometry.border.union(caster).inflate(1.0, 1.0), true);
+            path.extend(rounded_rect_path(caster, geometry.mask.radii, false));
+            path
+        } else {
+            rounded_rect_path(caster, geometry.mask.radii, true)
+        };
+        scene.fill(Fill::NonZero, geometry.to_device, color, None, &path);
+        scene.pop_layer();
+        return Ok(());
+    }
     let result = SHADOWS.with_borrow_mut(|cache| {
         if let Some(key) = geometry.compact_key() {
             cache
                 .get(&key)
                 .paint(scene, &geometry, &key, color, output, resources)
         } else {
-            tile::paint(
+            region::paint(
                 scene,
                 &geometry,
                 &tint_table(color),

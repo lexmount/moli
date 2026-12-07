@@ -436,14 +436,17 @@ fn rotated_tiles_match_a_single_sampled_mask() {
         let mut tiles = Vec::new();
         renderer.render_to_vec(
             |scene| {
-                paint_box_shadow(
+                scene.push_clip_layer(geometry.to_device, &geometry.clip());
+                region::paint_tiles(
                     scene,
-                    &shadow,
-                    1.0,
+                    &geometry,
+                    &tint,
                     output,
                     &mut RasterPaintResources::new(0),
+                    &mut scratch,
                 )
                 .unwrap();
+                scene.pop_layer();
             },
             &mut tiles,
         );
@@ -461,17 +464,57 @@ fn rotated_tiles_match_a_single_sampled_mask() {
     }
 }
 
+#[test]
+fn general_shadow_tiles_only_an_oversized_visible_region() {
+    let mut shadow = shadow(PaintRect::new(14.0, 17.0, 2080.0, 1500.0), 14.0);
+    shadow.inset = true;
+    shadow.transform.coefficients[1] = 0.07;
+    let image_count = |scene: Scene| {
+        scene.commands.into_iter().filter(|command| {
+            matches!(command, RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Image(_)))
+        }).count()
+    };
+    let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
+    let visible = Rect::new(0.0, 0.0, 160.0, 120.0);
+    assert_eq!(
+        image_count(record_shadow(&shadow, 1.0, Some(visible), &mut budget)),
+        1
+    );
+    assert!(image_count(record_shadow(&shadow, 1.0, None, &mut budget)) > 1);
+}
+
+#[test]
+fn zero_blur_shadow_draws_a_path_without_allocating_an_image() {
+    let mut shadow = shadow(PaintRect::new(14.0, 17.0, 160.0, 120.0), 0.0);
+    shadow.spread_radius = 6.0;
+    for inset in [false, true] {
+        shadow.inset = inset;
+        let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
+        let scene = record_shadow(&shadow, 1.0, None, &mut budget);
+        assert!(scene.commands.iter().any(|command| matches!(command,
+            RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Solid(_)))));
+        assert!(scene.commands.iter().all(|command| !matches!(command,
+            RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Image(_)))));
+    }
+    SHADOWS.with_borrow(|cache| assert!(cache.entries.is_empty()));
+}
+
 #[cfg(feature = "molio")]
 #[test]
 fn rotated_large_shadow_keeps_pixels_under_row_repainting() {
     use crate::{RasterPixelFormat, raster_snapshot_into, raster_snapshot_rows_into};
 
-    let mut snapshot = PaintSnapshot::new(PaintViewport::new(960, 720, 1.0), PaintColor::WHITE);
-    snapshot.push_fragment(PaintFragment::BoxShadow(transformed_shadow(false)));
-    let mut full = vec![0; 960 * 720 * 4];
+    let (width, height) = (2200, 1740);
+    let mut snapshot =
+        PaintSnapshot::new(PaintViewport::new(width, height, 1.0), PaintColor::WHITE);
+    let mut shadow = transformed_shadow(true);
+    shadow.rect.width = 1900.0;
+    shadow.rect.height = 1510.0;
+    snapshot.push_fragment(PaintFragment::BoxShadow(shadow));
+    let mut full = vec![0; width as usize * height as usize * 4];
     raster_snapshot_into(&snapshot, &mut full, RasterPixelFormat::Bgra8).unwrap();
     let mut band = full.clone();
-    band[400 * 960 * 4..592 * 960 * 4].fill(0x55);
+    band[400 * width as usize * 4..592 * width as usize * 4].fill(0x55);
     raster_snapshot_rows_into(&snapshot, &mut band, RasterPixelFormat::Bgra8, 400..592).unwrap();
     assert!(
         full == band,
