@@ -295,8 +295,8 @@ fn navigate_hyperlink_popup_target<'s>(
     target_name: &str,
     resolved_url: &str,
     disposition: RendererPopupDisposition,
-    source_element: Option<v8::Local<'s, v8::Object>>,
-    user_initiated: bool,
+    #[cfg(feature = "molio")] source_element: Option<v8::Local<'s, v8::Object>>,
+    #[cfg(feature = "molio")] user_initiated: bool,
 ) -> bool {
     let relations = hyperlink_popup_relations(unsafe { &*runtime_ptr }, source_handle, target_name);
     let Some(dispatch_scope) =
@@ -350,7 +350,8 @@ fn navigate_hyperlink_popup_target<'s>(
     };
     let opener = (!relations.suppress_opener).then_some(creator.opener);
     let runtime = unsafe { &mut *runtime_ptr };
-    if let Some(navigation_owner) = runtime.auxiliary_page_navigation_owner() {
+    let navigation_owner = runtime.auxiliary_page_navigation_owner();
+    if navigation_owner.is_some() {
         let child_handle = match dispatch_scope {
             crate::native_bridge::OwnerDispatchScope::Child(handle) => Some(handle),
             _ => None,
@@ -390,9 +391,13 @@ fn navigate_hyperlink_popup_target<'s>(
         let javascript_navigation = opened.queue_navigation(
             scope,
             resolved_url,
+            #[cfg(feature = "molio")]
             &navigation_initiator,
+            #[cfg(feature = "molio")]
             navigation_owner,
+            #[cfg(feature = "molio")]
             source_element,
+            #[cfg(feature = "molio")]
             user_initiated,
         );
         let activation = RendererPendingPopupActivation::window(
@@ -714,7 +719,9 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
             "_blank",
             resolved_url,
             popup_disposition,
+            #[cfg(feature = "molio")]
             source_element,
+            #[cfg(feature = "molio")]
             user_initiated,
         );
     }
@@ -739,7 +746,9 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
             target_name,
             resolved_url,
             popup_disposition,
+            #[cfg(feature = "molio")]
             source_element,
+            #[cfg(feature = "molio")]
             user_initiated,
         );
     }

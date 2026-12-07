@@ -6,6 +6,7 @@ edition = "2024"
 
 [features]
 media-ext = []
+molio = []
 
 [dependencies]
 brotlic = "0.8.2"

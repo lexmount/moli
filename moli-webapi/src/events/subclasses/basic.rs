@@ -83,6 +83,7 @@ impl<'s> CompositionEventInit<'s> {
     }
 }
 
+#[cfg(feature = "molio")]
 pub fn construct_native_composition_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,

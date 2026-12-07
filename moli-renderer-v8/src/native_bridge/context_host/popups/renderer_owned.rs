@@ -32,21 +32,14 @@ impl<'s> OpenedRendererWindow<'s> {
 
     /// Admit renderer-owned navigation before returning the WindowProxy to script.
     /// Returns true for a javascript: URL, which is hidden from browser navigation.
-    #[cfg_attr(
-        not(feature = "molio"),
-        expect(
-            unused_variables,
-            reason = "only molio schedules related-popup navigation here"
-        )
-    )]
     pub(crate) fn queue_navigation(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         href: &str,
-        initiator: &crate::runtime::RendererNavigationInitiator,
-        navigation_owner: AuxiliaryNavigationOwner,
-        source_element: Option<v8::Local<'s, v8::Object>>,
-        user_initiated: bool,
+        #[cfg(feature = "molio")] initiator: &crate::runtime::RendererNavigationInitiator,
+        #[cfg(feature = "molio")] navigation_owner: Option<AuxiliaryNavigationOwner>,
+        #[cfg(feature = "molio")] source_element: Option<v8::Local<'s, v8::Object>>,
+        #[cfg(feature = "molio")] user_initiated: bool,
     ) -> bool {
         let Ok(url) = Url::parse(href) else {
             return false;
@@ -59,7 +52,7 @@ impl<'s> OpenedRendererWindow<'s> {
             return true;
         }
         #[cfg(feature = "molio")]
-        if navigation_owner == AuxiliaryNavigationOwner::Renderer
+        if navigation_owner == Some(AuxiliaryNavigationOwner::Renderer)
             && (self.pending_page.is_none() || !moli_url::is_about_blank(&url))
         {
             crate::context_bootstrap::queue_related_popup_navigation(
