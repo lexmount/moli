@@ -414,6 +414,126 @@ async fn service_worker_clients_open_window_request_records_popup_activation() {
         .expect("service worker openWindow script server should finish");
 }
 #[tokio::test]
+async fn service_worker_popup_keeps_the_navigation_resulting_client_id() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![(
+        "/app/worker.js",
+        "text/javascript; charset=utf-8",
+        r#"
+        let resultingClientId = "";
+        self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
+        self.addEventListener("activate", event => event.waitUntil(clients.claim()));
+        self.addEventListener("fetch", event => {
+          if (event.request.mode !== "navigate" ||
+              new URL(event.request.url).pathname !== "/app/popup.html") return;
+          resultingClientId = event.resultingClientId;
+          event.respondWith(new Response(`
+            <!doctype html><title>controlled popup</title><script>
+              navigator.serviceWorker.onmessage = event => { document.title = event.data; };
+            </script>`, {
+            headers: { "Content-Type": "text/html" }
+          }));
+        });
+        self.addEventListener("message", event => {
+          if (event.data !== "lookup-popup") return;
+          event.waitUntil((async () => {
+            const popup = await clients.get(resultingClientId);
+            const windows = await clients.matchAll({ type: "window" });
+            const matchedIds = windows
+              .filter(client => new URL(client.url).pathname === "/app/popup.html")
+              .map(client => client.id);
+            event.source.postMessage({
+              resultingClientId,
+              lookupId: popup?.id ?? null,
+              lookupUrl: popup?.url ?? null,
+              matchedIds
+            });
+            popup?.postMessage("worker reached popup");
+          })());
+        });
+        "#,
+    )])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        navigator.serviceWorker.onmessage = event => {
+          globalThis.popupClientLookup = event.data;
+        };
+        (async () => {
+          await navigator.serviceWorker.register("worker.js", { scope: "./" });
+          globalThis.popupWorker = (await navigator.serviceWorker.ready).active;
+        })();
+        "#,
+    )
+    .expect("install popup service worker");
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.popupWorker?.state)",
+        "activated",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval(
+            r#"String(!!(globalThis.controlledPopup = window.open("./popup.html", "controlled")))"#
+        )
+        .expect("open lightweight popup"),
+        "true"
+    );
+    assert!(vm.has_pending_lightweight_popup_document_loads());
+    drain_service_worker_test_until_popup_loads_settle(
+        &mut vm,
+        &runtime,
+        &loader,
+        "controlled popup",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("globalThis.controlledPopup.document.title")
+            .expect("read committed popup title"),
+        "controlled popup"
+    );
+
+    vm.eval(r#"globalThis.popupWorker.postMessage("lookup-popup");"#)
+        .expect("query the committed popup");
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.popupClientLookup !== undefined)",
+        "true",
+    )
+    .await;
+    let result: serde_json::Value = serde_json::from_str(
+        &vm.eval("JSON.stringify(globalThis.popupClientLookup)")
+            .expect("read popup identity lookup"),
+    )
+    .expect("decode popup identity lookup");
+    let id = result["resultingClientId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .expect("navigation FetchEvent should have a resulting client id");
+    assert_eq!(result["lookupId"], id, "{result}");
+    assert_eq!(result["lookupUrl"], format!("{base_url}/app/popup.html"));
+    assert_eq!(result["matchedIds"], serde_json::json!([id]));
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "globalThis.controlledPopup.document.title",
+        "worker reached popup",
+    )
+    .await;
+    server.await.expect("worker script server should finish");
+}
+
+#[tokio::test]
 async fn service_worker_popup_client_survives_javascript_reopen() {
     let (base_url, server) = spawn_service_worker_response_server(vec![
         (
@@ -662,10 +782,28 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
                 exposed_client_id: popup_after.exposed_id.clone(),
             },
         });
-    assert_eq!(stale_focus.clients.len(), 1);
-    assert!(!stale_focus.clients[0].focused);
-    assert_eq!(stale_focus.clients[0].id, popup_client_id);
-    assert_eq!(stale_focus.clients[0].url.as_str(), replacement_url);
+    assert!(stale_focus.clients.is_empty());
+
+    let replacement_clients = browser_context_runtime
+        .service_worker_runtime()
+        .query_clients(&crate::runtime::ServiceWorkerClientQuery {
+            request_id: request_id_for_test(100),
+            registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
+            version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
+            kind: crate::runtime::ServiceWorkerClientQueryKind::MatchAll {
+                options: crate::runtime::ServiceWorkerClientQueryOptions {
+                    include_uncontrolled: true,
+                    client_type: crate::runtime::ServiceWorkerClientQueryType::Window,
+                },
+            },
+        });
+    let replacement_client = replacement_clients
+        .clients
+        .iter()
+        .find(|client| client.url.as_str() == replacement_url)
+        .expect("network navigation should register its reserved popup client");
+    assert_ne!(replacement_client.id, popup_client_id);
+    assert!(!replacement_client.focused);
 
     run_service_worker_client_focus_request_task_for_test(
         &mut vm,
@@ -673,12 +811,12 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
         "current replacement popup focus request",
         crate::types::ServiceWorkerClientFocusRequestCompletion {
             target: service_worker_window_client_target_for_test(
-                popup_client_id,
+                replacement_client.id,
                 crate::native_bridge::WindowDocumentOwner::LightweightPopup(
                     replacement_document_owner,
                 ),
             ),
-            request_id: request_id_for_test(100),
+            request_id: request_id_for_test(101),
             source_version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             source_run: crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
         },
@@ -688,11 +826,11 @@ async fn service_worker_popup_client_survives_javascript_reopen() {
     let current_focus = browser_context_runtime
         .service_worker_runtime()
         .query_clients(&crate::runtime::ServiceWorkerClientQuery {
-            request_id: request_id_for_test(101),
+            request_id: request_id_for_test(102),
             registration_id: crate::runtime::ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: crate::runtime::ServiceWorkerVersionId::from_u64_for_test(1),
             kind: crate::runtime::ServiceWorkerClientQueryKind::Get {
-                exposed_client_id: popup_after.exposed_id.clone(),
+                exposed_client_id: replacement_client.exposed_id.clone(),
             },
         });
     assert_eq!(current_focus.clients.len(), 1);

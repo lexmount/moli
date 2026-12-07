@@ -75,16 +75,17 @@ fn loaded_popup_completion(
 ) -> PopupDocumentLoadCompletion {
     PopupDocumentLoadCompletion::new(
         target,
-        Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
-            LoadedChildDocument {
+        Ok(PopupDocumentLoadOutcome::Loaded {
+            document: Box::new(LoadedChildDocument {
                 final_url: Url::parse(final_url).expect("popup completion final URL"),
                 policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                 content_type: Some("text/html".to_owned()),
                 character_set: "UTF-8".to_owned(),
                 markup: markup.to_owned(),
                 document_network: None,
-            },
-        ))),
+            }),
+            reserved_service_worker_client: None,
+        }),
     )
 }
 
