@@ -402,6 +402,25 @@ impl TargetNavigationHistoryState {
         self.initial_auxiliary_document_entry
     }
 
+    pub(crate) fn commit_javascript_url_document(&mut self) {
+        self.initial_auxiliary_document_entry = false;
+        if matches!(
+            self.pending_update,
+            Some(PendingNavigationHistoryUpdate::ReplaceInitialEmptyDocument(
+                _
+            ))
+        ) {
+            self.pending_update = None;
+        }
+        if let Some(index) = self
+            .current_index
+            .filter(|index| *index < self.entries.len())
+        {
+            let sequence_number = self.allocate_document_sequence_number();
+            self.entries[index].document_sequence_number = Some(sequence_number);
+        }
+    }
+
     pub(crate) fn seed_entry(&mut self, mut entry: PageNavigationHistoryEntry) {
         self.assign_new_document_sequence_number(&mut entry);
         self.push_entry(entry);

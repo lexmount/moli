@@ -201,15 +201,16 @@ pub use inspector_state::{
     renderer_inspector_protocol_configuration_command_from_message,
     renderer_inspector_protocol_configuration_command_from_method,
 };
+pub use navigation_history::replace_navigation_entry_seed_for_javascript_url as apply_child_browsing_context_javascript_url_navigation_to_entry_seed;
 pub use navigation_history::{
     NavigationActivationSeed, NavigationHistoryEntryId, NavigationHistoryEntrySeed,
     NavigationHistoryMutation, NavigationHistorySerializedEntry, NavigationSourceDocument,
     NavigationTraversalSeedCandidate, SessionHistoryUpdateKind,
-    apply_child_browsing_context_javascript_url_navigation_to_entry_seed,
     apply_child_browsing_context_navigation_to_entry_seed,
     child_browsing_context_single_entry_seed, cross_document_navigation_seed,
     initial_navigation_history_seed, reload_navigation_seed,
-    replace_child_browsing_context_navigation_in_entry_seed, traversal_navigation_seed_candidate,
+    replace_child_browsing_context_navigation_in_entry_seed,
+    replace_navigation_entry_seed_for_javascript_url, traversal_navigation_seed_candidate,
 };
 
 /// A rectangle relative to a DOM node that should be exposed by a

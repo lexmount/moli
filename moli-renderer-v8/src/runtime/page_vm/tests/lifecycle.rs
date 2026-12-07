@@ -1422,6 +1422,8 @@ async fn javascript_string_completion_restarts_renderer_lifecycle_on_same_docume
                     } => document,
                     _ => panic!("initial document should install one lifecycle continuation"),
                 };
+                let original_id = page_vm.vm_mut().eval("navigation.currentEntry.id")?;
+                let original_key = page_vm.vm_mut().eval("navigation.currentEntry.key")?;
                 page_vm
                     .vm_mut()
                     .eval(r#"location.href = "javascript:%22replacement-body%22"; "queued""#)?;
@@ -1466,6 +1468,12 @@ async fn javascript_string_completion_restarts_renderer_lifecycle_on_same_docume
                     .document_input_stream_opened();
                 let events = page_vm.drain_document_lifecycle_events();
                 let body_text = page_vm.vm_mut().eval("document.body.textContent")?;
+                assert_ne!(page_vm.vm_mut().eval("navigation.currentEntry.id")?, original_id);
+                assert_eq!(page_vm.vm_mut().eval("navigation.currentEntry.key")?, original_key);
+                assert_eq!(
+                    page_vm.vm_mut().eval("navigation.currentEntry.url")?,
+                    "https://javascript-replacement.test/start.html"
+                );
                 Ok::<_, anyhow::Error>((initial, events, body_text, document_input_stream_opened))
             })
             .await

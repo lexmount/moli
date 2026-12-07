@@ -21,9 +21,9 @@ use crate::{
     types::ServiceWorkerClientNavigateContinuation,
 };
 use moli_page_types::{
-    apply_child_browsing_context_javascript_url_navigation_to_entry_seed as apply_child_javascript_url_navigation_to_seed,
     apply_child_browsing_context_navigation_to_entry_seed as apply_child_navigation_to_seed,
     replace_child_browsing_context_navigation_in_entry_seed as replace_child_navigation_in_seed,
+    replace_navigation_entry_seed_for_javascript_url,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -960,7 +960,7 @@ impl ChildBrowsingContextEntry {
         &mut self,
         source: moli_page_types::NavigationSourceDocument,
     ) {
-        apply_child_javascript_url_navigation_to_seed(&mut self.navigation_entry_seed, source);
+        replace_navigation_entry_seed_for_javascript_url(&mut self.navigation_entry_seed, source);
     }
 
     pub(super) fn apply_queued_navigation_to_entry_seed(

@@ -1,5 +1,11 @@
 use super::*;
-use crate::{context_bootstrap, page_task_queue::RendererPageModuleReactionEvent};
+use crate::context_bootstrap::{
+    capture_navigation_entry_seed_for_holder, install_navigation_bootstrap_entry_for_holder,
+    publish_top_level_navigation_history,
+};
+use crate::page_task_queue::RendererPageModuleReactionEvent;
+use crate::runtime::RendererLifecycleStartReason;
+use moli_page_types::{NavigationSourceDocument, replace_navigation_entry_seed_for_javascript_url};
 
 fn slotchange_microtask_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -819,7 +825,20 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn open_root_document(scope: &mut v8::PinScope<'_, '_>, host_ptr: *mut Self) {
+    pub(crate) fn root_document_open_is_javascript_navigation(&self) -> bool {
+        self.root_document_lifecycle
+            .as_ref()
+            .is_some_and(|lifecycle| {
+                lifecycle.next_document_open_start_reason()
+                    == RendererLifecycleStartReason::JavascriptDocumentReplacement
+            })
+    }
+
+    pub(crate) fn open_root_document(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        javascript_navigation: bool,
+    ) {
         let (owner, descendant_count_before, document, foreign_action) = {
             let host = unsafe { &*host_ptr };
             (
@@ -831,7 +850,11 @@ impl PageScriptHost {
         };
         Self::drop_child_browsing_context_subtree_with_window_realm(scope, host_ptr, document);
         if unsafe { &*host_ptr }.current_main_document_task_owner() == owner {
-            unsafe { &mut *host_ptr }.commit_root_document_open(scope, descendant_count_before);
+            unsafe { &mut *host_ptr }.commit_root_document_open(
+                scope,
+                descendant_count_before,
+                javascript_navigation,
+            );
             unsafe { &*host_ptr }.publish_foreign_document_replacement_action(foreign_action);
         }
     }
@@ -840,7 +863,19 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         descendant_count_before: usize,
+        javascript_navigation: bool,
     ) {
+        let window = scope.get_current_context().global(scope);
+        let history = if javascript_navigation {
+            let source =
+                NavigationSourceDocument::from_initial_empty(self.main_document_is_initial_empty());
+            capture_navigation_entry_seed_for_holder(scope, window).map(|mut history| {
+                replace_navigation_entry_seed_for_javascript_url(&mut history, source);
+                history
+            })
+        } else {
+            None
+        };
         let retired_document_handle = self.document_handle();
         self.clear_document_expect_links(retired_document_handle);
         let retired_image_event_count =
@@ -866,10 +901,22 @@ impl PageScriptHost {
         let document_handle = self.document_handle();
         let document_url = self.document_url().clone();
         let document_base_url = self.document_base_url_for_handle(document_handle);
-        let transition = self
-            .frame_owner_store
-            .replace_main_document(document_handle, document_url, document_base_url)
-            .expect("main document owner must exist before document.open() replacement");
+        let transition = if javascript_navigation {
+            self.initial_empty_main_document = false;
+            self.frame_owner_store
+                .replace_main_document_for_javascript_url(
+                    document_handle,
+                    document_url,
+                    document_base_url,
+                )
+        } else {
+            self.frame_owner_store.replace_main_document(
+                document_handle,
+                document_url,
+                document_base_url,
+            )
+        }
+        .expect("main document owner must exist before document.open() replacement");
         {
             let runtime: &mut DocumentRuntime = self;
             let main_runtime_route_bound =
@@ -956,6 +1003,10 @@ impl PageScriptHost {
         }
         if let Some(lifecycle) = &self.root_document_lifecycle {
             lifecycle.did_open_document();
+        }
+        if let Some(history) = history {
+            install_navigation_bootstrap_entry_for_holder(scope, window, &history);
+            publish_top_level_navigation_history(scope, window);
         }
         let context = self.native_interception_context();
         let runtime: &mut DocumentRuntime = self;
