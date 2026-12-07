@@ -266,7 +266,7 @@ fn prepare_xhr_document_body<'s>(
         )
     } else {
         (
-            crate::xml_serializer::serialize_native_handle(dom_host, handle),
+            crate::xml_serializer::serialize_native_handle_utf16(runtime, handle).to_string_lossy(),
             "application/xml;charset=UTF-8",
         )
     };

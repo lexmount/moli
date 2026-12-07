@@ -998,3 +998,37 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
     );
     assert_eq!(vm.eval("__ordinaryXmlnsChecks.length").unwrap(), "324");
 }
+
+#[test]
+fn xml_markup_preserves_character_data_utf16_units() {
+    let mut vm = new_storage_test_vm("https://xml-character-data.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const root = xml.documentElement;
+  root.setAttribute('marker', '&"');
+  const text = root.appendChild(xml.createTextNode(''));
+  text.data = '\ud800&<>\udfff';
+  const comment = root.appendChild(xml.createComment(''));
+  const cdata = root.appendChild(xml.createCDATASection(''));
+  const instruction = root.appendChild(xml.createProcessingInstruction('demo', ''));
+  comment.data = 'a\ud800';
+  cdata.data = '<\udfff>';
+  instruction.data = '\udfff';
+  const inner = '\ud800&amp;&lt;&gt;\udfff<!--a\ud800--><![CDATA[<\udfff>]]><?demo \udfff?>';
+  const outer = '<root marker="&amp;&quot;">' + inner + '</root>';
+  const serializer = new XMLSerializer();
+  return JSON.stringify([
+    serializer.serializeToString(text) === '\ud800&amp;&lt;&gt;\udfff',
+    root.innerHTML === inner,
+    root.outerHTML === outer,
+    serializer.serializeToString(xml) === outer,
+  ]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true,true]");
+}
