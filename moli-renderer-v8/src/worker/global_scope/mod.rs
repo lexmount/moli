@@ -146,7 +146,7 @@ use bootstrap::{
 pub(super) use bootstrap::{install_worker_global_scope, prepare_worker_global_scope_templates};
 use console::install_console;
 pub(super) use content_security_policy::{
-    dispatch_worker_csp_violation_event, dispatch_worker_csp_violation_event_for_state,
+    dispatch_worker_csp_violation_event, dispatch_worker_csp_violation_event_to_global,
 };
 pub(crate) use content_security_policy::{
     dispatch_worker_trusted_types_sink_violation_event, worker_allows_eval_code_generation_by_csp,

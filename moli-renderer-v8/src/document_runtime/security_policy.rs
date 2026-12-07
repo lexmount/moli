@@ -1899,8 +1899,13 @@ impl DocumentRuntime {
             return Ok(());
         }
         let violation = task.violation();
-        let event_target =
-            EventTargetHandle::Node(task.target().unwrap_or_else(|| self.document_handle()));
+        let document = self.document_handle();
+        // The element can leave the violation's document while the event is queued.
+        let target = task.target().filter(|&target| {
+            self.dom_host.owner_document_handle(target) == Some(document)
+                && self.dom_host.is_connected_to_document(target)
+        });
+        let event_target = EventTargetHandle::Node(target.unwrap_or(document));
         let event_target_value =
             event_target_value(scope, host_ptr, event_target).map_err(anyhow::Error::msg)?;
         let event = create_content_security_policy_violation_event(
