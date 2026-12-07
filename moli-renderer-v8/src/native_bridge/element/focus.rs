@@ -613,7 +613,7 @@ fn clear_element_focus_and_dispatch_blur(
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.clear_element_focus(next);
-    let next_value = wrap_handle_value(scope, runtime_ptr, next);
+    let next_value = related_focus_target_value(scope, runtime_ptr, previous, next);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
     if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
@@ -632,6 +632,19 @@ fn clear_element_focus_and_dispatch_blur(
     next
 }
 
+fn related_focus_target_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    related_target: Option<DomHandle>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let target_document = dom.owner_document_handle(target);
+    let related_target =
+        related_target.filter(|&related| dom.owner_document_handle(related) == target_document);
+    wrap_handle_value(scope, runtime_ptr, related_target)
+}
+
 fn dispatch_element_focus_events(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -643,7 +656,7 @@ fn dispatch_element_focus_events(
     if !still_focused() {
         return false;
     }
-    let previous_value = wrap_handle_value(scope, runtime_ptr, previous);
+    let previous_value = related_focus_target_value(scope, runtime_ptr, next_handle, previous);
     if selection == FocusSelection::Initialize
         && contenteditable_editing_host(unsafe { &*runtime_ptr }, next_handle) == Some(next_handle)
         && let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
