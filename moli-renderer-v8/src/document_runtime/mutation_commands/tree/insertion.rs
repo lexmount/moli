@@ -359,6 +359,11 @@ impl DocumentRuntime {
                 TreeInsertionSelectednessPolicy::CaptureAndRestore,
             ),
         );
+        let select_move = if is_atomic_move {
+            self.cross_select_move_selection(parent, &insertion_plan)
+        } else {
+            None
+        };
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
         if !is_atomic_move {
             self.reset_focus_for_non_preserving_connected_move_before_insert(
@@ -396,6 +401,9 @@ impl DocumentRuntime {
         }
         if effects.did_change() {
             self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            if let Some(selection) = select_move {
+                self.restore_cross_select_move_selection(scope, host_ptr, selection);
+            }
         }
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
