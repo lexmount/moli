@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn html_custom_element_registry_marker_reflects_the_content_attribute() {
+    let mut vm = new_storage_html_test_vm("https://registry-marker.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const attribute = "customelementregistry";
+              const changes = [];
+              customElements.define("registry-marker-probe", class extends HTMLElement {
+                static observedAttributes = [attribute];
+                attributeChangedCallback(name, oldValue, newValue) {
+                  changes.push([name, oldValue, newValue]);
+                }
+              });
+              const element = document.createElement("registry-marker-probe");
+              const initial = element.htmlCustomElementRegistry;
+              element.htmlCustomElementRegistry = "named";
+              const reflected = element.getAttribute(attribute);
+              const unchangedRegistry = element.customElementRegistry === customElements;
+              const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+              return JSON.stringify([initial, reflected, unchangedRegistry,
+                changes, "htmlCustomElementRegistry" in svg]);
+            })()
+            "#,
+        )
+        .expect("custom element registry marker should reflect");
+    assert_eq!(
+        result,
+        r#"["","named",true,[["customelementregistry",null,"named"]],false]"#
+    );
+}
+
+#[test]
 fn custom_element_reactions_preserve_dom_exceptions_through_nested_callbacks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://reaction-exception.test/");
     let source = format!(
