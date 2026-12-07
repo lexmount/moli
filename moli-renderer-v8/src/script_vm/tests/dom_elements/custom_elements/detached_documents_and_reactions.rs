@@ -1103,6 +1103,53 @@ fn document_adopt_node_defers_disconnected_reaction_until_owner_retarget() {
 }
 
 #[test]
+fn element_internals_commits_validity_after_argument_validation() {
+    let mut vm = new_storage_html_test_vm("https://validity-arguments.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  customElements.define('validity-probe', class extends HTMLElement {
+    static formAssociated = true;
+    constructor() {
+      super();
+      this.internals = this.attachInternals();
+    }
+  });
+  const control = document.body.appendChild(document.createElement('validity-probe'));
+  const internals = control.internals;
+  const validity = internals.validity;
+  const original = '\uD800\nfirst\nsecond\n';
+  internals.setValidity({valueMissing: true}, '\uD800\rfirst\r\nsecond\n');
+  const messageNormalized = internals.validationMessage === original;
+  const sentinel = {};
+  const failures = [
+    [() => internals.setValidity({customError: true}), 'TypeError'],
+    [() => internals.setValidity({customError: true}, ''), 'TypeError'],
+    [() => internals.setValidity({customError: true}, 'wrong', document.body), 'NotFoundError'],
+    [() => internals.setValidity({customError: true}, 'wrong', {}), 'TypeError'],
+    [() => internals.setValidity({get badInput() { throw sentinel; }}, 'wrong'), sentinel],
+    [() => internals.setValidity({}, {toString() { throw sentinel; }}), sentinel],
+  ];
+  const rejected = failures.map(([call, expected]) => {
+    try { call(); return false; }
+    catch (error) {
+      return (error === expected || error.name === expected)
+        && internals.validity === validity
+        && validity.valueMissing && !validity.customError && !validity.valid
+        && internals.validationMessage === original;
+    }
+  });
+  internals.setValidity();
+  return JSON.stringify([messageNormalized, rejected, validity.valid, internals.validationMessage]);
+})()
+"#,
+        )
+        .expect("validity argument probe should evaluate");
+    assert_eq!(result, r#"[true,[true,true,true,true,true,true],true,""]"#);
+}
+
+#[test]
 fn form_associated_custom_element_validation_participates_in_forms() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
 

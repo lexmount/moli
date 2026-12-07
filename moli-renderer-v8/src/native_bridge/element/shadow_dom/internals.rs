@@ -1,4 +1,3 @@
-use crate::web_api_interfaces;
 use crate::{
     context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_prototype,
     custom_elements,
@@ -19,6 +18,7 @@ use crate::{
         new_setlike_webidl_iterator,
     },
 };
+use crate::{web_api_interfaces, webidl};
 use dom::ElementState as StyloElementState;
 use moli_dom::forms::FormControlValidity;
 use moli_webapi::validity_state::{
@@ -1134,47 +1134,40 @@ fn element_internals_set_validity_callback<'s>(
     let Some((runtime_ptr, handle)) = ensure_form_associated_target(scope, args.this()) else {
         return;
     };
-    let old_state = unsafe { &*runtime_ptr }.retained_current_element_state(handle);
-    let validity = ensure_validity_object(scope, args.this());
-    let flags = args.get(0).to_object(scope);
-    let value_missing = validity_flag_enabled(scope, flags, "valueMissing");
-    let type_mismatch = validity_flag_enabled(scope, flags, "typeMismatch");
-    let pattern_mismatch = validity_flag_enabled(scope, flags, "patternMismatch");
-    let too_long = validity_flag_enabled(scope, flags, "tooLong");
-    let too_short = validity_flag_enabled(scope, flags, "tooShort");
-    let range_underflow = validity_flag_enabled(scope, flags, "rangeUnderflow");
-    let range_overflow = validity_flag_enabled(scope, flags, "rangeOverflow");
-    let step_mismatch = validity_flag_enabled(scope, flags, "stepMismatch");
-    let bad_input = validity_flag_enabled(scope, flags, "badInput");
-    let custom_error = validity_flag_enabled(scope, flags, "customError");
+    let flags = match webidl::parse_dictionary::<ValidityStateFlagsUpdateDeclaration>(
+        scope,
+        args.get(0),
+        webidl::Context::argument("setValidity", 1),
+    ) {
+        Ok(flags) => flags.unwrap_or_default(),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
     let valid = ![
-        value_missing,
-        type_mismatch,
-        pattern_mismatch,
-        too_long,
-        too_short,
-        range_underflow,
-        range_overflow,
-        step_mismatch,
-        bad_input,
-        custom_error,
+        flags.value_missing,
+        flags.type_mismatch,
+        flags.pattern_mismatch,
+        flags.too_long,
+        flags.too_short,
+        flags.range_underflow,
+        flags.range_overflow,
+        flags.step_mismatch,
+        flags.bad_input,
+        flags.custom_error,
     ]
     .into_iter()
     .any(|enabled| enabled);
-    let _ = ValidityStateFlagsUpdateDeclaration::new(
-        value_missing,
-        type_mismatch,
-        pattern_mismatch,
-        too_long,
-        too_short,
-        range_underflow,
-        range_overflow,
-        step_mismatch,
-        bad_input,
-        custom_error,
-    )
-    .initialize(scope, validity);
-    if !valid && args.get(1).is_undefined() {
+    let message = if args.get(1).is_undefined() {
+        Vec::new()
+    } else {
+        let Some(units) = v8_value_to_dom_string_u16(scope, args.get(1), false) else {
+            return;
+        };
+        units.into_vec()
+    };
+    if !valid && message.is_empty() {
         throw_type_error(
             scope,
             "ElementInternals.setValidity requires a message for invalid state.",
@@ -1184,20 +1177,27 @@ fn element_internals_set_validity_callback<'s>(
     if !validate_set_validity_anchor(scope, runtime_ptr, handle, args.get(2)) {
         return;
     }
-    let _ = ValidityStateValidUpdateDeclaration::new(valid).initialize(scope, validity);
     let message = if valid {
-        v8str(scope, "").into()
+        v8str(scope, "")
     } else {
-        args.get(1)
-            .to_string(scope)
-            .map(Into::into)
-            .unwrap_or_else(|| v8str(scope, "").into())
+        let normalized = normalize_validation_message(message);
+        let Some(message) =
+            v8::String::new_from_two_byte(scope, &normalized, v8::NewStringType::Normal)
+        else {
+            return;
+        };
+        message
     };
+
+    let old_state = unsafe { &*runtime_ptr }.retained_current_element_state(handle);
+    let validity = ensure_validity_object(scope, args.this());
+    let _ = flags.initialize(scope, validity);
+    let _ = ValidityStateValidUpdateDeclaration::new(valid).initialize(scope, validity);
     set_private_value(
         scope,
         args.this(),
         ELEMENT_INTERNALS_VALIDATION_MESSAGE_SLOT,
-        message,
+        message.into(),
     );
     unsafe { &mut *runtime_ptr }.note_element_state_style_activity_with_old_state(
         handle,
@@ -1207,14 +1207,20 @@ fn element_internals_set_validity_callback<'s>(
     rv.set_undefined();
 }
 
-fn validity_flag_enabled(
-    scope: &mut v8::PinScope<'_, '_>,
-    flags: Option<v8::Local<'_, v8::Object>>,
-    name: &'static str,
-) -> bool {
-    flags
-        .and_then(|object| object.get(scope, v8str(scope, name).into()))
-        .is_some_and(|value| value.boolean_value(scope))
+fn normalize_validation_message(message: Vec<u16>) -> Vec<u16> {
+    let mut units = message.into_iter().peekable();
+    let mut normalized = Vec::with_capacity(units.len());
+    while let Some(unit) = units.next() {
+        if unit == u16::from(b'\r') {
+            if units.peek() == Some(&u16::from(b'\n')) {
+                units.next();
+            }
+            normalized.push(u16::from(b'\n'));
+        } else {
+            normalized.push(unit);
+        }
+    }
+    normalized
 }
 
 fn element_internals_form_getter_callback<'s>(
