@@ -163,6 +163,91 @@ fn cached_box_shadow_matches_chromium_software_coverage() {
     assert_eq!(image.rgba[(180 * image.width as usize + 250) * 4], 255);
 }
 
+#[test]
+fn transformed_box_shadows_match_composited_chromium_coverage() {
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(1140, 550, 2.0), PaintColor::WHITE);
+    let color = PaintColor::new(0.0, 0.0, 0.0, 0.8);
+    let shadows = [
+        PaintBoxShadow {
+            rect: PaintRect::new(0.0, 0.0, 221.0, 139.0),
+            radii: PaintCornerRadii {
+                top_left: PaintCornerRadius::new(44.0, 17.0),
+                top_right: PaintCornerRadius::new(25.0, 31.0),
+                bottom_right: PaintCornerRadius::new(48.0, 13.0),
+                bottom_left: PaintCornerRadius::new(19.0, 36.0),
+            },
+            color,
+            offset: PaintPoint::new(14.0, 18.0),
+            blur_radius: 34.0,
+            spread_radius: -4.0,
+            inset: false,
+            transform: PaintTransform2D::new(
+                (Affine::translate((426.0, 70.0))
+                    * Affine::rotate(17.0_f64.to_radians())
+                    * Affine::scale_non_uniform(1.13, 0.77))
+                .as_coeffs(),
+            ),
+        },
+        PaintBoxShadow {
+            rect: PaintRect::new(0.0, 0.0, 150.0, 120.0),
+            radii: PaintCornerRadii {
+                top_left: PaintCornerRadius::new(20.0, 34.0),
+                top_right: PaintCornerRadius::new(11.0, 22.0),
+                bottom_right: PaintCornerRadius::new(26.0, 10.0),
+                bottom_left: PaintCornerRadius::new(17.0, 24.0),
+            },
+            color,
+            offset: PaintPoint::new(-7.0, 10.0),
+            blur_radius: 22.0,
+            spread_radius: 5.0,
+            inset: true,
+            transform: PaintTransform2D::new([1.03, -0.20, 0.38, 0.9, 817.0, 100.0]),
+        },
+        PaintBoxShadow {
+            rect: PaintRect::new(0.0, 0.0, 209.0, 128.0),
+            radii: PaintCornerRadii {
+                top_left: PaintCornerRadius::new(32.0, 10.0),
+                top_right: PaintCornerRadius::new(56.0, 24.0),
+                bottom_right: PaintCornerRadius::new(10.0, 32.0),
+                bottom_left: PaintCornerRadius::new(21.0, 41.0),
+            },
+            color,
+            offset: PaintPoint::new(-9.0, 16.0),
+            blur_radius: 27.0,
+            spread_radius: 8.0,
+            inset: false,
+            transform: PaintTransform2D::new([1.22, 0.0, 0.0, 0.66, 60.0, 370.0]),
+        },
+    ];
+    for shadow in shadows {
+        snapshot.push_fragment(PaintFragment::BoxShadow(shadow));
+    }
+    let image = crate::raster_snapshot(&snapshot).unwrap();
+
+    // Sampled from Chrome 158 at DPR 2 with will-change: transform. Check
+    // the blur profiles away from the border's antialiased edge.
+    for (x, y, expected) in [
+        (1046, 433, 120),
+        (1035, 468, 222),
+        (1323, 400, 164),
+        (1349, 408, 215),
+        (1791, 175, 83),
+        (1798, 193, 141),
+        (1804, 206, 193),
+        (1706, 322, 223),
+        (340, 920, 79),
+        (340, 960, 228),
+        (103, 826, 97),
+        (44, 826, 224),
+    ] {
+        let actual = image.rgba[(y * image.width as usize + x) * 4];
+        assert!(
+            actual.abs_diff(expected) <= 6,
+            "({x}, {y}): {actual} vs {expected}"
+        );
+    }
+}
+
 #[cfg(feature = "molio")]
 #[test]
 fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
@@ -497,6 +582,50 @@ fn general_shadow_tiles_only_an_oversized_visible_region() {
         record_shadow(&shadow, 1.0, Some(visible), &mut resources),
         Err(PaintError::TransientRasterBudgetExceeded { .. })
     ));
+}
+
+#[test]
+fn wide_inset_shadow_charges_only_the_sampled_strip() {
+    let mut shadow = shadow(PaintRect::new(-900.25, 30.5, 4000.0, 480.75), 190.0);
+    shadow.inset = true;
+    shadow.spread_radius = 8.0;
+    let geometry = ShadowGeometry::new(&shadow, 1.0).unwrap();
+    assert!(geometry.compact_key().is_none());
+
+    let output = Rect::new(0.0, 0.0, 320.0, 180.0);
+    let bounds = geometry.bounds().intersect(output).expand();
+    let color = to_backend_color(shadow.color);
+    let mut resources = RasterPaintResources::new(MAX_TRANSIENT_RASTER_BYTES - 8192);
+    let mut renderer = VelloCpuImageRenderer::new(320, 180);
+    let mut compressed = Vec::new();
+    renderer.render_to_vec(
+        |scene| paint_box_shadow(scene, &shadow, 1.0, output, &mut resources).unwrap(),
+        &mut compressed,
+    );
+    assert_eq!(
+        8192 - resources.remaining_bytes,
+        bounds.height() as usize * 4
+    );
+
+    renderer.reset();
+    let mut scratch = MaskScratch::new();
+    let mask = rasterize_mask_region(geometry.mask, bounds, &mut scratch);
+    let mut full = Vec::new();
+    renderer.render_to_vec(
+        |scene| {
+            scene.push_clip_layer(geometry.to_device, &geometry.clip());
+            paint_mask_image(
+                scene,
+                mask,
+                Affine::translate(bounds.origin().to_vec2()),
+                &tint_table(color),
+            );
+            scene.pop_layer();
+        },
+        &mut full,
+    );
+    assert!(full.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 30));
+    assert!(compressed == full, "stretching a strip changed the mask");
 }
 
 #[test]

@@ -21,7 +21,7 @@ use super::RasterPaintResources;
 use crate::PaintError;
 use crate::geometry::{
     device_transform, finite_nonnegative, finite_or_zero, normalize_radii, outset_radii, rect_path,
-    rounded_rect_path, to_backend_rect,
+    rounded_rect_path, to_backend_rect_allow_empty,
 };
 use crate::scene::to_backend_color;
 
@@ -105,6 +105,20 @@ struct MaskGeometry {
 }
 
 impl MaskGeometry {
+    fn axis_radii(self) -> [[f32; 2]; 2] {
+        let r = self.radii;
+        [
+            [
+                r.top_left.x.max(r.bottom_left.x),
+                r.top_right.x.max(r.bottom_right.x),
+            ],
+            [
+                r.top_left.y.max(r.top_right.y),
+                r.bottom_left.y.max(r.bottom_right.y),
+            ],
+        ]
+    }
+
     fn ink(self) -> Rect {
         let (x, y) = self.blurs;
         self.caster
@@ -131,7 +145,8 @@ struct ShadowGeometry {
 
 impl ShadowGeometry {
     fn new(shadow: &PaintBoxShadow, scale: f64) -> Option<Self> {
-        let rect = to_backend_rect(shadow.rect)?;
+        // Positive spread can give an empty border box an outset caster.
+        let rect = to_backend_rect_allow_empty(shadow.rect)?;
         let device = device_transform(shadow.transform, scale);
         let [a, b, c, d, _, _] = device.as_coeffs();
         let (plane, to_device) = if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
@@ -166,7 +181,8 @@ impl ShadowGeometry {
         } else {
             plane.transform_rect_bbox(shadow_rect) + offset
         };
-        if !border.is_finite() || !caster.is_finite() || border.is_zero_area() {
+        let drawable = if shadow.inset { border } else { caster };
+        if !border.is_finite() || !caster.is_finite() || drawable.is_zero_area() {
             return None;
         }
 
@@ -214,7 +230,9 @@ impl ShadowGeometry {
         } else {
             let outer = self.ink.union(self.border).inflate(1.0, 1.0);
             let mut clip = rect_path(outer, true);
-            clip.extend(rounded_rect_path(self.border, self.border_radii, false));
+            if !self.border.is_zero_area() {
+                clip.extend(rounded_rect_path(self.border, self.border_radii, false));
+            }
             clip
         }
     }
@@ -226,23 +244,23 @@ impl ShadowGeometry {
             return None;
         }
         let (blur_x, blur_y) = self.mask.blurs;
-        let radii = self.mask.radii;
+        let [[left, right], [top, bottom]] = self.mask.axis_radii();
         let x = MaskAxis::new(
             self.mask.caster.x0,
             self.mask.caster.x1,
-            radii.top_left.x.max(radii.bottom_left.x),
-            radii.top_right.x.max(radii.bottom_right.x),
+            left,
+            right,
             blur_x.radius(),
         )?;
         let y = MaskAxis::new(
             self.mask.caster.y0,
             self.mask.caster.y1,
-            radii.top_left.y.max(radii.top_right.y),
-            radii.bottom_left.y.max(radii.bottom_right.y),
+            top,
+            bottom,
             blur_y.radius(),
         )?;
         (x.length().checked_mul(y.length())? <= MAX_MASK_BYTES).then_some(MaskKey {
-            radii,
+            radii: self.mask.radii,
             blurs: (blur_x, blur_y),
             x,
             y,
@@ -609,15 +627,13 @@ pub(crate) fn paint_box_shadow(
         return Ok(());
     }
     if geometry.mask.caster.is_zero_area() {
-        if geometry.mask.inset {
-            scene.fill(
-                Fill::NonZero,
-                geometry.to_device,
-                color,
-                None,
-                &geometry.clip(),
-            );
-        }
+        scene.fill(
+            Fill::NonZero,
+            geometry.to_device,
+            color,
+            None,
+            &geometry.clip(),
+        );
         return Ok(());
     }
 

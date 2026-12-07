@@ -269,12 +269,19 @@ pub(crate) fn finite_nonnegative(value: f32) -> f32 {
 }
 
 pub(crate) fn to_backend_rect(rect: PaintRect) -> Option<Rect> {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return None;
+    }
+    to_backend_rect_allow_empty(rect)
+}
+
+pub(crate) fn to_backend_rect_allow_empty(rect: PaintRect) -> Option<Rect> {
     if !rect.x.is_finite()
         || !rect.y.is_finite()
         || !rect.width.is_finite()
         || !rect.height.is_finite()
-        || rect.width <= 0.0
-        || rect.height <= 0.0
+        || rect.width < 0.0
+        || rect.height < 0.0
     {
         return None;
     }

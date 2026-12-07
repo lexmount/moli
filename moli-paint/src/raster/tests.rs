@@ -152,6 +152,32 @@ fn negative_box_shadow_spread_shrinks_or_collapses_the_caster() {
 }
 
 #[test]
+fn positive_box_shadow_spread_can_expand_an_empty_border_box() {
+    for (width, height) in [(0.0, 48.0), (48.0, 0.0), (0.0, 0.0)] {
+        for blur_radius in [0.0, 22.0] {
+            let mut snapshot = snapshot(140, 140, 1.0);
+            snapshot.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
+                rect: PaintRect::new(54.0, 54.0, width, height),
+                radii: PaintCornerRadii::default(),
+                color: PaintColor::BLACK,
+                offset: PaintPoint::ZERO,
+                blur_radius,
+                spread_radius: 18.0,
+                inset: false,
+                transform: PaintTransform2D::IDENTITY,
+            }));
+            let image = raster_snapshot(&snapshot).unwrap();
+            let ink = pixel(&image, 54 + width as u32 / 2, 54 + height as u32 / 2);
+            assert!(
+                ink[0] < 96,
+                "size={width}x{height}, blur={blur_radius}: {ink:?}"
+            );
+            assert_eq!(pixel(&image, 2, 2), [255; 4]);
+        }
+    }
+}
+
+#[test]
 fn inset_box_shadow_spread_shrinks_the_opening() {
     let mut snapshot = snapshot(110, 110, 1.0);
     let mut shadow = PaintBoxShadow {
