@@ -299,7 +299,7 @@ fn css_style_inset_accessor_rejects_quirky_unitless_lengths() {
 
   return [
     document.compatMode,
-    Object.getOwnPropertyDescriptor(style, 'inset')?.value,
+    style.inset,
     style.getPropertyValue('inset'),
     style.cssText
   ].join('|');
@@ -355,7 +355,7 @@ fn css_style_excluded_properties_reject_quirky_unitless_lengths() {
     if (!getComputedStyle(target)[property]) {
       return `unsupported:${property}`;
     }
-    const before = Object.getOwnPropertyDescriptor(target.style, property)?.value;
+    const before = target.style[property];
     if (typeof before !== 'string') {
       return `missing-named-value:${property}`;
     }
@@ -364,7 +364,7 @@ fn css_style_excluded_properties_reject_quirky_unitless_lengths() {
     if (value === '1234' || value === '1234px' || value === '1234px auto') {
       return `accepted:${property}:${value}`;
     }
-    if (Object.getOwnPropertyDescriptor(target.style, property)?.value !== before) {
+    if (value !== before || Object.hasOwn(target.style, property)) {
       return `unexpected-named-value:${property}`;
     }
   }
@@ -1752,7 +1752,8 @@ fn box_shorthand_cssom_writes_use_pdb_boundary() {
   const check = (style, label, property, valid, invalid, longhand, longhandValue, shorthandValue) => {
     style[property] = invalid;
     eq(`${label}-${property}-invalid-empty-length`, style.length, 0);
-    eq(`${label}-${property}-invalid-empty-named-value`, Object.getOwnPropertyDescriptor(style, property)?.value, '');
+    eq(`${label}-${property}-invalid-empty-named-value`, style[property], '');
+    eq(`${label}-${property}-invalid-own-property`, Object.hasOwn(style, property), false);
     eq(`${label}-${property}-invalid-empty-query`, style.getPropertyValue(property), '');
 
     style[property] = valid;
@@ -1763,7 +1764,7 @@ fn box_shorthand_cssom_writes_use_pdb_boundary() {
     style[property] = invalid;
     eq(`${label}-${property}-invalid-preserves-shorthand`, style.getPropertyValue(property), shorthandValue);
     eq(`${label}-${property}-invalid-preserves-longhand`, style.getPropertyValue(longhand), longhandValue);
-    eq(`${label}-${property}-invalid-preserves-named-value`, Object.getOwnPropertyDescriptor(style, property)?.value, shorthandValue);
+    eq(`${label}-${property}-invalid-preserves-named-value`, style[property], shorthandValue);
   };
 
   const doc = new DOMParser().parseFromString('<html><body></body></html>', 'text/html');
@@ -1804,7 +1805,8 @@ fn logical_box_cssom_writes_use_pdb_boundary() {
 
     style[idl] = invalid;
     eq(`${label}-${property}-invalid-empty-length`, style.length, 0);
-    eq(`${label}-${property}-invalid-empty-named-value`, Object.getOwnPropertyDescriptor(style, idl)?.value, '');
+    eq(`${label}-${property}-invalid-empty-named-value`, style[idl], '');
+    eq(`${label}-${property}-invalid-own-property`, Object.hasOwn(style, idl), false);
     eq(`${label}-${property}-invalid-empty-query`, style.getPropertyValue(property), '');
 
     style[idl] = valid;
@@ -1816,7 +1818,7 @@ fn logical_box_cssom_writes_use_pdb_boundary() {
     style[idl] = invalid;
     eq(`${label}-${property}-invalid-preserves-query`, style.getPropertyValue(property), queryValue);
     eq(`${label}-${property}-invalid-preserves-longhand`, style.getPropertyValue(longhand), longhandValue);
-    eq(`${label}-${property}-invalid-preserves-named-value`, Object.getOwnPropertyDescriptor(style, idl)?.value, queryValue);
+    eq(`${label}-${property}-invalid-preserves-named-value`, style[idl], queryValue);
   };
 
   const doc = new DOMParser().parseFromString('<html><body></body></html>', 'text/html');
@@ -1912,7 +1914,8 @@ fn numeric_standard_cssom_writes_use_pdb_boundary() {
     style[idl] = invalid;
     eq(`${label}-${property}-invalid-empty-length`, style.length, 0);
     eq(`${label}-${property}-invalid-empty-query`, style.getPropertyValue(property), '');
-    eq(`${label}-${property}-invalid-empty-named-value`, Object.getOwnPropertyDescriptor(style, idl)?.value, '');
+    eq(`${label}-${property}-invalid-empty-named-value`, style[idl], '');
+    eq(`${label}-${property}-invalid-own-property`, Object.hasOwn(style, idl), false);
 
     style[idl] = valid;
     eq(`${label}-${property}-query`, style.getPropertyValue(property), expected);
@@ -1921,7 +1924,7 @@ fn numeric_standard_cssom_writes_use_pdb_boundary() {
 
     style[idl] = invalid;
     eq(`${label}-${property}-invalid-preserves-query`, style.getPropertyValue(property), expected);
-    eq(`${label}-${property}-invalid-preserves-named-value`, Object.getOwnPropertyDescriptor(style, idl)?.value, expected);
+    eq(`${label}-${property}-invalid-preserves-named-value`, style[idl], expected);
   };
 
   for (const [idl, property, valid, invalid, expected] of cases) {

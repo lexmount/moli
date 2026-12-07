@@ -552,24 +552,6 @@ pub(crate) fn css_style_declaration_exposes_property_name(property: &str) -> boo
     CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES.contains(property)
 }
 
-static CSS_STYLE_DECLARATION_ENUMERATED_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    let mut names = CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES
-        .iter()
-        .map(String::as_str)
-        .filter(|name| {
-            name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                && !name.contains('-')
-                && *name != "cssFloat"
-        })
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    names
-});
-
-pub(crate) fn css_style_declaration_named_properties() -> &'static [&'static str] {
-    &CSS_STYLE_DECLARATION_ENUMERATED_NAMES
-}
-
 pub(crate) fn css_style_declaration_standard_property_names() -> &'static [&'static str] {
     &CSS_STYLE_DECLARATION_STANDARD_PROPERTY_NAMES
 }
@@ -672,11 +654,7 @@ use crate::css_style::css_wide_keyword;
 pub(crate) fn build_lightweight_css_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
-    crate::native_bridge::element::install_style_named_property_handlers(template);
-    let style = template
-        .new_instance(scope)
-        .expect("CSSStyleProperties wrapper should instantiate");
+    let style = v8::Object::new(scope);
     initialize_lightweight_css_style_declaration(scope, style);
     style
 }
@@ -717,6 +695,17 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
         "CSSStyleProperties" => {
             install_lightweight_css_style_prototype_template(scope, prototype, false);
             CssStylePropertiesPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            for_each_css_style_declaration_exposed_property_name(&mut |name| {
+                if name != "cssFloat" {
+                    install_style_property_template_accessor(
+                        scope,
+                        prototype,
+                        name,
+                        css_style_properties_property_getter_callback,
+                        css_style_properties_property_setter_callback,
+                    );
+                }
+            });
         }
         "CSSFontFaceDescriptors" => {
             install_lightweight_css_style_prototype_template(scope, prototype, true);
@@ -925,7 +914,9 @@ fn build_lightweight_style_accessor_template<'s>(
     data: Option<v8::Local<'s, v8::Value>>,
     length: i32,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let builder = v8::FunctionTemplate::builder(callback).length(length);
+    let builder = v8::FunctionTemplate::builder(callback)
+        .length(length)
+        .constructor_behavior(v8::ConstructorBehavior::Throw);
     match data {
         Some(data) => builder.data(data).build(scope),
         None => builder.build(scope),
@@ -947,14 +938,22 @@ fn install_lightweight_style_property_template_accessors<'s>(
     target: v8::Local<'s, v8::ObjectTemplate>,
 ) {
     for_each_css_style_declaration_exposed_property_name(&mut |name| {
-        install_lightweight_style_named_property_template_accessor(scope, target, name);
+        install_style_property_template_accessor(
+            scope,
+            target,
+            name,
+            style_named_property_getter_callback,
+            style_named_property_setter_callback,
+        );
     });
 }
 
-fn install_lightweight_style_named_property_template_accessor<'s>(
+fn install_style_property_template_accessor<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
     name: &str,
+    getter: impl v8::MapFnTo<v8::FunctionCallback>,
+    setter: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
     if let Some(name_value) = v8_string(scope, name) {
         let data = name_value.into();
@@ -963,8 +962,8 @@ fn install_lightweight_style_named_property_template_accessor<'s>(
             target,
             name,
             Some(data),
-            style_named_property_getter_callback,
-            style_named_property_setter_callback,
+            getter,
+            setter,
         );
     }
 }
@@ -974,16 +973,21 @@ fn install_descriptor_prototype_template_properties<'s>(
     prototype: v8::Local<'s, v8::ObjectTemplate>,
     properties: &[&str],
 ) {
+    let mut define = |name: &str| {
+        install_style_property_template_accessor(
+            scope,
+            prototype,
+            name,
+            style_named_property_getter_callback,
+            style_named_property_setter_callback,
+        );
+    };
     for name in properties {
-        install_lightweight_style_named_property_template_accessor(scope, prototype, name);
+        define(name);
         if let Some(camel_name) = camel_case_style_property_name(name)
             && camel_name != *name
         {
-            install_lightweight_style_named_property_template_accessor(
-                scope,
-                prototype,
-                &camel_name,
-            );
+            define(&camel_name);
         }
     }
 }
@@ -2576,7 +2580,7 @@ fn style_css_text_setter_callback<'s>(
     let _ = set_lightweight_css_style_css_text(scope, style, &parsed.value);
 }
 
-pub(crate) fn lightweight_style_named_property_value<'s>(
+fn lightweight_style_named_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     name: &str,
@@ -2591,7 +2595,7 @@ pub(crate) fn lightweight_style_named_property_value<'s>(
     ))
 }
 
-pub(crate) fn set_lightweight_style_named_property_value<'s>(
+fn set_lightweight_style_named_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     name: &str,
@@ -2611,6 +2615,30 @@ pub(crate) fn set_lightweight_style_named_property_value<'s>(
         notify_style_changed(scope, style);
     }
     true
+}
+
+fn css_style_properties_property_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !web_api_interfaces::CSSStyleProperties::is_instance(scope, args.this()) {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    }
+    style_named_property_getter_callback(scope, args, rv);
+}
+
+fn css_style_properties_property_setter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !web_api_interfaces::CSSStyleProperties::is_instance(scope, args.this()) {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    }
+    style_named_property_setter_callback(scope, args, rv);
 }
 
 fn style_named_property_getter_callback<'s>(
