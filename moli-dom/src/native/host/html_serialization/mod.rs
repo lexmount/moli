@@ -35,25 +35,21 @@ impl DomHost {
         serializable: bool,
         explicit: &[DomHandle],
         registry: Option<&ShadowRootRegistryAttributePolicy<'_>>,
+        element_registry_attribute: Option<&dyn Fn(DomHandle) -> bool>,
     ) -> Option<Vec<u16>> {
+        let mut options =
+            HtmlSerializationOptions::new(HtmlSerializationTarget::ChildrenOnly, scripting);
+        options.element_registry_attribute = element_registry_attribute;
         self.serialize_html_with_shadow_roots(
             handle,
-            HtmlSerializationOptions::new(HtmlSerializationTarget::ChildrenOnly, scripting),
+            options,
             ShadowRootInclusion::SerializableOrExplicit {
                 serializable,
                 explicit,
             },
             ShadowRootMarkupProfile::WebApi,
             registry,
-            |dom, node, options| {
-                serialize_html_utf16(
-                    dom,
-                    node,
-                    options.target,
-                    options.scripting_enabled_for_node,
-                    options.shadow_root_provider,
-                )
-            },
+            serialize_html_utf16,
         )
         .ok()
         .flatten()
@@ -66,22 +62,18 @@ impl DomHost {
         scripting: &dyn Fn(DomHandle) -> bool,
         inclusion: ShadowRootInclusion<'_>,
         registry: Option<&ShadowRootRegistryAttributePolicy<'_>>,
+        element_registry_attribute: Option<&dyn Fn(DomHandle) -> bool>,
     ) -> Option<Vec<u16>> {
+        let mut options =
+            HtmlSerializationOptions::new(HtmlSerializationTarget::IncludeNode, scripting);
+        options.element_registry_attribute = element_registry_attribute;
         self.serialize_html_with_shadow_roots(
             handle,
-            HtmlSerializationOptions::new(HtmlSerializationTarget::IncludeNode, scripting),
+            options,
             inclusion,
             ShadowRootMarkupProfile::WebApi,
             registry,
-            |dom, node, options| {
-                serialize_html_utf16(
-                    dom,
-                    node,
-                    options.target,
-                    options.scripting_enabled_for_node,
-                    options.shadow_root_provider,
-                )
-            },
+            serialize_html_utf16,
         )
         .ok()
         .flatten()
