@@ -1940,7 +1940,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     changed: bool,
     meta_refresh_candidates: Vec<super::meta_refresh::MetaRefreshMutationCandidate>,
     devtools_dom_mutations: Vec<super::devtools_mutations::DevToolsDomMutationFact>,
-    runtime_script_start_candidates: Vec<crate::mutation_coordinator::RuntimeScriptStartCandidate>,
+    post_connection_steps: Vec<crate::mutation_coordinator::RuntimePostConnectionStep>,
     removed_open_popovers: Vec<DomHandle>,
     svg_use_mutations: super::svg_use::SvgUseMutations,
     disconnected_svg_use_roots: Vec<DomHandle>,
@@ -1978,7 +1978,7 @@ pub(super) fn finish_runtime_mutation_effects(
         changed,
         meta_refresh_candidates,
         devtools_dom_mutations,
-        runtime_script_start_candidates,
+        post_connection_steps,
         removed_open_popovers,
         svg_use_mutations,
         disconnected_svg_use_roots,
@@ -1996,8 +1996,8 @@ pub(super) fn finish_runtime_mutation_effects(
 
     runtime.finish_meta_refresh_mutation_candidates(scope, host_ptr, meta_refresh_candidates);
 
-    for candidate in runtime_script_start_candidates {
-        finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
+    for candidate in post_connection_steps {
+        finish_runtime_post_connection_step(runtime, scope, host_ptr, candidate);
     }
 
     for popover in removed_open_popovers {
@@ -2088,13 +2088,27 @@ impl DocumentRuntime {
     }
 }
 
-pub(super) fn finish_runtime_script_start_candidate(
+pub(super) fn finish_runtime_post_connection_step(
     runtime: &mut DocumentRuntime,
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    candidate: crate::mutation_coordinator::RuntimeScriptStartCandidate,
+    candidate: crate::mutation_coordinator::RuntimePostConnectionStep,
 ) {
-    let node = candidate.into_node();
+    use crate::mutation_coordinator::RuntimePostConnectionStep;
+    let node = match candidate {
+        RuntimePostConnectionStep::Script(node) => node,
+        RuntimePostConnectionStep::Frame { host, document } => {
+            if runtime.dom_host.is_connected(host)
+                && runtime.dom_host.owner_document_handle(host) == Some(document)
+            {
+                let runtime = unsafe { &mut *host_ptr };
+                if let Some(work) = runtime.refresh_child_browsing_context(scope, host) {
+                    runtime.push_child_document_script_ready_input(work);
+                }
+            }
+            return;
+        }
+    };
     let Some(owner_document_handle) = runtime.dom_host.owner_document_handle(node) else {
         return;
     };
@@ -2335,7 +2349,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         changed: effects.did_change(),
         meta_refresh_candidates,
         devtools_dom_mutations,
-        runtime_script_start_candidates: Vec::new(),
+        post_connection_steps: Vec::new(),
         removed_open_popovers: effects.tree().removed_open_popovers().to_vec(),
         svg_use_mutations: super::svg_use::svg_use_mutations(dom_host, effects),
         disconnected_svg_use_roots: if dom_host.has_svg_use_candidates() {
@@ -2384,7 +2398,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     }
     record_dom_binding_timing("mutation.apply", started);
     result.changed = mutation_result.changed;
-    result.runtime_script_start_candidates = mutation_result.runtime_script_start_candidates;
+    result.post_connection_steps = mutation_result.post_connection_steps;
     result
 }
 
