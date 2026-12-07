@@ -1,6 +1,9 @@
 use super::*;
-use crate::native_bridge::WindowEnvironmentSettings;
 use crate::native_bridge::document::document_associated_window_for_handle;
+use crate::native_bridge::{
+    WindowEnvironmentSettings, node_runtime_and_handle_from_object_or_detached,
+    wrapped_handle_value_for_receiver,
+};
 
 const DOCUMENT_TIMELINE_SLOT: &str = "__moliDocumentTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliDocumentTimelineDocument";
@@ -80,13 +83,13 @@ pub(super) fn element_timeline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let (host_ptr, handle) = node_runtime_and_handle_from_object(scope, element).ok()?;
+    let (host_ptr, handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, element).ok()?;
     let document_handle = unsafe { &*host_ptr }
         .dom_host()
         .owner_document_handle(handle)?;
-    let document = unsafe { &mut *host_ptr }
-        .native_bridge_mut()
-        .wrap_handle_for_receiver(scope, host_ptr, element, document_handle)?;
+    let document = wrapped_handle_value_for_receiver(scope, host_ptr, element, document_handle)?;
+    let document = v8::Local::<v8::Object>::try_from(document).ok()?;
     document_timeline(scope, document)
 }
 
@@ -95,7 +98,8 @@ pub(super) fn current_time<'s>(
     timeline: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
     let document = get_private_object(scope, timeline, TIMELINE_DOCUMENT_SLOT)?;
-    let (host_ptr, handle) = node_runtime_and_handle_from_object(scope, document).ok()?;
+    let (host_ptr, handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, document).ok()?;
     let host = unsafe { &*host_ptr };
     let dispatch_scope = host.owner_dispatch_scope_for_node(handle)?;
     if host.window_document_handle_for_dispatch_scope(dispatch_scope) != Some(handle) {
