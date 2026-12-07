@@ -780,6 +780,14 @@ pub(super) struct ElementStylePrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLElement)]
 pub(super) struct HtmlElementStandardPrototypeDeclaration {
     #[webapi(
+        accessor_property = "htmlCustomElementRegistry",
+        enumerable,
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::HtmlCustomElementRegistry
+    )]
+    html_custom_element_registry: (),
+    #[webapi(
         accessor_property,
         enumerable,
         getter = node_title_getter_function,

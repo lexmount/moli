@@ -191,6 +191,7 @@ pub(super) enum DomStringReflection {
     HrColor,
     HrSize,
     HrWidth,
+    HtmlCustomElementRegistry,
     HtmlTimeDateTime,
     HtmlVersion,
     IframeAllow,
@@ -458,6 +459,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::HrWidth,
             DomStringReflectionDescriptor::new("HTMLHRElement", "width", "width"),
+        ),
+        (
+            DomStringReflection::HtmlCustomElementRegistry,
+            DomStringReflectionDescriptor::new(
+                "HTMLElement",
+                "customelementregistry",
+                "htmlCustomElementRegistry",
+            ),
         ),
         (
             DomStringReflection::HtmlTimeDateTime,
