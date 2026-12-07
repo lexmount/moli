@@ -3220,8 +3220,15 @@ impl DomHost {
                     ));
                 }
             }
-            if self.shadow_root_handle(handle).is_some() {
+            if let Some(shadow_root) = self.shadow_root_handle(handle) {
                 context.shadow_hosts.push(handle);
+                context
+                    .open_popovers
+                    .extend(self.shadow_including_subtree(shadow_root).filter(|&node| {
+                        self.node(node)
+                            .and_then(Node::as_element)
+                            .is_some_and(Element::popover_open)
+                    }));
             }
             stack.extend(self.child_handles_reversed(handle));
         }

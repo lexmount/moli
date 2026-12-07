@@ -2174,6 +2174,34 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_shadow_host_closes_its_open_popovers() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let outer = host.create_element("div");
+        let inner = host.create_element("div");
+        let outer_shadow = host.attach_shadow_root(outer, "open").unwrap();
+        let inner_shadow = host.attach_shadow_root(inner, "closed").unwrap();
+        let popover = host.create_element("div");
+        assert!(host.set_attribute(popover, "popover", "manual"));
+        assert!(host.append_child(body, outer));
+        assert!(host.append_child(outer_shadow, inner));
+        assert!(host.append_child(inner_shadow, popover));
+        assert!(host.set_popover_open(popover, true).did_change());
+
+        let removal = host.remove_child_effects(body, outer);
+        assert!(removal.did_change());
+        assert!(
+            !host
+                .node(popover)
+                .unwrap()
+                .as_element()
+                .unwrap()
+                .popover_open()
+        );
+    }
+
+    #[test]
     fn shadow_slot_assignment_uses_null_namespace_names() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         let shadow_host = host.create_element("div");
