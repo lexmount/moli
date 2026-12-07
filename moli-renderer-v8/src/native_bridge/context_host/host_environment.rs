@@ -1073,6 +1073,12 @@ impl PageScriptHost {
         self.install_prepared_style_sheets_for_document(document);
     }
 
+    pub(crate) fn note_preferred_stylesheet_set_change(&mut self, document: DomHandle) {
+        self.style_engine
+            .mark_document_stylesheet_set_dirty(document);
+        self.clear_layout_rect_cache();
+    }
+
     pub(crate) fn apply_stylesheet_owner_changes(&mut self, changes: &[DomStylesheetOwnerChange]) {
         for change in changes {
             let reprocesses = match change.kind() {

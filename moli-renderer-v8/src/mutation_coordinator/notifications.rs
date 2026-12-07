@@ -118,6 +118,12 @@ pub(crate) fn notify_native_dom_mutation(
     if !effects.stylesheet_owners().changes().is_empty() {
         host.apply_stylesheet_owner_changes(effects.stylesheet_owners().changes());
     }
+    for &document in effects
+        .stylesheet_owners()
+        .preferred_set_changed_documents()
+    {
+        host.note_preferred_stylesheet_set_change(document);
+    }
     host.note_app_manifest_link_mutation(dom_host, effects);
 
     let profile = moli_trace::cpu_profile_enabled();

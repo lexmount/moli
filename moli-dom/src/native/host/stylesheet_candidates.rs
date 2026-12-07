@@ -1,4 +1,5 @@
 use std::{collections::HashMap, sync::Arc};
+use thin_vec::ThinVec;
 
 use super::*;
 
@@ -47,6 +48,7 @@ impl StylesheetCandidateTreeScopeSnapshots {
 pub(crate) struct StylesheetCandidateChanges {
     registered: Vec<StylesheetCandidateTransition>,
     unregistered: Vec<StylesheetCandidateTransition>,
+    preferred_set_changed_documents: ThinVec<DomHandle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +78,19 @@ impl StylesheetCandidateChanges {
     pub(super) fn merge(&mut self, other: Self) {
         self.registered.extend(other.registered);
         self.unregistered.extend(other.unregistered);
+        for document in other.preferred_set_changed_documents {
+            self.record_preferred_set_change(document);
+        }
+    }
+
+    pub(super) fn preferred_set_changed_documents(&self) -> &[DomHandle] {
+        &self.preferred_set_changed_documents
+    }
+
+    pub(super) fn record_preferred_set_change(&mut self, document: DomHandle) {
+        if !self.preferred_set_changed_documents.contains(&document) {
+            self.preferred_set_changed_documents.push(document);
+        }
     }
 
     pub(super) fn record_registered(&mut self, owner: DomHandle, tree_scope: DomHandle) {
@@ -179,6 +194,7 @@ impl NativeDom {
             connected,
             false,
             true,
+            false,
             false,
         );
     }

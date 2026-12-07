@@ -271,6 +271,7 @@ impl NativeDom {
             parent_connected,
             commit_candidate_registration,
             true,
+            is_atomic_move,
         );
         let inserted_base_state_owner = inserted_changes.contains_base_state_owner;
         changes.merge(inserted_changes);
@@ -415,6 +416,7 @@ impl NativeDom {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::native::host) fn retarget_subtree_and_register_stylesheet_candidates(
         &mut self,
         root: NativeNodeId,
@@ -423,6 +425,7 @@ impl NativeDom {
         in_document_tree: bool,
         commit_registration: bool,
         detect_base_state_owner: bool,
+        is_atomic_move: bool,
     ) -> OwnerLifecycleChanges {
         let tree_scope = self.stylesheet_candidate_tree_scope_for_node(root);
         let mutation = tree_scope
@@ -430,6 +433,7 @@ impl NativeDom {
             .unwrap_or(StylesheetCandidateRegistryMutation::None);
         let mut traversal =
             OwnerLifecycleTraversal::new(mutation, tree_scope, false, detect_base_state_owner);
+        traversal.is_atomic_move = is_atomic_move;
         self.retarget_owner_lifecycle_subtree(
             root,
             owner_document,
@@ -552,6 +556,14 @@ impl NativeDom {
                 StylesheetCandidateRegistryMutation::Register
             ) {
                 self.process_meta_referrer(handle);
+                if !traversal.is_atomic_move
+                    && let Some(document) = self.process_meta_default_style(handle)
+                {
+                    traversal
+                        .changes
+                        .stylesheet_candidates
+                        .record_preferred_set_change(document);
+                }
             }
             stack.extend(self.child_ids_reversed(handle).map(|child| {
                 (
@@ -569,5 +581,26 @@ impl NativeDom {
                 stack.push((contents, Some(document), false, false, false));
             }
         }
+    }
+
+    fn process_meta_default_style(&mut self, handle: NativeNodeId) -> Option<NativeNodeId> {
+        let element = self.node(handle)?.as_element()?;
+        if !element.is_html_element("meta")
+            || !element
+                .attribute_ns("", "http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("default-style"))
+        {
+            return None;
+        }
+        let name = element
+            .attribute_ns("", "content")
+            .filter(|name| !name.is_empty())?;
+        let document = self.document_tree_owner(handle)?;
+        let name = name.to_owned();
+        self.node_mut(document)?
+            .data_mut()
+            .as_document_mut()?
+            .set_preferred_stylesheet_set_name(&name)
+            .then_some(document)
     }
 }
