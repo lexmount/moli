@@ -2842,6 +2842,74 @@ self.addEventListener("fetch", event => {
         .expect("ServiceWorker opaque-response page should close");
 }
 #[tokio::test(flavor = "multi_thread")]
+async fn owner_scheduler_runs_service_worker_xhr_fallback_while_page_tasks_stay_ready() {
+    let (base_url, server) = spawn_owner_service_worker_response_sequence(vec![
+        (
+            "/app/worker.js",
+            "text/javascript; charset=utf-8",
+            r#"
+self.addEventListener('activate', event => event.waitUntil(clients.claim()));
+self.addEventListener('fetch', event => {
+  if (new URL(event.request.url).pathname.endsWith('/handled')) {
+    event.respondWith(new Response('handled'));
+  }
+});
+"#,
+        ),
+        ("/app/detail", "text/plain; charset=utf-8", "ok"),
+    ])
+    .await;
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse(&format!("{base_url}/app/page.html")).unwrap(),
+        "<!doctype html><body>Service Worker XHR during ready page tasks</body>",
+    )
+    .await;
+    let (reply, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        page.run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: r#"(async () => {
+  await navigator.serviceWorker.register('worker.js', {scope: './'});
+  if (!navigator.serviceWorker.controller) {
+    await new Promise(resolve => {
+      navigator.serviceWorker.addEventListener('controllerchange', resolve, {once: true});
+    });
+  }
+  return new Promise(resolve => {
+    const limit = 20000;
+    let turns = 0;
+    const receiver = new BroadcastChannel('xhr-during-page-tasks');
+    const sender = new BroadcastChannel('xhr-during-page-tasks');
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', 'detail');
+    xhr.addEventListener('loadend', () => {
+      receiver.close();
+      sender.close();
+      resolve(xhr.status === 200 && turns < limit);
+    });
+    receiver.onmessage = () => {
+      if (++turns < limit) sender.postMessage(null);
+      if (turns === 1) xhr.send();
+    };
+    sender.postMessage(null);
+  });
+})()"#
+                .to_owned(),
+            await_promise: true,
+        }),
+    )
+    .await
+    .expect("the controlled XHR must complete while page tasks are still scheduled")
+    .unwrap();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!(true)));
+    server.await.unwrap();
+    page.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owner_scheduler_bounds_ordinary_starvation_of_document_lifecycle() {
     let runtime = JsRuntime::initialize();
     let loader =

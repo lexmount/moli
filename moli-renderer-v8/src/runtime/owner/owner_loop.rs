@@ -171,6 +171,17 @@ impl RendererOwnerHandle {
                 if !pending_turns.has_owner_maintenance_turn() {
                     self.enqueue_one_due_owner_maintenance_turn(&mut pending_turns);
                 }
+                // Service Worker completions can start or finish a Page's
+                // network requests even while the Page keeps posting tasks.
+                if !pending_turns.has_service_worker_service_lane_turn() {
+                    match service_worker_wake_rx.try_recv() {
+                        Ok(wake) => {
+                            self.handle_service_worker_runtime_wake(wake, &mut pending_turns)
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => {}
+                        Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    }
+                }
                 // IO Inspector ingress is independent of normal owner command
                 // admission. Give at most one command an owner execution
                 // chance at each boundary, then continue with the ordinary
@@ -491,15 +502,6 @@ impl RendererOwnerHandle {
                 match shared_worker_wake_rx.try_recv() {
                     Ok(wake) => {
                         self.handle_shared_worker_runtime_wake(wake, &mut pending_turns);
-                        continue;
-                    }
-                    Err(mpsc::error::TryRecvError::Empty) => {}
-                    Err(mpsc::error::TryRecvError::Disconnected) => break,
-                }
-
-                match service_worker_wake_rx.try_recv() {
-                    Ok(wake) => {
-                        self.handle_service_worker_runtime_wake(wake, &mut pending_turns);
                         continue;
                     }
                     Err(mpsc::error::TryRecvError::Empty) => {}
