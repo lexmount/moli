@@ -1,6 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use crate::{
+    document_runtime::{ConnectedLoadOperation, ConnectedStyleImportRoot},
     dom::NodeId,
     frame_owner_model::{DocumentLoadDelayTokenId, FrameDocumentOwner},
     stylesheet_blocking::{
@@ -15,14 +19,29 @@ pub(crate) enum FrameDocumentStylesheetAdmission {
 
 pub(crate) struct FrameDocumentStylesheetCompletion {
     pub(crate) node_ids: Vec<NodeId>,
-    pub(crate) import_roots: Vec<crate::document_runtime::ConnectedStyleImportRoot>,
+    pub(crate) imports: Vec<FrameDocumentStylesheetImport>,
     pub(crate) load_delay_token: DocumentLoadDelayTokenId,
+}
+
+#[derive(Debug)]
+pub(crate) struct FrameDocumentStylesheetImport {
+    pub(crate) root: ConnectedStyleImportRoot,
+    pub(crate) connected_load: Option<Arc<ConnectedLoadOperation>>,
+}
+
+impl FrameDocumentStylesheetImport {
+    pub(crate) fn new(root: ConnectedStyleImportRoot) -> Self {
+        Self {
+            root,
+            connected_load: None,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct FrameDocumentStylesheetEntry {
     node_ids: HashMap<NodeId, bool>,
-    import_roots: Vec<crate::document_runtime::ConnectedStyleImportRoot>,
+    imports: Vec<FrameDocumentStylesheetImport>,
     load_delay_token: DocumentLoadDelayTokenId,
 }
 
@@ -47,7 +66,7 @@ impl FrameDocumentStylesheetStore {
         &mut self,
         owner: FrameDocumentOwner,
         input: &DocumentOwnedStylesheetDiscoveryInput,
-        import_root: Option<crate::document_runtime::ConnectedStyleImportRoot>,
+        import_root: Option<ConnectedStyleImportRoot>,
         acquire_load_delay: impl FnOnce() -> Option<DocumentLoadDelayTokenId>,
     ) -> FrameDocumentStylesheetAdmission {
         let signature = input.signature().clone();
@@ -58,7 +77,9 @@ impl FrameDocumentStylesheetStore {
                 .insert(input.node_id(), input.blocks_scripts())
                 .is_none();
             if added {
-                entry.import_roots.extend(import_root);
+                entry
+                    .imports
+                    .extend(import_root.map(FrameDocumentStylesheetImport::new));
             }
             tracing::debug!(
                 owner = ?owner,
@@ -81,7 +102,10 @@ impl FrameDocumentStylesheetStore {
             signature.clone(),
             FrameDocumentStylesheetEntry {
                 node_ids: HashMap::from([(input.node_id(), input.blocks_scripts())]),
-                import_roots: import_root.into_iter().collect(),
+                imports: import_root
+                    .map(FrameDocumentStylesheetImport::new)
+                    .into_iter()
+                    .collect(),
                 load_delay_token,
             },
         );
@@ -97,6 +121,24 @@ impl FrameDocumentStylesheetStore {
             "accepted child parser stylesheet for document owner"
         );
         FrameDocumentStylesheetAdmission::Start(load_delay_token)
+    }
+
+    pub(crate) fn subscribe_connected_import_load(
+        &mut self,
+        owner: FrameDocumentOwner,
+        root: &ConnectedStyleImportRoot,
+        operation: &Arc<ConnectedLoadOperation>,
+    ) -> bool {
+        let Some(import) = self.documents.get_mut(&owner).and_then(|entries| {
+            entries
+                .values_mut()
+                .flat_map(|entry| &mut entry.imports)
+                .find(|import| import.root == *root)
+        }) else {
+            return false;
+        };
+        import.connected_load = Some(Arc::clone(operation));
+        true
     }
 
     pub(crate) fn take_completion(
@@ -124,7 +166,7 @@ impl FrameDocumentStylesheetStore {
         );
         Some(FrameDocumentStylesheetCompletion {
             node_ids: entry.node_ids.into_keys().collect(),
-            import_roots: entry.import_roots,
+            imports: entry.imports,
             load_delay_token,
         })
     }
@@ -137,15 +179,22 @@ impl FrameDocumentStylesheetStore {
 
     /// Revoke this processing's install and script-blocking authority without
     /// discarding the shared resource or the token its completion must settle.
-    pub(crate) fn invalidate_owner(&mut self, node_id: NodeId) -> Vec<FrameDocumentOwner> {
+    pub(crate) fn invalidate_owner(
+        &mut self,
+        node_id: NodeId,
+        revoked_loads: &mut Vec<Arc<ConnectedLoadOperation>>,
+    ) -> Vec<FrameDocumentOwner> {
         let mut affected_documents = Vec::new();
         for (&document, entries) in &mut self.documents {
             let mut removed_blocker = false;
             for entry in entries.values_mut() {
                 removed_blocker |= entry.node_ids.remove(&node_id) == Some(true);
-                entry
-                    .import_roots
-                    .retain(|root| root.owner.index() != node_id.index());
+                revoked_loads.extend(
+                    entry
+                        .imports
+                        .extract_if(.., |import| import.root.owner.index() == node_id.index())
+                        .filter_map(|import| import.connected_load),
+                );
             }
             if removed_blocker {
                 affected_documents.push(document);
@@ -154,19 +203,23 @@ impl FrameDocumentStylesheetStore {
         affected_documents
     }
 
-    pub(crate) fn remove_document(&mut self, owner: FrameDocumentOwner) -> usize {
-        let removed = self
-            .documents
-            .remove(&owner)
-            .map_or(0, |entries| entries.len());
-        if removed != 0 {
-            tracing::debug!(
-                owner = ?owner,
-                removed,
-                "retired child parser stylesheet readiness with document owner"
-            );
-        }
-        removed
+    pub(crate) fn remove_document(
+        &mut self,
+        owner: FrameDocumentOwner,
+    ) -> Vec<Arc<ConnectedLoadOperation>> {
+        let Some(entries) = self.documents.remove(&owner) else {
+            return Vec::new();
+        };
+        tracing::debug!(
+            ?owner,
+            removed = entries.len(),
+            "retired child parser stylesheet readiness with document owner"
+        );
+        entries
+            .into_values()
+            .flat_map(|entry| entry.imports)
+            .filter_map(|import| import.connected_load)
+            .collect()
     }
 }
 
@@ -227,7 +280,7 @@ mod tests {
                 .take_completion(owner, input.signature(), token)
                 .is_none()
         );
-        assert_eq!(store.remove_document(owner), 0);
+        assert!(!store.documents.contains_key(&owner));
     }
 
     #[test]
@@ -263,7 +316,7 @@ mod tests {
                 .take_completion(owner, input.signature(), load_delay_token)
                 .is_none()
         );
-        assert_eq!(store.remove_document(owner), 0);
+        assert!(!store.documents.contains_key(&owner));
         assert!(!store.has_pending(owner));
 
         let replacement_owner =
@@ -309,7 +362,10 @@ mod tests {
             FrameDocumentStylesheetAdmission::Joined
         ));
         assert!(store.has_pending(owner));
-        assert_eq!(store.invalidate_owner(blocking.node_id()), vec![owner]);
+        assert_eq!(
+            store.invalidate_owner(blocking.node_id(), &mut Vec::new()),
+            vec![owner]
+        );
         assert!(
             !store.has_pending(owner),
             "only current subscribers can block scripts"

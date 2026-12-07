@@ -130,10 +130,10 @@ impl ChildDocumentScriptReadyTaskLedger {
             .collect()
     }
 
-    fn has_owner(&self, owner: FrameDocumentTaskOwner) -> bool {
-        self.pending
-            .values()
-            .any(|pending| pending.target.document_owner() == owner)
+    fn has_queued_task_for_owner(&self, owner: FrameDocumentTaskOwner) -> bool {
+        self.pending.values().any(|pending| {
+            !pending.waiting_for_stylesheets && pending.target.document_owner() == owner
+        })
     }
 }
 
@@ -301,11 +301,12 @@ impl PageScriptHost {
         .then_some(pending.target)
     }
 
-    pub(crate) fn has_pending_child_document_script_ready_task_for_owner(
+    pub(crate) fn has_queued_child_document_script_ready_task_for_owner(
         &self,
         owner: FrameDocumentTaskOwner,
     ) -> bool {
-        self.child_document_script_ready_tasks.has_owner(owner)
+        self.child_document_script_ready_tasks
+            .has_queued_task_for_owner(owner)
     }
 
     pub(crate) fn take_pending_child_document_script_ready_task(

@@ -133,8 +133,10 @@ impl PageScriptHost {
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);
         self.drop_child_browsing_context_subtree(document_handle);
-        self.frame_document_stylesheets
+        let stylesheet_imports = self
+            .frame_document_stylesheets
             .remove_document(retired_owner.document_owner());
+        self.cancel_connected_child_stylesheet_imports(stylesheet_imports);
         self.cancel_child_document_script_work_for_owner(handle, retired_owner);
         self.retire_child_frame_realm_materialization_request(handle, retired_owner);
         self.note_style_subtree_context_change(document_handle);
