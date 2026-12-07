@@ -2103,28 +2103,34 @@ fn css_style_declaration_validates_env_function_syntax() {
   const live = document.createElement('div').style;
   live.width = 'env(safe-area-inset-top, )';
   const liveValid = live.getPropertyValue('width');
-  live.width = 'env(safe-area-inset-top ())';
+  live.width = 'env({safe-area-inset-top} ())';
   const liveAfterInvalid = live.getPropertyValue('width');
   live.top = 'env(test 0 1, green)';
   const liveIndexed = live.getPropertyValue('top');
-  live.top = 'env(test1 test2, green)';
+  live.top = 'env({test} 0, green)';
   const liveAfterInvalidIndex = live.getPropertyValue('top');
+  live.top = 'env(test1 test2, green)';
+  const liveAfterUnresolvedName = live.getPropertyValue('top');
 
   const sheet = new CSSStyleSheet();
   sheet.insertRule('div {}');
   const rule = sheet.cssRules[0].style;
   rule.setProperty('width', 'env(safe-area-inset-top,)');
   const ruleValid = rule.getPropertyValue('width');
-  rule.setProperty('width', 'env(safe-area-inset-top(),)');
+  rule.setProperty('width', 'env({},)');
   const ruleAfterInvalid = rule.getPropertyValue('width');
+  rule.setProperty('width', 'env(safe-area-inset-top(),)');
+  const ruleAfterUnresolvedName = rule.getPropertyValue('width');
 
   return [
     liveValid,
     liveAfterInvalid,
     liveIndexed,
     liveAfterInvalidIndex,
+    liveAfterUnresolvedName,
     ruleValid,
     ruleAfterInvalid,
+    ruleAfterUnresolvedName,
     CSS.supports('background', 'env(test)'),
     CSS.supports('background', 'env(test, )'),
     CSS.supports('background', 'env()'),
@@ -2137,7 +2143,7 @@ fn css_style_declaration_validates_env_function_syntax() {
 
     assert_eq!(
         result,
-        "env(safe-area-inset-top, )|env(safe-area-inset-top, )|env(test 0 1, green)|env(test 0 1, green)|env(safe-area-inset-top,)|env(safe-area-inset-top,)|true|true|false|false"
+        "env(safe-area-inset-top, )|env(safe-area-inset-top, )|env(test 0 1, green)|env(test 0 1, green)|env(test1 test2, green)|env(safe-area-inset-top,)|env(safe-area-inset-top,)|env(safe-area-inset-top(),)|true|true|false|true"
     );
 }
 #[test]

@@ -33,7 +33,7 @@ fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
     style.getPropertyValue('margin-top')
   ].join(',');
 
-  style.cssText = 'width: var(--x ()); expando: var(--prop); color: /* drop */ var(--prop)  /* keep */ var(--prop);';
+  style.cssText = 'width: var({--x} ()); expando: var(--prop); color: /* drop */ var(--prop)  /* keep */ var(--prop);';
   const validation = [
     style.getPropertyValue('width'),
     style.getPropertyValue('expando'),
