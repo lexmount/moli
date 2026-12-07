@@ -544,6 +544,23 @@ where
         })
     }
 
+    /// Part of the one rendered space of a collapsed whitespace run, measured
+    /// across that space, that `utf16_range` meets. Every character of the run
+    /// is that space, and a caret past its first character sits after it.
+    fn collapsed_space_part(
+        run: &Range<usize>,
+        utf16_range: &Range<usize>,
+    ) -> Option<(usize, usize)> {
+        if !utf16_range.is_empty() {
+            return (run.start < utf16_range.end && utf16_range.start < run.end).then_some((0, 1));
+        }
+        match utf16_range.start {
+            point if point < run.start || point > run.end => None,
+            point if point > run.start => Some((1, 1)),
+            _ => Some((0, 0)),
+        }
+    }
+
     pub(super) fn text_range_rects_for_output(
         &self,
         output: &LayoutNodeOutput,
@@ -567,6 +584,7 @@ where
                     box_id,
                     line_index,
                     source_utf16_range,
+                    collapsed_space,
                     rtl,
                     ..
                 } = &fragment.kind
@@ -576,7 +594,9 @@ where
                 let source_len = source_utf16_range
                     .end
                     .saturating_sub(source_utf16_range.start);
-                let (selected_start, selected_end) = if utf16_range.is_empty() {
+                let (selected_start, selected_end) = if *collapsed_space {
+                    Self::collapsed_space_part(source_utf16_range, &utf16_range)?
+                } else if utf16_range.is_empty() {
                     if utf16_range.start < source_utf16_range.start
                         || utf16_range.start > source_utf16_range.end
                     {
@@ -598,7 +618,11 @@ where
                         end.saturating_sub(source_utf16_range.start),
                     )
                 };
-                let denominator = source_len.max(1) as f32;
+                let denominator = if *collapsed_space {
+                    1.0
+                } else {
+                    source_len.max(1) as f32
+                };
                 let start_ratio = selected_start as f32 / denominator;
                 let end_ratio = selected_end as f32 / denominator;
                 let visual_start_ratio = if *rtl { 1.0 - end_ratio } else { start_ratio };
