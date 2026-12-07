@@ -284,13 +284,14 @@ pub(super) use content::{
     set_inner_text_in_reaction_scope, title_text_getter_function, title_text_setter_function,
 };
 pub(super) use dataset::{build_dom_string_map_wrapper_template, node_dataset_getter_function};
+#[cfg(feature = "devtools")]
+pub(crate) use details_dialog::light_dismiss_dialogs_for_pointer_event;
 use details_dialog::{
     close_dialog_element, details_open_getter_function, details_open_setter_function,
     dialog_close_callback, dialog_closed_by_getter_function, dialog_closed_by_setter_function,
-    dialog_open_getter_function, dialog_open_setter_function,
-    dialog_request_close_callback, dialog_return_value_getter_function,
-    dialog_return_value_setter_function, dialog_show_callback, dialog_show_modal_callback,
-    perform_summary_click_default_action,
+    dialog_open_getter_function, dialog_open_setter_function, dialog_request_close_callback,
+    dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
+    dialog_show_modal_callback, perform_summary_click_default_action,
 };
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,

@@ -72,6 +72,25 @@ impl DomHost {
             })
     }
 
+    pub fn last_open_dialog(&self, document: DomHandle) -> Option<DomHandle> {
+        self.node(document)?.as_document()?.last_open_dialog()
+    }
+
+    pub fn dialog_opening(&self, document: DomHandle, dialog: DomHandle) -> Option<u64> {
+        self.node(document)?.as_document()?.dialog_opening(dialog)
+    }
+
+    pub fn replace_dialog_pointerdown_target(
+        &mut self,
+        document: DomHandle,
+        target: Option<DomHandle>,
+    ) -> Option<DomHandle> {
+        self.node_mut(document)?
+            .data_mut()
+            .as_document_mut()?
+            .replace_dialog_pointerdown_target(target)
+    }
+
     pub fn is_inert_in_document(&self, node: DomHandle) -> bool {
         let modal = self
             .owner_document_handle(node)
