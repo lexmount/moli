@@ -566,28 +566,21 @@ pub(crate) fn project_paint(
 }
 
 #[cfg(feature = "devtools")]
-pub(crate) fn solve_svg_layout(
-    runtime: &PageScriptHost,
-    document: DomHandle,
-    document_viewport: moli_layout::LayoutViewport,
+pub(crate) fn solve_svg_layout<'host>(
+    runtime: &'host PageScriptHost,
+    reads: &RefCell<StyleObservation<'host>>,
     node: DomHandle,
     style: &ResolvedLayoutStyle,
     viewport: LayoutSize,
     options: InlineSvgSolveOptions<'_, DomHandle>,
     services: &mut DocumentLayoutServices,
 ) -> Option<Arc<SvgLayoutResult<DomHandle>>> {
-    let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
-        runtime,
-        document,
-        document_viewport,
-        None,
-    ));
     collect_input(
         runtime,
         node,
         style,
         viewport,
-        &reads,
+        reads,
         Some(&RefCell::new(services)),
         options,
     )
