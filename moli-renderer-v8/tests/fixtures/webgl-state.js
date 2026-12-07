@@ -71,6 +71,10 @@
       equal([gl.getError(), gl.getError()], [gl.INVALID_OPERATION, gl.NO_ERROR], 'depth range error');
       gl.depthRange(-1, 2);
       equal(query('DEPTH_RANGE'), [0, 1], 'depth range clamp');
+      gl.depthRange(NaN, 0.75);
+      equal(query('DEPTH_RANGE'), [0, 0.75], 'NaN near depth clamps to zero');
+      gl.depthRange(0.25, NaN);
+      equal(query('DEPTH_RANGE'), [0.25, 0], 'NaN far depth clamps to zero');
       let conversions = 0;
       gl.clearColor({ valueOf() { conversions++; return 0.25; } }, 0, 0, 1);
       check(conversions === 1, 'float argument conversion');
