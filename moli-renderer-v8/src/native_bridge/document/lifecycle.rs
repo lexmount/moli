@@ -493,16 +493,20 @@ impl PageScriptHost {
         if unsafe { &*host_ptr }.current_main_document_task_owner() != owner {
             return;
         }
-        let replacement_url = entry_document.and_then(|entry| {
-            unsafe { &*host_ptr }.document_open_replacement_url(scope, document_handle, entry)
-        });
+        let javascript_navigation =
+            unsafe { &*host_ptr }.root_document_open_is_javascript_navigation();
+        let replacement_url = entry_document
+            .filter(|_| !javascript_navigation)
+            .and_then(|entry| {
+                unsafe { &*host_ptr }.document_open_replacement_url(scope, document_handle, entry)
+            });
         let url_changed = replacement_url
             .as_ref()
             .is_some_and(|url| url != unsafe { &mut *host_ptr }.document_url());
         if let Some(url) = replacement_url.as_ref() {
             unsafe { &mut *host_ptr }.set_document_url(url.clone());
         }
-        Self::open_root_document(scope, host_ptr);
+        Self::open_root_document(scope, host_ptr, javascript_navigation);
         if let Some(url) = replacement_url
             && let Some(window) =
                 super::document_associated_window_for_handle(scope, host_ptr, document_handle)

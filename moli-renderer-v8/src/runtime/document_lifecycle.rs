@@ -595,6 +595,10 @@ impl RendererDocumentLifecycleJournalHandle {
         self.0.borrow_mut().next_document_open_start_reason = reason;
     }
 
+    pub(crate) fn next_document_open_start_reason(&self) -> RendererLifecycleStartReason {
+        self.0.borrow().next_document_open_start_reason
+    }
+
     pub(crate) fn did_open_document(&self) {
         let mut journal = self.0.borrow_mut();
         let start_reason = std::mem::replace(
