@@ -1,4 +1,5 @@
 use super::*;
+use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn page_vm_child_classic_resource_completion_queues_child_frame_work() {
@@ -290,29 +291,37 @@ async fn page_vm_child_parser_removing_body_stylesheet_resumes_tokenizer() {
     child_parser_removes_pending_stylesheet(true).await;
 }
 
+async fn hold_child_stylesheet_response() -> (
+    Url,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (request_seen, request) = oneshot::channel();
+    let (release, response) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let head = read_http_request_head(&mut stream).await.unwrap();
+        assert!(head.starts_with("GET /held.css "));
+        request_seen.send(()).unwrap();
+        if response.await.is_err() {
+            return;
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let url = Url::parse(&format!("http://{address}/page")).unwrap();
+    (url, request, release, server)
+}
+
 async fn child_parser_removes_pending_stylesheet(in_body: bool) {
     run_page_vm_async_test(async move {
-        use tokio::sync::oneshot;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (request_seen, request) = oneshot::channel();
-        let (release, response) = oneshot::channel();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let head = read_http_request_head(&mut stream).await.unwrap();
-            assert!(head.starts_with("GET /held.css "));
-            request_seen.send(()).unwrap();
-            if response.await.is_err() {
-                return;
-            }
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-        });
+        let (url, request, release, server) = hold_child_stylesheet_response().await;
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
-        let url = Url::parse(&format!("http://{address}/page")).unwrap();
         let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
         let local_executor = page_vm.local_executor.clone();
 
@@ -349,19 +358,27 @@ testFrame.srcdoc = `{entry}
                     .unwrap();
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
                 assert_eq!(
-                    page_vm.vm_mut().eval("!!testFrame.contentDocument.getElementById('tail')")?,
+                    page_vm
+                        .vm_mut()
+                        .eval("!!testFrame.contentDocument.getElementById('tail')")?,
                     "false"
                 );
 
                 if !in_body {
-                    page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('other').remove()")?;
+                    page_vm
+                        .vm_mut()
+                        .eval("testFrame.contentDocument.getElementById('other').remove()")?;
                     assert_eq!(
-                        page_vm.run_next_child_frame_task_source_for_semantic_test().await,
+                        page_vm
+                            .run_next_child_frame_task_source_for_semantic_test()
+                            .await,
                         None,
                         "a second link sharing the request must still block the script"
                     );
                 }
-                page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('held').remove()")?;
+                page_vm
+                    .vm_mut()
+                    .eval("testFrame.contentDocument.getElementById('held').remove()")?;
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
                 if in_body {
                     run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
@@ -379,10 +396,86 @@ testFrame.srcdoc = `{entry}
                 .await;
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "true");
                 assert_eq!(
-                    page_vm.vm_mut().eval("!!testFrame.contentDocument.getElementById('tail')")?,
+                    page_vm
+                        .vm_mut()
+                        .eval("!!testFrame.contentDocument.getElementById('tail')")?,
                     "true"
                 );
                 release.send(()).unwrap();
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_style_disabled_attribute_keeps_import_blocking() {
+    run_page_vm_async_test(async move {
+        let (url, request, release, server) = hold_child_stylesheet_response().await;
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
+        let local_executor = page_vm.local_executor.clone();
+
+        local_executor
+            .run(async move {
+                let mut page_vm = page_vm;
+                page_vm.vm_mut().eval(
+                    r#"
+globalThis.ranChildScript = false;
+globalThis.testFrame = document.createElement('iframe');
+testFrame.srcdoc = `<head>
+  <style id="held">@import url("/held.css");</style>
+  <script>parent.ranChildScript = true;<\/script>
+</head>`;
+(document.body || document.documentElement).append(testFrame);
+"#,
+                )?;
+                run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                    &mut page_vm,
+                    ChildFrameSemanticTurnKind::NavigationCommit,
+                    "child with pending style import",
+                )
+                .await;
+                run_expected_child_realm_materialization_for_wait(
+                    &mut page_vm,
+                    "child style import",
+                )
+                .await;
+                tokio::time::timeout(Duration::from_secs(10), request)
+                    .await
+                    .expect("the child must request the style import")
+                    .unwrap();
+                assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
+
+                page_vm.vm_mut().eval(
+                    "testFrame.contentDocument.getElementById('held').setAttribute('disabled', '')",
+                )?;
+                assert_eq!(
+                    page_vm
+                        .run_next_child_frame_task_source_for_semantic_test()
+                        .await,
+                    None,
+                    "the style content attribute must leave the script waiting for its import"
+                );
+                assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
+
+                release.send(()).unwrap();
+                let completion = take_child_stylesheet_test_completion(&mut page_vm).await;
+                assert!(matches!(
+                    completion.terminal(),
+                    RendererPageResourceTerminal::ChildBlockingStylesheet { .. }
+                ));
+                page_vm.apply_selected_page_resource_completion_turn(completion)?;
+                run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                    &mut page_vm,
+                    ChildFrameSemanticTurnKind::DocumentScriptReady,
+                    "run the parser-blocking script after the import completes",
+                )
+                .await;
+                assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "true");
                 Ok::<_, anyhow::Error>(())
             })
             .await

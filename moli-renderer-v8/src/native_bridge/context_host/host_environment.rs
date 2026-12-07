@@ -1084,6 +1084,7 @@ impl PageScriptHost {
                     namespace.is_none()
                         && crate::document_runtime::attribute_reprocesses_connected_stylesheet(
                             local_name,
+                            self.dom_host().is_inline_style_sheet_owner(change.owner()),
                         )
                 }
                 _ => true,

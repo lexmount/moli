@@ -325,8 +325,7 @@ impl DocumentRuntime {
                     local_name,
                 } => {
                     namespace.is_none()
-                        && ((is_inline_style && local_name == "type")
-                            || (is_link && attribute_reprocesses_connected_stylesheet(local_name)))
+                        && attribute_reprocesses_connected_stylesheet(local_name, is_inline_style)
                 }
                 DomStylesheetOwnerChangeKind::Unregistered
                 | DomStylesheetOwnerChangeKind::TreeConnectionChanged { connected: false } => {

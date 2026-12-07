@@ -475,7 +475,7 @@ impl MoliStyleEngine {
             } = change.kind()
                 && (namespace.is_some()
                     || !crate::document_runtime::attribute_reprocesses_connected_stylesheet(
-                        local_name,
+                        local_name, false,
                     ))
             {
                 continue;
