@@ -266,6 +266,10 @@ fn navigation_entry_get_state_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let this = args.this();
+    if !navigation_entry_is_active(scope, this) {
+        rv.set_undefined();
+        return;
+    }
     let state =
         navigation_entry_state_snapshot(scope, this).unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(state);
@@ -302,7 +306,7 @@ fn navigation_entry_url_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if !navigation_entry_is_active(scope, args.this()) {
-        rv.set(v8::null(scope).into());
+        rv.set(v8::String::empty(scope).into());
         return;
     }
     let owner = runtime_window_owner(scope, args.this());

@@ -121,33 +121,45 @@ document.getElementById('frame').srcdoc =
 fn detached_iframe_navigation_entry_properties_are_invalidated() {
     let mut vm = new_storage_test_vm("https://detached-navigation-entry.test/page.html");
 
+    vm.eval(
+        r#"
+const frame = document.createElement('iframe');
+frame.srcdoc = '<p>committed child</p>';
+(document.body || document.documentElement || document).appendChild(frame);
+"#,
+    )
+    .expect("committed child setup should evaluate");
+    vm.drain_pending_child_frame_work_for_test();
+
     let result = vm
         .eval(
             r#"
-const frame = document.createElement('iframe');
-(document.body || document.documentElement || document).appendChild(frame);
-const entry = frame.contentWindow.navigation.currentEntry;
+const navigation = frame.contentWindow.navigation;
+navigation.updateCurrentEntry({state: {value: 'child state'}});
+const entry = navigation.currentEntry;
 const before = [
   entry.sameDocument,
-  entry.url !== null,
+  typeof entry.url === 'string' && entry.url.length > 0,
   entry.key !== '',
   entry.id !== '',
-  entry.index
+  entry.index,
+  entry.getState().value === 'child state'
 ].join(',');
 frame.remove();
 const after = [
   entry.sameDocument,
-  entry.url === null,
+  entry.url === '',
   entry.key,
   entry.id,
-  entry.index
+  entry.index,
+  entry.getState() === undefined
 ].join(',');
 `${before}|${after}`
 "#,
         )
         .expect("detached iframe navigation entry should evaluate");
 
-    assert_eq!(result, "true,true,true,true,0|false,true,,,-1");
+    assert_eq!(result, "true,true,true,true,0,true|false,true,,,-1,true");
 }
 #[test]
 fn navigation_runtime_state_ignores_proto_pollution_slots() {
