@@ -203,7 +203,7 @@ fn shadows_masks_and_filtered_text_have_one_semantic_copy() {
     assert_eq!(extracted(&doc, &[1, 2]), "Shadow Filtered");
 }
 #[test]
-fn tiled_box_shadow_pdf_mask_matches_the_screenshot() {
+fn box_shadow_pdf_mask_matches_the_screenshot() {
     use moli_layout::{PaintBoxShadow, PaintCornerRadii, PaintCornerRadius};
 
     let mut snapshot =
