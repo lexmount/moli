@@ -5,7 +5,7 @@ use crate::automation::{
 };
 use crate::conn::{BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, build_event};
 use crate::conn::{
-    FetchAuthChallenge, NavigationDispatchState, PendingFetchAuthNavigation,
+    FetchAuthChallenge, FetchResponseHandler, NavigationDispatchState, PendingFetchAuthNavigation,
     PendingFetchNavigation, PendingSubresourceFetchAuthRequest,
     PendingSubresourceFetchResponseRequest,
 };
@@ -308,35 +308,32 @@ fn pending_subresource_auth_required_parts(
 }
 
 pub(crate) fn navigation_response_stage_request_paused_event(
-    handler: &crate::conn::FetchResponseStageRegistration,
-    fetch_request_id: &str,
+    handler: &FetchResponseHandler,
     navigation: &NavigationDispatchState,
-    final_url: &url::Url,
-    request_cookie_report: Option<&StoredCookieQueryReport>,
-    response_status: u16,
-    response_headers: &[(String, Vec<u8>)],
+    head: &moli_fetch::ResponseHead,
+    redirected_request_id: Option<&str>,
 ) -> BackgroundProtocolEvent {
     let network_event = NetworkRequestEvent {
         method: Some(navigation.request_method.clone()),
         request_headers: navigation.request_headers.to_byte_strings(),
         request_body: navigation.request_body.clone(),
-        request_cookie_report: request_cookie_report.cloned(),
-        status: Some(response_status),
-        response_headers: response_headers.to_vec(),
-        blocked_intercepts: handler.blocked_intercepts().to_vec(),
+        request_cookie_report: head.request_cookie_report.clone(),
+        status: Some(head.status),
+        response_headers: head.headers.clone(),
+        blocked_intercepts: handler.registration.blocked_intercepts().to_vec(),
         ..fetch_pause_network_request(
             &navigation.frame_id,
-            fetch_request_id,
+            &handler.request_id,
             navigation.request_id.as_deref(),
-            final_url.as_str(),
+            head.final_url.as_str(),
             DevToolsNetworkResourceType::Document,
         )
     };
-    let payload = network::fetch_request_paused_params(&network_event);
+    let payload = navigation_fetch_pause_payload(&network_event, redirected_request_id);
     BackgroundProtocolEvent::immediate_automation_event(
         LocalCdpEvent::FetchRequestPaused,
         payload,
-        handler.session_id(),
+        handler.registration.session_id(),
         AutomationEvent::RequestPaused(network_event),
     )
 }
@@ -456,13 +453,22 @@ pub(crate) fn request_paused_background_event(
             DevToolsNetworkResourceType::Document,
         )
     };
-    let mut payload = network::fetch_request_paused_params(&network_event);
-    if let Some(previous) = &pending.redirected_request_id {
-        payload["redirectedRequestId"] = json!(previous);
-    }
+    let payload =
+        navigation_fetch_pause_payload(&network_event, pending.redirected_request_id.as_deref());
     let message = build_event(LocalCdpEvent::FetchRequestPaused, payload, session_id);
     BackgroundProtocolEvent::inspector_message(
         message,
         Some(AutomationEvent::RequestPaused(network_event)),
     )
+}
+
+fn navigation_fetch_pause_payload(
+    network_event: &NetworkRequestEvent,
+    redirected_request_id: Option<&str>,
+) -> Value {
+    let mut payload = network::fetch_request_paused_params(network_event);
+    if let Some(previous) = redirected_request_id {
+        payload["redirectedRequestId"] = json!(previous);
+    }
+    payload
 }

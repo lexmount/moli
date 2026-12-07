@@ -7,7 +7,7 @@ use crate::conn::{
     BackgroundProtocolEvent, CapturedBody, CdpConnection, DocumentBodySource, FetchAuthChallenge,
     FetchResponseHandler, NavigationDispatchState, PausedDocumentTransfer, PendingFetchNavigation,
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
-    TargetFetchAuthRequiredSession, decode_data_url_response,
+    PendingSubresourceFetchOwnerKind, TargetFetchAuthRequiredSession, decode_data_url_response,
 };
 use crate::domains::{command_output::CommandOutputBuffer, network};
 use moli_cookie_jar::StoredCookieQueryReport;
@@ -65,9 +65,19 @@ pub(super) fn navigation_response_handlers(
         &pending.response_stage_decisions,
         configured,
         |conn, handler| {
-            // A request-stage fulfill can leave the decisions empty even though
-            // its ID was already exposed to the request handler.
-            if handler.session_id() == pending.interception_session_id.as_deref()
+            if handler.owner_kind() == PendingSubresourceFetchOwnerKind::Fetch {
+                if let Some(id) =
+                    conn.runtime_session_owner_slot_for_owner(owner)
+                        .and_then(|slot| {
+                            slot.navigation_fetch_request_id(
+                                &pending.navigation.loader_id,
+                                handler.session_id(),
+                            )
+                        })
+                {
+                    return Some(id.to_owned());
+                }
+            } else if handler.session_id() == pending.interception_session_id.as_deref()
                 && let Some(id) = unassigned_id.take()
             {
                 return Some(id);
@@ -97,14 +107,24 @@ pub(super) fn register_navigation_response_pause(
     let request_id = handler.request_id.clone();
     let navigation = transfer.navigation();
     let owner = navigation.protocol_scope();
+    let redirected_request_id =
+        if handler.registration.owner_kind() == PendingSubresourceFetchOwnerKind::Fetch {
+            conn.runtime_session_owner_slot_mut_for_owner(&owner)
+                .and_then(|slot| {
+                    slot.record_navigation_fetch_response_id(
+                        &navigation.loader_id,
+                        handler.registration.session_id(),
+                        &request_id,
+                    )
+                })
+        } else {
+            None
+        };
     let event = navigation_response_stage_request_paused_event(
-        &handler.registration,
-        &request_id,
+        &handler,
         navigation,
-        &head.final_url,
-        head.request_cookie_report.as_ref(),
-        head.status,
-        &head.headers,
+        &head,
+        redirected_request_id,
     );
     transfer.set_response_handler(handler);
     conn.register_pending_fetch_response_transfer_for_owner(&owner, request_id, transfer)
