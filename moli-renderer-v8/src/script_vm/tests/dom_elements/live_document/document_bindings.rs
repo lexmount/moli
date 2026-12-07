@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn spellcheck_updates_with_attribute_state_input_type_and_parent() {
+    let mut vm = new_storage_test_vm("https://spellcheck.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const parent = doc.createElement("div");
+  parent.setAttribute("spellcheck", "FALSE");
+  const child = doc.createElement("span");
+  child.setAttribute("spellcheck", "invalid");
+  const input = doc.createElement("input");
+  input.type = "password";
+  parent.append(child, input);
+  doc.body.append(parent);
+  const values = [child.spellcheck, input.spellcheck];
+  child.setAttribute("spellcheck", "");
+  values.push(child.spellcheck);
+  child.removeAttribute("spellcheck");
+
+  const host = doc.createElement("div");
+  host.contentEditable = "plaintext-only";
+  parent.append(host);
+  host.append(child);
+  values.push(child.spellcheck);
+
+  input.type = "search";
+  values.push(input.spellcheck);
+  input.spellcheck = false;
+  values.push(input.spellcheck);
+  return values.join(",");
+})()
+"#,
+        )
+        .expect("spellcheck defaults and inheritance should evaluate");
+    assert_eq!(result, "false,false,true,true,true,false");
+}
+
+#[test]
 fn input_show_picker_enforces_brand_without_rejecting_inherited_child_origin() {
     let mut vm = new_storage_test_vm("https://show-picker-origin.test/");
 

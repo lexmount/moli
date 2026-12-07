@@ -1,7 +1,7 @@
 use crate::document_runtime::DomHandle;
 use crate::dom::{
     forms::{InputType, parse_html_integer_prefix},
-    native::{Element, Node},
+    native::{ContentEditableState, Element, Node},
 };
 use crate::util::v8_string;
 use crate::webidl;
@@ -2287,14 +2287,46 @@ pub(in crate::native_bridge) fn node_spellcheck_getter_function<'s>(
         rv.set_bool(true);
         return;
     };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_bool(true);
-        return;
+    rv.set_bool(computed_spellcheck(unsafe { &*runtime_ptr }, handle));
+}
+
+fn computed_spellcheck(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    let dom = runtime.dom_host().dom();
+    let mut current = dom.node(handle);
+    while let Some(node) = current {
+        let Some(element) = node.as_element() else {
+            break;
+        };
+        if let Some(value) = element.attribute_ns("", "spellcheck") {
+            if value.is_empty() || value.eq_ignore_ascii_case("true") {
+                return true;
+            }
+            if value.eq_ignore_ascii_case("false") {
+                return false;
+            }
+        }
+        if element.is_html_input() {
+            match element.input_type() {
+                InputType::Password => return false,
+                InputType::Text
+                | InputType::Search
+                | InputType::Tel
+                | InputType::Url
+                | InputType::Email => return true,
+                _ => {}
+            }
+        }
+        if element.is_html_textarea()
+            || matches!(
+                element.content_editable_state(),
+                ContentEditableState::True | ContentEditableState::PlaintextOnly
+            )
+        {
+            return true;
+        }
+        current = node.parent_node_id().and_then(|parent| dom.node(parent));
     }
-    rv.set_bool(
-        !element_attribute(unsafe { &*runtime_ptr }, handle, "spellcheck")
-            .is_some_and(|value| value.eq_ignore_ascii_case("false")),
-    );
+    true
 }
 
 pub(in crate::native_bridge) fn node_spellcheck_setter_function<'s>(
