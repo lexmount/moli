@@ -778,11 +778,44 @@ fn encoding_stream_wrappers_do_not_inherit_transform_transferability() {
 }
 
 #[test]
+fn shared_array_buffer_constructor_follows_window_realm_isolation() {
+    let mut vm = new_storage_html_test_vm("https://shared-buffer-exposure.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+            [crossOriginIsolated, typeof SharedArrayBuffer,
+             Object.getOwnPropertyDescriptor(globalThis, 'SharedArrayBuffer') === undefined].join('|')
+            "#,
+        )
+        .unwrap(),
+        "false|undefined|true",
+    );
+
+    let mut vm = new_cross_origin_isolated_storage_test_vm("https://shared-buffer-exposure.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    assert_eq!(
+        vm.eval(
+            r#"
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            [crossOriginIsolated, typeof SharedArrayBuffer, new SharedArrayBuffer(8).byteLength,
+             frame.contentWindow.crossOriginIsolated,
+             typeof frame.contentWindow.SharedArrayBuffer].join('|');
+            "#,
+        )
+        .unwrap(),
+        "true|function|8|true|function",
+    );
+}
+
+#[test]
 fn shared_array_buffers_fail_consistently_at_root_and_inside_message_graphs() {
     let mut vm = new_storage_test_vm("https://shared-buffer-clone.test/");
     let result = vm.eval(r#"
       (() => {
-        const shared = new SharedArrayBuffer(8);
+        const shared = new WebAssembly.Memory({shared:true, initial:1, maximum:1}).buffer.slice(0, 8);
         const channel = new MessageChannel();
         const probe = fn => { try { fn(); return 'accepted'; } catch (error) { return error.name; } };
         return [
@@ -876,8 +909,7 @@ async fn descendants_of_isolated_noopener_popup_use_the_popup_agent_cluster() {
     .await;
     let page_url = server.base_url();
     let loader = static_http_loader([]);
-    let mut vm = new_broadcast_channel_page_test_vm_with_loader(page_url.as_str(), &loader);
-    vm.set_main_navigation_policy_container(
+    let document_policy =
         crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
             &[
                 ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
@@ -887,6 +919,12 @@ async fn descendants_of_isolated_noopener_popup_use_the_popup_agent_cluster() {
                 ),
             ],
             &page_url,
+        );
+    let mut vm = configure_page_task_executor_test_vm(
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_document_policy(
+            page_url,
+            &loader,
+            document_policy,
         ),
     );
 

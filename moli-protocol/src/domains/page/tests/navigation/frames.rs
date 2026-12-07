@@ -759,3 +759,146 @@ async fn navigate_with_network_child_iframe_delays_main_load_until_child_frame_a
 
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cross_origin_isolation_change_replaces_initial_child_window_realms() {
+    use axum::{Router, extract::Path, response::Html, routing::get};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let routes = Router::new()
+            .route(
+                "/worker.js",
+                get(|| async {
+                    (
+                        [
+                            ("content-type", "application/javascript"),
+                            ("cross-origin-embedder-policy", "require-corp"),
+                        ],
+                        "postMessage([crossOriginIsolated, typeof SharedArrayBuffer]);",
+                    )
+                }),
+            )
+            .route(
+                "/{page}",
+                get(|Path(page): Path<String>| async move {
+                    let mut headers = axum::http::HeaderMap::new();
+                    if page.starts_with("isolated") {
+                        headers
+                            .insert("cross-origin-opener-policy", "same-origin".parse().unwrap());
+                        headers.insert(
+                            "cross-origin-embedder-policy",
+                            "require-corp".parse().unwrap(),
+                        );
+                    }
+                    (
+                        headers,
+                        Html("<!doctype html><body>network document</body>"),
+                    )
+                }),
+            );
+        axum::serve(listener, routes).await.unwrap();
+    });
+    let url = |isolated: bool, document: &str| {
+        let prefix = if isolated { "isolated" } else { "plain" };
+        format!("http://{addr}/{prefix}-{document}")
+    };
+    let exposure = |isolated| json!([isolated, if isolated { "function" } else { "undefined" }]);
+
+    for (parent, child) in [(false, true), (true, false), (true, true)] {
+        let mut ctx = TestContext::new();
+        load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+        ctx.enable_page_events_for_test(Some("SID-1"));
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 1, "sessionId": "SID-1", "method": "Page.navigate",
+            "params": {"url": url(parent, "parent")}
+        }))
+        .await;
+        assert!(take_response_by_id(&mut ctx, 1)["error"].is_null());
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 2, "sessionId": "SID-1", "method": "Runtime.evaluate",
+            "params": {"awaitPromise": true, "returnByValue": true, "expression": r#"
+                (async () => {
+                  globalThis.frame = document.createElement('iframe');
+                  document.body.append(frame);
+                  globalThis.initialObject = frame.contentWindow.Object;
+                  const worker = new Worker('/worker.js');
+                  const workerExposure = await new Promise((resolve, reject) => {
+                    worker.onmessage = event => resolve(event.data);
+                    worker.onerror = reject;
+                  });
+                  worker.terminate();
+                  return [[crossOriginIsolated, typeof SharedArrayBuffer],
+                          [frame.contentWindow.crossOriginIsolated, typeof frame.contentWindow.SharedArrayBuffer],
+                          workerExposure];
+                })()
+            "#}
+        })).await;
+        let before = take_response_by_id(&mut ctx, 2);
+        assert_eq!(
+            before["result"]["result"]["value"],
+            json!([exposure(parent), exposure(parent), exposure(parent)]),
+            "{before}"
+        );
+        ctx.process_async(json!({
+            "id": 3, "sessionId": "SID-1", "method": "Page.getFrameTree"
+        }))
+        .await;
+        let tree = take_response_by_id(&mut ctx, 3);
+        let frame_id = tree["result"]["frameTree"]["childFrames"][0]["frame"]["id"]
+            .as_str()
+            .expect("initial child frame ID");
+        let mut world_ids = Vec::new();
+        for (id, isolated) in [(4, parent), (7, child)] {
+            ctx.process_and_wait_for_response_async(json!({
+                "id": id, "sessionId": "SID-1", "method": "Page.createIsolatedWorld",
+                "params": {"frameId": frame_id, "worldName": "isolation-check"}
+            }))
+            .await;
+            let world = take_response_by_id(&mut ctx, id);
+            let world_id = world["result"]["executionContextId"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("missing child isolated world: {world}"));
+            world_ids.push(world_id);
+            ctx.process_and_wait_for_response_async(json!({
+                "id": id + 1, "sessionId": "SID-1", "method": "Runtime.evaluate",
+                "params": {"contextId": world_id, "returnByValue": true,
+                    "expression": "[crossOriginIsolated, typeof SharedArrayBuffer]"}
+            }))
+            .await;
+            let state = take_response_by_id(&mut ctx, id + 1);
+            assert_eq!(
+                state["result"]["result"]["value"],
+                exposure(isolated),
+                "{state}"
+            );
+            if id == 4 {
+                let source = serde_json::to_string(&url(child, "child")).unwrap();
+                ctx.process_and_wait_for_response_async(json!({
+                    "id": 6, "sessionId": "SID-1", "method": "Runtime.evaluate",
+                    "params": {"awaitPromise": true, "returnByValue": true, "expression": format!(r#"
+                        (async () => {{
+                          await new Promise(resolve => {{
+                            frame.onload = resolve;
+                            frame.src = {source};
+                          }});
+                          const win = frame.contentWindow;
+                          return [[win.crossOriginIsolated, typeof win.SharedArrayBuffer],
+                                  win.Object === initialObject];
+                        }})()
+                    "#)}
+                })).await;
+                let after = take_response_by_id(&mut ctx, 6);
+                assert_eq!(
+                    after["result"]["result"]["value"],
+                    json!([exposure(child), parent == child]),
+                    "{after}"
+                );
+            }
+        }
+        assert_eq!(world_ids[0] == world_ids[1], parent == child);
+    }
+    server.abort();
+}

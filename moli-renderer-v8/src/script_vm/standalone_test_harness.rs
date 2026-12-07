@@ -94,6 +94,7 @@ impl ScriptVmDefaultWorldBootstrap {
             page_task_tx,
             page_task_parser_boundary_injection_tx,
             RendererResourceCompletionSender::direct_completion_only(),
+            None,
         )
     }
 
@@ -102,6 +103,7 @@ impl ScriptVmDefaultWorldBootstrap {
         page_task_tx: RuntimePageTaskSender,
         page_task_parser_boundary_injection_tx: tokio::sync::mpsc::UnboundedSender<PageTask>,
         resource_completion_tx: RendererResourceCompletionSender,
+        navigation_policy: Option<crate::document_runtime::DocumentPolicyContainer>,
     ) -> Result<StandaloneScriptVmBootstrapHarness, ScriptVmBootstrapError> {
         let resource_loader_owner = ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
             .expect("standalone test loader");
@@ -116,6 +118,7 @@ impl ScriptVmDefaultWorldBootstrap {
             StandaloneResourceExecution::PrivateRuntime,
             browser_context_owner,
             Some(resource_loader_owner),
+            navigation_policy,
         )
     }
 
@@ -143,6 +146,7 @@ impl ScriptVmDefaultWorldBootstrap {
             StandaloneResourceExecution::Networked,
             browser_context_owner,
             None,
+            None,
         )
     }
 
@@ -157,6 +161,7 @@ impl ScriptVmDefaultWorldBootstrap {
         resource_execution: StandaloneResourceExecution,
         browser_context_owner: RendererBrowserContextRuntimeOwner,
         resource_loader_owner: Option<ResourceRequestClientOwner>,
+        navigation_policy: Option<crate::document_runtime::DocumentPolicyContainer>,
     ) -> Result<StandaloneScriptVmBootstrapHarness, ScriptVmBootstrapError> {
         let (standalone_runtime, resource_task_runner) = match resource_execution {
             StandaloneResourceExecution::PrivateRuntime => {
@@ -184,6 +189,7 @@ impl ScriptVmDefaultWorldBootstrap {
                 resource_completion_tx,
                 initial_document_loader_bootstrap,
                 browser_context_runtime,
+                navigation_policy,
             )
         };
         let bootstrap = if let Some(runtime) = standalone_runtime.as_ref() {

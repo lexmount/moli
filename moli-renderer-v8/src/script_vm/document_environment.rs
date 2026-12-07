@@ -127,7 +127,8 @@ impl ScriptVm {
             .forces_opaque_origin;
         self.document_runtime
             .set_main_navigation_policy_container(policy);
-        // A deferred Context reads the policy at bootstrap; update only an existing token.
+        // A deferred Context reads the policy at bootstrap. Refresh an existing
+        // Context when the final navigation policy arrives after materialization.
         let _ = self.with_current_main_world_scope(|scope, host_ptr| {
             let key = unsafe { &*host_ptr }.main_default_world_security_token_key();
             let context = scope.get_current_context();

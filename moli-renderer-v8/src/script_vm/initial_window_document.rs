@@ -110,6 +110,11 @@ impl ScriptVm {
                     page_task_tx.stylesheet_task_sender(),
                     page_task_tx.main_parser_continuation_sender(),
                 );
+                if inherited.is_some() {
+                    runtime.set_initial_document_policy_container(env.document_policy_container.clone());
+                } else {
+                    runtime.set_main_navigation_policy_container(env.document_policy_container.clone());
+                }
                 runtime.set_author_styles_disabled(author_styles_disabled);
                 runtime.set_bypass_content_security_policy(
                     env.document_settings.bypass_content_security_policy,

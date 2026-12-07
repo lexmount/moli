@@ -595,6 +595,28 @@ fn new_storage_test_vm(url: &str) -> StandaloneScriptVmHarness {
     new_storage_test_vm_with_completion_sender(url, resource_completion_queue.sender())
 }
 
+fn new_cross_origin_isolated_storage_test_vm(url: &str) -> StandaloneScriptVmHarness {
+    let document_url = Url::parse(url).expect("isolated test URL");
+    let policy = crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+        &[
+            ("cross-origin-opener-policy".into(), b"same-origin".to_vec()),
+            (
+                "cross-origin-embedder-policy".into(),
+                b"require-corp".to_vec(),
+            ),
+        ],
+        &document_url,
+    );
+    let resource_completion_queue = RendererResourceCompletionTestHarness::new();
+    new_storage_test_vm_with_resource_mode_and_residence(
+        url,
+        resource_completion_queue.sender(),
+        StandaloneStorageResourceMode::PrivateRuntime,
+        true,
+        Some(policy),
+    )
+}
+
 fn new_storage_html_test_vm(url: &str) -> StandaloneScriptVmHarness {
     let mut vm = new_storage_test_vm(url);
     vm.document_runtime
@@ -661,6 +683,7 @@ fn new_storage_test_vm_without_page_residence(url: &str) -> StandaloneScriptVmHa
         resource_completion_queue.sender(),
         StandaloneStorageResourceMode::PrivateRuntime,
         false,
+        None,
     )
 }
 
@@ -835,6 +858,7 @@ fn new_storage_test_vm_with_resource_mode(
         resource_completion_tx,
         resource_mode,
         true,
+        None,
     )
 }
 
@@ -843,6 +867,7 @@ fn new_storage_test_vm_with_resource_mode_and_residence(
     resource_completion_tx: RendererResourceCompletionSender,
     resource_mode: StandaloneStorageResourceMode<'_>,
     install_page_residence: bool,
+    navigation_policy: Option<crate::document_runtime::DocumentPolicyContainer>,
 ) -> StandaloneScriptVmHarness {
     let storage_manager = shared_indexed_db_test_manager();
     let _js_runtime = crate::JsRuntime::initialize();
@@ -859,6 +884,7 @@ fn new_storage_test_vm_with_resource_mode_and_residence(
                 post_domcontentloaded_page_task_sender,
                 page_task_front_injection_tx,
                 resource_completion_tx,
+                navigation_policy,
             )
         }
         StandaloneStorageResourceMode::Networked(loader) => {

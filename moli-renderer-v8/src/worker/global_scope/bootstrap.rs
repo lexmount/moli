@@ -124,6 +124,9 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         let state = state.borrow();
         (state.secure_context, state.cross_origin_isolated())
     };
+    if cross_origin_isolated {
+        crate::cross_origin_isolation::install_shared_array_buffer_constructor(scope);
+    }
     WorkerGlobalBootstrapPropertiesDeclaration::new(
         global,
         cross_origin_isolated,

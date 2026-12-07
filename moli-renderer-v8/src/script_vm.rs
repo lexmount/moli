@@ -2064,6 +2064,7 @@ impl ScriptVmPageRealmBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        navigation_policy: Option<crate::document_runtime::DocumentPolicyContainer>,
         initial_environment: Option<ScriptVmInitialDocumentEnvironment>,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         let initial_environment = initial_environment.or_else(|| {
@@ -2097,7 +2098,11 @@ impl ScriptVmPageRealmBootstrap {
         let initial_policy = initial_environment
             .as_ref()
             .map(|environment| environment.policy_container.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                navigation_policy
+                    .unwrap_or_default()
+                    .with_response_sandbox()
+            });
         let mut frame_owner_store = FrameOwnerStore::default();
         frame_owner_store.ensure_main_frame(
             document_handle,
@@ -2134,9 +2139,7 @@ impl ScriptVmPageRealmBootstrap {
             stylesheet_task_sender,
             main_parser_continuation_sender,
         ));
-        if initial_environment.is_some() {
-            document_runtime.set_initial_document_policy_container(initial_policy);
-        }
+        document_runtime.set_initial_document_policy_container(initial_policy);
         document_runtime.set_author_styles_disabled(author_styles_disabled);
         document_runtime
             .set_bypass_content_security_policy(document_settings.bypass_content_security_policy);
@@ -2392,6 +2395,7 @@ impl ScriptVmDefaultWorldBootstrap {
         resource_completion_tx: RendererResourceCompletionSender,
         initial_document_loader_bootstrap: crate::network::context::DocumentResourceLoaderBootstrap,
         browser_context_runtime: RendererBrowserContextRuntime,
+        navigation_policy: Option<crate::document_runtime::DocumentPolicyContainer>,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         let renderer_document_isolate_bootstrap =
             match RendererIsolateHandle::new_standalone_without_owner_reservation_for_test(
@@ -2417,6 +2421,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             None,
             None,
+            navigation_policy,
         )
     }
 
@@ -2443,6 +2448,7 @@ impl ScriptVmDefaultWorldBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        navigation_policy: Option<crate::document_runtime::DocumentPolicyContainer>,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         ScriptVmPageRealmBootstrap::new_from_dom_host(
             bootstrap_dom_host,
@@ -2461,6 +2467,7 @@ impl ScriptVmDefaultWorldBootstrap {
             main_document_commit,
             top_level_storage_key,
             reserved_service_worker_client_id,
+            navigation_policy,
             None,
         )?
         .bootstrap_default_world()

@@ -4410,6 +4410,7 @@ impl PageVm {
             env.main_document_commit.clone().map(|commit| (document_lifecycle_identity, commit)),
             env.top_level_storage_key.clone(),
             env.reserved_service_worker_client_id,
+            Some(env.document_policy_container.clone()),
         )?;
             vm_bootstrap.finish()?
         };

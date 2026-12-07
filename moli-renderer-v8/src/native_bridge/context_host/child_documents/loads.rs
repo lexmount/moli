@@ -1730,6 +1730,7 @@ mod tests {
                 tasks.owner_attached_runtime_page_task_sender_for_test(),
                 tasks.parser_boundary_sender(),
                 completions.sender(),
+                None,
             )
             .unwrap()
             .finish()

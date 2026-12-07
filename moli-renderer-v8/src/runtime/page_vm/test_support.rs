@@ -114,9 +114,21 @@ impl PageVmTaskExecutorTestHarness {
     }
 
     pub(crate) fn new(document_url: Url, loader: &ResourceRequestClient) -> Self {
+        Self::new_with_document_policy(document_url, loader, Default::default())
+    }
+
+    pub(crate) fn new_with_document_policy(
+        document_url: Url,
+        loader: &ResourceRequestClient,
+        document_policy: crate::document_runtime::DocumentPolicyContainer,
+    ) -> Self {
         let owner = crate::runtime::RendererBrowserContextRuntime::new();
-        let mut harness =
-            Self::new_with_browser_context_runtime(document_url, loader, owner.handle());
+        let mut harness = Self::new_with_browser_context_runtime_and_document_policy(
+            document_url,
+            loader,
+            owner.handle(),
+            document_policy,
+        );
         harness._browser_context_owner = Some(owner);
         harness
     }
@@ -126,6 +138,20 @@ impl PageVmTaskExecutorTestHarness {
         loader: &ResourceRequestClient,
         browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     ) -> Self {
+        Self::new_with_browser_context_runtime_and_document_policy(
+            document_url,
+            loader,
+            browser_context_runtime,
+            Default::default(),
+        )
+    }
+
+    fn new_with_browser_context_runtime_and_document_policy(
+        document_url: Url,
+        loader: &ResourceRequestClient,
+        browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
+        document_policy: crate::document_runtime::DocumentPolicyContainer,
+    ) -> Self {
         let dom_host = DomHost::from_dom(HtmlParser::SCRIPTING_ENABLED.parse(
             document_url,
             "<!doctype html><html><head></head><body></body></html>".to_owned(),
@@ -134,6 +160,7 @@ impl PageVmTaskExecutorTestHarness {
             dom_host,
             loader,
             browser_context_runtime,
+            document_policy,
         )
     }
 
@@ -146,8 +173,12 @@ impl PageVmTaskExecutorTestHarness {
     /// scheduler fairness, which this fixture deliberately does not model.
     pub(crate) fn new_with_dom_host(dom_host: DomHost, loader: &ResourceRequestClient) -> Self {
         let owner = crate::runtime::RendererBrowserContextRuntime::new();
-        let mut harness =
-            Self::new_with_dom_host_and_browser_context_runtime(dom_host, loader, owner.handle());
+        let mut harness = Self::new_with_dom_host_and_browser_context_runtime(
+            dom_host,
+            loader,
+            owner.handle(),
+            Default::default(),
+        );
         harness._browser_context_owner = Some(owner);
         harness
     }
@@ -156,6 +187,7 @@ impl PageVmTaskExecutorTestHarness {
         dom_host: DomHost,
         loader: &ResourceRequestClient,
         browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
+        document_policy: crate::document_runtime::DocumentPolicyContainer,
     ) -> Self {
         let _js_runtime = crate::JsRuntime::initialize();
         let page_id = PageId::new_for_testing(NEXT_TEST_PAGE_ID.fetch_add(1, Ordering::Relaxed));
@@ -173,7 +205,10 @@ impl PageVmTaskExecutorTestHarness {
             page_id,
             JsLocalExecutor::new(),
             loader,
-            &minimal_test_page_vm_env_config(),
+            &PageVmEnvConfig {
+                document_policy_container: document_policy,
+                ..minimal_test_page_vm_env_config()
+            },
             runtime_hooks,
             dom_host,
             Instant::now(),

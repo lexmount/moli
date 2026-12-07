@@ -454,6 +454,23 @@ impl ScriptVmContextBootstrap {
         if let Some(registration) = realm_registration.as_mut() {
             registration.commit();
         }
+        let host = unsafe { &*host_ptr };
+        let cross_origin_isolated = match mode {
+            WindowContextBootstrapMode::ChildDefault { child_handle, .. }
+            | WindowContextBootstrapMode::Isolated {
+                child_handle: Some(child_handle),
+                ..
+            } => host
+                .child_browsing_context_policy_container_snapshot(child_handle)
+                .is_some_and(|policy| policy.cross_origin_isolated),
+            WindowContextBootstrapMode::MainDefault
+            | WindowContextBootstrapMode::Isolated {
+                child_handle: None, ..
+            } => host.cross_origin_isolated(),
+        };
+        if cross_origin_isolated {
+            crate::cross_origin_isolation::install_shared_array_buffer_constructor(scope);
+        }
         // Child Window exposure can reach bootstrap while the caller holds
         // the host's RefCell borrow. Follow the bootstrap's raw host access
         // discipline and end each native read before touching V8 again.

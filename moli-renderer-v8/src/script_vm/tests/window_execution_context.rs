@@ -91,6 +91,7 @@ async fn assert_document_retains_window_identity_after_close(replacement: bool) 
             None,
             None,
             None,
+            None,
         )
         .expect("replacement bootstrap")
         .finish()
