@@ -88,12 +88,10 @@ pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_ENTRY_TYPES_SLOT: &s
     "__moliPerformanceObserverEntryTypes";
 pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_ACTIVE_SLOT: &str =
     "__moliPerformanceObserverActive";
-pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_SCHEDULED_SLOT: &str =
-    "__moliPerformanceObserverScheduled";
 pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_REQUIRES_DROPPED_ENTRIES_SLOT: &str =
     "__moliPerformanceObserverRequiresDroppedEntries";
-pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_QUEUE_SLOT: &str =
-    "__moliPerformanceObserverQueue";
+pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_TASK_QUEUED_SLOT: &str =
+    "__moliPerformanceObserverTaskQueued";
 pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_SUPPORTED_ENTRY_TYPES_SLOT: &str =
     "__moliPerformanceObserverSupportedEntryTypes";
 pub(in crate::context_bootstrap) const PERFORMANCE_ENTRIES_SLOT: &str = "__moliPerformanceEntries";

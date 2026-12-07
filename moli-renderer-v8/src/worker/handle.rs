@@ -96,6 +96,8 @@ pub(crate) enum WorkerMessage {
     SharedWorkerConnect(MessagePortId),
     /// A `BroadcastChannel` has queued work ready for delivery.
     BroadcastChannelWake(BroadcastChannelId),
+    /// Deliver the Worker global's queued PerformanceObserver notifications.
+    PerformanceObserver,
     /// Dispatch a Service Worker lifecycle event such as `install` or `activate`.
     ServiceWorkerLifecycleEvent(Box<ServiceWorkerLifecycleEvent>),
     /// Dispatch a Service Worker `fetch` event.

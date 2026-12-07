@@ -745,6 +745,7 @@ mod page_resource_completion_owner;
 mod page_task_capabilities;
 mod page_task_enqueue;
 mod parser_owned_classic;
+mod performance_observer;
 pub(crate) use parser_owned_classic::*;
 mod parser_module_terminal;
 mod popup_load_event;

@@ -215,6 +215,7 @@ pub(crate) enum RendererOwnerWakeSource {
     /// task source. The Host-local payload owns callback Realm identity.
     MiscPlatformApiTask,
     IntersectionObserverTask,
+    PerformanceTimelineTask,
     FontLoadingTask,
     /// One exact Window/realm history traversal entered the stable HTML
     /// history-traversal task source.

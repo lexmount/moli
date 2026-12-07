@@ -29,21 +29,25 @@ fn performance_observer_drop_reporting_preserves_flags_and_callback_realms() {
 
 #[test]
 fn performance_observer_delivery_follows_registration_order_after_reobserve() {
-    let mut vm = new_storage_test_vm("https://performance-observer-registration-order.test/");
+    let mut vm = new_storage_page_task_executor_test_vm(
+        "https://performance-observer-registration-order.test/",
+    );
     let source = format!(
         "({}).then(result => globalThis.__registrationOrder = result, error => globalThis.__registrationOrder = {{ error: String(error) }});",
         include_str!("../../../tests/fixtures/performance-observer-registration-order.js"),
     );
     vm.eval(&source).expect("queue registered observers");
     assert_eq!(
-        vm.eval("JSON.stringify(__registrationOrder)").unwrap(),
+        vm.eval_after_selected_page_tasks("JSON.stringify(__registrationOrder)")
+            .unwrap(),
         r#"["second:initial","first:initial","first:reobserved","second:reobserved"]"#,
     );
 }
 
 #[test]
 fn performance_observer_delivery_preserves_batches_and_reentrant_registration() {
-    let mut vm = new_storage_test_vm("https://performance-observer-delivery.test/");
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://performance-observer-delivery.test/");
     let source = format!(
         "({}).then(result => globalThis.__performanceDeliveryResult = result, error => globalThis.__performanceDeliveryResult = {{ error: String(error) }});",
         include_str!("../../../tests/fixtures/performance-observer-delivery.js"),
@@ -51,9 +55,75 @@ fn performance_observer_delivery_preserves_batches_and_reentrant_registration() 
     vm.eval(&source)
         .expect("queue PerformanceObserver delivery");
     assert_eq!(
-        vm.eval("JSON.stringify(__performanceDeliveryResult)")
+        vm.eval_after_selected_page_tasks("JSON.stringify(__performanceDeliveryResult)")
             .unwrap(),
         r#"{"batches":[["first","second"],["after-reobserve"]],"taken":["taken-during-callback"],"proxyCalls":2}"#,
+    );
+}
+
+#[test]
+fn performance_observer_callbacks_complete_microtasks_before_next_observer() {
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://performance-observer-cleanup.test/");
+    let source = format!(
+        "({}).then(result => globalThis.__observerCallbackOrder = result);",
+        include_str!("../../../tests/fixtures/performance-observer-callback-cleanup.js"),
+    );
+    vm.eval(&source).expect("queue observer callbacks");
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("JSON.stringify(__observerCallbackOrder)")
+            .unwrap(),
+        r#"[["A","microtask"],["A","error","next error listener","microtask","error microtask"]]"#,
+    );
+}
+
+#[tokio::test]
+async fn performance_observer_retired_popup_task_releases_the_shared_global() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://observer-popup.test/", &loader);
+    vm.eval(
+        r#"
+globalThis.popup = open("about:blank", "observer-popup");
+globalThis.marks = [];
+new PerformanceObserver(list => marks.push(...list.getEntries().map(entry => entry.name)))
+    .observe({type: "mark"});
+"ready"
+"#,
+    )
+    .unwrap();
+    vm.with_default_context_scope_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let popup = global.get(scope, crate::util::v8str(scope, "popup").into());
+        let popup = v8::Local::<v8::Object>::try_from(popup.expect("popup value")).unwrap();
+        let id = crate::native_bridge::lightweight_popup_id_from_window(scope, popup).unwrap();
+        let dispatch = crate::native_bridge::OwnerDispatchScope::LightweightPopup(id);
+        let source = crate::util::v8str(scope, "performance.mark('retired')");
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let previous = dispatch.enter(scope);
+        let result = crate::script_execution::execute_compiled_script(scope, script);
+        dispatch.restore(scope, previous);
+        assert!(result.is_some());
+        Ok(())
+    })
+    .unwrap();
+    vm.eval("popup.close(); 'closed'").unwrap();
+    assert!(
+        vm.run_one_performance_timeline_task_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(vm.eval("JSON.stringify(marks)").unwrap(), "[]");
+
+    vm.eval("performance.mark('current'); 'queued'").unwrap();
+    assert!(
+        vm.run_one_performance_timeline_task_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        vm.eval("String(marks.includes('current'))").unwrap(),
+        "true"
     );
 }
 

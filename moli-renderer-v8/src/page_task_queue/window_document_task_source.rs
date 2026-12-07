@@ -77,10 +77,14 @@ impl<I: Copy, K: Copy, T: Copy> RendererPageWindowDocumentTaskSender<I, K, T> {
         kind: K,
     ) -> Result<(), RendererPageWindowDocumentTaskRouteClosed> {
         self.route.send(RendererPageWindowDocumentTask::new(
-            RendererPageWindowDocumentTaskOwner::new(self.root_document, target),
+            self.owner(target),
             task_id,
             kind,
         ))
+    }
+
+    pub(crate) fn owner(&self, target: T) -> RendererPageWindowDocumentTaskOwner<T> {
+        RendererPageWindowDocumentTaskOwner::new(self.root_document, target)
     }
 }
 

@@ -2183,6 +2183,18 @@ async fn worker_main(
                     port_id,
                 );
             }
+            WorkerLoopWake::Message(Some(WorkerMessage::PerformanceObserver)) => {
+                let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
+                let scope = &mut scope.init();
+                let ctx = v8::Local::new(scope, &context);
+                let scope = &mut v8::ContextScope::new(scope, ctx);
+                if run_worker_task(
+                    scope,
+                    crate::context_bootstrap::deliver_performance_observer_task,
+                ) {
+                    drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
+                }
+            }
             WorkerLoopWake::Message(Some(WorkerMessage::BroadcastChannelWake(channel_id))) => {
                 if pending_module_bootstrap.is_some() {
                     pending_bootstrap_messages

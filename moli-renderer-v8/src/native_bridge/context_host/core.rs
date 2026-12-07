@@ -486,6 +486,7 @@ impl PageScriptHost {
             misc_platform_api_tasks:
                 super::misc_platform_api_tasks::MiscPlatformApiTaskState::default(),
             intersection_observer_tasks: None,
+            performance_observer_tasks: None,
             file_entry_file_callbacks:
                 super::file_entry_file_callbacks::FileEntryFileCallbackState::default(),
             user_interaction_tasks:

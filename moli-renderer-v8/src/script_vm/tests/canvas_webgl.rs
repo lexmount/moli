@@ -3076,8 +3076,11 @@ async fn html_image_load_records_resource_performance_entry() {
     .expect("image resource timing setup should evaluate");
 
     run_one_canvas_image_load_event_task(&mut vm, &loader).await;
-    vm.run_next_timeout_for_test()
-        .expect("performance observer delivery should run");
+    assert!(
+        vm.run_one_performance_timeline_task_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
 
     let result = vm
         .eval("globalThis.__lmImageResourceTiming")
