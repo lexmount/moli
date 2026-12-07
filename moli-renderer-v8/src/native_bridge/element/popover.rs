@@ -82,18 +82,21 @@ impl DocumentPopovers {
 
 impl PageScriptHost {
     pub(in crate::native_bridge) fn retire_document_popovers(&mut self, document: DomHandle) {
-        let Some(state) = self.document_popovers.remove(&document) else {
+        let Some(state) = self.document_popovers.get_mut(&document) else {
             return;
         };
-        if let Some(owner) = state.close_watcher_owner {
+        state.pointerdown_target = None;
+        let owner = state.close_watcher_owner.take();
+        let open_popovers: Vec<_> = state.auto.iter().chain(&state.hint).copied().collect();
+        if let Some(owner) = owner {
             self.remove_popover_close_watchers(owner, document, None);
         }
-        for handle in state.auto.into_iter().chain(state.hint) {
+        // A retained element can still be closed after its Window is retired.
+        // Keep the stack order until those popovers are hidden or removed.
+        for handle in open_popovers {
             self.take_popover_focus_restore_target(handle);
-            if self.dom_host().owner_document_handle(handle) == Some(document) {
-                self.dom_host_mut().set_popover_open(handle, false);
-            }
         }
+        discard_idle_popover_state(self, document);
     }
 
     fn remove_popover_from_stack(&mut self, document: DomHandle, handle: DomHandle) {
@@ -229,7 +232,7 @@ fn can_show_popover(
         }
         return false;
     }
-    if popover_is_open(runtime, handle) {
+    if popover_is_showing(runtime, handle) {
         return false;
     }
     if expected_document.is_some_and(|document| {
@@ -678,7 +681,7 @@ pub(crate) fn handle_popover_attribute_change(
         return;
     }
     let runtime = unsafe { &*runtime_ptr };
-    if popover_is_open(runtime, handle) {
+    if popover_is_showing(runtime, handle) {
         let removed_during_show = new_type.is_none()
             && runtime
                 .dom_host()
