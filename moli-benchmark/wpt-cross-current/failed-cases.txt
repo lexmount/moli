@@ -2015,11 +2015,7 @@ css/css-values/viewport-units-css2-001.html
 css/css-values/viewport-units-keyframes.html
 css/css-values/viewport-units-scrollbars-compute.html
 css/css-values/viewport-units-scrollbars-root-properties-001.html
-css/css-variables/revert-layer-in-fallback.html
-css/css-variables/revert-rule-in-fallback.html
 css/css-variables/variable-animation-guaranteed-invalid.html
-css/css-variables/variable-css-wide-keywords-after-substitution.html
-css/css-variables/variable-css-wide-keywords.html
 css/css-variables/variable-cycles.html
 css/css-variables/variable-definition-border-shorthand-serialize.html
 css/css-variables/variable-presentation-attribute.html

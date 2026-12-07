@@ -3805,6 +3805,8 @@ css/css-variables/long-variable-reference-crash.html
 css/css-variables/missing-closing-nested-fallback-crash.html
 css/css-variables/missing-closing-nested-fallback.html
 css/css-variables/revert-in-fallback.html
+css/css-variables/revert-layer-in-fallback.html
+css/css-variables/revert-rule-in-fallback.html
 css/css-variables/revert-rule-to-var.html
 css/css-variables/test_variable_legal_values.html
 css/css-variables/url-syntax-crash.html
@@ -3813,6 +3815,8 @@ css/css-variables/var-ident-function.html
 css/css-variables/var-parsing.html
 css/css-variables/variable-created-document.html
 css/css-variables/variable-created-element.html
+css/css-variables/variable-css-wide-keywords-after-substitution.html
+css/css-variables/variable-css-wide-keywords.html
 css/css-variables/variable-cssText.html
 css/css-variables/variable-definition-cascading.html
 css/css-variables/variable-definition-keywords.html
