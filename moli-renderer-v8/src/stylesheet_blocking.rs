@@ -34,6 +34,7 @@ pub(crate) struct RendererStylesheetFetcher {
     service_worker_context: Option<ResourceServiceWorkerContext>,
     request_resource_type: moli_fetch::RequestResourceType,
     link_preload: bool,
+    poll_data_url_on_admission: bool,
     csp_context: Option<crate::content_security_policy::StylesheetFetchCspContext>,
     request_initiator_type: SubresourceRequestInitiatorType,
     quirks_mode: style::context::QuirksMode,
@@ -80,6 +81,7 @@ impl RendererStylesheetFetcher {
             service_worker_context,
             request_resource_type: moli_fetch::RequestResourceType::CssStyleSheet,
             link_preload: false,
+            poll_data_url_on_admission: false,
             csp_context: None,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             quirks_mode: style::context::QuirksMode::NoQuirks,
@@ -97,10 +99,16 @@ impl RendererStylesheetFetcher {
             service_worker_context,
             request_resource_type,
             link_preload,
+            poll_data_url_on_admission: false,
             csp_context: None,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             quirks_mode: style::context::QuirksMode::NoQuirks,
         }
+    }
+
+    pub(crate) fn with_data_url_poll_on_admission(mut self, enabled: bool) -> Self {
+        self.poll_data_url_on_admission = enabled;
+        self
     }
 
     pub(crate) fn with_csp_context(
@@ -129,6 +137,10 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
             .page_network_policy()
             .cache_disabled()
     }
+    fn should_poll_data_url_on_admission(&self) -> bool {
+        self.poll_data_url_on_admission
+    }
+
     fn spawn_stylesheet_task(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
         self.loader.spawn_resource_task(task);
     }

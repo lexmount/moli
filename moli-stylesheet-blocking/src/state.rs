@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
+    task::{Context, Poll, Waker},
 };
 
 use moli_dom::NodeId;
@@ -410,11 +411,28 @@ impl StylesheetBlockingState {
                 unused_preload: preload,
             },
         );
+        let poll_on_admission = !preload
+            && request_url.scheme() == "data"
+            && fetcher.should_poll_data_url_on_admission();
         let task_fetcher = fetcher.clone();
-        fetcher.spawn_stylesheet_task(Box::pin(async move {
-            let terminal = task_fetcher
+        let mut response = Box::pin(async move {
+            task_fetcher
                 .fetch_stylesheet_resource(document_url, request_url, options)
-                .await;
+                .await
+        });
+        if poll_on_admission
+            && let Poll::Ready(terminal) = response
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            self.apply_completion(StylesheetCompletion::fetch(StylesheetFetchCompletion {
+                fetch: completion_fetch,
+                terminal,
+            }));
+            return fetch;
+        }
+        fetcher.spawn_stylesheet_task(Box::pin(async move {
+            let terminal = response.await;
             let completion = StylesheetCompletion::fetch(StylesheetFetchCompletion {
                 fetch: completion_fetch,
                 terminal,

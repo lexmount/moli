@@ -958,7 +958,15 @@ impl DocumentRuntime {
                     return result;
                 }
             }
-            let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
+            // A script-created link can observe a local response in the
+            // same insertion. Its load event still belongs to the task queue.
+            let script_created = self
+                .dom_host
+                .node(handle)
+                .is_some_and(|node| !node.flags().parser_created());
+            let stylesheet_fetcher = self
+                .stylesheet_fetcher_for_owner(handle, host_ptr)
+                .with_data_url_poll_on_admission(script_created && !host_ptr.is_null());
             let document_url = stylesheet_fetcher
                 .resource_loader()
                 .fetch_context()
