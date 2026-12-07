@@ -1074,6 +1074,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn apply_stylesheet_owner_changes(&mut self, changes: &[DomStylesheetOwnerChange]) {
+        let mut affected_children = Vec::new();
         for change in changes {
             let reprocesses = match change.kind() {
                 DomStylesheetOwnerChangeKind::Attribute {
@@ -1088,8 +1089,10 @@ impl PageScriptHost {
                 _ => true,
             };
             if reprocesses {
-                self.frame_document_stylesheets
-                    .invalidate_owner(crate::dom::NodeId::new(change.owner().index()));
+                affected_children.extend(
+                    self.frame_document_stylesheets
+                        .invalidate_owner(crate::dom::NodeId::new(change.owner().index())),
+                );
             }
         }
         let dom_host = self.dom_host() as *const _;
@@ -1137,6 +1140,11 @@ impl PageScriptHost {
         }
         for owner in linked_attribute_owners {
             self.refresh_linked_live_stylesheet_attributes(owner);
+        }
+        affected_children.sort_unstable();
+        affected_children.dedup();
+        for owner in affected_children {
+            self.queue_child_parser_after_stylesheet_revocation(owner);
         }
     }
 

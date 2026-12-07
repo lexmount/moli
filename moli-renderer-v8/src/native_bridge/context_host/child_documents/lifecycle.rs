@@ -17,7 +17,8 @@ use crate::{
         FrameDocumentCompleteLifecycleAction, FrameDocumentDescendantLoadCompletion,
         FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
         FrameDocumentLifecycleTaskEffect, FrameDocumentLoadDeliveryTask,
-        FrameDocumentNavigationLoadBinding, FrameDocumentTaskOwner, FrameRealmId,
+        FrameDocumentNavigationLoadBinding, FrameDocumentOwner, FrameDocumentTaskOwner,
+        FrameRealmId,
     },
     native_bridge::document::DETACHED_STATE_SLOT,
     util::{
@@ -67,6 +68,35 @@ impl PageScriptHost {
                 ),
             )
             .is_ok()
+    }
+
+    pub(in crate::native_bridge::context_host) fn queue_child_parser_after_stylesheet_revocation(
+        &mut self,
+        document_owner: FrameDocumentOwner,
+    ) {
+        let Some((child_handle, owner)) = self
+            .frame_owner_store
+            .current_child_document_task_target(document_owner)
+        else {
+            return;
+        };
+        if self.child_parser_stylesheet_pause_is_ready(document_owner) {
+            // Continuing the tokenizer may run author code. Leave the DOM mutation
+            // stack before entering the parser again.
+            if let Some(realm) =
+                self.request_child_frame_realm_materialization_for_owner(child_handle, owner)
+            {
+                self.route_child_document_lifecycle_action(
+                    FrameDocumentLifecycleAction::ResumeParserAfterStylesheet {
+                        child_handle,
+                        owner,
+                    },
+                    realm.realm_id(),
+                );
+            }
+        } else if !self.queue_current_child_parser_blocking_script_if_ready(child_handle) {
+            self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner);
+        }
     }
 
     pub(crate) fn accept_child_modulepreload_terminal_event(
@@ -546,6 +576,12 @@ impl PageScriptHost {
     ) -> bool {
         self.frame_owner_store
             .current_child_document_lifecycle_action_is_pending(action)
+            && match action {
+                FrameDocumentLifecycleAction::ResumeParserAfterStylesheet { owner, .. } => {
+                    self.child_parser_stylesheet_pause_is_ready(owner.document_owner())
+                }
+                _ => true,
+            }
     }
 
     pub(crate) fn current_child_document_lifecycle_target(
@@ -573,6 +609,20 @@ impl PageScriptHost {
             return FrameDocumentLifecycleTaskEffect::NotApplied;
         }
         match action {
+            FrameDocumentLifecycleAction::ResumeParserAfterStylesheet {
+                child_handle,
+                owner,
+            } => {
+                if self.resume_child_parser_after_stylesheet_release(
+                    scope,
+                    child_handle,
+                    owner.document_owner(),
+                ) {
+                    FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent
+                } else {
+                    FrameDocumentLifecycleTaskEffect::NotApplied
+                }
+            }
             FrameDocumentLifecycleAction::Interactive(action) => {
                 self.run_child_document_interactive_lifecycle_action(scope, action)
             }
