@@ -269,6 +269,23 @@ fn animation_internal_callback_state_ignores_public_spoofing() {
     );
 }
 #[test]
+fn animation_start_time_accepts_native_css_time_values() {
+    let mut vm = new_storage_test_vm("https://animation-css-time.test/");
+    let observed = vm.eval(r#"
+        const animation = new Animation();
+        animation.startTime = new CSSUnitValue(2, 's');
+        const seconds = animation.startTime;
+        animation.startTime = new CSSUnitValue(25, 'ms');
+        let error;
+        try { animation.startTime = new CSSUnitValue(8, 'px'); } catch (caught) { error = caught.name; }
+        const previous = animation.startTime;
+        animation.startTime = null;
+        JSON.stringify([seconds, previous, error, animation.startTime]);
+    "#).unwrap();
+    assert_eq!(observed, r#"[2000,25,"TypeError",null]"#);
+}
+
+#[test]
 fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
     let mut vm = new_parsed_test_vm(
         "https://animations-declared-methods.test/",

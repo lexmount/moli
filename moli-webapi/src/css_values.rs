@@ -379,6 +379,17 @@ fn css_unit_value_unit_getter_callback<'s>(
     }
 }
 
+pub fn css_unit_value_parts<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<(f64, String)> {
+    let target = moli_webapi_declare::web_api_object_target(scope, receiver)?;
+    Some((
+        css_unit_value_number(scope, target)?,
+        css_unit_value_unit(scope, target)?,
+    ))
+}
+
 fn css_unit_value_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
