@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Box shadow scroll benchmark</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    height: 100vh;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    background: #eaf0f4;
+    color: #172f43;
+    font: 15px system-ui, sans-serif;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 18px 24px;
+    background: #17364b;
+    color: #fff;
+  }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 15px; font-weight: 600; }
+  button {
+    padding: 8px 14px;
+    border: 0;
+    border-radius: 6px;
+    background: #d3eee7;
+    color: #12443a;
+    font: inherit;
+    cursor: pointer;
+  }
+  main { overflow: auto; }
+  #cards {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 20px;
+    padding: 24px;
+  }
+  .card {
+    grid-column: span var(--columns);
+    height: var(--height);
+    min-width: 0;
+    padding: 20px;
+    border: 1px solid #d5e0e7;
+    border-radius: 20px;
+    background: #fafcfe;
+    box-shadow: 0 18px 7px rgb(0 0 0 / 1%), 0 10px 6px rgb(0 0 0 / 2%),
+                0 4px 4px rgb(0 0 0 / 3%), 0 1px 2px rgb(0 0 0 / 4%);
+  }
+  .without-shadows .card { box-shadow: none; }
+  .value { margin: 12px 0; color: #126557; font-size: 24px; font-variant-numeric: tabular-nums; }
+  .chart { width: 100%; height: auto; max-height: calc(100% - 78px); }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; text-align: left; }
+  td, th { padding: 8px 4px; border-bottom: 1px solid #d5e0e7; }
+  @media (max-width: 700px) { .card { grid-column: span 12; } }
+</style>
+<header>
+  <h1>Box shadow scroll benchmark</h1>
+  <button type="button" id="run">Run scroll</button>
+</header>
+<main id="monitor" aria-label="Mock monitor">
+  <div id="cards"></div>
+</main>
+<script>
+  const cards = [
+    ['Requests', 3, 108, '2,048'], ['Throughput', 3, 108, '153 req/s'],
+    ['Errors', 3, 108, '0.2%'], ['In flight', 3, 108, '24'],
+    ['Latency', 7, 240, '43 ms', 'chart'], ['Queue depth', 5, 240, '12', 'chart'],
+    ['CPU', 4, 205, '47%', 'chart'], ['Memory', 4, 205, '3.2 GiB', 'chart'],
+    ['Cache hits', 4, 205, '91%', 'chart'],
+    ['Response size', 5, 285, '8.1 KiB', 'chart'], ['Traffic', 7, 285, '21 MiB/s', 'chart'],
+    ['Open sockets', 3, 116, '64'], ['Pool', 3, 116, '16 / 32'],
+    ['Uptime', 3, 116, '19 h'], ['Retries', 3, 116, '5'],
+    ['Recent requests', 12, 405, '', 'table'],
+    ['Workers', 8, 278, '8 active', 'chart'], ['Pending work', 4, 278, '3 jobs', 'chart'],
+  ];
+  function chart(index) {
+    const points = Array.from({length: 25}, (_, x) => {
+      const y = 31 + 16 * Math.sin(x * 0.48 + index) + 10 * Math.cos(x * 1.63);
+      return `${x * 10},${y.toFixed(2)}`;
+    }).join(' ');
+    return `<svg class="chart" viewBox="0 0 240 64" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 16H240 M0 32H240 M0 48H240" stroke="#d5e0e7"/>
+      <polyline points="${points}" fill="none" stroke="#238877" stroke-width="2"/>
+    </svg>`;
+  }
+  function table() {
+    const rows = Array.from({length: 9}, (_, index) =>
+      `<tr><td>/api/metrics/${index + 1}</td><td>200</td><td>${23 + index * 7} ms</td></tr>`
+    ).join('');
+    return `<table><thead><tr><th>Path</th><th>Status</th><th>Latency</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+  }
+  document.getElementById('cards').innerHTML = cards.map(([label, columns, height, value, kind], index) =>
+    `<article class="card" style="--columns:${columns};--height:${height}px">
+      <h2>${label}</h2>${value ? `<p class="value">${value}</p>` : ''}
+      ${kind === 'chart' ? chart(index) : kind === 'table' ? table() : ''}
+    </article>`
+  ).join('');
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('shadows') === 'off') document.body.classList.add('without-shadows');
+  const scroller = document.getElementById('monitor');
+  const button = document.getElementById('run');
+  function report(phase, data) {
+    if (params.has('report')) {
+      fetch(`/__shadow_profile/${phase}`, {method: 'POST', body: JSON.stringify(data)});
+    }
+  }
+  function runScroll() {
+    button.disabled = true;
+    scroller.scrollTop = 0;
+    const extent = scroller.scrollHeight - scroller.clientHeight;
+    const configuration = {width: innerWidth, height: innerHeight, dpr: devicePixelRatio, extent};
+    const duration = Number(params.get('ms')) || 10000;
+    const intervals = [];
+    let first, previous;
+    function tick(now) {
+      if (first === undefined) {
+        first = now;
+        report('start', {started: Date.now(), ...configuration});
+      } else {
+        intervals.push(now - previous);
+      }
+      previous = now;
+      const elapsed = now - first;
+      if (extent > 0) {
+        const distance = (elapsed * 0.85) % (2 * extent);
+        scroller.scrollTop = Math.round(distance <= extent ? distance : 2 * extent - distance);
+      }
+      if (elapsed < duration) {
+        requestAnimationFrame(tick);
+      } else {
+        const result = {...configuration, ended: Date.now(), elapsed, intervals};
+        window.shadowScrollResult = result;
+        report('end', result);
+        button.disabled = false;
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  button.addEventListener('click', runScroll);
+  if (params.has('run')) setTimeout(runScroll, 3000);
+</script>
+</html>
