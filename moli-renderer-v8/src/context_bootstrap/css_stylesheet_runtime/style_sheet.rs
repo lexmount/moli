@@ -193,36 +193,12 @@ pub(crate) fn sync_css_style_sheet_document_adopted_owner_tracking<'s>(
     );
 }
 
-pub(crate) fn clear_css_style_sheet_document_adopted_owner_tracking<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    document: DomHandle,
-) {
-    clear_css_style_sheet_adopted_owner_tracking(
-        scope,
-        array,
-        CssStyleSheetAdoptedOwnerKey::Document(document),
-    );
-}
-
 pub(crate) fn sync_css_style_sheet_shadow_root_adopted_owner_tracking<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Object>,
     root: DomHandle,
 ) {
     sync_css_style_sheet_adopted_owner_tracking(
-        scope,
-        array,
-        CssStyleSheetAdoptedOwnerKey::ShadowRoot(root),
-    );
-}
-
-pub(crate) fn clear_css_style_sheet_shadow_root_adopted_owner_tracking<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    root: DomHandle,
-) {
-    clear_css_style_sheet_adopted_owner_tracking(
         scope,
         array,
         CssStyleSheetAdoptedOwnerKey::ShadowRoot(root),
@@ -245,22 +221,6 @@ pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
         add_css_style_sheet_adopted_owner(scope, current, owner, array);
     }
     set_tracked_adopted_style_sheet_objects_for_array(scope, array, &current_sheets);
-}
-
-pub(crate) fn clear_css_style_sheet_adopted_owner_tracking<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
-) {
-    let mut sheets = tracked_adopted_style_sheet_objects_for_array(scope, array);
-    for current in adopted_style_sheet_objects_from_array_object(scope, array) {
-        if !object_list_contains(&sheets, current) {
-            sheets.push(current);
-        }
-    }
-    for sheet in sheets {
-        remove_css_style_sheet_adopted_owner_key(scope, sheet, owner);
-    }
 }
 
 pub(crate) fn adopted_style_sheet_objects_from_array_object<'s>(

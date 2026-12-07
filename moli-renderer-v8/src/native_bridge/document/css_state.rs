@@ -8,8 +8,10 @@ pub(crate) use font_faces::take_owner_font_face_projection_count_for_test;
 
 pub(super) use accessors::detached_document_fonts_getter;
 pub(in crate::native_bridge) use accessors::{
-    AdoptedStyleSheetsArrayOwner, document_fonts_getter_function,
-    install_adopted_style_sheets_array_mutation_methods, normalize_adopted_style_sheets_assignment,
+    AdoptedStyleSheetsArrayOwner, adopted_style_sheets_proxy,
+    apply_adopted_style_sheets_array_owner, document_fonts_getter_function,
+    get_or_create_adopted_style_sheets_array, normalize_adopted_style_sheets_assignment,
+    replace_adopted_style_sheets_array_contents,
 };
 pub(crate) use accessors::{
     install_adopted_style_sheets_array_primordials,

@@ -142,8 +142,9 @@ pub(crate) use css_state::install_adopted_style_sheets_array_primordials;
 #[cfg(test)]
 pub(crate) use css_state::take_owner_font_face_projection_count_for_test;
 pub(in crate::native_bridge) use css_state::{
-    AdoptedStyleSheetsArrayOwner, install_adopted_style_sheets_array_mutation_methods,
-    normalize_adopted_style_sheets_assignment,
+    AdoptedStyleSheetsArrayOwner, adopted_style_sheets_proxy,
+    apply_adopted_style_sheets_array_owner, get_or_create_adopted_style_sheets_array,
+    normalize_adopted_style_sheets_assignment, replace_adopted_style_sheets_array_contents,
 };
 pub(crate) use css_state::{
     apply_stylesheet_owner_css_projections, apply_stylesheet_source_css_projection,
