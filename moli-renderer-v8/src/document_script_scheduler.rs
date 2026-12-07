@@ -73,7 +73,7 @@ pub(crate) use self::frame_parser_deferred_order::{
     FrameParserDeferredScriptOrderStore,
 };
 pub(crate) use self::frame_stylesheet::{
-    FrameDocumentStylesheetAdmission, FrameDocumentStylesheetStore,
+    FrameDocumentStylesheetAdmission, FrameDocumentStylesheetImport, FrameDocumentStylesheetStore,
 };
 pub(crate) use self::main_document_ready::{
     MainDocumentClassicReadyWork, MainDocumentClassicScriptTarget,

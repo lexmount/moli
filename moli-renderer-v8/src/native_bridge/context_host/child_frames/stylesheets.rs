@@ -1,8 +1,8 @@
 use super::PageScriptHost;
 use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
-    document_runtime::DomHandle,
-    document_script_scheduler::FrameDocumentStylesheetAdmission,
+    document_runtime::{ConnectedLoadOperation, ConnectedStyleImportRoot, DomHandle},
+    document_script_scheduler::{FrameDocumentStylesheetAdmission, FrameDocumentStylesheetImport},
     dom::{
         NodeId,
         native::{DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind},
@@ -16,14 +16,43 @@ use crate::{
     types::ChildBlockingStylesheetLoadCompletion,
 };
 use futures_util::future::Either;
+use std::sync::Arc;
 
 impl PageScriptHost {
+    pub(crate) fn subscribe_connected_child_stylesheet_import(
+        &mut self,
+        document: DomHandle,
+        root: &ConnectedStyleImportRoot,
+        operation: &Arc<ConnectedLoadOperation>,
+    ) -> bool {
+        let Some(owner) = self
+            .child_browsing_context_host_for_document_handle(document)
+            .and_then(|child| self.current_child_document_task_owner(child))
+        else {
+            return false;
+        };
+        self.frame_document_stylesheets
+            .subscribe_connected_import_load(owner.document_owner(), root, operation)
+    }
+
+    pub(in crate::native_bridge::context_host) fn cancel_connected_child_stylesheet_imports(
+        &mut self,
+        operations: Vec<Arc<ConnectedLoadOperation>>,
+    ) {
+        for operation in operations {
+            if let Some(binding) = self.cancel_pending_connected_style_import(&operation) {
+                self.settle_main_style_load_event(binding);
+            }
+        }
+    }
+
     pub(in crate::native_bridge::context_host) fn revoke_changed_child_parser_stylesheets(
         &mut self,
         changes: &[DomStylesheetOwnerChange],
     ) -> (Vec<DomHandle>, Vec<FrameDocumentOwner>) {
         let mut owners = Vec::new();
         let mut affected_documents = Vec::new();
+        let mut revoked_loads = Vec::new();
         for change in changes {
             let owner = change.owner();
             if let DomStylesheetOwnerChangeKind::Attribute {
@@ -42,10 +71,11 @@ impl PageScriptHost {
                 owners.push(owner);
                 affected_documents.extend(
                     self.frame_document_stylesheets
-                        .invalidate_owner(NodeId::new(owner.index())),
+                        .invalidate_owner(NodeId::new(owner.index()), &mut revoked_loads),
                 );
             }
         }
+        self.cancel_connected_child_stylesheet_imports(revoked_loads);
         (owners, affected_documents)
     }
 
@@ -282,7 +312,7 @@ impl PageScriptHost {
         self.install_child_parser_stylesheet_result(
             &completion,
             &subscribers.node_ids,
-            &subscribers.import_roots,
+            subscribers.imports,
         );
         let mut stylesheet_subresources = Vec::new();
         let optional_resource_fetch_mask = self
@@ -430,10 +460,9 @@ impl PageScriptHost {
     fn install_child_parser_stylesheet_result(
         &mut self,
         completion: &ChildBlockingStylesheetLoadCompletion,
-        node_ids: &[crate::dom::NodeId],
-        roots: &[crate::document_runtime::ConnectedStyleImportRoot],
+        node_ids: &[NodeId],
+        mut imports: Vec<FrameDocumentStylesheetImport>,
     ) {
-        let mut import_roots = roots.to_vec();
         if let DocumentBlockingStylesheetSignature::Link { url, .. } = &completion.signature {
             let Some(result) = completion
                 .graph
@@ -479,21 +508,30 @@ impl PageScriptHost {
                     ),
                 );
                 if has_import_rules && let Some(sheet) = self.linked_live_stylesheet(owner) {
-                    import_roots.push(crate::document_runtime::ConnectedStyleImportRoot::new(
-                        owner,
-                        &sheet,
-                        Some(result.request_url().clone()),
+                    imports.push(FrameDocumentStylesheetImport::new(
+                        ConnectedStyleImportRoot::new(
+                            owner,
+                            &sheet,
+                            Some(result.request_url().clone()),
+                        ),
                     ));
                 }
             }
         }
-        if import_roots.is_empty() {
+        if imports.is_empty() {
             return;
         }
         let responses =
             crate::document_runtime::live_stylesheet_import_responses(&completion.graph);
-        for root in import_roots {
-            let _ = self.install_and_refresh_live_stylesheet_import_graph(root, &responses);
+        for import in imports {
+            let installed =
+                self.install_and_refresh_live_stylesheet_import_graph(import.root, &responses);
+            if let Some(operation) = import.connected_load {
+                self.complete_connected_style_import(
+                    &operation,
+                    completion.graph.successful() && installed.unwrap_or(true),
+                );
+            }
         }
     }
 

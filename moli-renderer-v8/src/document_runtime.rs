@@ -102,20 +102,20 @@ pub(crate) use stylesheet_runtime::attribute_reprocesses_connected_stylesheet;
 #[cfg(test)]
 use stylesheet_runtime::{ConnectedLinkReadinessFetchOptions, ConnectedLoadParameters};
 pub(crate) use stylesheet_runtime::{
-    ConnectedLoadCompletion, LinkedStylesheetImportGraphCompletion,
+    ConnectedLoadCompletion, ConnectedLoadOperation, LinkedStylesheetImportGraphCompletion,
     LiveStylesheetImportLoadCompletion, StylesheetImportCompletionAuthority,
     fetch_complete_stylesheet_import_graph, fetch_complete_stylesheet_import_graph_from_root,
     live_stylesheet_import_responses,
-};
-use stylesheet_runtime::{
-    ConnectedLoadOperation, LinkedStylesheetImportGraphs, QueuedConnectedStyleLoad,
-    StylesheetLinkClientIndex, StylesheetOwnerCspDisposition, StylesheetOwnerRuntimeStates,
 };
 pub(crate) use stylesheet_runtime::{
     ConnectedStyleEventElementKind, ConnectedStyleLoadEventAdmission, ConnectedStyleLoadEventPlan,
     ConnectedStyleLoadPrimeResult, InstallLinkedStylesheet, NativeModulepreloadLinkFetchOutcome,
     OwnerlessStylesheetAdmissionError, PendingNativeModulepreloadLinkEvent,
     PreparedLinkedStylesheetResource, ReadyConnectedStyleLoad, StylesheetLinkClientTerminal,
+};
+use stylesheet_runtime::{
+    LinkedStylesheetImportGraphs, QueuedConnectedStyleLoad, StylesheetLinkClientIndex,
+    StylesheetOwnerCspDisposition, StylesheetOwnerRuntimeStates,
 };
 
 pub(super) type DomHandle = NativeNodeId;

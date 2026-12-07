@@ -185,6 +185,34 @@ impl DocumentRuntime {
         ));
     }
 
+    /// The parser already installed this graph and published its network results.
+    pub(crate) fn complete_connected_style_import(
+        &mut self,
+        operation: &Arc<ConnectedLoadOperation>,
+        successful: bool,
+    ) {
+        if self
+            .stylesheet_lifecycle
+            .owner_states
+            .accept_completion(operation, 0, true)
+        {
+            self.note_connected_style_import_completion(operation, successful);
+        }
+    }
+
+    pub(crate) fn cancel_pending_connected_style_import(
+        &mut self,
+        operation: &Arc<ConnectedLoadOperation>,
+    ) -> Option<crate::frame_owner_model::MainDocumentStyleLoadEventBinding> {
+        let states = &mut self.stylesheet_lifecycle.owner_states;
+        let pending = states.pending_operation(operation.owner)?;
+        if !ConnectedLoadOperation::ptr_eq(pending, operation) {
+            return None;
+        }
+        states.clear_connected_operation(operation.owner);
+        operation.load_event_binding()
+    }
+
     pub(super) fn settle_stylesheet_link_import_completion(
         &mut self,
         load: &Arc<StylesheetLinkClient>,

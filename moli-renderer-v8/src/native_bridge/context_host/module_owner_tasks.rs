@@ -153,14 +153,14 @@ impl PageScriptHost {
         realm_id: FrameRealmId,
     ) -> bool {
         self.current_child_module_route_task_owner(owner.document_owner(), realm_id) == Some(owner)
-            && !self.has_pending_child_document_script_ready_task_for_owner(owner)
+            && !self.has_queued_child_document_script_ready_task_for_owner(owner)
     }
 
     pub(crate) fn current_child_module_terminal_work_is_runnable(
         &self,
         owner: FrameDocumentTaskOwner,
     ) -> bool {
-        !self.has_pending_child_document_script_ready_task_for_owner(owner)
+        !self.has_queued_child_document_script_ready_task_for_owner(owner)
     }
 
     pub(crate) fn current_child_dynamic_import_task_owner(

@@ -1368,11 +1368,7 @@ impl DocumentRuntime {
                 self.stylesheet_lifecycle
                     .owner_states
                     .install_pending_operation(Arc::clone(&operation));
-                let _ = self
-                    .stylesheet_lifecycle
-                    .owner_states
-                    .accept_completion(&operation, 0, true);
-                self.note_connected_style_import_completion(&operation, successful);
+                self.complete_connected_style_import(&operation, successful);
                 return;
             }
             ConnectedStyleImportReadiness::Pending(urls) => urls,
@@ -1409,6 +1405,16 @@ impl DocumentRuntime {
             .owner_states
             .install_pending_operation(Arc::clone(&operation));
         if self.connected_style_import_uses_blocking_stylesheet(&operation) {
+            return;
+        }
+        // The child's parser fetch already owns this live import root. Its
+        // completion installs the sheet and settles this operation's event.
+        if let ConnectedLoadParameters::StyleImports { roots, .. } = &operation.parameters
+            && let [root] = roots.as_slice()
+            && let Some(document) = self.dom_host.owner_document_handle(handle)
+            && let Some(host) = unsafe { host_ptr.as_mut() }
+            && host.subscribe_connected_child_stylesheet_import(document, root, &operation)
+        {
             return;
         }
         let task_producer = self

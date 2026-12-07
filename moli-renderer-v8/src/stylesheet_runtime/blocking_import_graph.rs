@@ -210,16 +210,7 @@ impl DocumentRuntime {
                 self.note_stylesheet_import_graph_completion(&fetch, graph);
             }
             ReadyBlockingStyleImportGraphSource::Inline(operation) => {
-                if self
-                    .stylesheet_lifecycle
-                    .owner_states
-                    .accept_completion(&operation, 0, true)
-                {
-                    self.note_connected_style_import_completion(
-                        &operation,
-                        owner_install_successful,
-                    );
-                }
+                self.complete_connected_style_import(&operation, owner_install_successful);
             }
         }
     }
