@@ -22,9 +22,8 @@ pub(crate) fn registry_association_retargets_for_import_clone(
 ) -> Vec<RegistryAssociationRetarget> {
     let host = unsafe { &*host_ptr };
     let dom = host.dom_host();
-    let fallback_registry = fallback_registry.unwrap_or_else(|| {
-        host.default_custom_element_registry_association_for_document(target_document)
-    });
+    let fallback_registry = fallback_registry
+        .unwrap_or_else(|| host.effective_custom_element_registry_association(target_document));
     let mut retargets = Vec::new();
     let mut stack = vec![(clone_root, fallback_registry)];
     while let Some((clone, fallback_registry)) = stack.pop() {
