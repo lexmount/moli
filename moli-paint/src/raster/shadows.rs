@@ -111,7 +111,6 @@ impl ShadowGeometry {
             || !shadow.offset.x.is_finite()
             || !shadow.offset.y.is_finite()
             || !shadow.spread_radius.is_finite()
-            || shadow.spread_radius < 0.0
             || sx != sy
             || sx <= 0.0
             || yx != 0.0
@@ -120,8 +119,11 @@ impl ShadowGeometry {
             return None;
         }
         let blur = MaskBlur::new(f64::from(shadow.blur_radius) * sx * 0.5)?;
-        let spread = f64::from(shadow.spread_radius);
-        let shadow_rect = rect.inflate(spread, spread);
+        let spread = shadow.spread_radius;
+        let shadow_rect = rect.inflate(f64::from(spread), f64::from(spread));
+        if shadow_rect.width() <= 0.0 || shadow_rect.height() <= 0.0 {
+            return None;
+        }
         let offset = Vec2::new(
             f64::from(shadow.offset.x) * sx,
             f64::from(shadow.offset.y) * sy,
@@ -132,12 +134,20 @@ impl ShadowGeometry {
             return None;
         }
 
-        let border_radii = device_radii(shadow.radii, rect, sx);
-        let radii = device_radii(
-            outset_radii(shadow.radii, shadow.spread_radius),
-            shadow_rect,
-            sx,
-        );
+        let local_radii = normalize_radii(shadow.radii, rect.width(), rect.height());
+        let border_radii = scale_radii(local_radii, sx);
+        let radii = if spread == 0.0 {
+            border_radii
+        } else {
+            scale_radii(
+                normalize_radii(
+                    outset_radii(local_radii, spread),
+                    shadow_rect.width(),
+                    shadow_rect.height(),
+                ),
+                sx,
+            )
+        };
         let halo = blur.radius();
         let x = MaskAxis::new(
             caster.x0,
@@ -172,8 +182,7 @@ impl ShadowGeometry {
     }
 }
 
-fn device_radii(radii: PaintCornerRadii, rect: Rect, scale: f64) -> PaintCornerRadii {
-    let radii = normalize_radii(radii, rect.width(), rect.height());
+fn scale_radii(radii: PaintCornerRadii, scale: f64) -> PaintCornerRadii {
     let scaled = |radius: PaintCornerRadius| {
         PaintCornerRadius::new(
             (f64::from(radius.x) * scale) as f32,

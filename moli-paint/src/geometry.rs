@@ -204,9 +204,23 @@ fn radius_pair(radius: PaintCornerRadius) -> (f64, f64) {
 }
 
 pub(crate) fn outset_radii(radii: PaintCornerRadii, spread: f32) -> PaintCornerRadii {
-    let outset = |radius: PaintCornerRadius| {
-        PaintCornerRadius::new((radius.x + spread).max(0.0), (radius.y + spread).max(0.0))
+    if spread == 0.0 {
+        return radii;
+    }
+    let spread = f64::from(spread);
+    let adjust = |radius: f32| {
+        let radius = f64::from(radius);
+        // CSS Backgrounds and Borders §6.1.1 preserves sharp corners as the
+        // caster grows. Apply the spread correction to each axis separately.
+        let delta = if radius < spread {
+            spread * (1.0 + (radius / spread - 1.0).powi(3))
+        } else {
+            spread
+        };
+        (radius + delta).clamp(0.0, f64::from(f32::MAX)) as f32
     };
+    let outset =
+        |radius: PaintCornerRadius| PaintCornerRadius::new(adjust(radius.x), adjust(radius.y));
     PaintCornerRadii {
         top_left: outset(radii.top_left),
         top_right: outset(radii.top_right),

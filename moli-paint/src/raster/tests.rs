@@ -121,6 +121,83 @@ fn box_shadow_blur_matches_css_sigma_at_retina_scale() {
 }
 
 #[test]
+fn negative_box_shadow_spread_shrinks_or_collapses_the_caster() {
+    let shadow = PaintBoxShadow {
+        rect: PaintRect::new(20.0, 20.0, 40.0, 40.0),
+        radii: PaintCornerRadii::default(),
+        color: PaintColor::BLACK,
+        offset: PaintPoint::new(52.0, 0.0),
+        blur_radius: 2.0,
+        spread_radius: -8.0,
+        inset: false,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    for (transform, y) in [
+        (PaintTransform2D::IDENTITY, 40),
+        (PaintTransform2D::scale(1.0, 1.25), 50),
+    ] {
+        let mut snapshot = snapshot(128, 80, 1.0);
+        let mut shadow = shadow.clone();
+        shadow.transform = transform;
+        snapshot.push_fragment(PaintFragment::BoxShadow(shadow.clone()));
+        let image = raster_snapshot(&snapshot).unwrap();
+        assert_eq!(pixel(&image, 75, y), [255; 4]);
+        assert_eq!(pixel(&image, 85, y), [0, 0, 0, 255]);
+
+        shadow.spread_radius = -24.0;
+        snapshot.fragments[0] = PaintFragment::BoxShadow(shadow);
+        let image = raster_snapshot(&snapshot).unwrap();
+        assert!(image.rgba.iter().all(|&channel| channel == 255));
+    }
+}
+
+#[test]
+fn inset_box_shadow_spread_shrinks_the_opening() {
+    let mut snapshot = snapshot(110, 110, 1.0);
+    let mut shadow = PaintBoxShadow {
+        rect: PaintRect::new(24.0, 24.0, 56.0, 56.0),
+        radii: PaintCornerRadii::all(PaintCornerRadius::new(7.0, 7.0)),
+        color: PaintColor::BLACK,
+        offset: PaintPoint::ZERO,
+        blur_radius: 4.0,
+        spread_radius: 6.0,
+        inset: true,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    snapshot.push_fragment(PaintFragment::BoxShadow(shadow.clone()));
+    let image = raster_snapshot(&snapshot).unwrap();
+    let edge = pixel(&image, 27, 52);
+    assert!(edge[0] < 75 && edge[3] == 255, "inset edge: {edge:?}");
+    assert_eq!(pixel(&image, 52, 52), [255; 4]);
+    assert_eq!(pixel(&image, 20, 52), [255; 4]);
+
+    shadow.spread_radius = 40.0;
+    snapshot.fragments[0] = PaintFragment::BoxShadow(shadow);
+    let image = raster_snapshot(&snapshot).unwrap();
+    assert_eq!(pixel(&image, 52, 52), [0, 0, 0, 255]);
+    assert_eq!(pixel(&image, 20, 52), [255; 4]);
+}
+
+#[test]
+fn zero_blur_box_shadow_keeps_square_spread_corners() {
+    let mut snapshot = snapshot(80, 80, 1.0);
+    snapshot.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
+        rect: PaintRect::new(18.0, 18.0, 32.0, 32.0),
+        radii: PaintCornerRadii::default(),
+        color: PaintColor::BLACK,
+        offset: PaintPoint::ZERO,
+        blur_radius: 0.0,
+        spread_radius: 8.0,
+        inset: false,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    let image = raster_snapshot(&snapshot).unwrap();
+    assert_eq!(pixel(&image, 11, 11), [0, 0, 0, 255]);
+    assert_eq!(pixel(&image, 25, 25), [255; 4]);
+    assert_eq!(pixel(&image, 9, 11), [255; 4]);
+}
+
+#[test]
 fn maximum_corner_radii_leave_pill_corners_unpainted() {
     let mut snapshot = snapshot(120, 40, 1.0);
     snapshot.push_fragment(PaintFragment::Fill {

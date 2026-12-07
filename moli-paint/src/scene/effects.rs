@@ -16,8 +16,8 @@ use crate::geometry::{
 };
 use anyrender::PaintScene;
 use anyrender::{Filter, filters::FilterEffect};
-use moli_layout::{PaintBoxShadow, PaintFilter};
-use peniko::kurbo::{Affine, Vec2};
+use moli_layout::{PaintBoxShadow, PaintCornerRadii, PaintFilter};
+use peniko::kurbo::{Affine, Rect, Vec2};
 use peniko::{Color, Compose, Fill, Mix};
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -32,7 +32,8 @@ pub(crate) fn paint_box_shadow(
     if shadow.color.alpha <= 0.0 {
         return;
     }
-    let spread = finite_nonnegative(shadow.spread_radius) as f64;
+    let spread = finite_or_zero(shadow.spread_radius);
+    let spread = if shadow.inset { -spread } else { spread };
     let blur = finite_nonnegative(shadow.blur_radius) as f64;
     // CSS sets sigma to half the blur radius. Vello CPU's analytic shadow
     // uses erf(distance / width), so its width is sqrt(2) times sigma.
@@ -41,40 +42,75 @@ pub(crate) fn paint_box_shadow(
         f64::from(finite_or_zero(shadow.offset.x)),
         f64::from(finite_or_zero(shadow.offset.y)),
     );
-    let shadow_rect = rect.inflate(spread, spread);
+    if spread == 0.0 && blur == 0.0 && offset == Vec2::ZERO {
+        return;
+    }
+    let border_radii = normalize_radii(shadow.radii, rect.width(), rect.height());
+    let shadow_rect = rect.inflate(f64::from(spread), f64::from(spread));
+    let color = to_backend_color(shadow.color);
+    if shadow_rect.width() <= 0.0 || shadow_rect.height() <= 0.0 {
+        if shadow.inset {
+            let border = rounded_rect_path(rect, border_radii, true);
+            scene.fill(Fill::NonZero, device_transform, color, None, &border);
+        }
+        return;
+    }
     let radii = normalize_radii(
-        outset_radii(shadow.radii, spread as f32),
+        outset_radii(border_radii, spread),
         shadow_rect.width(),
         shadow_rect.height(),
     );
-    let radius = average_radius(radii);
     let transform = device_transform * Affine::translate(offset);
-    let color = to_backend_color(shadow.color);
 
     if shadow.inset {
-        let clip = rounded_rect_path(
-            rect,
-            normalize_radii(shadow.radii, rect.width(), rect.height()),
-            true,
+        let clip = rounded_rect_path(rect, border_radii, true);
+        let bounds = rect.inflate(1.0, 1.0);
+        // Keep the knockout in an isolated layer so the destination-out
+        // operation only removes the shadow color.
+        scene.push_layer(
+            Mix::Normal,
+            1.0 - f32::EPSILON,
+            device_transform,
+            &clip,
+            None,
+            None,
         );
-        scene.push_layer(Mix::Normal, 1.0, device_transform, &clip, None, None);
-        scene.fill(Fill::NonZero, device_transform, color, None, &clip);
-        scene.push_layer(Compose::DestOut, 1.0, device_transform, &clip, None, None);
-        scene.draw_box_shadow(transform, shadow_rect, Color::WHITE, radius, blur_width);
+        scene.fill(Fill::NonZero, device_transform, color, None, &bounds);
+        scene.push_layer(Compose::DestOut, 1.0, device_transform, &bounds, None, None);
+        paint_shadow_caster(
+            scene,
+            shadow_rect,
+            radii,
+            transform,
+            blur_width,
+            Color::WHITE,
+        );
         scene.pop_layer();
         scene.pop_layer();
     } else {
-        let extent = spread + blur * 4.0 + offset.hypot() + 1.0;
+        let extent = f64::from(spread.max(0.0)) + blur * 4.0 + offset.hypot() + 1.0;
         let outer = rect.inflate(extent, extent);
         let mut clip = rect_path(outer, true);
-        clip.extend(rounded_rect_path(
-            rect,
-            normalize_radii(shadow.radii, rect.width(), rect.height()),
-            false,
-        ));
+        clip.extend(rounded_rect_path(rect, border_radii, false));
         scene.push_clip_layer(device_transform, &clip);
-        scene.draw_box_shadow(transform, shadow_rect, color, radius, blur_width);
+        paint_shadow_caster(scene, shadow_rect, radii, transform, blur_width, color);
         scene.pop_layer();
+    }
+}
+
+fn paint_shadow_caster(
+    scene: &mut impl PaintScene,
+    rect: Rect,
+    radii: PaintCornerRadii,
+    transform: Affine,
+    blur: f64,
+    color: Color,
+) {
+    if blur == 0.0 {
+        let path = rounded_rect_path(rect, radii, true);
+        scene.fill(Fill::NonZero, transform, color, None, &path);
+    } else {
+        scene.draw_box_shadow(transform, rect, color, average_radius(radii), blur);
     }
 }
 
