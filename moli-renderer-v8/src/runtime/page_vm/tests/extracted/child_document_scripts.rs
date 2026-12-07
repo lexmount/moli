@@ -486,6 +486,54 @@ async fn page_vm_child_parser_style_contents_rebind_the_import_blocker() {
 }
 
 #[tokio::test]
+async fn page_vm_child_parser_style_ignores_nested_rules_before_an_import() {
+    child_parser_reprocesses_held_import(
+        "const span = held.ownerDocument.createElement('span'); span.textContent = 'body { color: red; }'; held.prepend(span);",
+        false,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_style_ignores_imports_inside_nested_elements() {
+    run_page_vm_async_test(async move {
+        let (url, mut gates, server) = hold_child_responses(&["/held.css"]).await;
+        let original = gates.pop().unwrap();
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
+        let local_executor = page_vm.local_executor.clone();
+        local_executor.run(async move {
+            start_child_with_held_stylesheet(&mut page_vm, HELD_INLINE_STYLESHEET).await?;
+            tokio::time::timeout(Duration::from_secs(10), original.request)
+                .await.expect("the original import must be pending").unwrap();
+            page_vm.vm_mut().eval(r#"
+{
+  const held = testFrame.contentDocument.getElementById('held');
+  const span = held.ownerDocument.createElement('span');
+  span.textContent = '@import url("/phantom.css");';
+  held.replaceChildren(span);
+}
+"#)?;
+            run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                &mut page_vm,
+                ChildFrameSemanticTurnKind::DocumentScriptReady,
+                "replacing the direct text releases the script while the original import is pending",
+            ).await;
+            assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
+            assert_eq!(page_vm.vm_mut().eval("importSeenByScript")?, "");
+            assert_eq!(
+                page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('held').sheet.cssRules.length")?,
+                "0",
+            );
+            original.release.send(true).unwrap();
+            Ok::<_, anyhow::Error>(())
+        }).await.unwrap();
+        assert_eq!(server.finish().await, ["/held.css"]);
+    }).await;
+}
+
+#[tokio::test]
 async fn page_vm_child_parser_rechecks_stylesheets_before_running_a_queued_script() {
     child_parser_reprocesses_held_import(
         "held.type = 'text/plain'; held.textContent = '@import url(/replacement.css);'; held.type = 'text/css';",
@@ -504,11 +552,10 @@ async fn page_vm_child_parser_waiting_for_css_allows_async_module_to_remove_it()
         let local_executor = page_vm.local_executor.clone();
         local_executor
             .run(async move {
-                start_child_with_held_import(
-                    &mut page_vm,
-                    r#"<script async type="module" src="/release.mjs"><\/script>"#,
-                )
-                .await?;
+                let head = format!(
+                    r#"<script async type="module" src="/release.mjs"><\/script>{HELD_INLINE_STYLESHEET}"#,
+                );
+                start_child_with_held_stylesheet(&mut page_vm, &head).await?;
                 tokio::time::timeout(Duration::from_secs(10), css.request)
                     .await
                     .expect("the child must request the style import")
@@ -623,7 +670,7 @@ async fn child_parser_reprocesses_held_import(
         local_executor
             .run(async move {
                 let mut page_vm = page_vm;
-                start_child_with_held_import(&mut page_vm, "").await?;
+                start_child_with_held_stylesheet(&mut page_vm, HELD_INLINE_STYLESHEET).await?;
                 tokio::time::timeout(Duration::from_secs(10), original.request)
                     .await
                     .expect("the child must request the style import")
@@ -687,21 +734,21 @@ globalThis.styleEvents = [];
     .await;
 }
 
-async fn start_child_with_held_import(
-    page_vm: &mut PageVm,
-    preceding_html: &str,
-) -> anyhow::Result<()> {
+const HELD_INLINE_STYLESHEET: &str = r#"<style id="held">@import url("/held.css");</style>"#;
+
+async fn start_child_with_held_stylesheet(page_vm: &mut PageVm, head: &str) -> anyhow::Result<()> {
     page_vm
         .vm_mut()
         .queue_initial_connected_style_loads_for_current_owner();
     page_vm.vm_mut().eval(&format!(r#"
 globalThis.ranChildScript = false;
+globalThis.childScriptRuns = 0;
 globalThis.testFrame = document.createElement('iframe');
 testFrame.srcdoc = `<head>
-  {preceding_html}
-  <style id="held">@import url("/held.css");</style>
+  {head}
   <script>
     parent.ranChildScript = true;
+    parent.childScriptRuns += 1;
     parent.importSeenByScript = getComputedStyle(document.documentElement).getPropertyValue('--held-import').trim();
   <\/script>
 </head>`;
@@ -725,6 +772,98 @@ async fn apply_held_import_completion(page_vm: &mut PageVm) -> anyhow::Result<()
     ));
     page_vm.apply_selected_page_resource_completion_turn(completion)?;
     Ok(())
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_link_reuses_pending_fetch_on_equivalent_href_change() {
+    child_parser_changes_held_link_href(true).await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_link_href_replacement_uses_a_single_new_request() {
+    child_parser_changes_held_link_href(false).await;
+}
+
+async fn child_parser_changes_held_link_href(equivalent_href: bool) {
+    run_page_vm_async_test(async move {
+        let paths: &[&str] = if equivalent_href {
+            &["/held.css"]
+        } else {
+            &["/held.css", "/replacement.css"]
+        };
+        let (url, gates, server) = hold_child_responses(paths).await;
+        let mut gates = gates.into_iter();
+        let original = gates.next().unwrap();
+        let replacement = gates.next();
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page_vm, _resource_source, mut wakes) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+        let local_executor = page_vm.local_executor.clone();
+        local_executor.run(async move {
+            start_child_with_held_stylesheet(
+                &mut page_vm, r#"<link id="held" rel="stylesheet" href="/held.css">"#,
+            ).await?;
+            tokio::time::timeout(Duration::from_secs(10), original.request)
+                .await.expect("the original stylesheet must be pending").unwrap();
+            assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
+
+            let href = if equivalent_href { "held.href" } else { "'/replacement.css'" };
+            page_vm.vm_mut().eval(&format!(r#"
+globalThis.linkEvents = [];
+{{
+  const held = testFrame.contentDocument.getElementById('held');
+  held.addEventListener('load', () => linkEvents.push('load'));
+  held.addEventListener('error', () => linkEvents.push('error'));
+  held.href = {href};
+}}
+"#))?;
+            run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                &mut page_vm,
+                ChildFrameSemanticTurnKind::DocumentScriptReady,
+                "release the parser after href changes on a parsed link",
+            ).await;
+            assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
+            assert_eq!(page_vm.vm_mut().eval("importSeenByScript")?, "");
+
+            let expected = if let Some(replacement) = replacement {
+                tokio::time::timeout(Duration::from_secs(10), replacement.request)
+                    .await.expect("the replacement stylesheet must be requested").unwrap();
+                original.release.send(true).unwrap();
+                apply_held_import_completion(&mut page_vm).await?;
+                assert_eq!(
+                    page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('held').sheet === null")?,
+                    "true",
+                );
+                assert_eq!(page_vm.vm_mut().eval("linkEvents.join(',')")?, "");
+                replacement.release.send(true).unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                while !page_vm.run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::StylesheetCompletion, &loader,
+                ).await? {
+                    tokio::time::timeout_at(deadline, wakes.recv()).await
+                        .expect("replacement stylesheet completion must arrive")
+                        .expect("stylesheet wake source must stay open");
+                }
+                "/replacement.css"
+            } else {
+                original.release.send(true).unwrap();
+                apply_held_import_completion(&mut page_vm).await?;
+                "/held.css"
+            };
+            let event = PageSelectedTaskTestSelector::DomManipulation(
+                PageDomManipulationTestFamily::ConnectedStyleEvent,
+            );
+            assert!(page_vm.run_exact_selected_page_task_for_test(event, &loader).await?);
+            assert!(!page_vm.run_exact_selected_page_task_for_test(event, &loader).await?);
+            assert_eq!(page_vm.vm_mut().eval("linkEvents.join(',')")?, "load");
+            assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
+            assert_eq!(page_vm.vm_mut().eval(
+                "getComputedStyle(testFrame.contentDocument.documentElement).getPropertyValue('--held-import').trim()",
+            )?, expected);
+            Ok::<_, anyhow::Error>(())
+        }).await.unwrap();
+        assert_eq!(server.finish().await, paths);
+    }).await;
 }
 
 #[tokio::test]

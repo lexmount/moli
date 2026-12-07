@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::{
@@ -13,26 +16,33 @@ use crate::{
 };
 
 pub(crate) enum FrameDocumentStylesheetAdmission {
-    Start(DocumentLoadDelayTokenId),
+    Start(FrameDocumentStylesheetFetch),
     Joined,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct FrameDocumentStylesheetFetch {
+    pub(crate) token: DocumentLoadDelayTokenId,
+    pub(crate) finished: Arc<AtomicBool>,
+}
+
 pub(crate) struct FrameDocumentStylesheetCompletion {
-    pub(crate) node_ids: Vec<NodeId>,
-    pub(crate) imports: Vec<FrameDocumentStylesheetImport>,
+    pub(crate) subscribers: HashMap<NodeId, FrameDocumentStylesheetSubscriber>,
     pub(crate) load_delay_token: DocumentLoadDelayTokenId,
 }
 
 #[derive(Debug)]
-pub(crate) struct FrameDocumentStylesheetImport {
-    pub(crate) root: ConnectedStyleImportRoot,
+pub(crate) struct FrameDocumentStylesheetSubscriber {
+    blocks_scripts: bool,
+    pub(crate) import_root: Option<ConnectedStyleImportRoot>,
     pub(crate) connected_load: Option<Arc<ConnectedLoadOperation>>,
 }
 
-impl FrameDocumentStylesheetImport {
-    pub(crate) fn new(root: ConnectedStyleImportRoot) -> Self {
+impl FrameDocumentStylesheetSubscriber {
+    fn new(blocks_scripts: bool, import_root: Option<ConnectedStyleImportRoot>) -> Self {
         Self {
-            root,
+            blocks_scripts,
+            import_root,
             connected_load: None,
         }
     }
@@ -40,14 +50,15 @@ impl FrameDocumentStylesheetImport {
 
 #[derive(Debug)]
 struct FrameDocumentStylesheetEntry {
-    node_ids: HashMap<NodeId, bool>,
-    imports: Vec<FrameDocumentStylesheetImport>,
-    load_delay_token: DocumentLoadDelayTokenId,
+    subscribers: HashMap<NodeId, FrameDocumentStylesheetSubscriber>,
+    fetch: FrameDocumentStylesheetFetch,
 }
 
 impl FrameDocumentStylesheetEntry {
     fn blocks_scripts(&self) -> bool {
-        self.node_ids.values().any(|blocking| *blocking)
+        self.subscribers
+            .values()
+            .any(|subscriber| subscriber.blocks_scripts)
     }
 }
 
@@ -72,15 +83,13 @@ impl FrameDocumentStylesheetStore {
         let signature = input.signature().clone();
         let entries = self.documents.entry(owner).or_default();
         if let Some(entry) = entries.get_mut(&signature) {
-            let added = entry
-                .node_ids
-                .insert(input.node_id(), input.blocks_scripts())
-                .is_none();
-            if added {
-                entry
-                    .imports
-                    .extend(import_root.map(FrameDocumentStylesheetImport::new));
-            }
+            entry
+                .subscribers
+                .entry(input.node_id())
+                .and_modify(|subscriber| subscriber.blocks_scripts = input.blocks_scripts())
+                .or_insert_with(|| {
+                    FrameDocumentStylesheetSubscriber::new(input.blocks_scripts(), import_root)
+                });
             tracing::debug!(
                 owner = ?owner,
                 node_id = ?input.node_id(),
@@ -98,15 +107,18 @@ impl FrameDocumentStylesheetStore {
             );
             return FrameDocumentStylesheetAdmission::Joined;
         };
+        let fetch = FrameDocumentStylesheetFetch {
+            token: load_delay_token,
+            finished: Arc::new(AtomicBool::new(false)),
+        };
         entries.insert(
             signature.clone(),
             FrameDocumentStylesheetEntry {
-                node_ids: HashMap::from([(input.node_id(), input.blocks_scripts())]),
-                imports: import_root
-                    .map(FrameDocumentStylesheetImport::new)
-                    .into_iter()
-                    .collect(),
-                load_delay_token,
+                subscribers: HashMap::from([(
+                    input.node_id(),
+                    FrameDocumentStylesheetSubscriber::new(input.blocks_scripts(), import_root),
+                )]),
+                fetch: fetch.clone(),
             },
         );
         tracing::debug!(
@@ -120,7 +132,7 @@ impl FrameDocumentStylesheetStore {
                 .count(),
             "accepted child parser stylesheet for document owner"
         );
-        FrameDocumentStylesheetAdmission::Start(load_delay_token)
+        FrameDocumentStylesheetAdmission::Start(fetch)
     }
 
     pub(crate) fn subscribe_connected_import_load(
@@ -129,16 +141,41 @@ impl FrameDocumentStylesheetStore {
         root: &ConnectedStyleImportRoot,
         operation: &Arc<ConnectedLoadOperation>,
     ) -> bool {
-        let Some(import) = self.documents.get_mut(&owner).and_then(|entries| {
+        let node_id = NodeId::new(root.owner.index());
+        let Some(subscriber) = self.documents.get_mut(&owner).and_then(|entries| {
             entries
                 .values_mut()
-                .flat_map(|entry| &mut entry.imports)
-                .find(|import| import.root == *root)
+                .filter_map(|entry| entry.subscribers.get_mut(&node_id))
+                .find(|subscriber| subscriber.import_root.as_ref() == Some(root))
         }) else {
             return false;
         };
-        import.connected_load = Some(Arc::clone(operation));
+        subscriber.connected_load = Some(Arc::clone(operation));
         true
+    }
+
+    pub(crate) fn subscribe_connected_link_load(
+        &mut self,
+        owner: FrameDocumentOwner,
+        node_id: NodeId,
+        signature: &DocumentBlockingStylesheetSignature,
+        operation: &Arc<ConnectedLoadOperation>,
+    ) -> Option<Arc<ConnectedLoadOperation>> {
+        let entry = self.documents.get_mut(&owner)?.get_mut(signature)?;
+        // A completed graph may still be queued on the Page. Let Fetch decide
+        // whether a successor can reuse the response.
+        if entry.fetch.finished.load(Ordering::Acquire) {
+            return None;
+        }
+        let subscriber = entry
+            .subscribers
+            .entry(node_id)
+            .or_insert_with(|| FrameDocumentStylesheetSubscriber::new(false, None));
+        Some(Arc::clone(
+            subscriber
+                .connected_load
+                .get_or_insert_with(|| Arc::clone(operation)),
+        ))
     }
 
     pub(crate) fn take_completion(
@@ -150,7 +187,7 @@ impl FrameDocumentStylesheetStore {
         let entries = self.documents.get_mut(&owner)?;
         // A signature can be used again after completion. The original load's
         // token prevents a delayed duplicate from consuming the next request.
-        if entries.get(signature)?.load_delay_token != load_delay_token {
+        if entries.get(signature)?.fetch.token != load_delay_token {
             return None;
         }
         let entry = entries.remove(signature)?;
@@ -161,12 +198,11 @@ impl FrameDocumentStylesheetStore {
             owner = ?owner,
             signature = ?signature,
             ?load_delay_token,
-            node_count = entry.node_ids.len(),
+            node_count = entry.subscribers.len(),
             "applied child parser stylesheet terminal to document-owned readiness"
         );
         Some(FrameDocumentStylesheetCompletion {
-            node_ids: entry.node_ids.into_keys().collect(),
-            imports: entry.imports,
+            subscribers: entry.subscribers,
             load_delay_token,
         })
     }
@@ -188,13 +224,10 @@ impl FrameDocumentStylesheetStore {
         for (&document, entries) in &mut self.documents {
             let mut removed_blocker = false;
             for entry in entries.values_mut() {
-                removed_blocker |= entry.node_ids.remove(&node_id) == Some(true);
-                revoked_loads.extend(
-                    entry
-                        .imports
-                        .extract_if(.., |import| import.root.owner.index() == node_id.index())
-                        .filter_map(|import| import.connected_load),
-                );
+                if let Some(subscriber) = entry.subscribers.remove(&node_id) {
+                    removed_blocker |= subscriber.blocks_scripts;
+                    revoked_loads.extend(subscriber.connected_load);
+                }
             }
             if removed_blocker {
                 affected_documents.push(document);
@@ -217,8 +250,8 @@ impl FrameDocumentStylesheetStore {
         );
         entries
             .into_values()
-            .flat_map(|entry| entry.imports)
-            .filter_map(|import| import.connected_load)
+            .flat_map(|entry| entry.subscribers.into_values())
+            .filter_map(|subscriber| subscriber.connected_load)
             .collect()
     }
 }
@@ -266,7 +299,7 @@ mod tests {
         let token = DocumentLoadDelayTokenId(7);
         assert!(matches!(
             store.discover(owner, &input, None, || Some(token)),
-            FrameDocumentStylesheetAdmission::Start(acquired) if acquired == token
+            FrameDocumentStylesheetAdmission::Start(fetch) if fetch.token == token
         ));
         assert!(!store.has_pending(owner));
         assert_eq!(
@@ -292,7 +325,7 @@ mod tests {
         let load_delay_token = DocumentLoadDelayTokenId(7);
         assert!(matches!(
             store.discover(owner, &input, None, || Some(load_delay_token)),
-            FrameDocumentStylesheetAdmission::Start(acquired) if acquired == load_delay_token
+            FrameDocumentStylesheetAdmission::Start(fetch) if fetch.token == load_delay_token
         ));
         assert!(
             matches!(
@@ -355,7 +388,7 @@ mod tests {
         let token = DocumentLoadDelayTokenId(7);
         assert!(matches!(
             store.discover(owner, &nonblocking, None, || Some(token)),
-            FrameDocumentStylesheetAdmission::Start(acquired) if acquired == token
+            FrameDocumentStylesheetAdmission::Start(fetch) if fetch.token == token
         ));
         assert!(matches!(
             store.discover(owner, &blocking, None, || panic!("shared fetch")),
@@ -373,7 +406,8 @@ mod tests {
         let done = store
             .take_completion(owner, blocking.signature(), token)
             .unwrap();
-        assert_eq!(done.node_ids, vec![nonblocking.node_id()]);
+        assert_eq!(done.subscribers.len(), 1);
+        assert!(done.subscribers.contains_key(&nonblocking.node_id()));
         assert_eq!(
             done.load_delay_token, token,
             "revoking an owner must not lose the shared request's load-delay token"
@@ -390,19 +424,20 @@ mod tests {
         let later_token = DocumentLoadDelayTokenId(8);
         assert!(matches!(
             store.discover(owner, &first, None, || Some(first_token)),
-            FrameDocumentStylesheetAdmission::Start(token) if token == first_token
+            FrameDocumentStylesheetAdmission::Start(fetch) if fetch.token == first_token
         ));
         let done = store
             .take_completion(owner, first.signature(), first_token)
             .unwrap();
-        assert_eq!(done.node_ids, vec![first.node_id()]);
+        assert_eq!(done.subscribers.len(), 1);
+        assert!(done.subscribers.contains_key(&first.node_id()));
         assert!(
             store.documents.is_empty(),
             "completed responses must not remain cached in the stylesheet store"
         );
         assert!(matches!(
             store.discover(owner, &later, None, || Some(later_token)),
-            FrameDocumentStylesheetAdmission::Start(token) if token == later_token
+            FrameDocumentStylesheetAdmission::Start(fetch) if fetch.token == later_token
         ));
         assert!(
             store
@@ -414,7 +449,8 @@ mod tests {
             .take_completion(owner, later.signature(), later_token)
             .unwrap();
         assert_eq!(done.load_delay_token, later_token);
-        assert_eq!(done.node_ids, vec![later.node_id()]);
+        assert_eq!(done.subscribers.len(), 1);
+        assert!(done.subscribers.contains_key(&later.node_id()));
         assert!(!store.has_pending(owner));
     }
 }

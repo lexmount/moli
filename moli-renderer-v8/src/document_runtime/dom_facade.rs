@@ -259,9 +259,10 @@ impl DocumentRuntime {
             .and_then(StylesheetElementRead::from_node)
     }
 
-    pub(crate) fn parser_runtime_dom_text_content(&mut self, node_id: DomHandle) -> Option<String> {
+    pub(crate) fn parser_runtime_dom_child_text_content(&mut self, node_id: DomHandle) -> String {
         self.dom_host_mut_for_active_parser_step()
-            .text_content(node_id)
+            .dom()
+            .child_text_content(node_id)
     }
 
     pub(crate) fn create_element_for_document_without_attributes_in_live_dom_host(

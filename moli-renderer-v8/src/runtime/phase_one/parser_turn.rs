@@ -216,10 +216,10 @@ impl ParserDomReadConsumer for PhaseOneParserOwner<'_> {
             .parser_runtime_dom_stylesheet_element(node_id)
     }
 
-    fn text_content(&mut self, node_id: NativeNodeId) -> Option<String> {
+    fn child_text_content(&mut self, node_id: NativeNodeId) -> String {
         self.vm
             .document_runtime
-            .parser_runtime_dom_text_content(node_id)
+            .parser_runtime_dom_child_text_content(node_id)
     }
 }
 

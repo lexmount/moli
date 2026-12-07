@@ -1231,6 +1231,10 @@ impl ParserStreamDocumentSnapshot {
         self.0.text_content(node_id)
     }
 
+    pub(crate) fn child_text_content(&self, node_id: NativeNodeId) -> String {
+        self.0.child_text_content(node_id)
+    }
+
     pub fn elements_by_tag_name(
         &self,
         root: NativeNodeId,

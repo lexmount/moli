@@ -168,8 +168,8 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
         self.runtime.parser_runtime_dom_stylesheet_element(node_id)
     }
 
-    fn text_content(&mut self, node_id: DomHandle) -> Option<String> {
-        self.runtime.parser_runtime_dom_text_content(node_id)
+    fn child_text_content(&mut self, node_id: DomHandle) -> String {
+        self.runtime.parser_runtime_dom_child_text_content(node_id)
     }
 }
 

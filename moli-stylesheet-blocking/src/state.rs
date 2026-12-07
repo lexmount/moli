@@ -797,8 +797,8 @@ mod tests {
             Vec::new()
         }
 
-        fn text_content(&self, _node_id: NativeNodeId) -> Option<String> {
-            None
+        fn child_text_content(&self, _node_id: NativeNodeId) -> String {
+            String::new()
         }
 
         fn final_url_clone(&self) -> Option<Url> {
