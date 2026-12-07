@@ -190,14 +190,6 @@ async fn check_in_local_set(operation: &str, case: Case, allowed: bool) {
         )
         .await;
     }
-    if case.activation == "parent" {
-        page.command_in_session(
-            &source_session,
-            "Runtime.evaluate",
-            json!({"expression": "navigator.userActivation.hasBeenActive", "userGesture": true}),
-        )
-        .await;
-    }
     if case.activation == "synthetic" {
         page.command_in_session(
             &source_session,
@@ -221,17 +213,43 @@ async fn check_in_local_set(operation: &str, case: Case, allowed: bool) {
         (true, true) => "ancestor-parent",
         (false, true) => "ancestor-top",
     };
-    if case.activation == "source" {
+    if case.activation == "source" && case.sandbox.is_some() {
         page.command_in_session(
             &source_session,
             "Runtime.evaluate",
             json!({
-                "expression": "navigator.userActivation.hasBeenActive",
+                "expression": "document.body.appendChild(document.createElement('button')).textContent = 'Activate'",
                 "contextId": context,
-                "userGesture": true,
             }),
         )
         .await;
+        page.command_in_session(&source_session, "Page.captureScreenshot", json!({}))
+            .await;
+        for (event_type, buttons) in [("mousePressed", 1), ("mouseReleased", 0)] {
+            page.command_in_session(
+                &source_session,
+                "Input.dispatchMouseEvent",
+                json!({"type": event_type, "x": 20, "y": 20, "button": "left", "buttons": buttons, "clickCount": 1}),
+            )
+            .await;
+        }
+    } else if matches!(case.activation, "source" | "parent") {
+        let mut focus = json!({
+            "expression": "document.body.appendChild(document.createElement('button')).focus()",
+        });
+        if case.activation == "source" {
+            focus["contextId"] = context.clone();
+        }
+        page.command_in_session(&source_session, "Runtime.evaluate", focus)
+            .await;
+        for event_type in ["rawKeyDown", "keyUp"] {
+            page.command_in_session(
+                &source_session,
+                "Input.dispatchKeyEvent",
+                json!({"type": event_type, "key": "x", "code": "KeyX", "windowsVirtualKeyCode": 88}),
+            )
+            .await;
+        }
     }
     let result = if case.popup {
         // Exercise the popup's child realm through its owning target session.
@@ -290,7 +308,11 @@ async fn check_in_local_set(operation: &str, case: Case, allowed: bool) {
     if operation == "open" {
         assert_eq!(result["returnedTarget"], allowed);
     }
-    assert_eq!(result["before"][1], case.activation == "source", "{result}");
+    assert_eq!(
+        result["before"][1],
+        case.activation == "source",
+        "{operation}/{case:?}: {result}"
+    );
     if allowed {
         let description = format!("admitted ancestor navigation request: {operation}/{case:?}");
         // The HTTP server has its own wake source. A 204 response need not
