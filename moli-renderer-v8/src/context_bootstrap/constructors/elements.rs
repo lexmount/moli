@@ -1,15 +1,5 @@
 use super::*;
 use crate::webidl;
-use moli_webapi_declare::WebApiObject;
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct HtmlElementConstructorTrapHandlerDeclaration<'scope> {
-    #[webapi(prototype, value = v8::null(scope))]
-    prototype: (),
-    #[webapi(data_property)]
-    construct: v8::Local<'scope, v8::Function>,
-}
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Image")]
@@ -250,10 +240,9 @@ pub(in crate::context_bootstrap) fn option_constructor_callback<'s>(
 
 fn html_constructor_name(
     scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
+    data: v8::Local<'_, v8::Value>,
 ) -> String {
-    args.data()
-        .to_string(scope)
+    data.to_string(scope)
         .map(|value| value.to_rust_string_lossy(scope))
         .unwrap_or_else(|| "HTMLElement".to_owned())
 }
@@ -267,7 +256,7 @@ pub(crate) fn html_element_constructor_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let active_constructor_name = html_constructor_name(scope, &args);
+    let active_constructor_name = html_constructor_name(scope, args.data());
     if !args.is_construct_call() {
         throw_html_constructor_error(
             scope,
@@ -320,43 +309,22 @@ pub(crate) fn html_element_constructor_callback<'s>(
     }
 }
 
-pub(crate) fn html_element_constructor_with_early_sanity_trap<'s>(
+pub(crate) fn html_element_constructor_early_check<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    constructor: v8::Local<'s, v8::Function>,
-    active_constructor_name: &str,
-) -> Option<v8::Local<'s, v8::Proxy>> {
-    let constructor_name = v8_string(scope, active_constructor_name)?;
-    let construct = v8::Function::builder(html_element_constructor_construct_trap_callback)
-        .data(constructor_name.into())
-        .length(3)
-        .build(scope)?;
-    let handler = HtmlElementConstructorTrapHandlerDeclaration::new(construct)
-        .bind(scope)
-        .ok()?;
-    // Reading a constructor's prototype must not invoke an inherited Proxy trap.
-    let null_prototype = v8::null(scope).into();
-    if !handler.set_prototype(scope, null_prototype)? {
-        return None;
-    }
-    v8::Proxy::new(scope, constructor.into(), handler)
-}
-
-fn html_element_constructor_construct_trap_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
+    new_target: v8::Local<'s, v8::Value>,
+    data: v8::Local<'s, v8::Value>,
+) -> bool {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         throw_type_error(
             scope,
             "Missing native bridge host for HTML element construction",
         );
-        return;
+        return false;
     };
-    let active_constructor_name = html_constructor_name(scope, &args);
-    let Ok(new_target) = v8::Local::<v8::Function>::try_from(args.get(2)) else {
+    let active_constructor_name = html_constructor_name(scope, data);
+    let Ok(new_target) = v8::Local::<v8::Function>::try_from(new_target) else {
         throw_type_error(scope, "Invalid custom element constructor target");
-        return;
+        return false;
     };
     if !custom_elements::html_constructor_new_target_passes_early_sanity(
         scope,
@@ -365,18 +333,7 @@ fn html_element_constructor_construct_trap_callback<'s>(
         &active_constructor_name,
     ) {
         throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
-        return;
+        return false;
     }
-    let Some(reflect_construct) = crate::webidl_iterator::reflect_construct_intrinsic(scope) else {
-        throw_type_error(
-            scope,
-            "Missing intrinsic Reflect.construct for HTML element construction",
-        );
-        return;
-    };
-    let forwarded = [args.get(0), args.get(1), new_target.into()];
-    let Some(value) = reflect_construct.call(scope, v8::undefined(scope).into(), &forwarded) else {
-        return;
-    };
-    rv.set(value);
+    true
 }

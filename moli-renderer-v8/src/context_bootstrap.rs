@@ -327,6 +327,7 @@ pub(crate) use self::canvas::{
     canvas_like_to_blob, canvas_like_to_data_url,
     reset_html_canvas_backing_store_for_dimension_assignment,
 };
+pub(crate) use self::constructors::html_element_constructor_early_check;
 use self::constructors::illegal_constructor_callback;
 pub(crate) use self::constructors::{
     WebTransportErrorClonePayload, WebTransportErrorSource, build_dom_exception_object,

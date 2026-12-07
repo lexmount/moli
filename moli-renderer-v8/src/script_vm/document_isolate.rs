@@ -1012,6 +1012,9 @@ impl RendererIsolateHolder {
         isolate.set_modify_code_generation_from_strings_callback(
             super::security_policy::string_code_generation_check_callback,
         );
+        isolate.set_function_template_construct_check_callback(
+            crate::context_bootstrap::html_element_constructor_early_check,
+        );
         if moli_trace::dom_binding_timing_enabled() {
             isolate.set_promise_hook(promise_trace_hook);
         }

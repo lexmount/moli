@@ -178,15 +178,24 @@ fn failed_performance_observer_finalization_is_terminal() {
 }
 
 #[test]
-fn failed_html_constructor_link_is_terminal() {
+fn failed_html_prototype_inheritance_is_terminal() {
     with_unpublished_interface("HTMLDivElement", |scope, interface| {
+        assert_eq!(
+            interface
+                .prototype
+                .set_prototype(scope, v8::null(scope).into()),
+            Some(true)
+        );
         assert_eq!(
             interface
                 .prototype
                 .set_integrity_level(scope, v8::IntegrityLevel::Frozen),
             Some(true)
         );
-        interface.assert_failed(scope, "intrinsic prototype constructor");
+        interface.assert_failed(
+            scope,
+            "failed to link `HTMLDivElement.prototype` inheritance",
+        );
     });
 }
 

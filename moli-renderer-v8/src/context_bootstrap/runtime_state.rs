@@ -1849,23 +1849,6 @@ pub(crate) fn finish_context_bootstrap(
     Ok(())
 }
 
-pub(crate) fn set_interface_prototype_constructor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    prototype: v8::Local<'s, v8::Object>,
-    public_constructor: v8::Local<'s, v8::Value>,
-) -> Result<()> {
-    if prototype.define_own_property(
-        scope,
-        v8str(scope, "constructor").into(),
-        public_constructor,
-        v8::PropertyAttribute::DONT_ENUM,
-    ) != Some(true)
-    {
-        return Err(anyhow!("failed to set intrinsic prototype constructor"));
-    }
-    Ok(())
-}
-
 pub(crate) fn window_realm_secure_context_available<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
