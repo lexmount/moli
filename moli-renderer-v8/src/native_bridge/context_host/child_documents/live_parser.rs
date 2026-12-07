@@ -154,8 +154,14 @@ impl StylesheetBlockingReadView for ChildFrameLiveParserOwner<'_, '_, '_> {
         self.host.dom_host().child_handles(node_id).collect()
     }
 
-    fn text_content(&self, node_id: DomHandle) -> Option<String> {
-        self.host.dom_host().text_content(node_id)
+    fn child_text_content(&self, node_id: DomHandle) -> String {
+        self.host.dom_host().dom().child_text_content(node_id)
+    }
+
+    fn inline_style_import_urls(&self, node_id: DomHandle) -> Vec<Url> {
+        self.host
+            .owner_style_sheet_processing_source(node_id)
+            .map_or_else(Vec::new, |source| source.import_urls().to_vec())
     }
 
     fn final_url_clone(&self) -> Option<Url> {
@@ -389,8 +395,8 @@ impl ParserDomReadConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
             .and_then(StylesheetElementRead::from_node)
     }
 
-    fn text_content(&mut self, node_id: DomHandle) -> Option<String> {
-        self.host.dom_host().text_content(node_id)
+    fn child_text_content(&mut self, node_id: DomHandle) -> String {
+        self.host.dom_host().dom().child_text_content(node_id)
     }
 }
 

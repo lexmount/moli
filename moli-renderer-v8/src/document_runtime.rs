@@ -1313,8 +1313,8 @@ impl super::stylesheet_blocking::StylesheetBlockingReadView for LiveRuntimeDomHo
         )
     }
 
-    fn text_content(&self, node_id: NativeNodeId) -> Option<String> {
-        self.borrow().text_content(node_id)
+    fn child_text_content(&self, node_id: NativeNodeId) -> String {
+        self.borrow().dom().child_text_content(node_id)
     }
 
     fn final_url_clone(&self) -> Option<Url> {

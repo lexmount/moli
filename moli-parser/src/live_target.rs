@@ -174,7 +174,7 @@ pub trait ParserDomReadConsumer {
 
     fn stylesheet_element(&mut self, node_id: NativeNodeId) -> Option<StylesheetElementRead>;
 
-    fn text_content(&mut self, node_id: NativeNodeId) -> Option<String>;
+    fn child_text_content(&mut self, node_id: NativeNodeId) -> String;
 }
 
 #[derive(Clone, Copy)]
@@ -200,7 +200,7 @@ struct ParserDomReadSink {
     parser_script_read: unsafe fn(NonNull<()>, NativeNodeId) -> Option<ParserScriptRead>,
     stylesheet_media_matches: unsafe fn(NonNull<()>, &str) -> bool,
     stylesheet_element: unsafe fn(NonNull<()>, NativeNodeId) -> Option<StylesheetElementRead>,
-    text_content: unsafe fn(NonNull<()>, NativeNodeId) -> Option<String>,
+    child_text_content: unsafe fn(NonNull<()>, NativeNodeId) -> String,
 }
 
 impl ParserDomReadSink {
@@ -365,13 +365,13 @@ impl ParserDomReadSink {
             // consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.stylesheet_element(node_id)
         }
-        unsafe fn text_content_impl<T: ParserDomReadConsumer>(
+        unsafe fn child_text_content_impl<T: ParserDomReadConsumer>(
             data: NonNull<()>,
             node_id: NativeNodeId,
-        ) -> Option<String> {
+        ) -> String {
             // SAFETY: ParserDomReadSink::from_consumer_unchecked requires the pointed-to
             // consumer to remain live and exclusive for the pump step.
-            unsafe { data.cast::<T>().as_mut() }.text_content(node_id)
+            unsafe { data.cast::<T>().as_mut() }.child_text_content(node_id)
         }
 
         Self {
@@ -396,7 +396,7 @@ impl ParserDomReadSink {
             parser_script_read: parser_script_read_impl::<T>,
             stylesheet_media_matches: stylesheet_media_matches_impl::<T>,
             stylesheet_element: stylesheet_element_impl::<T>,
-            text_content: text_content_impl::<T>,
+            child_text_content: child_text_content_impl::<T>,
         }
     }
 
@@ -521,10 +521,10 @@ impl ParserDomReadSink {
         unsafe { (self.stylesheet_element)(self.data, node_id) }
     }
 
-    fn text_content(self, node_id: NativeNodeId) -> Option<String> {
+    fn child_text_content(self, node_id: NativeNodeId) -> String {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
-        unsafe { (self.text_content)(self.data, node_id) }
+        unsafe { (self.child_text_content)(self.data, node_id) }
     }
 }
 
@@ -1341,8 +1341,8 @@ fn stylesheet_element_in_host(
         .and_then(StylesheetElementRead::from_node)
 }
 
-fn text_content_in_host(host: &DomHost, node_id: NativeNodeId) -> Option<String> {
-    host.text_content(node_id)
+fn child_text_content_in_host(host: &DomHost, node_id: NativeNodeId) -> String {
+    host.dom().child_text_content(node_id)
 }
 
 #[cfg(test)]
@@ -1456,10 +1456,10 @@ impl ParserDomReadConsumer for TestMutationEffectCollector<'_> {
         stylesheet_element_in_host(unsafe { &*self.host }, node_id)
     }
 
-    fn text_content(&mut self, node_id: NativeNodeId) -> Option<String> {
+    fn child_text_content(&mut self, node_id: NativeNodeId) -> String {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
-        text_content_in_host(unsafe { &*self.host }, node_id)
+        child_text_content_in_host(unsafe { &*self.host }, node_id)
     }
 }
 
@@ -1846,11 +1846,11 @@ impl ParserDomReadConsumer for TestReadTrackingCollector<'_> {
         stylesheet_element_in_host(unsafe { &*self.host }, node_id)
     }
 
-    fn text_content(&mut self, node_id: NativeNodeId) -> Option<String> {
-        self.record_read_event("text-content");
+    fn child_text_content(&mut self, node_id: NativeNodeId) -> String {
+        self.record_read_event("child-text-content");
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
-        text_content_in_host(unsafe { &*self.host }, node_id)
+        child_text_content_in_host(unsafe { &*self.host }, node_id)
     }
 }
 
@@ -2409,11 +2409,11 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
     }
 
-    fn read_text_content(&self, node_id: NativeNodeId) -> Option<String> {
+    fn read_child_text_content(&self, node_id: NativeNodeId) -> String {
         if let Some(owner) = &self.runtime_dom_sinks {
-            owner.dom_read_sink().text_content(node_id)
+            owner.dom_read_sink().child_text_content(node_id)
         } else {
-            text_content_in_host(self.dom_host(), node_id)
+            child_text_content_in_host(self.dom_host(), node_id)
         }
     }
 
@@ -3830,8 +3830,8 @@ impl StylesheetBlockingReadView for ParserStreamHtmlTreeSinkTarget {
         self.read_child_handles(node_id)
     }
 
-    fn text_content(&self, node_id: NativeNodeId) -> Option<String> {
-        self.read_text_content(node_id)
+    fn child_text_content(&self, node_id: NativeNodeId) -> String {
+        self.read_child_text_content(node_id)
     }
 
     fn final_url_clone(&self) -> Option<Url> {
@@ -4359,7 +4359,7 @@ fn parser_stream_runtime_dom_sinks_routes_stylesheet_blocking_reads_through_sink
     stream.restore_parser_stream_dom_host(dom_host);
 
     let events = read_events.borrow();
-    for expected in ["stylesheet-element", "text-content"] {
+    for expected in ["stylesheet-element", "child-text-content"] {
         assert!(
             events.contains(&expected),
             "live parser stylesheet-blocking read should route {expected} through ParserDomReadSink; got {events:?}"

@@ -1022,9 +1022,9 @@ mod tests {
                 .and_then(moli_stylesheet_blocking::StylesheetElementRead::from_node)
         }
 
-        fn text_content(&mut self, node_id: NativeNodeId) -> Option<String> {
+        fn child_text_content(&mut self, node_id: NativeNodeId) -> String {
             // SAFETY: the test keeps the DomHost alive for this parser pump step.
-            unsafe { &*self.host }.text_content(node_id)
+            unsafe { &*self.host }.dom().child_text_content(node_id)
         }
     }
 

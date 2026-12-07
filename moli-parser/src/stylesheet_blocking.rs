@@ -34,8 +34,8 @@ impl StylesheetBlockingReadView for ParserStreamDocumentSnapshot {
         self.child_ids(node_id).collect()
     }
 
-    fn text_content(&self, node_id: NativeNodeId) -> Option<String> {
-        self.text_content(node_id)
+    fn child_text_content(&self, node_id: NativeNodeId) -> String {
+        ParserStreamDocumentSnapshot::child_text_content(self, node_id)
     }
 
     fn final_url_clone(&self) -> Option<Url> {

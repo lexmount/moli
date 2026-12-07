@@ -257,12 +257,20 @@ pub trait StylesheetBlockingReadView {
 
     fn stylesheet_element(&self, node_id: NativeNodeId) -> Option<StylesheetElementRead>;
     fn child_ids(&self, node_id: NativeNodeId) -> Vec<NativeNodeId>;
-    fn text_content(&self, node_id: NativeNodeId) -> Option<String>;
+    fn child_text_content(&self, node_id: NativeNodeId) -> String;
     fn final_url_clone(&self) -> Option<Url>;
     fn document_base_url_clone(&self) -> Option<Url>;
     fn stylesheet_base_url_clone(&self, _node_id: NativeNodeId) -> Option<Url> {
         self.document_base_url_clone()
     }
+
+    fn inline_style_import_urls(&self, node_id: NativeNodeId) -> Vec<Url> {
+        self.stylesheet_base_url_clone(node_id)
+            .map_or_else(Vec::new, |base_url| {
+                extract_css_import_urls(&base_url, &self.child_text_content(node_id))
+            })
+    }
+
     fn document_node_id(&self) -> NativeNodeId;
     fn document_is_quirks_mode(&self) -> bool;
 
@@ -286,8 +294,8 @@ impl StylesheetBlockingReadView for NativeDom {
         self.child_ids(node_id).collect()
     }
 
-    fn text_content(&self, node_id: NativeNodeId) -> Option<String> {
-        self.text_content(node_id)
+    fn child_text_content(&self, node_id: NativeNodeId) -> String {
+        NativeDom::child_text_content(self, node_id)
     }
 
     fn final_url_clone(&self) -> Option<Url> {
@@ -332,8 +340,8 @@ impl StylesheetBlockingReadView for DomHost {
         self.child_handles(node_id).collect()
     }
 
-    fn text_content(&self, node_id: NativeNodeId) -> Option<String> {
-        self.text_content(node_id)
+    fn child_text_content(&self, node_id: NativeNodeId) -> String {
+        self.dom().child_text_content(node_id)
     }
 
     fn final_url_clone(&self) -> Option<Url> {
@@ -737,9 +745,7 @@ fn parser_created_style_import_urls(
     if !moli_web_mime::is_css_style_element_type_attribute(element.type_attr.as_deref()) {
         return None;
     }
-    let css_text = document.text_content(native_node_id)?;
-    let base_url = document.stylesheet_base_url_clone(native_node_id)?;
-    let urls = extract_css_import_urls(&base_url, &css_text);
+    let urls = document.inline_style_import_urls(native_node_id);
     (!urls.is_empty()).then_some(urls)
 }
 

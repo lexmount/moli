@@ -185,8 +185,8 @@ impl DocumentRuntime {
         ));
     }
 
-    /// The parser already installed this graph and published its network results.
-    pub(crate) fn complete_connected_style_import(
+    /// Queue the connected event once its stylesheet processing has completed.
+    pub(crate) fn complete_connected_stylesheet_load(
         &mut self,
         operation: &Arc<ConnectedLoadOperation>,
         successful: bool,
@@ -200,7 +200,7 @@ impl DocumentRuntime {
         }
     }
 
-    pub(crate) fn cancel_pending_connected_style_import(
+    pub(crate) fn cancel_pending_connected_stylesheet_load(
         &mut self,
         operation: &Arc<ConnectedLoadOperation>,
     ) -> Option<crate::frame_owner_model::MainDocumentStyleLoadEventBinding> {

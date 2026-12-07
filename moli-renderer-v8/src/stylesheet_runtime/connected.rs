@@ -918,6 +918,46 @@ impl DocumentRuntime {
         if let Some(disposition) = stylesheet_link_disposition(&self.dom_host, node_id) {
             let load_event_binding =
                 Self::load_event_binding_for_connected_admission(event_admission);
+            if let Some(document) = self.dom_host.owner_document_handle(handle)
+                && document != self.document_handle()
+                && let Some(host) = unsafe { host_ptr.as_mut() }
+            {
+                let quirks_mode = self
+                    .dom_host
+                    .node(document)
+                    .and_then(Node::as_document)
+                    .is_some_and(|document| document.is_quirks_mode());
+                let signature = DocumentBlockingStylesheetSignature::Link {
+                    url: disposition.url().clone(),
+                    options: disposition
+                        .options()
+                        .clone()
+                        .with_quirks_mode_mime_compatibility(quirks_mode),
+                };
+                let operation = ConnectedLoadOperation::new_with_load_event_binding(
+                    handle,
+                    element_kind,
+                    ConnectedLoadParameters::ImmediateOwnerProcessing,
+                    None,
+                    load_event_binding,
+                );
+                if let Some(joined) = host.subscribe_connected_child_stylesheet_link(
+                    document, node_id, &signature, &operation,
+                ) {
+                    if ConnectedLoadOperation::ptr_eq(&joined, &operation) {
+                        self.stylesheet_lifecycle
+                            .owner_states
+                            .install_pending_operation(operation);
+                    } else {
+                        self.settle_connected_style_load_binding(
+                            host_ptr,
+                            load_event_binding,
+                            "duplicate child stylesheet event admission",
+                        );
+                    }
+                    return result;
+                }
+            }
             let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
             let document_url = stylesheet_fetcher
                 .resource_loader()
@@ -1368,7 +1408,7 @@ impl DocumentRuntime {
                 self.stylesheet_lifecycle
                     .owner_states
                     .install_pending_operation(Arc::clone(&operation));
-                self.complete_connected_style_import(&operation, successful);
+                self.complete_connected_stylesheet_load(&operation, successful);
                 return;
             }
             ConnectedStyleImportReadiness::Pending(urls) => urls,

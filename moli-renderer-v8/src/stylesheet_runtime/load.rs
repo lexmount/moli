@@ -301,8 +301,8 @@ pub(in crate::document_runtime) enum ConnectedLoadParameters {
 
 /// Exact processing identity for one inline `<style>` import graph.
 ///
-/// Linked stylesheets have a fetch-owned graph lifecycle and deliberately do
-/// not use an owner-bound `ConnectedLoadOperation`.
+/// Linked stylesheets use a fetch-owned graph lifecycle. A connected event
+/// attached to the child parser's graph tracks only its element processing.
 #[derive(Debug, Clone)]
 pub(in crate::document_runtime) struct InlineStyleImportSource(Arc<OwnerStyleSheetSource>);
 
