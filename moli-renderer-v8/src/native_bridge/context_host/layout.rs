@@ -932,13 +932,14 @@ impl PageScriptHost {
     /// The callback cannot retain the tree or force a refresh. Consumers
     /// such as lazy-image admission may combine this sampled geometry with
     /// cheap live browser state, but must tolerate the snapshot being absent
-    /// or stale after DOM/style mutation.
+    /// or stale after DOM/style mutation. A snapshot is also unavailable while
+    /// SVG text measurement borrows layout services and resolves iframe styles.
     pub(crate) fn with_latest_layout_tree_for_document<T>(
         &self,
         document: DomHandle,
         inspect: impl FnOnce(&FrozenLayoutTree<DomHandle>) -> T,
     ) -> Option<T> {
-        let state = self.document_layout_state.borrow();
+        let state = self.document_layout_state.try_borrow().ok()?;
         let member = state.latest_layout.member(document)?;
         self.layout_member_is_live(document, member)
             .then(|| inspect(&member.tree))

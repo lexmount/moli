@@ -607,6 +607,51 @@ async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_con
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn svg_text_length_uses_inferred_viewport_in_nested_iframes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-text-iframe-viewport.html")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Lazy);
+        assert_eq!(
+            vm.eval(
+                r##"
+                const outer = document.createElement('iframe');
+                outer.style.width = '200px';
+                document.body.append(outer);
+                const inner = outer.contentDocument.createElement('iframe');
+                inner.style.width = '75%';
+                outer.contentDocument.body.append(inner);
+
+                const doc = inner.contentDocument;
+                doc.head.innerHTML = `<style>
+                    #responsive { font-size: 12px }
+                    @media (min-width: 140px) {
+                        #responsive { font-size: 24px }
+                    }
+                </style>`;
+                doc.body.innerHTML = `<svg width="140" height="80" style="font-family: monospace">
+                    <text id="fixed" style="font-size: 24px" y="24">MMMM</text>
+                    <text id="responsive" y="56">MMMM</text>
+                </svg>`;
+                const fixed = doc.getElementById('fixed').getComputedTextLength();
+                const responsive = doc.getElementById('responsive').getComputedTextLength();
+                JSON.stringify([fixed > 0, responsive === fixed]);
+            "##
+            )?,
+            "[true,true]"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG text measurement uses the inferred iframe viewport");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn svg_length_queries_follow_the_used_css_and_nested_viewports() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
