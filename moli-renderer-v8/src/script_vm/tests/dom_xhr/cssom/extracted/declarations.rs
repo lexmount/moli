@@ -679,6 +679,7 @@ fn css_style_property_accessors_reject_prototype_receivers() {
   const inlineStyle = document.createElement('div').style;
   inlineStyle.cssFloat = 'left';
   const cssFloat = Object.getOwnPropertyDescriptor(CSSStyleProperties.prototype, 'cssFloat');
+  const color = Object.getOwnPropertyDescriptor(CSSStyleProperties.prototype, 'color');
   return [
     pageStyle.marginTop,
     probe(() => CSSPageDescriptors.prototype.marginTop),
@@ -689,6 +690,9 @@ fn css_style_property_accessors_reject_prototype_receivers() {
     String(pageStyle.cssFloat),
     probe(() => cssFloat.get.call(pageStyle)),
     probe(() => cssFloat.set.call(pageStyle, 'right')),
+    probe(() => color.get.call(CSSStyleProperties.prototype)),
+    probe(() => color.get.call(pageStyle)),
+    probe(() => color.set.call(pageStyle, 'red')),
   ].join('|');
 })()
 "#,
@@ -699,7 +703,8 @@ fn css_style_property_accessors_reject_prototype_receivers() {
         result,
         concat!(
             "1px|throw:TypeError|throw:TypeError|left|throw:TypeError|throw:TypeError|",
-            "undefined|throw:TypeError|throw:TypeError",
+            "undefined|throw:TypeError|throw:TypeError|",
+            "throw:TypeError|throw:TypeError|throw:TypeError",
         )
     );
 }
@@ -726,7 +731,7 @@ fn css_style_property_accessors_keep_webidl_descriptors_when_template_installed(
     Object.hasOwn(CSSStyleDeclaration.prototype, 'cssFloat'),
     describe(CSSStyleProperties.prototype, 'cssFloat'),
     Object.hasOwn(CSSStyleDeclaration.prototype, 'colorAdjust'),
-    Object.hasOwn(CSSStyleProperties.prototype, 'color'),
+    describe(CSSStyleProperties.prototype, 'color'),
     describe(CSSFontFaceDescriptors.prototype, 'fontFamily'),
     describe(CSSPageDescriptors.prototype, 'marginTop')
   ].join('|');
@@ -738,7 +743,7 @@ fn css_style_property_accessors_keep_webidl_descriptors_when_template_installed(
     assert_eq!(
         result,
         concat!(
-            "false|get cssFloat,0,set cssFloat,1,true,true|false|false|",
+            "false|get cssFloat,0,set cssFloat,1,true,true|false|get color,0,set color,1,true,true|",
             "get fontFamily,0,set fontFamily,1,true,true|",
             "get marginTop,0,set marginTop,1,true,true",
         )
@@ -898,7 +903,7 @@ fn inline_style_attribute_lives_on_prototype() {
     );
 }
 #[test]
-fn css_style_declaration_exposes_named_properties_on_instances() {
+fn css_style_declaration_exposes_css_properties_on_the_prototype() {
     let mut vm = new_storage_html_test_vm("https://css-style-property-attributes.test/");
 
     let result = vm
@@ -909,30 +914,36 @@ fn css_style_declaration_exposes_named_properties_on_instances() {
   const inline = element.style;
   inline.backgroundColor = 'red';
   inline.cssFloat = 'left';
+  const documentWithoutBrowsingContext = new DOMParser().parseFromString('<!doctype html>', 'text/html');
+  const detached = documentWithoutBrowsingContext.createElement('div').style;
+  detached['background-color'] = 'red';
   const sheet = new CSSStyleSheet();
   sheet.insertRule('div { background-color: red; }');
 
-  const data = (style, name, value, writable = true) => {
-    const descriptor = Object.getOwnPropertyDescriptor(style, name);
-    return descriptor?.value === value && descriptor.writable === writable
-      && descriptor.configurable && descriptor.enumerable;
+  const accessor = (style, name, value) => {
+    const descriptor = Object.getOwnPropertyDescriptor(CSSStyleProperties.prototype, name);
+    return typeof descriptor?.get === 'function' && typeof descriptor?.set === 'function'
+      && descriptor.get.call(style) === value && style[name] === value
+      && descriptor.configurable && descriptor.enumerable && !Object.hasOwn(style, name);
   };
-  const cases = [[inline, 'red'], [sheet.cssRules[0].style, 'red'],
+  const index = Object.getOwnPropertyDescriptor(inline, '0');
+  const cases = [[inline, 'red'], [detached, 'red'], [sheet.cssRules[0].style, 'red'],
                  [getComputedStyle(element), 'rgb(255, 0, 0)']];
   return [
     inline instanceof CSSStyleDeclaration,
     inline.cssFloat === 'left' && inline.getPropertyValue('float') === 'left',
     !Object.hasOwn(inline, 'cssFloat'),
-    data(inline, '0', 'background-color', false),
+    index?.value === 'background-color' && !index.writable && index.configurable && index.enumerable,
     cases.every(([style, value]) =>
-      data(style, 'backgroundColor', value) && data(style, 'background-color', value)
-        && Object.keys(style).includes('backgroundColor')
+      accessor(style, 'backgroundColor', value) && accessor(style, 'background-color', value)
+        && !Object.keys(style).includes('backgroundColor')
         && !Object.keys(style).includes('background-color')
-        && Object.hasOwn(style, 'color') && Object.hasOwn(style, 'transform')),
+        && 'color' in style && !Object.hasOwn(style, 'color')
+        && 'transform' in style && !Object.hasOwn(style, 'transform')),
     !Object.hasOwn(CSSStyleDeclaration.prototype, 'color'),
     !Object.hasOwn(CSSStyleDeclaration.prototype, 'transform'),
     !Object.hasOwn(CSSStyleDeclaration.prototype, 'webkitTransform'),
-    !Object.hasOwn(CSSStyleProperties.prototype, 'color'),
+    Object.hasOwn(CSSStyleProperties.prototype, 'color'),
     Reflect.ownKeys(CSSStyleDeclaration.prototype).map(String).join(',') ===
       'cssText,length,parentRule,getPropertyPriority,getPropertyValue,item,removeProperty,' +
       'setProperty,constructor,Symbol(Symbol.toStringTag),Symbol(Symbol.iterator)',

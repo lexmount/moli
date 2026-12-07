@@ -54,10 +54,7 @@ pub(crate) use methods::{
     style_remove_property_callback, style_set_property_callback,
 };
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
-use named::{
-    style_indexed_enumerator, style_indexed_getter, style_indexed_query, style_named_enumerator,
-    style_named_getter, style_named_query, style_named_setter,
-};
+use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
 
 pub(super) const STYLE_DECLARATION_BASE_URL_SLOT: &str = "__moliStyleDeclarationBaseUrl";
 pub(crate) const STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT: &str =
@@ -938,18 +935,7 @@ pub(in crate::native_bridge) fn build_style_wrapper_template<'s, 'i>(
             .query(style_indexed_query)
             .enumerator(style_indexed_enumerator),
     );
-    install_style_named_property_handlers(template);
     template
-}
-
-pub(crate) fn install_style_named_property_handlers(template: v8::Local<'_, v8::ObjectTemplate>) {
-    template.set_named_property_handler(
-        v8::NamedPropertyHandlerConfiguration::new()
-            .getter(style_named_getter)
-            .query(style_named_query)
-            .setter(style_named_setter)
-            .enumerator(style_named_enumerator),
-    );
 }
 
 pub(in crate::native_bridge) fn node_style_getter_function<'s>(
