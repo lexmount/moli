@@ -76,6 +76,36 @@ fn element_animation_dispatches_finish_to_event_target_listeners() {
 }
 
 #[test]
+fn document_timeline_applies_its_requested_origin() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-custom-timeline.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const custom = new DocumentTimeline({originTime: 1000});
+            const defaultTime = document.timeline.currentTime;
+            const offset = defaultTime - custom.currentTime;
+            let invalidRejected = false;
+            try {
+                new DocumentTimeline({originTime: Infinity});
+            } catch (error) {
+                invalidRejected = error instanceof TypeError;
+            }
+            JSON.stringify([
+                custom instanceof AnimationTimeline,
+                Math.abs(offset - 1000) < 100,
+                invalidRejected,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true]",
+    );
+}
+
+#[test]
 fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
     let mut vm = new_parsed_test_vm(
         "https://animation-finish-time.test/",

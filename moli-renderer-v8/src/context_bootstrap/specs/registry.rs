@@ -718,7 +718,7 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::DocumentTimeline::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
+        kind: ConstructorKind::DocumentTimeline,
     },
     ConstructorSpec {
         interface: web_api_interfaces::AnimationPlaybackEvent::DESCRIPTOR,

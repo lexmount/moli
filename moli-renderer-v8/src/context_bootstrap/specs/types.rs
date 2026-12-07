@@ -153,6 +153,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     PerformanceNavigation,
     PerformanceTiming,
     Animation,
+    DocumentTimeline,
     KeyframeEffect,
     MediaQueryList,
     MediaQueryListEvent,
