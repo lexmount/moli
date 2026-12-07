@@ -234,13 +234,13 @@ impl DomHost {
         }
     }
 
-    fn clear_removed_shadow_modal_dialogs(&mut self, shadow_hosts: &[DomHandle]) {
+    fn disconnect_removed_shadow_dialogs(&mut self, shadow_hosts: &[DomHandle]) {
         let mut stack = shadow_hosts
             .iter()
             .filter_map(|host| self.shadow_root_handle(*host))
             .collect::<Vec<_>>();
         while let Some(handle) = stack.pop() {
-            self.dom.set_dialog_modal(handle, false);
+            self.dom.disconnect_dialog(handle);
             stack.extend(self.child_handles(handle));
             if let Some(root) = self.shadow_root_handle(handle) {
                 stack.push(root);
@@ -414,8 +414,8 @@ impl DomHost {
                 && let Some((_, _, context, _)) = implicit_removal_slot_state.as_ref()
             {
                 // Shadow descendants are retargeted separately from the light tree.
-                // An ordinary append/insert ends their modal openings as well.
-                self.clear_removed_shadow_modal_dialogs(&context.shadow_hosts);
+                // An ordinary append/insert ends their dialog openings as well.
+                self.disconnect_removed_shadow_dialogs(&context.shadow_hosts);
             }
             if let Some(shadow_root) = previous_shadow_root {
                 self.invalidate_shadow_slot_name_index(shadow_root);

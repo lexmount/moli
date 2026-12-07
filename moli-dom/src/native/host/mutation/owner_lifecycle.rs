@@ -53,6 +53,35 @@ impl OwnerLifecycleTraversal {
 }
 
 impl NativeDom {
+    pub(in crate::native::host) fn update_open_dialog(
+        &mut self,
+        handle: NativeNodeId,
+        connected: bool,
+    ) {
+        let Some(node) = self.node(handle) else {
+            return;
+        };
+        let Some(element) = node
+            .as_element()
+            .filter(|element| element.is_html_element("dialog"))
+        else {
+            return;
+        };
+        let open = connected && node.flags().connected() && element.has_attribute_ns("", "open");
+        if let Some(document) = node
+            .owner_document()
+            .and_then(|document| self.node_mut(document))
+            .and_then(|node| node.data_mut().as_document_mut())
+        {
+            document.update_open_dialog(handle, open);
+        }
+    }
+
+    pub(in crate::native::host) fn disconnect_dialog(&mut self, handle: NativeNodeId) {
+        self.update_open_dialog(handle, false);
+        self.set_dialog_modal(handle, false);
+    }
+
     pub(crate) fn set_dialog_modal(&mut self, handle: NativeNodeId, modal: bool) -> bool {
         let owner_document = self.node(handle).and_then(Node::owner_document);
         let did_change = self
@@ -538,13 +567,14 @@ impl NativeDom {
                         && (!connected || node.owner_document() != owner_document)
                 })
             {
-                // Removal ends the modal opening but leaves the open attribute intact.
-                // Remove its entry from the old Document before changing ownership.
-                self.set_dialog_modal(handle, false);
+                self.disconnect_dialog(handle);
             }
             self.node_mut(handle)
                 .expect("node must exist")
                 .set_tree_scope(owner_document, connected, in_document_tree);
+            if connected {
+                self.update_open_dialog(handle, true);
+            }
             // Deliver metadata after installing its actual Document ancestry,
             // including windowless documents whose connected flag is false.
             if matches!(

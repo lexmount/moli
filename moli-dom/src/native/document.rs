@@ -92,6 +92,9 @@ struct DocumentArenaState {
     svg_use_resource: Option<Arc<SvgUseResourceDocument>>,
     // Modal entries in top-layer insertion order, independent of DOM order.
     modal_dialogs: Vec<NativeNodeId>,
+    open_dialogs: Vec<(NativeNodeId, u64)>,
+    next_dialog_opening: u64,
+    dialog_pointer_press: Option<(i32, Option<NativeNodeId>)>,
 }
 
 #[derive(Debug)]
@@ -212,6 +215,56 @@ impl Document {
             .retain(|entry| *entry != dialog);
         if modal {
             self.arena_state.modal_dialogs.push(dialog);
+        }
+    }
+
+    pub(super) fn last_open_dialog(&self) -> Option<NativeNodeId> {
+        self.arena_state
+            .open_dialogs
+            .last()
+            .map(|&(dialog, _)| dialog)
+    }
+
+    pub(super) fn dialog_opening(&self, dialog: NativeNodeId) -> Option<u64> {
+        self.arena_state
+            .open_dialogs
+            .iter()
+            .find_map(|&(entry, opening)| (entry == dialog).then_some(opening))
+    }
+
+    pub(super) fn update_open_dialog(&mut self, dialog: NativeNodeId, open: bool) {
+        if open {
+            if self.dialog_opening(dialog).is_none() {
+                let opening = self.arena_state.next_dialog_opening;
+                self.arena_state.next_dialog_opening = opening.wrapping_add(1);
+                self.arena_state.open_dialogs.push((dialog, opening));
+            }
+        } else {
+            self.arena_state
+                .open_dialogs
+                .retain(|&(entry, _)| entry != dialog);
+            if self.arena_state.open_dialogs.is_empty() {
+                self.arena_state.dialog_pointer_press = None;
+            }
+        }
+    }
+
+    pub(super) fn record_dialog_pointer_press(&mut self, id: i32, target: Option<NativeNodeId>) {
+        self.arena_state.dialog_pointer_press = Some((id, target));
+    }
+
+    pub(super) fn take_dialog_pointer_press(&mut self, id: i32) -> Option<Option<NativeNodeId>> {
+        if self
+            .arena_state
+            .dialog_pointer_press
+            .is_some_and(|(pointer_id, _)| pointer_id == id)
+        {
+            self.arena_state
+                .dialog_pointer_press
+                .take()
+                .map(|(_, target)| target)
+        } else {
+            None
         }
     }
 
