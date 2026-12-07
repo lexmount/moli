@@ -12,12 +12,22 @@ use krilla::{
 use moli_layout::{PaintFilter, PaintFragment, PaintLinkTarget, PaintShape, PaintSnapshot};
 use peniko::kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 
-use super::{PdfError, PdfOptions};
+use super::{PdfError, PdfOptions, index::PageIndex};
 
 type Polygon = Vec<Point>;
 pub(super) struct LinkRegion {
     polygon: Polygon,
     target: PaintLinkTarget,
+}
+
+impl LinkRegion {
+    fn bounds(&self) -> Rect {
+        self.polygon
+            .iter()
+            .map(|point| Rect::new(point.x, point.y, point.x, point.y))
+            .reduce(|bounds, point| bounds.union(point))
+            .unwrap_or(Rect::ZERO)
+    }
 }
 
 enum Clip {
@@ -138,15 +148,7 @@ fn deduplicate(regions: Vec<LinkRegion>) -> Vec<LinkRegion> {
     let mut order = regions
         .iter()
         .enumerate()
-        .map(|(index, region)| {
-            let bounds = region
-                .polygon
-                .iter()
-                .map(|point| Rect::new(point.x, point.y, point.x, point.y))
-                .reduce(|bounds, point| bounds.union(point))
-                .unwrap_or(Rect::ZERO);
-            (index, bounds, area(&region.polygon).abs())
-        })
+        .map(|(index, region)| (index, region.bounds(), area(&region.polygon).abs()))
         .collect::<Vec<_>>();
     order.sort_by(|(a, a_bounds, a_area), (b, b_bounds, b_area)| {
         target_key(&regions[*a].target)
@@ -192,6 +194,7 @@ fn deduplicate(regions: Vec<LinkRegion>) -> Vec<LinkRegion> {
 
 pub(super) struct PageLinks<'a> {
     pub regions: &'a [LinkRegion],
+    pub index: PageIndex,
     pub selected: &'a BTreeMap<usize, usize>,
     pub pages: &'a super::PdfPages,
     pub scale: f64,
@@ -199,12 +202,13 @@ pub(super) struct PageLinks<'a> {
 }
 
 impl PageLinks<'_> {
-    pub fn append(&self, page: &mut Page<'_>, source: Rect) -> Result<(), PdfError> {
+    pub fn append(&mut self, page: &mut Page<'_>, source: Rect) -> Result<(), PdfError> {
         let matrix = Affine::translate((
             self.options.margin_left,
             self.options.margin_top - source.y0 * self.scale,
         )) * Affine::scale(self.scale);
-        for region in self.regions {
+        for index in self.index.advance(source.y0..source.y1) {
+            let region = &self.regions[index];
             let polygon = clip_rect(region.polygon.clone(), source);
             if area(&polygon).abs() <= 1e-6 {
                 continue;
@@ -242,6 +246,13 @@ impl PageLinks<'_> {
         }
         Ok(())
     }
+}
+
+pub(super) fn page_index(regions: &[LinkRegion]) -> PageIndex {
+    PageIndex::new(regions.iter().enumerate().map(|(index, region)| {
+        let bounds = region.bounds();
+        (index, bounds.y0..bounds.y1)
+    }))
 }
 
 fn quad(points: [Point; 4]) -> Quadrilateral {

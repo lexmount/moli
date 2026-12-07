@@ -4,6 +4,7 @@
 //! effects are rasterized at their own clipped bounds; ordinary text stays text.
 
 mod image;
+mod index;
 mod links;
 mod pages;
 mod primitives;
@@ -172,14 +173,25 @@ fn encode(
     };
     let canvas_scopes = primitives::scope_ends(canvas)?;
     let scopes = primitives::scope_ends(contents)?;
+    let mut index = (selected.len() > 1).then(|| {
+        primitives::paint_index(
+            snapshot,
+            contents,
+            &scopes,
+            printable_width / scale,
+            pages.band(page_count - 1).end,
+            &mut fonts.glyphs,
+        )
+    });
     let regions = links::collect(snapshot)?;
     let selected = selected
         .into_iter()
         .enumerate()
         .map(|(output, original)| (original, output))
         .collect();
-    let page_links = links::PageLinks {
+    let mut page_links = links::PageLinks {
         regions: &regions,
+        index: links::page_index(&regions),
         selected: &selected,
         pages: &pages,
         scale,
@@ -210,6 +222,7 @@ fn encode(
                          target,
                          fragments: &[moli_layout::PaintFragment],
                          scopes: &[_],
+                         index: Option<&mut index::PageIndex>,
                          fill_canvas| {
             surface.push_clip_path(
                 &primitives::path(&target).ok_or(PdfError::InvalidParameters)?,
@@ -229,7 +242,11 @@ fn encode(
             if fill_canvas {
                 painter.fill_canvas();
             }
-            let result = painter.paint(fragments, scopes);
+            let result = if let Some(index) = index {
+                painter.paint(fragments, scopes, index.advance(source.y0..source.y1))
+            } else {
+                painter.paint(fragments, scopes, 0..fragments.len())
+            };
             drop(painter);
             surface.pop();
             surface.pop();
@@ -242,7 +259,14 @@ fn encode(
                 source.x1,
                 band.start + printable_height / scale,
             );
-            paint(canvas_source, page_area, canvas, &canvas_scopes, false)?;
+            paint(
+                canvas_source,
+                page_area,
+                canvas,
+                &canvas_scopes,
+                None,
+                false,
+            )?;
         }
         let band_area = Rect::new(
             page_area.x0,
@@ -250,7 +274,14 @@ fn encode(
             page_area.x1,
             page_area.y0 + (band.end - band.start) * scale,
         );
-        paint(source, band_area, contents, &scopes, print.is_none())?;
+        paint(
+            source,
+            band_area,
+            contents,
+            &scopes,
+            index.as_mut(),
+            print.is_none(),
+        )?;
         surface.finish();
         page_links.append(&mut page, source)?;
         page.finish();
