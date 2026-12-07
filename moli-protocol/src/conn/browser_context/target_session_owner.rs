@@ -863,7 +863,9 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 });
             let document_fetch_event_session_id = match document_request_pause {
                 Some(pause) => pause.session_id,
-                None => document_response_pause.and_then(|pause| pause.session_id),
+                None => {
+                    document_response_pause.and_then(|pause| pause.session_id().map(str::to_owned))
+                }
             };
             let document_auth_required =
                 !is_data_url && fetch_config.matches_auth_required(requested_url);

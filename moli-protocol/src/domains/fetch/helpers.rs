@@ -185,31 +185,32 @@ fn pending_fetch_auth_navigation_required_parts(
     )
 }
 
-fn navigation_auth_required_parts(
-    fetch_request_id: &str,
-    navigation: &NavigationDispatchState,
-    challenge: &FetchAuthChallenge,
-    request_cookie_report: Option<&StoredCookieQueryReport>,
-    blocked_intercepts: &[DevToolsNetworkInterceptId],
-) -> (Value, AutomationEvent) {
-    let network_event = NetworkRequestEvent {
-        target_id: DevToolsTargetId::from(navigation.frame_id.as_str()),
-        frame_id: Some(DevToolsFrameId::from(navigation.frame_id.as_str())),
-        request_id: DevToolsRequestId::from(fetch_request_id),
+pub(super) fn fetch_pause_network_request(
+    frame_id: &str,
+    request_id: &str,
+    network_id: Option<&str>,
+    url: &str,
+    resource_type: DevToolsNetworkResourceType,
+) -> NetworkRequestEvent {
+    NetworkRequestEvent {
+        target_id: DevToolsTargetId::from(frame_id),
+        frame_id: Some(DevToolsFrameId::from(frame_id)),
+        request_id: DevToolsRequestId::from(request_id),
         loader_id: None,
-        url: navigation.requested_url.as_str().to_owned(),
-        document_url: Some(navigation.requested_url.as_str().to_owned()),
-        method: Some(navigation.request_method.clone()),
-        request_headers: navigation.request_headers.to_byte_strings(),
-        request_body: navigation.request_body.clone(),
+        network_id: network_id.map(DevToolsRequestId::from),
+        url: url.to_owned(),
+        document_url: None,
+        method: None,
+        request_headers: Vec::new(),
+        request_body: None,
         request_initiator_type: None,
         bidi_request_initiator_type: None,
         redirect_response: None,
         redirect_has_extra_info: false,
-        request_cookie_report: request_cookie_report.cloned(),
-        resource_type: Some(DevToolsNetworkResourceType::Document),
-        timestamp: Some(navigation.timestamp),
-        wall_time: Some(navigation.timestamp),
+        request_cookie_report: None,
+        resource_type: Some(resource_type),
+        timestamp: None,
+        wall_time: None,
         status: None,
         status_text: None,
         response_headers: Vec::new(),
@@ -220,18 +221,41 @@ fn navigation_auth_required_parts(
         has_extra_info: false,
         error_text: None,
         loading_failed_canceled: false,
-        blocked_intercepts: blocked_intercepts.to_vec(),
+        blocked_intercepts: Vec::new(),
         fetch_request_id: None,
-        network_id: navigation
-            .request_id
-            .as_deref()
-            .map(DevToolsRequestId::from),
+        auth_challenge: None,
+    }
+}
+
+fn navigation_auth_required_parts(
+    fetch_request_id: &str,
+    navigation: &NavigationDispatchState,
+    challenge: &FetchAuthChallenge,
+    request_cookie_report: Option<&StoredCookieQueryReport>,
+    blocked_intercepts: &[DevToolsNetworkInterceptId],
+) -> (Value, AutomationEvent) {
+    let network_event = NetworkRequestEvent {
+        document_url: Some(navigation.requested_url.as_str().to_owned()),
+        method: Some(navigation.request_method.clone()),
+        request_headers: navigation.request_headers.to_byte_strings(),
+        request_body: navigation.request_body.clone(),
+        request_cookie_report: request_cookie_report.cloned(),
+        timestamp: Some(navigation.timestamp),
+        wall_time: Some(navigation.timestamp),
+        blocked_intercepts: blocked_intercepts.to_vec(),
         auth_challenge: Some(NetworkAuthChallengeEvent {
             origin: challenge.origin.clone(),
             source: challenge.source.clone(),
             scheme: challenge.scheme.clone(),
             realm: challenge.realm.clone(),
         }),
+        ..fetch_pause_network_request(
+            &navigation.frame_id,
+            fetch_request_id,
+            navigation.request_id.as_deref(),
+            navigation.requested_url.as_str(),
+            DevToolsNetworkResourceType::Document,
+        )
     };
     let payload = network::fetch_auth_required_params(&network_event);
     (payload, AutomationEvent::NetworkAuthRequired(network_event))
@@ -259,51 +283,32 @@ fn pending_subresource_auth_required_parts(
     blocked_intercepts: &[DevToolsNetworkInterceptId],
 ) -> (Value, AutomationEvent) {
     let network_event = NetworkRequestEvent {
-        target_id: DevToolsTargetId::from(pending.frame_id.as_str()),
-        frame_id: Some(DevToolsFrameId::from(pending.frame_id.as_str())),
-        request_id: DevToolsRequestId::from(request_id),
-        loader_id: None,
-        url: pending.url.as_str().to_owned(),
         document_url: Some(pending.document_url.as_str().to_owned()),
         method: Some(pending.method.clone()),
         request_headers: pending.request_headers.to_byte_strings(),
         request_body: pending.request_body.clone(),
-        request_initiator_type: None,
-        bidi_request_initiator_type: None,
-        redirect_response: None,
-        redirect_has_extra_info: false,
         request_cookie_report: pending.request_cookie_report.clone(),
-        resource_type: Some(DevToolsNetworkResourceType::from_fetch_interception_type(
-            pending.resource_type,
-        )),
-        timestamp: None,
-        wall_time: None,
-        status: None,
-        status_text: None,
-        response_headers: Vec::new(),
-        response_mime_type: None,
-        response_protocol: None,
-        encoded_data_length: None,
-        from_cache: false,
-        has_extra_info: false,
-        error_text: None,
-        loading_failed_canceled: false,
         blocked_intercepts: blocked_intercepts.to_vec(),
-        fetch_request_id: None,
-        network_id: Some(DevToolsRequestId::from(pending.network_request_id.as_str())),
         auth_challenge: Some(NetworkAuthChallengeEvent {
             origin: pending.challenge.origin.clone(),
             source: pending.challenge.source.clone(),
             scheme: pending.challenge.scheme.clone(),
             realm: pending.challenge.realm.clone(),
         }),
+        ..fetch_pause_network_request(
+            &pending.frame_id,
+            request_id,
+            Some(&pending.network_request_id),
+            pending.url.as_str(),
+            DevToolsNetworkResourceType::from_fetch_interception_type(pending.resource_type),
+        )
     };
     let payload = network::fetch_auth_required_params(&network_event);
     (payload, AutomationEvent::NetworkAuthRequired(network_event))
 }
 
 pub(crate) fn navigation_response_stage_request_paused_event(
-    handler: crate::conn::TargetFetchResponseStageSession,
+    handler: &crate::conn::FetchResponseStageRegistration,
     fetch_request_id: &str,
     navigation: &NavigationDispatchState,
     final_url: &url::Url,
@@ -312,46 +317,26 @@ pub(crate) fn navigation_response_stage_request_paused_event(
     response_headers: &[(String, Vec<u8>)],
 ) -> BackgroundProtocolEvent {
     let network_event = NetworkRequestEvent {
-        target_id: DevToolsTargetId::from(navigation.frame_id.as_str()),
-        frame_id: Some(DevToolsFrameId::from(navigation.frame_id.as_str())),
-        request_id: DevToolsRequestId::from(fetch_request_id),
-        loader_id: None,
-        url: final_url.as_str().to_owned(),
-        document_url: None,
         method: Some(navigation.request_method.clone()),
         request_headers: navigation.request_headers.to_byte_strings(),
         request_body: navigation.request_body.clone(),
-        request_initiator_type: None,
-        bidi_request_initiator_type: None,
-        redirect_response: None,
-        redirect_has_extra_info: false,
         request_cookie_report: request_cookie_report.cloned(),
-        resource_type: Some(DevToolsNetworkResourceType::Document),
-        timestamp: None,
-        wall_time: None,
         status: Some(response_status),
-        status_text: None,
         response_headers: response_headers.to_vec(),
-        response_mime_type: None,
-        response_protocol: None,
-        encoded_data_length: None,
-        from_cache: false,
-        has_extra_info: false,
-        error_text: None,
-        loading_failed_canceled: false,
-        blocked_intercepts: handler.blocked_intercepts,
-        fetch_request_id: None,
-        network_id: navigation
-            .request_id
-            .as_deref()
-            .map(DevToolsRequestId::from),
-        auth_challenge: None,
+        blocked_intercepts: handler.blocked_intercepts().to_vec(),
+        ..fetch_pause_network_request(
+            &navigation.frame_id,
+            fetch_request_id,
+            navigation.request_id.as_deref(),
+            final_url.as_str(),
+            DevToolsNetworkResourceType::Document,
+        )
     };
     let payload = network::fetch_request_paused_params(&network_event);
     BackgroundProtocolEvent::immediate_automation_event(
         LocalCdpEvent::FetchRequestPaused,
         payload,
-        handler.session_id.as_deref(),
+        handler.session_id(),
         AutomationEvent::RequestPaused(network_event),
     )
 }
@@ -362,61 +347,40 @@ pub(crate) fn pending_subresource_response_stage_request_paused_event(
     pending: &PendingSubresourceFetchResponseRequest,
     blocked_intercepts: &[DevToolsNetworkInterceptId],
 ) -> BackgroundProtocolEvent {
-    let (payload, event) = pending_subresource_response_stage_request_paused_parts(
-        request_id,
-        pending,
-        blocked_intercepts,
-    );
-    BackgroundProtocolEvent::immediate_automation_event(
-        LocalCdpEvent::FetchRequestPaused,
-        payload,
-        session_id,
-        event,
-    )
-}
-
-fn pending_subresource_response_stage_request_paused_parts(
-    request_id: &str,
-    pending: &PendingSubresourceFetchResponseRequest,
-    blocked_intercepts: &[DevToolsNetworkInterceptId],
-) -> (Value, AutomationEvent) {
     let network_event = NetworkRequestEvent {
-        target_id: DevToolsTargetId::from(pending.frame_id.as_str()),
-        frame_id: Some(DevToolsFrameId::from(pending.frame_id.as_str())),
-        request_id: DevToolsRequestId::from(request_id),
-        loader_id: None,
-        url: pending.url.as_str().to_owned(),
         document_url: Some(pending.document_url.as_str().to_owned()),
         method: Some(pending.method.clone()),
         request_headers: pending.request_headers.to_byte_strings(),
         request_body: pending.request_body.clone(),
-        request_initiator_type: None,
-        bidi_request_initiator_type: None,
-        redirect_response: None,
-        redirect_has_extra_info: false,
         request_cookie_report: pending.request_cookie_report.clone(),
-        resource_type: Some(DevToolsNetworkResourceType::from_fetch_interception_type(
-            pending.resource_type,
-        )),
-        timestamp: None,
-        wall_time: None,
-        status: Some(pending.response_status),
-        status_text: None,
-        response_headers: pending.response_headers.clone(),
-        response_mime_type: None,
-        response_protocol: None,
-        encoded_data_length: None,
-        from_cache: false,
-        has_extra_info: false,
-        error_text: None,
-        loading_failed_canceled: false,
+        status: Some(
+            pending
+                .response_chain
+                .status
+                .unwrap_or(pending.response_status),
+        ),
+        response_headers: pending
+            .response_chain
+            .headers
+            .as_ref()
+            .unwrap_or(&pending.response_headers)
+            .clone(),
         blocked_intercepts: blocked_intercepts.to_vec(),
-        fetch_request_id: None,
-        network_id: Some(DevToolsRequestId::from(pending.network_request_id.as_str())),
-        auth_challenge: None,
+        ..fetch_pause_network_request(
+            &pending.frame_id,
+            request_id,
+            Some(&pending.network_request_id),
+            pending.url.as_str(),
+            DevToolsNetworkResourceType::from_fetch_interception_type(pending.resource_type),
+        )
     };
     let payload = network::fetch_request_paused_params(&network_event);
-    (payload, AutomationEvent::RequestPaused(network_event))
+    BackgroundProtocolEvent::immediate_automation_event(
+        LocalCdpEvent::FetchRequestPaused,
+        payload,
+        session_id,
+        AutomationEvent::RequestPaused(network_event),
+    )
 }
 
 pub(crate) fn extract_auth_challenge(headers: &[(String, Vec<u8>)]) -> Option<FetchAuthChallenge> {
@@ -474,43 +438,23 @@ pub(crate) fn request_paused_background_event(
     pending: &PendingFetchNavigation,
 ) -> BackgroundProtocolEvent {
     let network_event = NetworkRequestEvent {
-        target_id: DevToolsTargetId::from(pending.navigation.frame_id.as_str()),
-        frame_id: Some(DevToolsFrameId::from(pending.navigation.frame_id.as_str())),
-        request_id: DevToolsRequestId::from(pending.fetch_request_id.as_str()),
         loader_id: Some(DevToolsLoaderId::from(
             pending.navigation.loader_id.as_str(),
         )),
-        url: pending.navigation.requested_url.as_str().to_owned(),
         document_url: Some(pending.navigation.requested_url.as_str().to_owned()),
         method: Some(pending.navigation.request_method.clone()),
         request_headers: pending.navigation.request_headers.to_byte_strings(),
         request_body: pending.navigation.request_body.clone(),
-        request_initiator_type: None,
-        bidi_request_initiator_type: None,
-        redirect_response: None,
-        redirect_has_extra_info: false,
         request_cookie_report: pending.request_cookie_report.clone(),
-        resource_type: Some(DevToolsNetworkResourceType::Document),
         timestamp: Some(pending.navigation.timestamp),
         wall_time: Some(pending.navigation.timestamp),
-        status: None,
-        status_text: None,
-        response_headers: Vec::new(),
-        response_mime_type: None,
-        response_protocol: None,
-        encoded_data_length: None,
-        from_cache: false,
-        has_extra_info: false,
-        error_text: None,
-        loading_failed_canceled: false,
-        blocked_intercepts: Vec::new(),
-        fetch_request_id: None,
-        network_id: pending
-            .navigation
-            .request_id
-            .as_deref()
-            .map(DevToolsRequestId::from),
-        auth_challenge: None,
+        ..fetch_pause_network_request(
+            &pending.navigation.frame_id,
+            &pending.fetch_request_id,
+            pending.navigation.request_id.as_deref(),
+            pending.navigation.requested_url.as_str(),
+            DevToolsNetworkResourceType::Document,
+        )
     };
     let mut payload = network::fetch_request_paused_params(&network_event);
     if let Some(previous) = &pending.redirected_request_id {

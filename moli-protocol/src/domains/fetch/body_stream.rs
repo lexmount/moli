@@ -40,7 +40,7 @@ impl FetchResponseBodySource {
         ) else {
             return Ok(None);
         };
-        if pending.response_body_taken_as_stream {
+        if pending.response_chain.body_taken_as_stream {
             return Err(CommandOutputPlan::error(
                 -32000,
                 FetchBodyReadError::StreamTaken,
@@ -63,7 +63,7 @@ impl FetchResponseBodySource {
                 &self.request_id,
             )
             .is_some_and(|pending| {
-                !pending.response_body_taken_as_stream
+                !pending.response_chain.body_taken_as_stream
                     && response_body_source(&pending).same_storage(&self.body)
             })
     }
@@ -280,7 +280,7 @@ pub(super) fn take_response_body_as_stream_command(
         cmd.session_id,
         &params.request_id,
     ) {
-        if pending.response_body_taken_as_stream {
+        if pending.response_chain.body_taken_as_stream {
             return CommandOutputPlan::error(
                 -32000,
                 RESPONSE_BODY_NOT_AVAILABLE_AFTER_STREAM_TAKEN,

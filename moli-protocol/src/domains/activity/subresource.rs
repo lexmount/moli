@@ -193,7 +193,7 @@ pub(crate) fn prepare_subresource_continue_action(
             };
             let mut pending_response =
                 fetch::pending_subresource_response(&in_flight.pending, &response_info);
-            pending_response.response_handlers = fetch::subresource_response_handlers(
+            pending_response.response_chain.remaining = fetch::subresource_response_handlers(
                 conn,
                 command_owner,
                 &in_flight.pending,

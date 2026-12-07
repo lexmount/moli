@@ -81,7 +81,7 @@ pub(crate) use runtime_slot::{FinishedRendererDocumentNavigation, TargetRuntimeS
 pub use fetch::TargetFetchConfig;
 pub(crate) use fetch::{
     DrainedFetchRequests, TargetFetchAuthRequiredSession, TargetFetchOwner,
-    TargetFetchResponseStageSession, TargetFetchSubresourceInterceptionSnapshot,
+    TargetFetchSubresourceInterceptionSnapshot,
 };
 
 pub(crate) use inspector::InspectorCommandDispatch;

@@ -4,14 +4,14 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::super::fetch_support::{
-    ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead, FinishedDocumentBodyRead,
-    InFlightSubresourceFetchRequest, PausedDocumentTransfer, PausedDocumentTransfers,
-    PendingDocumentBodyRead, PendingFetchAuthNavigation, PendingFetchNavigation,
-    PendingFetchResponseBodyStreamRead, PendingFetchResponseBodyStreamReadStart,
-    PendingSubresourceFetchAuthRequest, PendingSubresourceFetchOwnerKind,
-    PendingSubresourceFetchRequest, PendingSubresourceFetchResponseRequest,
-    ResponseStageUrlMatchPolicy, fetch_subresource_interception_config_for_patterns,
-    matching_fetch_pattern,
+    ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead, FetchResponseStageRegistration,
+    FinishedDocumentBodyRead, InFlightSubresourceFetchRequest, PausedDocumentTransfer,
+    PausedDocumentTransfers, PendingDocumentBodyRead, PendingFetchAuthNavigation,
+    PendingFetchNavigation, PendingFetchResponseBodyStreamRead,
+    PendingFetchResponseBodyStreamReadStart, PendingSubresourceFetchAuthRequest,
+    PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
+    PendingSubresourceFetchResponseRequest, ResponseStageUrlMatchPolicy,
+    fetch_subresource_interception_config_for_patterns, matching_fetch_pattern,
 };
 pub(super) use super::super::fetch_support::{
     FetchInterceptionPattern, FetchRequestStage, FetchResourceTypeFilter,
@@ -479,7 +479,7 @@ impl TargetFetchState {
         if !Self::pending_response_action_matches(pending, session_id) {
             return false;
         }
-        pending.response_body_taken_as_stream = true;
+        pending.response_chain.body_taken_as_stream = true;
         true
     }
 
@@ -1421,13 +1421,6 @@ pub(crate) struct TargetFetchRequestStageSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TargetFetchResponseStageSession {
-    pub(crate) session_id: Option<String>,
-    pub(crate) owner_kind: PendingSubresourceFetchOwnerKind,
-    pub(crate) blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetFetchAuthRequiredSession {
     pub(crate) session_id: Option<String>,
     pub(crate) owner_kind: PendingSubresourceFetchOwnerKind,
@@ -1566,12 +1559,12 @@ impl TargetFetchSubresourceInterceptionSnapshot {
             })
     }
 
-    pub(crate) fn matching_fetch_response_stage_sessions(
+    fn matching_fetch_response_stage_sessions(
         &self,
         default_session_id: Option<&str>,
         resource_type: DevToolsNetworkResourceType,
         url: &Url,
-    ) -> Vec<TargetFetchResponseStageSession> {
+    ) -> Vec<FetchResponseStageRegistration> {
         if !self.enabled {
             return Vec::new();
         }
@@ -1582,13 +1575,14 @@ impl TargetFetchSubresourceInterceptionSnapshot {
                         && pattern.matches_request(resource_type, url)
                 })
             })
-            .map(|(session_id, _)| TargetFetchResponseStageSession {
-                session_id: session_id
-                    .clone()
-                    .or_else(|| default_session_id.map(str::to_owned)),
-                owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
-                blocked_intercepts: Vec::new(),
-            })
+            .map(
+                |(session_id, config)| FetchResponseStageRegistration::Fetch {
+                    session_id: session_id
+                        .clone()
+                        .or_else(|| default_session_id.map(str::to_owned)),
+                    lifetime: config.wait_lifetime.lifetime(),
+                },
+            )
             .collect()
     }
 
@@ -1597,7 +1591,7 @@ impl TargetFetchSubresourceInterceptionSnapshot {
         default_session_id: Option<&str>,
         resource_type: DevToolsNetworkResourceType,
         url: &Url,
-    ) -> Vec<TargetFetchResponseStageSession> {
+    ) -> Vec<FetchResponseStageRegistration> {
         let mut sessions =
             self.matching_fetch_response_stage_sessions(default_session_id, resource_type, url);
         if let Some(network_session) =
@@ -1613,7 +1607,7 @@ impl TargetFetchSubresourceInterceptionSnapshot {
         default_session_id: Option<&str>,
         resource_type: DevToolsNetworkResourceType,
         url: &Url,
-    ) -> Option<TargetFetchResponseStageSession> {
+    ) -> Option<FetchResponseStageRegistration> {
         if !self.enabled {
             return None;
         }
@@ -1632,13 +1626,12 @@ impl TargetFetchSubresourceInterceptionSnapshot {
                     && pattern.matches_request(resource_type, url)
             })
         })?;
-        Some(TargetFetchResponseStageSession {
+        Some(FetchResponseStageRegistration::NetworkOrBidi {
             session_id: intercept
                 .session_id
                 .clone()
                 .or_else(|| default_session_id.map(str::to_owned)),
-            owner_kind: PendingSubresourceFetchOwnerKind::NetworkOrBidi,
-            blocked_intercepts,
+            intercepts: blocked_intercepts,
         })
     }
 
@@ -2597,10 +2590,8 @@ mod tests {
             request_cookie_report: None,
             response_status: 200,
             response_headers: Vec::new(),
-            response_head_overridden: false,
-            response_body_taken_as_stream: false,
             response_body: CapturedBody::from_bytes(Vec::new()),
-            response_handlers: Default::default(),
+            response_chain: Default::default(),
             replacement: None,
         }
     }

@@ -158,11 +158,13 @@ impl PreparedFetchCleanup {
             .chain(subresponses.into_iter().map(|(_, pending)| {
                 if resume_navigations
                     && pending.owner_kind.drains_on_fetch_disable()
-                    && !pending.response_body_taken_as_stream
+                    && !pending.response_chain.body_taken_as_stream
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
                         || pending.residence.has_native_network_pause()
-                        || pending.response_head_overridden
-                        || !pending.response_handlers.is_empty())
+                        || pending.replacement.is_some()
+                        || pending.response_chain.status.is_some()
+                        || pending.response_chain.headers.is_some()
+                        || !pending.response_chain.remaining.is_empty())
                 {
                     CleanupSubresource::ContinueResponse(pending)
                 } else {
