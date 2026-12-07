@@ -607,7 +607,7 @@ fn webgl_fingerprint_pipeline_methods_are_available() {
       rangeMax: precision.rangeMax
     },
     shaderStatus: gl.getShaderParameter(vertex, 0),
-    programStatus: gl.getProgramParameter(program, 0),
+    programStatus: gl.getProgramParameter(program, gl.LINK_STATUS),
     shaderLog: gl.getShaderInfoLog(vertex),
     error: gl.getError()
   });
@@ -620,6 +620,114 @@ fn webgl_fingerprint_pipeline_methods_are_available() {
         result,
         r#"{"methods":["function","function","function","function","function"],"handles":["object","object","object","object"],"attrib":0,"constants":[34962,35044,35633,35632,5],"descriptor":[34962,true,false,false],"ownerCanvas":{"same":true,"ownEnumerable":false,"dataUrl":"string","hashTail":"SuQmCC"},"parameters":{"line":[1,1],"viewport":[8192,8192],"redBits":8,"vendor":"","version":"WebGL 1.0","missing":null},"precision":{"precision":23,"rangeMin":127,"rangeMax":127},"shaderStatus":true,"programStatus":true,"shaderLog":"","error":0}"#
     );
+}
+
+#[test]
+fn webgl_state_queries_track_setters_on_html_and_offscreen_contexts() {
+    let mut vm = new_storage_test_vm("https://webgl-state.test/");
+    let result = vm
+        .eval(include_str!("../../../tests/fixtures/webgl-state.js"))
+        .expect("WebGL compatibility state matrix should pass");
+    assert_eq!(
+        result,
+        r#"["html:webgl","offscreen:webgl","html:webgl2","offscreen:webgl2"]"#
+    );
+}
+
+#[test]
+fn webgl_program_reflection_returns_counts_and_empty_active_info() {
+    let mut vm = new_storage_test_vm("https://webgl-program-reflection.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+              for (const kind of ['webgl', 'webgl2']) {
+                for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(1, 1)]) {
+                  const gl = canvas.getContext(kind);
+                  const program = gl.createProgram();
+                  gl.linkProgram(program);
+                  const check = (condition, message) => { if (!condition) throw Error(`${kind}: ${message}`); };
+                  check(gl.ACTIVE_ATTRIBUTES === 0x8B89 && gl.ACTIVE_UNIFORMS === 0x8B86, 'count constants');
+                  check(gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES) === 0, 'numeric attribute count');
+                  check(gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) === 0, 'numeric uniform count');
+                  check(gl.getProgramParameter(program, gl.LINK_STATUS) === true, 'boolean link status');
+                  for (const name of ['getActiveAttrib', 'getActiveUniform']) {
+                    check(gl[name].length === 2, `${name} length`);
+                    check(gl[name](program, 0) === null, `${name} empty reflection`);
+                    check(gl.getError() === gl.INVALID_VALUE, `${name} index error`);
+                    for (const args of [[{}, 0], [program], [program, Symbol()]]) {
+                      let error; try { gl[name](...args); } catch (caught) { error = caught; }
+                      check(error instanceof TypeError, `${name} WebIDL conversion`);
+                    }
+                  }
+                  check(gl.getProgramParameter(program, 0xFFFFFFFF) === null, 'invalid query result');
+                  check(gl.getError() === gl.INVALID_ENUM, 'invalid query error');
+                  let error; try { gl.getProgramParameter({}, gl.LINK_STATUS); } catch (caught) { error = caught; }
+                  check(error instanceof TypeError, 'program brand');
+                  check(gl.getError() === gl.NO_ERROR, 'WebIDL conversion does not set GL error');
+                }
+              }
+              return 'ok';
+            })()"#,
+        )
+        .expect("the compatibility context has no active shader variables");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn webgl_renderer_initialization_uses_native_resource_handles() {
+    let mut vm = new_storage_test_vm("https://webgl-renderer-initialization.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+              for (const kind of ['webgl', 'webgl2']) {
+                for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(1, 1)]) {
+                  const gl = canvas.getContext(kind);
+                  const check = (condition, message) => { if (!condition) throw Error(`${kind}: ${message}`); };
+                  // texImage2D's shortest overload takes a TexImageSource;
+                  // its public length is six even when uploading nine arguments.
+                  check(gl.texImage2D.length === 6, 'texture upload overload length');
+                  const texture = gl.createTexture();
+                  check(texture instanceof WebGLTexture && texture instanceof WebGLObject, 'texture brand');
+                  check(Object.getPrototypeOf(texture) === WebGLTexture.prototype, 'texture prototype');
+                  check(Object.getOwnPropertyNames(texture).length === 0, 'texture state is private');
+                  gl.bindTexture(gl.TEXTURE_2D, texture);
+                  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+                  gl.clearColor(0, 0, 0, 1);
+                  gl.clearDepth(1);
+                  gl.clearStencil(0);
+                  gl.enable(gl.DEPTH_TEST);
+                  gl.depthFunc(gl.LEQUAL);
+                  gl.depthMask(true);
+                  gl.frontFace(gl.CCW);
+                  gl.cullFace(gl.BACK);
+                  gl.enable(gl.CULL_FACE);
+                  gl.disable(gl.STENCIL_TEST);
+                  gl.disable(gl.POLYGON_OFFSET_FILL);
+                  gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+                  gl.colorMask(true, true, true, true);
+                  gl.stencilMask(0xFFFFFFFF);
+                  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+                  if (kind === 'webgl2') {
+                    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+                    const vao = gl.createVertexArray();
+                    check(vao instanceof WebGLVertexArrayObject && vao instanceof WebGLObject, 'vertex array brand');
+                    gl.bindVertexArray(vao);
+                    gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);
+                    gl.bindVertexArray(null);
+                    gl.deleteVertexArray(vao);
+                  } else {
+                    check(gl.createVertexArray === undefined && gl.texImage3D === undefined, 'WebGL 2 methods stay versioned');
+                  }
+                  check(gl.getError() === gl.NO_ERROR, 'renderer initialization');
+                }
+              }
+              return 'ok';
+            })()"#,
+        )
+        .expect("renderer startup and no-raster draw operations should be callable");
+    assert_eq!(result, "ok");
 }
 
 #[test]
