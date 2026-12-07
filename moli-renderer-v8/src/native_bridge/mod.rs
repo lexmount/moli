@@ -107,3 +107,5 @@ pub(crate) use node::{
 pub(crate) use node::{install_character_data_template_bindings, install_node_template_bindings};
 
 pub(crate) use traversal::install_traversal_template_bindings;
+
+pub(crate) use context_host::DocumentSelectionSnapshot;

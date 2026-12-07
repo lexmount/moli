@@ -48,3 +48,5 @@ pub(in crate::native_bridge::element) use targets::{
 
 #[cfg(test)]
 pub(crate) use default_action::activate_handle_via_click;
+
+pub(crate) use default_action::{is_hidden_until_found, reveal_target_ancestors};
