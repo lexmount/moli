@@ -887,6 +887,69 @@ fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
 }
 
 #[test]
+fn text_split_preserves_dom_string_utf16() {
+    let mut vm = new_storage_html_test_vm("https://text-split-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('p'));
+  const left = parent.appendChild(document.createTextNode('x😀y'));
+  const tracked = document.createRange();
+  tracked.setStart(left, 3);
+  tracked.setEnd(left, 4);
+  const right = left.splitText(2);
+
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const cdata = xml.documentElement.appendChild(xml.createCDATASection('x😀y'));
+  const cdataRight = cdata.splitText(2);
+
+  const orphan = document.createTextNode('');
+  orphan.data = 'a\uD800b';
+  const orphanRight = orphan.splitText(1);
+
+  return JSON.stringify([
+    left.data === 'x\uD83D' && right.data === '\uDE00y',
+    left.nextSibling === right && right.wholeText === 'x😀y',
+    tracked.startContainer === right && tracked.startOffset === 1 &&
+      tracked.endContainer === right && tracked.endOffset === 2,
+    cdata.data === 'x\uD83D' && cdataRight.data === '\uDE00y' &&
+      cdata.nextSibling === cdataRight,
+    orphan.data === 'a' && orphanRight.data === '\uD800b' && orphanRight.parentNode === null,
+  ]);
+})()
+"#,
+        )
+        .expect("splitText should keep both halves of the DOMString");
+    assert_eq!(result, "[true,true,true,true,true]");
+}
+
+#[test]
+fn range_insert_node_preserves_split_text_utf16() {
+    let mut vm = new_storage_html_test_vm("https://range-insert-split-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('p'));
+  const left = parent.appendChild(document.createTextNode('x😀y'));
+  const range = document.createRange();
+  range.setStart(left, 2);
+  range.collapse(true);
+  const marker = document.createComment('separator');
+  range.insertNode(marker);
+  return JSON.stringify([
+    left.data === 'x\uD83D' && marker.nextSibling.data === '\uDE00y',
+    left.nextSibling === marker && parent.childNodes.length === 3,
+  ]);
+})()
+"#,
+        )
+        .expect("Range.insertNode should split text without replacing UTF-16 code units");
+    assert_eq!(result, "[true,true]");
+}
+
+#[test]
 fn svg_svg_element_deselect_all_clears_the_owner_document_selection() {
     let mut vm = new_parsed_test_vm(
         "https://svg-deselect-all.test/",
