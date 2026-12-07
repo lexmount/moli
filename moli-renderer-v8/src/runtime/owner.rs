@@ -576,6 +576,15 @@ impl RenderRuntimePendingTurnQueue {
         self.owner_maintenance_turn_count != 0
     }
 
+    fn has_shared_worker_service_lane_turn(&self) -> bool {
+        self.turns.iter().any(|pending| {
+            matches!(
+                pending.turn,
+                RenderRuntimeTurn::DrainSharedWorkerServiceLane
+            )
+        })
+    }
+
     fn has_service_worker_service_lane_turn(&self) -> bool {
         self.turns.iter().any(|pending| {
             matches!(

@@ -41,6 +41,14 @@ impl ServiceWorkerServiceLane {
             )));
     }
 
+    #[cfg(test)]
+    fn enqueue_callback(&self, callback: impl FnOnce() + Send + 'static) {
+        self.state
+            .lock()
+            .events
+            .push_back(ServiceWorkerServiceLaneEvent::Callback(Box::new(callback)));
+    }
+
     pub(super) fn drain(&self) -> Option<usize> {
         let events = {
             let mut state = self.state.lock();
@@ -93,6 +101,28 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn pending_service_lane_event_count(&self) -> usize {
         self.service_lane().pending_count()
     }
+
+    #[cfg(test)]
+    pub(crate) fn keep_service_lane_ready_for_test(&self) -> tokio::sync::oneshot::Sender<()> {
+        use tokio::sync::oneshot::{self, error::TryRecvError};
+
+        fn enqueue_next(service: &ServiceWorkerRuntimeService, mut stop: oneshot::Receiver<()>) {
+            let weak_service = service.downgrade();
+            service.service_lane().enqueue_callback(move || {
+                if matches!(stop.try_recv(), Err(TryRecvError::Empty))
+                    && let Some(service) = weak_service.upgrade()
+                {
+                    // The existing drain rearms arrivals made during its batch.
+                    enqueue_next(&service, stop);
+                }
+            });
+        }
+
+        let (stop, receiver) = oneshot::channel();
+        enqueue_next(self, receiver);
+        self.signal_service_lane_wake();
+        stop
+    }
 }
 
 #[cfg(test)]
@@ -103,15 +133,6 @@ mod tests {
     use crate::service_worker_runtime::{
         ServiceWorkerRuntimeOwnerWake, service_worker_owner_wake_channel,
     };
-
-    impl ServiceWorkerServiceLane {
-        fn enqueue_callback(&self, callback: impl FnOnce() + Send + 'static) {
-            self.state
-                .lock()
-                .events
-                .push_back(ServiceWorkerServiceLaneEvent::Callback(Box::new(callback)));
-        }
-    }
 
     #[test]
     fn concurrent_drains_preserve_service_worker_completion_order() {
