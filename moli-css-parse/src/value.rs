@@ -6,7 +6,12 @@
 //! projection, and custom-property / var() syntax checks needed before Stylo can
 //! resolve substituted values.
 
-use cssparser::{ParseError, Parser, ToCss, Token, TokenSerializationType, serialize_string};
+use std::sync::LazyLock;
+
+use cssparser::{
+    Delimiter, ParseError, Parser, ToCss, Token, TokenSerializationType, serialize_string,
+};
+use style::{custom_properties::VariableValue, stylesheets::UrlExtraData};
 
 /// This is a conservative token trigger, not grammar validation.
 pub fn css_value_may_contain_env_function(value: &str) -> bool {
@@ -19,8 +24,10 @@ pub fn css_value_may_contain_env_function(value: &str) -> bool {
 /// Ordinary property grammar still belongs to Stylo/PDB; this only prevents
 /// malformed env() token trees from entering fallback storage.
 pub fn css_declaration_value_has_valid_env_functions(value: &str) -> bool {
-    !css_value_may_contain_env_function(value)
-        || normalize_cssom_component_value_serialization(value).is_some()
+    if css_value_may_contain_env_function(value) || value.contains('\\') {
+        return stylo_accepts_declaration_tokens(value);
+    }
+    true
 }
 
 /// This is a conservative token trigger, not grammar validation.
@@ -43,7 +50,18 @@ pub fn css_value_is_eof_open_var_function(value: &str) -> bool {
 /// This validates var() token structure before substitution, but does not decide
 /// ordinary property grammar.
 pub(crate) fn css_declaration_value_has_valid_var_functions(value: &str) -> bool {
-    !css_value_may_contain_var_function(value) || css_var_functions_are_valid(value)
+    !css_value_may_contain_var_function(value)
+        || stylo_accepts_declaration_tokens(value)
+        || recover_left_open_css_var_function(value).is_some()
+}
+
+fn stylo_accepts_declaration_tokens(value: &str) -> bool {
+    static URL_DATA: LazyLock<UrlExtraData> =
+        LazyLock::new(|| UrlExtraData::from(url::Url::parse("about:blank").unwrap()));
+
+    Parser::new(value)
+        .parse_entirely(|input| VariableValue::parse(input, None, &URL_DATA))
+        .is_ok()
 }
 
 /// Custom property syntax is token-stream based; this trims only CSSOM edge
@@ -74,8 +92,10 @@ pub fn normalize_custom_property_specified_value(value: &str) -> Option<String> 
 /// This preserves component value structure and validates nested env() syntax.
 /// It is a serializer, not a property grammar parser.
 pub fn normalize_cssom_component_value_serialization(value: &str) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
+    if !css_declaration_value_has_valid_env_functions(value) {
+        return None;
+    }
+    let mut input = Parser::new(value);
     let mut css_text = String::new();
     serialize_component_values(
         &mut input,
@@ -170,58 +190,21 @@ fn serialize_cssom_env_function_body<'i>(
     input: &mut Parser<'i>,
     css_text: &mut String,
 ) -> Option<()> {
-    let name = next_non_whitespace_component_token(input)?;
-    if !matches!(name, Token::Ident(_)) {
-        return None;
+    input
+        .parse_until_before(Delimiter::Comma, |input| {
+            serialize_component_values(
+                input,
+                css_text,
+                TokenSerializationType::Function,
+                ComponentValueSerialization::Cssom,
+            )
+            .ok_or_else(|| ParseError::<()>::custom(()))
+        })
+        .ok()?;
+    if input.try_parse(|input| input.expect_comma()).is_ok() {
+        serialize_cssom_env_fallback(input, css_text)?;
     }
-    serialize_cssom_component_token(&name, css_text)?;
-
-    let mut pending_whitespace = false;
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {
-                pending_whitespace = true;
-            }
-            Token::Comma => {
-                return serialize_cssom_env_fallback(input, css_text);
-            }
-            token if css_env_index_token_is_valid(&token) => {
-                if !pending_whitespace {
-                    return None;
-                }
-                if !css_text.ends_with([' ', '(']) {
-                    css_text.push(' ');
-                }
-                serialize_cssom_component_token(&token, css_text)?;
-                pending_whitespace = false;
-            }
-            _ => return None,
-        }
-    }
-
     Some(())
-}
-
-fn next_non_whitespace_component_token<'i>(input: &mut Parser<'i>) -> Option<Token<'i>> {
-    loop {
-        let token = input
-            .next_including_whitespace_and_comments()
-            .cloned()
-            .ok()?;
-        if !matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-            return Some(token);
-        }
-    }
-}
-
-fn css_env_index_token_is_valid(token: &Token<'_>) -> bool {
-    matches!(
-        token,
-        Token::Number {
-            int_value: Some(integer),
-            ..
-        } if *integer >= 0
-    )
 }
 
 fn serialize_cssom_env_fallback<'i>(input: &mut Parser<'i>, css_text: &mut String) -> Option<()> {
@@ -247,42 +230,14 @@ fn serialize_cssom_env_fallback<'i>(input: &mut Parser<'i>, css_text: &mut Strin
     Some(())
 }
 
-fn css_var_functions_are_valid(value: &str) -> bool {
-    let input = value;
-    let mut input = Parser::new(input);
-    validate_css_var_functions_in_component_values(&mut input).is_some()
-        || left_open_css_var_function_is_valid(value)
-}
-
-fn left_open_css_var_function_is_valid(value: &str) -> bool {
-    let Some(value) = recover_left_open_css_var_function(value) else {
-        return false;
-    };
-    let value = trim_css_whitespace_and_comments(value);
-    let Some(body) = strip_ascii_case_prefix(value, "var(") else {
-        return false;
-    };
-    let input = body;
-    let mut input = Parser::new(input);
-    validate_css_var_function_body(&mut input).is_some()
-}
-
 fn recover_left_open_css_var_function(value: &str) -> Option<&str> {
     let value = trim_css_whitespace_and_comments(value);
     let recovered = value.strip_suffix(';').map(str::trim_end).unwrap_or(value);
-    let body = strip_ascii_case_prefix(value, "var(")?;
-    if body.contains(')') || recovered.is_empty() {
-        return None;
-    }
     let body = strip_ascii_case_prefix(recovered, "var(")?;
     if body.contains(')') {
         return None;
     }
-    let input = body;
-    let mut input = Parser::new(input);
-    validate_css_var_function_body(&mut input)
-        .is_some()
-        .then_some(recovered)
+    stylo_accepts_declaration_tokens(recovered).then_some(recovered)
 }
 
 fn strip_ascii_case_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
@@ -290,57 +245,6 @@ fn strip_ascii_case_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> 
         .get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         .then(|| &value[prefix.len()..])
-}
-
-fn validate_css_var_functions_in_component_values(input: &mut Parser<'_>) -> Option<()> {
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        let nested_block = match token {
-            Token::Function(name) => Some((Some(name), Token::CloseParenthesis)),
-            Token::ParenthesisBlock => Some((None, Token::CloseParenthesis)),
-            Token::SquareBracketBlock => Some((None, Token::CloseSquareBracket)),
-            Token::CurlyBracketBlock => Some((None, Token::CloseCurlyBracket)),
-            _ => None,
-        };
-        let Some((function_name, _)) = nested_block else {
-            continue;
-        };
-        if function_name
-            .as_ref()
-            .is_some_and(|name| name.eq_ignore_ascii_case("var"))
-        {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                validate_css_var_function_body(input)
-                    .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
-            });
-            nested.ok()?;
-        } else {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                validate_css_var_functions_in_component_values(input)
-                    .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
-            });
-            nested.ok()?;
-        }
-    }
-    Some(())
-}
-
-fn validate_css_var_function_body(input: &mut Parser<'_>) -> Option<()> {
-    let name = next_non_whitespace_component_token(input)?;
-    let Token::Ident(name) = name else {
-        return None;
-    };
-    if !name.starts_with("--") {
-        return None;
-    }
-
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Comma => return validate_css_var_functions_in_component_values(input),
-            _ => return None,
-        }
-    }
-    Some(())
 }
 
 fn css_slice_contains_whitespace_or_comment(value: &str) -> bool {
@@ -441,9 +345,13 @@ mod tests {
                 .as_deref(),
             Some("calc(env(test, env(another, blue)))")
         );
+        assert_eq!(
+            normalize_cssom_component_value_serialization("env({var(--env-name)}, {10px})")
+                .as_deref(),
+            Some("env({var(--env-name)}, {10px})")
+        );
 
-        for invalid in [
-            "env()",
+        for valid in [
             "env(safe-area-inset-top ())",
             "env(safe-area-inset-top () )",
             "env(safe-area-inset-top() )",
@@ -454,6 +362,18 @@ mod tests {
             "env(test 0.1, green)",
             "env(test -1, green)",
             "env(test+0, green)",
+        ] {
+            assert!(normalize_cssom_component_value_serialization(valid).is_some());
+            assert!(css_declaration_value_has_valid_env_functions(valid));
+        }
+
+        for invalid in [
+            "env()",
+            "env({}, green)",
+            "env(test {0})",
+            "env({test} 0)",
+            "env(test, {green}, red)",
+            r"\65 nv()",
         ] {
             assert_eq!(normalize_cssom_component_value_serialization(invalid), None);
             assert!(!css_declaration_value_has_valid_env_functions(invalid));
@@ -477,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn css_var_function_validator_matches_custom_property_syntax() {
+    fn css_var_function_validator_matches_substitution_argument_syntax() {
         for valid in [
             "var(--x)",
             "var(--x,)",
@@ -488,15 +408,6 @@ mod tests {
             "var(--prop1, var(--prop2, var(--prop3, auto)))",
             "var(--prop1) var(--prop2)",
             "var(--prop",
-        ] {
-            assert!(
-                css_declaration_value_has_valid_var_functions(valid),
-                "{valid} should be accepted"
-            );
-        }
-
-        for invalid in [
-            "var()",
             "var(prop)",
             "var(-prop)",
             "var(20px)",
@@ -509,6 +420,21 @@ mod tests {
             "var(--prop 20px)",
             "var(--prop, var(prop))",
             "var(--prop, var(-prop))",
+            "var({--x}, {20px})",
+        ] {
+            assert!(
+                css_declaration_value_has_valid_var_functions(valid),
+                "{valid} should be accepted"
+            );
+        }
+
+        for invalid in [
+            "var()",
+            "var({})",
+            "var(--x {--y})",
+            "var({--x} --y)",
+            "var(--x, {20px} 30px)",
+            "var(--x, var())",
         ] {
             assert!(
                 !css_declaration_value_has_valid_var_functions(invalid),
@@ -538,7 +464,7 @@ mod tests {
             normalize_css_variable_specified_value("var(--x;").as_deref(),
             Some("var(--x")
         );
-        assert_eq!(normalize_css_variable_specified_value("var(--x ())"), None);
+        assert_eq!(normalize_css_variable_specified_value("var()"), None);
         assert_eq!(
             normalize_css_variable_specified_value("red").as_deref(),
             Some("red")
@@ -551,7 +477,7 @@ mod tests {
         assert!(super::css_value_is_eof_open_var_function("VAR(--x;"));
         assert!(!super::css_value_is_eof_open_var_function("var(--x)"));
         assert!(!super::css_value_is_eof_open_var_function("1px var(--x"));
-        assert!(!super::css_value_is_eof_open_var_function("var(-x"));
+        assert!(!super::css_value_is_eof_open_var_function("var({}"));
     }
 
     #[test]
@@ -572,8 +498,8 @@ mod tests {
             Some(r#"var(ident("--myprop" calc(3 * sign(1em - 1px))), FAIL)"#)
         );
         assert_eq!(
-            normalize_css_variable_specified_value(r#"var(ident("--myprop"), FAIL)"#),
-            None
+            normalize_css_variable_specified_value(r#"var(ident("--myprop"), FAIL)"#).as_deref(),
+            Some(r#"var(ident("--myprop"), FAIL)"#)
         );
     }
 }

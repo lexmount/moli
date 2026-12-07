@@ -1613,7 +1613,8 @@ fn computed_style_resolves_env_color_fallbacks() {
     'env(test, blue)',
     'env(test, env(another, blue))',
     'env(test, {})',
-    'env(env(test))'
+    'env(env(test))',
+    'env({test} another)'
   ];
   return values.map((value) => {
     const element = document.createElement('div');
@@ -1628,7 +1629,7 @@ fn computed_style_resolves_env_color_fallbacks() {
 
     assert_eq!(
         result,
-        "rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(0, 0, 255)|rgb(0, 0, 255)|rgba(0, 0, 0, 0)|rgb(0, 128, 0)"
+        "rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(0, 0, 255)|rgb(0, 0, 255)|rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(0, 128, 0)"
     );
 }
 

@@ -51,28 +51,41 @@ fn next_non_whitespace<'a>(source: &mut &'a str) -> Option<Token<'a>> {
     }
 }
 
+fn take_variable_reference(source: &mut &str) -> Option<(String, bool)> {
+    let mut arguments = *source;
+    let Token::Ident(name) = next_non_whitespace(&mut arguments)? else {
+        return None;
+    };
+    style::custom_properties::parse_name(&name).ok()?;
+    let has_fallback = match next_non_whitespace(&mut arguments)? {
+        Token::CloseParenthesis => false,
+        Token::Comma => true,
+        _ => return None,
+    };
+    *source = arguments;
+    Some((name.to_string(), has_fallback))
+}
+
 pub(super) fn reify(mut source: &str) -> Option<UnparsedValue> {
     let mut stack = vec![Frame::new(None)];
     while let Some((token, consumed)) = next(&mut source) {
         let frame = stack.last_mut()?;
-        if matches!(&token, Token::Function(name) if name.eq_ignore_ascii_case("var")) {
+        // A variable reference object can represent a literal custom property name.
+        // Keep other first arguments in an unparsed function's token stream.
+        if matches!(&token, Token::Function(name) if name.eq_ignore_ascii_case("var"))
+            && let Some((variable, has_fallback)) = take_variable_reference(&mut source)
+        {
             frame.flush();
-            let Token::Ident(name) = next_non_whitespace(&mut source)? else {
-                return None;
-            };
-            let variable = name.to_string();
-            match next_non_whitespace(&mut source)? {
-                Token::CloseParenthesis => {
-                    frame
-                        .parts
-                        .push(UnparsedSegment::VariableReference(VariableReferenceValue {
-                            variable,
-                            fallback: UnparsedValue::new(),
-                            has_fallback: false,
-                        }));
-                }
-                Token::Comma => stack.push(Frame::new(Some(variable))),
-                _ => return None,
+            if has_fallback {
+                stack.push(Frame::new(Some(variable)));
+            } else {
+                frame
+                    .parts
+                    .push(UnparsedSegment::VariableReference(VariableReferenceValue {
+                        variable,
+                        fallback: UnparsedValue::new(),
+                        has_fallback: false,
+                    }));
             }
             continue;
         }

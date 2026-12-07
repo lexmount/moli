@@ -29,7 +29,7 @@
     ['font', 'caption !important'], ['font', 'caption, menu'], ['font', '"caption"'],
     ['--custom', ''], ['--custom', ' '], ['--custom', '/**/'],
     ['--custom', 'a;b'], ['--custom', '!important'], ['--custom', ')'],
-    ['width', 'var(ordinary)']
+    ['width', 'var({--x} extra)']
   ]) {
     throws(() => parse(property, text), TypeError, `${property}: ${text}`);
     throws(() => parseAll(property, text), TypeError, `parseAll ${property}: ${text}`);
@@ -99,6 +99,13 @@
   equal(ref.fallback[1].variable, '--B', 'nested reference');
   equal(ref.fallback[1].fallback, null, 'absent fallback');
   equal(String(parse('width', 'var(--a')), 'var(--a)', 'CSS EOF recovery');
+  const unresolved = parse('width', 'var(ordinary)');
+  equal(Object.getPrototypeOf(unresolved), CSSUnparsedValue.prototype, 'unresolved var() type');
+  equal(unresolved[0], 'var(ordinary)', 'unresolved var() name');
+  equal(parseAll('width', 'var(ordinary)').map(String).join('|'), 'var(ordinary)',
+        'parseAll preserves an unresolved var() name');
+  equal(String(parse('width', 'var(var(--name), {10px})')), 'var(var(--name), {10px})',
+        'nested var() name serialization');
 
   const other = document.getElementById('child').contentWindow;
   const foreignParse = other.CSSStyleValue.parse;
