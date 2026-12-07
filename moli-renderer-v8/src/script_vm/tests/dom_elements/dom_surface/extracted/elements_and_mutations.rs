@@ -1107,7 +1107,7 @@ fn assigning_document_does_not_replace_legacy_unforgeable_document_alias() {
 }
 #[test]
 fn contextual_fragment_scripts_run_when_inserted() {
-    let mut vm = new_storage_test_vm("https://contextual-fragment-scripts.test/");
+    let mut vm = new_storage_html_test_vm("https://contextual-fragment-scripts.test/");
 
     let result = vm
         .eval(
@@ -1118,16 +1118,30 @@ fn contextual_fragment_scripts_run_when_inserted() {
   const fragment = range.createContextualFragment(
     "<script>__fragmentScriptOrder.push('fragment script')<\/script>"
   );
+  const defaultAsync = fragment.firstChild.async;
+  const explicitAsync = range.createContextualFragment("<script async><\/script>").firstChild;
+  explicitAsync.removeAttribute('async');
+
+  const unclosed = range.createContextualFragment(
+    "<script>__fragmentScriptOrder.push('unclosed script')"
+  );
+  const inertHost = document.createElement('div');
+  inertHost.innerHTML = "<script>__fragmentScriptOrder.push('innerHTML script')<\/script>";
   __fragmentScriptOrder.push('before append');
-  (document.body || document.documentElement || document).appendChild(fragment.firstChild);
+  document.body.appendChild(fragment.firstChild);
+  document.body.appendChild(unclosed.firstChild);
+  document.body.appendChild(inertHost.firstChild);
   __fragmentScriptOrder.push('after append');
-  return __fragmentScriptOrder.join('|');
+  return [defaultAsync, explicitAsync.async, ...__fragmentScriptOrder].join('|');
 })()
 "#,
         )
         .expect("contextual fragment inline script should evaluate");
 
-    assert_eq!(result, "before append|fragment script|after append");
+    assert_eq!(
+        result,
+        "true|false|before append|fragment script|after append"
+    );
 }
 #[test]
 fn document_fragment_insert_runs_nested_scripts_in_tree_order() {
