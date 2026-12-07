@@ -355,7 +355,8 @@ pub(crate) fn window_open_callback<'s>(
         _ if parsed_features.is_popup() => crate::RendererPopupDisposition::NewWindow,
         _ => crate::RendererPopupDisposition::Foreground,
     };
-    if let Some(navigation_owner) = host.auxiliary_page_navigation_owner() {
+    let navigation_owner = host.auxiliary_page_navigation_owner();
+    if navigation_owner.is_some() {
         let creator_child_handle = window_receiver_child_handle(scope, entered_window);
         match host.open_renderer_owned_auxiliary_window(
             scope,
@@ -388,9 +389,13 @@ pub(crate) fn window_open_callback<'s>(
                 let javascript_navigation = opened.queue_navigation(
                     scope,
                     if parsed.raw_url.is_empty() { "" } else { &url },
+                    #[cfg(feature = "molio")]
                     &navigation_initiator,
+                    #[cfg(feature = "molio")]
                     navigation_owner,
+                    #[cfg(feature = "molio")]
                     None,
+                    #[cfg(feature = "molio")]
                     false,
                 );
                 let window_event = opened.pending_page.is_some().then_some(window_open_event);
