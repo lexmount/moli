@@ -737,6 +737,9 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) {
+        if namespace.is_none() && local_name == "open" {
+            self.dom.update_open_dialog(handle, true);
+        }
         let changes_named_lookup = namespace.is_none() && matches!(local_name, "id" | "name");
         if changes_named_lookup {
             // Live lookup validates the current value in the monotonic candidate index.

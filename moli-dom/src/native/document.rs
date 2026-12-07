@@ -106,6 +106,9 @@ struct DocumentArenaState {
     css_target: Option<NativeNodeId>,
     svg_use_resource: Option<Arc<SvgUseResourceDocument>>,
     top_layer: Vec<NativeNodeId>,
+    open_dialogs: Vec<(NativeNodeId, u64)>,
+    next_dialog_opening: u64,
+    dialog_pointerdown_target: Option<NativeNodeId>,
     // SVG document-root replacement retains magnification and panning.
     svg_user_transform: Option<Box<SvgUserTransform>>,
 }
@@ -257,6 +260,41 @@ impl Document {
         if open {
             self.arena_state.top_layer.push(element);
         }
+    }
+
+    pub(super) fn last_open_dialog(&self) -> Option<NativeNodeId> {
+        self.arena_state
+            .open_dialogs
+            .last()
+            .map(|&(dialog, _)| dialog)
+    }
+
+    pub(super) fn dialog_opening(&self, dialog: NativeNodeId) -> Option<u64> {
+        self.arena_state
+            .open_dialogs
+            .iter()
+            .find_map(|&(entry, opening)| (entry == dialog).then_some(opening))
+    }
+
+    pub(super) fn update_open_dialog(&mut self, dialog: NativeNodeId, open: bool) {
+        if open {
+            if self.dialog_opening(dialog).is_none() {
+                let opening = self.arena_state.next_dialog_opening;
+                self.arena_state.next_dialog_opening = opening.wrapping_add(1);
+                self.arena_state.open_dialogs.push((dialog, opening));
+            }
+        } else {
+            self.arena_state
+                .open_dialogs
+                .retain(|&(entry, _)| entry != dialog);
+        }
+    }
+
+    pub(super) fn replace_dialog_pointerdown_target(
+        &mut self,
+        target: Option<NativeNodeId>,
+    ) -> Option<NativeNodeId> {
+        std::mem::replace(&mut self.arena_state.dialog_pointerdown_target, target)
     }
 
     pub fn ready_state(&self) -> DocumentReadyState {
