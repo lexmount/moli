@@ -398,7 +398,7 @@ pub fn replace_child_browsing_context_navigation_in_entry_seed(
     });
 }
 
-pub fn apply_child_browsing_context_javascript_url_navigation_to_entry_seed(
+pub fn replace_navigation_entry_seed_for_javascript_url(
     seed: &mut NavigationHistoryEntrySeed,
     source: NavigationSourceDocument,
 ) {
@@ -876,10 +876,7 @@ mod tests {
                 expected_url
             );
             let mut javascript = seed.clone();
-            apply_child_browsing_context_javascript_url_navigation_to_entry_seed(
-                &mut javascript,
-                source,
-            );
+            replace_navigation_entry_seed_for_javascript_url(&mut javascript, source);
             assert_eq!(
                 javascript
                     .activation
@@ -904,7 +901,7 @@ mod tests {
         );
         let before = seed.entries[1].clone();
 
-        apply_child_browsing_context_javascript_url_navigation_to_entry_seed(
+        replace_navigation_entry_seed_for_javascript_url(
             &mut seed,
             NavigationSourceDocument::NonInitial,
         );

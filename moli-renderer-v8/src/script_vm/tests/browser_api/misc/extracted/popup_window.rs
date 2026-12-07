@@ -2292,7 +2292,7 @@ async fn lightweight_popup_javascript_url_string_completion_replaces_document() 
 (() => {
   globalThis.__stringCompletionPopup = open();
   __stringCompletionPopup.location.href =
-    "javascript:'<!doctype html><main id=javascript-url-result>replaced</main>'";
+    "javascript:'<!doctype html><main id=javascript-url-result>replaced</main><script>window.entryWhileParsing = navigation.currentEntry?.url</script>'";
   return `${__stringCompletionPopup.location.href}|${__stringCompletionPopup.document.body.textContent}`;
 })()
 "#,
@@ -2309,15 +2309,25 @@ async fn lightweight_popup_javascript_url_string_completion_replaces_document() 
     vm.drain_pending_child_frame_work_for_test();
     assert_eq!(
         vm.eval(
-            r##"JSON.stringify([
-  __stringCompletionPopup.location.href,
-  __stringCompletionPopup.document.querySelector("#javascript-url-result").textContent,
-  __stringCompletionPopup.document.defaultView === __stringCompletionPopup,
-  __stringCompletionPopup.opener === window
-])"##,
+            r##"(() => {
+  const popup = __stringCompletionPopup;
+  const navigation = popup.navigation;
+  return JSON.stringify([
+    popup.location.href,
+    popup.document.querySelector("#javascript-url-result").textContent,
+    popup.document.defaultView === popup,
+    popup.opener === window,
+    popup.history.length,
+    popup.entryWhileParsing,
+    navigation.currentEntry?.url,
+    navigation.entries().length,
+    navigation.entries()[0] === navigation.currentEntry,
+    navigation.activation?.from === null
+  ]);
+})()"##,
         )
         .expect("popup javascript string completion should replace the document"),
-        r#"["about:blank","replaced",true,true]"#
+        r#"["about:blank","replaced",true,true,1,"about:blank","about:blank",1,true,true]"#
     );
 }
 #[tokio::test]
@@ -2331,6 +2341,8 @@ async fn loaded_lightweight_popup_can_replace_itself_from_javascript_url_string_
             r#"
 (() => {
   const html = `<!doctype html><script>
+    const {id, key, url} = navigation.currentEntry;
+    opener.__popupEntryBeforeScriptUrl = {id, key, url};
     open("javascript:'<main id=javascript-url-self-result>self replaced</main>'", "_self");
   <\/script>`;
   globalThis.__selfReplacingPopup =
@@ -2356,6 +2368,19 @@ async fn loaded_lightweight_popup_can_replace_itself_from_javascript_url_string_
         )
         .expect("self-replaced popup document should remain observable"),
         "self replaced"
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+  const popup = __selfReplacingPopup;
+  const previous = __popupEntryBeforeScriptUrl;
+  const entry = popup.navigation.currentEntry;
+  return [popup.history.length, entry.url === previous.url, entry.key === previous.key,
+          entry.id !== previous.id].join("|");
+})()"#,
+        )
+        .expect("script URL should replace the loaded popup history entry"),
+        "1|true|true|true"
     );
 }
 #[tokio::test]

@@ -132,18 +132,7 @@ pub(super) fn current_document_origin<'s>(
         .and_then(crate::util::context_host_ptr_from_context_slot)
         .or_else(|| context_host_ptr_from_global_bridge(scope))?;
     let dispatch_scope = runtime_window_dispatch_scope(scope, owner)?;
-    let host = unsafe { &*host_ptr };
-    match dispatch_scope {
-        crate::native_bridge::OwnerDispatchScope::Top => host
-            .current_main_document_resource_loader()
-            .map(|loader| loader.fetch_context().origin().to_owned()),
-        crate::native_bridge::OwnerDispatchScope::Child(_) => host
-            .document_resource_loader_for_dispatch_scope(dispatch_scope)
-            .map(|loader| loader.fetch_context().origin().to_owned()),
-        crate::native_bridge::OwnerDispatchScope::LightweightPopup(id) => {
-            host.lightweight_popup_origin(id)
-        }
-    }
+    unsafe { &*host_ptr }.window_document_origin(dispatch_scope)
 }
 
 #[cfg(test)]

@@ -2122,13 +2122,22 @@ impl CdpConnection {
             self.retire_javascript_dialogs_for_owner(owner);
         }
         if document_input_stream_opened {
-            // The concrete lifecycle record is the authoritative notification
-            // that `document.open()` replaced the initial empty Document. Do
-            // not defer this state transition to a later diagnostics snapshot:
-            // that would make a later owner turn rediscover and settle output
-            // produced by this renderer turn.
+            let javascript_url_document = events.iter().any(|event| {
+                matches!(
+                    event.kind,
+                    moli_core::page::RendererDocumentLifecycleEventKind::Started {
+                        reason: moli_core::page::RendererLifecycleStartReason::JavascriptDocumentReplacement,
+                    }
+                )
+            });
+            // Apply the Document transition before processing later owner work.
             self.with_target_host_for_owner_mut(owner, |owner_state| {
-                owner_state.mark_initial_empty_document_exited()
+                owner_state.mark_initial_empty_document_exited();
+                if javascript_url_document {
+                    owner_state
+                        .navigation_history
+                        .commit_javascript_url_document();
+                }
             });
         }
         (binding, events)
