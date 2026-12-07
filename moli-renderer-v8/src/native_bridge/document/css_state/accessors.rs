@@ -25,7 +25,6 @@ use crate::{
 use std::convert::TryFrom;
 
 mod observable_array;
-pub(crate) use observable_array::install_adopted_style_sheets_array_primordials;
 pub(in crate::native_bridge) use observable_array::{
     adopted_style_sheets_proxy, get_or_create_adopted_style_sheets_array,
     replace_adopted_style_sheets_array_contents,
