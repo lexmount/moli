@@ -625,10 +625,14 @@ impl DocumentRuntime {
         html: &str,
         scripts_already_started: bool,
         custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
-        scripting_enabled: bool,
         allow_declarative_shadow_roots: bool,
     ) -> Option<DomHandle> {
         let first_node_index = self.dom_host().dom().len();
+        let host = unsafe { &*host_ptr };
+        let scripting_enabled = context_handle.map_or_else(
+            || host.document_scripting_enabled(document_handle),
+            |context| host.node_document_scripting_enabled(context),
+        );
         let parser = HtmlParser::with_scripting_enabled(scripting_enabled);
         let context_node = context_handle.and_then(|element| self.dom_host().node(element));
         let context_namespace = context_node
@@ -733,7 +737,6 @@ impl DocumentRuntime {
         context_handle: Option<DomHandle>,
         html: &str,
     ) -> Option<DomHandle> {
-        let scripting_enabled = unsafe { &*host_ptr }.document_scripting_enabled(document_handle);
         self.build_fragment_from_html_internal(
             scope,
             host_ptr,
@@ -742,7 +745,6 @@ impl DocumentRuntime {
             html,
             false,
             HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment,
-            scripting_enabled,
             false,
         )
     }
@@ -757,7 +759,6 @@ impl DocumentRuntime {
         scripts_already_started: bool,
         custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
     ) -> Option<DomHandle> {
-        let scripting_enabled = unsafe { &*host_ptr }.document_scripting_enabled(document_handle);
         self.build_fragment_from_html_internal(
             scope,
             host_ptr,
@@ -766,7 +767,6 @@ impl DocumentRuntime {
             html,
             scripts_already_started,
             custom_element_upgrade_timing,
-            scripting_enabled,
             false,
         )
     }
@@ -780,7 +780,6 @@ impl DocumentRuntime {
         html: &str,
         custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
     ) -> Option<DomHandle> {
-        let scripting_enabled = unsafe { &*host_ptr }.document_scripting_enabled(document_handle);
         self.build_fragment_from_html_internal(
             scope,
             host_ptr,
@@ -789,7 +788,6 @@ impl DocumentRuntime {
             html,
             true,
             custom_element_upgrade_timing,
-            scripting_enabled,
             true,
         )
     }
