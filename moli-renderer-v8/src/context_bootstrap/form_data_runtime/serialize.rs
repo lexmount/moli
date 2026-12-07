@@ -11,24 +11,19 @@ use crate::native_bridge::{
         control_has_datalist_ancestor, element_internals_form_value_for_target,
         form_control_is_effectively_disabled, form_data_control_elements, text_control_value,
     },
-    node_owner_document_relevant_context, node_runtime_and_handle_from_object_or_detached,
+    node_owner_document_relevant_context,
 };
 use moli_encoding::is_charset_sentinel_name;
 use moli_webapi::url_api::callback_value_string;
 pub(super) fn serialize_form_data_controls<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
-    form_handle: crate::document_runtime::DomHandle,
-    submitter: Option<v8::Local<'s, v8::Object>>,
+    form_handle: DomHandle,
+    submitter: Option<DomHandle>,
 ) -> Vec<(String, v8::Global<v8::Value>)> {
     let context = node_owner_document_relevant_context(scope, runtime_ptr, form_handle)
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let submitter = submitter.and_then(|object| {
-        let (owner, handle) =
-            node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
-        (owner == runtime_ptr).then_some(handle)
-    });
     let mut entries = Vec::new();
     let controls = form_data_control_elements(unsafe { &*runtime_ptr }, form_handle);
     for handle in controls {

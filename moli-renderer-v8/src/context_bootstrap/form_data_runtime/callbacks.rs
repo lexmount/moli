@@ -1,6 +1,7 @@
 use super::serialize::serialize_form_data_controls;
 use super::storage::{form_data_entries, set_form_data_entries};
 use crate::{
+    document_runtime::DomHandle,
     native_bridge::{
         PageScriptHost,
         element::{
@@ -25,7 +26,7 @@ pub(super) fn entries_for_form<'s>(
         throw_type_error(scope, "FormData constructor requires an HTMLFormElement");
         return None;
     };
-    if let Some(submitter) = submitter {
+    let submitter = if let Some(submitter) = submitter {
         let Ok((submitter_runtime_ptr, submitter_handle)) =
             node_runtime_and_handle_from_object_or_detached(scope, submitter)
         else {
@@ -54,16 +55,19 @@ pub(super) fn entries_for_form<'s>(
             );
             return None;
         }
-    }
+        Some(submitter_handle)
+    } else {
+        None
+    };
     construct_form_data_entries_for_form(scope, form_runtime_ptr, form_handle, form, submitter)
 }
 
 pub(crate) fn construct_form_data_entries_for_form<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
-    form_handle: crate::document_runtime::DomHandle,
+    form_handle: DomHandle,
     form: v8::Local<'s, v8::Object>,
-    submitter: Option<v8::Local<'s, v8::Object>>,
+    submitter: Option<DomHandle>,
 ) -> Option<Vec<(String, v8::Global<v8::Value>)>> {
     if !unsafe { &mut *runtime_ptr }.begin_form_data_construction(form_handle) {
         throw_dom_exception(
@@ -90,7 +94,7 @@ pub(crate) fn construct_form_data_entries_for_form<'s>(
 fn dispatch_form_data_event_with_entries<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
-    form_handle: crate::document_runtime::DomHandle,
+    form_handle: DomHandle,
     entries: &[(String, v8::Global<v8::Value>)],
 ) -> Option<Vec<(String, v8::Global<v8::Value>)>> {
     let form_data = new_world_wrapper(scope)?;
