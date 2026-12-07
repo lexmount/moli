@@ -315,7 +315,7 @@ fn element_send_keys_release_modifiers(
     }
 }
 
-pub fn element_send_keys_prepare_text_control_command(
+pub fn element_send_keys_prepare_target_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
     text: impl Into<String>,
@@ -330,8 +330,31 @@ pub fn element_send_keys_prepare_text_control_command(
             if (!this || this.nodeType !== Node.ELEMENT_NODE || !this.isConnected) {
                 throw new Error('__moli_webdriver_classic_stale_element_reference__');
             }
-            const localName = String(this.localName || '').toLowerCase();
-            const type = localName === 'input' ? String(this.type || '').toLowerCase() : '';
+            const doc = this.ownerDocument;
+            const root = this.getRootNode();
+            const documentTarget = this === doc.body || this === doc.documentElement;
+            const activeElement = root.activeElement;
+            const wasFocused = activeElement === this;
+            if (!doc.hasFocus() && documentTarget) {
+                doc.defaultView.focus();
+            }
+            if (!wasFocused || !doc.hasFocus()) {
+                if (typeof this.focus === 'function') {
+                    this.focus({ preventScroll: true });
+                }
+                if (root.activeElement !== this) {
+                    if (!documentTarget) {
+                        throw new Error('__moli_webdriver_classic_element_not_interactable__');
+                    }
+                    // A plain body or root element receives keys through the viewport.
+                    if (root.activeElement === activeElement && typeof activeElement?.blur === 'function') {
+                        activeElement.blur();
+                    }
+                }
+            }
+
+            const localName = this.localName;
+            const type = localName === 'input' ? this.type : '';
             const isTextControl =
                 localName === 'textarea' ||
                 (localName === 'input' && ['text', 'search', 'tel', 'url', 'password'].includes(type));
@@ -339,30 +362,24 @@ pub fn element_send_keys_prepare_text_control_command(
                 localName === 'input' &&
                 ['color', 'date', 'datetime-local', 'month', 'number', 'range', 'time', 'week'].includes(type);
             if (isWholeValueInput) {
-                this.focus();
                 this.value = arguments[0];
                 this.dispatchEvent(new Event('input', { bubbles: true }));
                 this.dispatchEvent(new Event('change', { bubbles: true }));
                 return 'value-set';
             }
-            if (!isTextControl) {
-                return 'not-text-control';
-            }
-
-            const doc = this.ownerDocument || document;
-            const active = doc.activeElement;
-            const wasFocused = active === this;
             if (!wasFocused) {
-                if (active && typeof active.blur === 'function') {
-                    active.blur();
+                if (isTextControl) {
+                    this.setSelectionRange(this.value.length, this.value.length);
+                } else if (this.isContentEditable && root.activeElement === this) {
+                    const selection = doc.getSelection();
+                    const range = doc.createRange();
+                    range.selectNodeContents(this);
+                    range.collapse(false);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
                 }
-                this.focus();
-                if (doc.activeElement !== this) {
-                    throw new Error('__moli_webdriver_classic_element_not_interactable__');
-                }
-                this.setSelectionRange(this.value.length, this.value.length);
             }
-            return 'text-control';
+            return 'dispatch-keys';
         }"#
         .to_owned(),
         arguments: vec![serde_json::json!(text.into())],

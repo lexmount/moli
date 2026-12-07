@@ -867,6 +867,96 @@ async fn webdriver_classic_enter_inserts_newline_and_submits_through_both_key_ro
     classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
 }
 #[tokio::test]
+async fn webdriver_classic_send_keys_focuses_without_pointer_events() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().expect("session id");
+    let page = classic_data_url(
+        r#"<!doctype html>
+        <body style="min-height: 500px">
+        <button id="button">Button</button>
+        <div id="plain">Not focusable</div>
+        <div id="editor" contenteditable>Hello <span>world</span></div>
+        <div id="popup" popover style="position:fixed; inset:0 auto auto 0; margin:0">Popover</div>
+        <script>
+          window.inputEvents = [];
+          for (const type of ['pointerdown', 'pointerup', 'click']) {
+            document.addEventListener(type, () => inputEvents.push(type), true);
+          }
+          document.addEventListener('keydown', event => {
+            inputEvents.push([event.key, event.target.id, event.isTrusted,
+              document.querySelector('#popup').matches(':popover-open')]);
+          }, true);
+          document.querySelector('#popup').showPopover();
+        </script>"#,
+    );
+    let navigated = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({ "url": page }),
+    )
+    .await;
+    assert_eq!(navigated, json!({ "value": null }));
+
+    for (selector, text) in [
+        ("#button", "a"),
+        ("body", "b"),
+        ("#editor", "!"),
+        ("html", "h"),
+    ] {
+        let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
+        let response = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/element/{element_id}/value"),
+            json!({ "text": text }),
+        )
+        .await;
+        assert_eq!(response, json!({ "value": null }), "{selector}");
+    }
+
+    let plain = classic_find_css_element_id(app.clone(), session_id, "#plain").await;
+    let (status, response) = classic_request_status_and_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/element/{plain}/value"),
+        json!({ "text": "a" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response:?}");
+    assert_eq!(
+        response["value"]["error"],
+        json!("element not interactable")
+    );
+
+    let observed = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/execute/sync"),
+        json!({
+            "script": "return [inputEvents, document.activeElement.id, document.querySelector('#editor').textContent]",
+            "args": []
+        }),
+    )
+    .await;
+    assert_eq!(
+        observed["value"],
+        json!([
+            [
+                ["a", "button", true, true],
+                ["b", "", true, true],
+                ["!", "editor", true, true],
+                ["h", "", true, true]
+            ],
+            "",
+            "Hello world!"
+        ])
+    );
+    classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+}
+
+#[tokio::test]
 async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt() {
     // Ported from Chromium's WPT checkout:
     // third_party/blink/web_tests/external/wpt/webdriver/tests/classic/
