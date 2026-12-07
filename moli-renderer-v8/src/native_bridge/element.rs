@@ -1939,29 +1939,38 @@ fn aria_element_reference_attribute_getter_callback<'s>(
     let Some((runtime_ptr, owner)) = element_getter_receiver(scope, args.this(), &attribute) else {
         return;
     };
-    let Some(handles) = aria_element_reference_handles(unsafe { &*runtime_ptr }, owner, &attribute)
-    else {
-        clear_aria_element_reference_array_cache(scope, args.this(), &attribute);
-        rv.set_null();
-        return;
+    let handles = aria_element_reference_handles(unsafe { &*runtime_ptr }, owner, &attribute);
+    rv.set(aria_element_reference_result(
+        scope,
+        args.this(),
+        runtime_ptr,
+        &attribute,
+        handles,
+    ));
+}
+
+fn aria_element_reference_result<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    runtime_ptr: *mut PageScriptHost,
+    attribute: &str,
+    handles: Option<Vec<DomHandle>>,
+) -> v8::Local<'s, v8::Value> {
+    let Some(handles) = handles else {
+        clear_aria_element_reference_array_cache(scope, receiver, attribute);
+        return v8::null(scope).into();
     };
-    if aria_element_reference_is_singular(&attribute) {
-        match handles
+    if aria_element_reference_is_singular(attribute) {
+        return handles
             .into_iter()
             .next()
             .and_then(|handle| aria_element_reference_value(scope, runtime_ptr, handle))
-        {
-            Some(value) => rv.set(value),
-            None => rv.set_null(),
-        }
-        return;
+            .unwrap_or_else(|| v8::null(scope).into());
     }
     let Some(values) = aria_element_reference_array_values(scope, runtime_ptr, handles) else {
-        rv.set_null();
-        return;
+        return v8::null(scope).into();
     };
-    let array = aria_cached_frozen_element_array(scope, args.this(), &attribute, &values);
-    rv.set(array.into());
+    aria_cached_frozen_element_array(scope, receiver, attribute, &values).into()
 }
 
 fn set_explicit_aria_element_references(

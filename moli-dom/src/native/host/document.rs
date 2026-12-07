@@ -841,24 +841,9 @@ impl DomHost {
     /// `connected` flag is false because they are not part of the host
     /// document tree.
     pub fn is_connected_to_document(&self, handle: DomHandle) -> bool {
-        let Some(mut root) = self.root_node_handle(handle) else {
-            return false;
-        };
-        loop {
-            if self.node(root).is_some_and(Node::is_document) {
-                return true;
-            }
-            if !self.is_shadow_root(root) {
-                return false;
-            }
-            let Some(host) = self.shadow_root_host(root) else {
-                return false;
-            };
-            let Some(outer_root) = self.root_node_handle(host) else {
-                return false;
-            };
-            root = outer_root;
-        }
+        self.shadow_including_root_handle(handle)
+            .and_then(|root| self.node(root))
+            .is_some_and(Node::is_document)
     }
 
     pub fn image_map_image_for_area(&self, area: DomHandle) -> Option<DomHandle> {
@@ -2834,6 +2819,14 @@ impl DomHost {
             current = self.node(candidate).and_then(Node::parent_node);
         }
         None
+    }
+
+    pub(super) fn shadow_including_root_handle(&self, handle: DomHandle) -> Option<DomHandle> {
+        let mut root = self.root_node_handle(handle)?;
+        while self.is_shadow_root(root) {
+            root = self.root_node_handle(self.shadow_root_host(root)?)?;
+        }
+        Some(root)
     }
 
     pub fn root_node_handle(&self, handle: DomHandle) -> Option<DomHandle> {

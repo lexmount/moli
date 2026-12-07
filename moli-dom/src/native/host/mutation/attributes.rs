@@ -241,6 +241,39 @@ impl DomHost {
         effects
     }
 
+    pub fn internals_element_reference_handles(
+        &self,
+        owner: DomHandle,
+        attribute: &str,
+    ) -> Option<Vec<DomHandle>> {
+        let root = self.shadow_including_root_handle(owner)?;
+        let references = self
+            .node(owner)?
+            .as_element()?
+            .internals_element_references(attribute)?;
+        Some(
+            references
+                .iter()
+                .copied()
+                .filter(|&candidate| self.shadow_including_root_handle(candidate) == Some(root))
+                .collect(),
+        )
+    }
+
+    pub fn set_internals_element_references(
+        &mut self,
+        owner: DomHandle,
+        attribute: &str,
+        references: Option<Vec<DomHandle>>,
+    ) {
+        if let Some(element) = self
+            .node_mut(owner)
+            .and_then(|node| node.data_mut().as_element_mut())
+        {
+            element.set_internals_element_references(attribute, references);
+        }
+    }
+
     pub fn explicit_element_references(
         &self,
         handle: DomHandle,
