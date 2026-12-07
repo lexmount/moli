@@ -811,9 +811,16 @@ fn node_inner_html(
         .unwrap_or(true)
     {
         let scripting_enabled_for_node = |node| runtime.node_document_scripting_enabled(node);
-        Ok(dom_host.get_html_utf16(handle, &scripting_enabled_for_node, false, &[], None))
+        Ok(dom_host.get_html_utf16(
+            handle,
+            &scripting_enabled_for_node,
+            false,
+            &[],
+            None,
+            Some(&|node| runtime.should_serialize_element_registry_attribute(node)),
+        ))
     } else {
-        crate::xml_serializer::serialize_native_inner_html(dom_host, handle)
+        crate::xml_serializer::serialize_native_inner_html(runtime, handle)
     }
 }
 
@@ -901,11 +908,15 @@ pub(in crate::native_bridge) fn node_outer_html_getter_function<'s>(
                 &scripting_enabled_for_node,
                 crate::dom::native::ShadowRootInclusion::None,
                 None,
+                Some(&|node| runtime.should_serialize_element_registry_attribute(node)),
             )
             .unwrap_or_default()
     } else {
-        match crate::xml_serializer::serialize_native_handle_well_formed(runtime.dom_host(), handle)
-        {
+        match crate::xml_serializer::serialize_native_handle_well_formed(
+            runtime.dom_host(),
+            handle,
+            Some(runtime),
+        ) {
             Ok(value) => value,
             Err(_) => {
                 throw_dom_exception(
@@ -1276,6 +1287,7 @@ pub(in crate::native_bridge) fn node_get_html_callback<'s>(
         serializable_shadow_roots,
         &explicit_shadow_roots,
         Some(&should_serialize_registry_attribute),
+        Some(&|node| runtime.should_serialize_element_registry_attribute(node)),
     ) else {
         rv.set_undefined();
         return;

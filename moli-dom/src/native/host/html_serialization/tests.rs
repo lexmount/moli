@@ -52,7 +52,7 @@ fn html_utf16_serialization_preserves_payloads_and_utf8_output_limits() {
     outer.extend(&inner);
     outer.extend("</button>".encode_utf16());
     assert_eq!(
-        host.get_html_utf16(element, &scripting_enabled, false, &[], None),
+        host.get_html_utf16(element, &scripting_enabled, false, &[], None, None),
         Some(inner),
     );
     assert_eq!(
@@ -60,6 +60,7 @@ fn html_utf16_serialization_preserves_payloads_and_utf8_output_limits() {
             element,
             &scripting_enabled,
             ShadowRootInclusion::None,
+            None,
             None,
         ),
         Some(outer.clone()),
