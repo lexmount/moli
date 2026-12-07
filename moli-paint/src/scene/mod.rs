@@ -18,11 +18,12 @@ mod text;
 pub(crate) mod tiles;
 
 use crate::geometry::{device_transform, finite_or_zero, to_backend_shape};
+use crate::raster::{RasterPaintResources, paint_box_shadow, paint_svg_image};
 use anyrender::PaintScene;
 use border::paint_border;
 use brush::{paint_fill, paint_stroke};
-pub(crate) use effects::{backend_filter, paint_box_shadow};
-use image::{paint_image, paint_svg_image};
+pub(crate) use effects::backend_filter;
+use image::paint_image;
 pub(crate) use image::{
     positioned_svg_image, raster_brush, svg_image_snapshot, svg_scene_snapshot,
 };
@@ -39,6 +40,7 @@ pub(crate) fn paint_fragment(
     scale: f64,
     output: Rect,
     input: Rect,
+    resources: &mut RasterPaintResources,
 ) -> Result<(), crate::PaintError> {
     match fragment {
         PaintFragment::PushLayer {
@@ -112,7 +114,7 @@ pub(crate) fn paint_fragment(
             snapshot.pixel_grid(),
         ),
         PaintFragment::BoxShadow(shadow) => {
-            paint_box_shadow(scene, shadow, device_transform(shadow.transform, scale));
+            paint_box_shadow(scene, shadow, scale, input, resources)?;
         }
         PaintFragment::TextDecoration(decoration) => {
             paint_text_decoration(scene, decoration, scale)
@@ -121,10 +123,10 @@ pub(crate) fn paint_fragment(
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
         PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale),
         PaintFragment::SvgImage(image) => {
-            paint_svg_image(scene, snapshot, image, scale, output, input)?
+            paint_svg_image(scene, snapshot, image, scale, input, resources)?
         }
         PaintFragment::Tiles(tiles) => {
-            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)?
+            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input, resources)?
         }
     }
     Ok(())

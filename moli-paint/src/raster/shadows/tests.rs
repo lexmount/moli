@@ -27,7 +27,11 @@ fn record_shadow(
     let mut scene = Scene::new();
     let mut resources = RasterPaintResources::new(0);
     resources.shadow_image_bytes = *image_bytes;
-    assert!(paint_masked_shadow(&mut scene, shadow, scale, output, &mut resources).unwrap());
+    let output = output.unwrap_or_else(|| {
+        let geometry = ShadowGeometry::new(shadow, scale).unwrap();
+        geometry.to_device.transform_rect_bbox(geometry.bounds())
+    });
+    paint_box_shadow(&mut scene, shadow, scale, output, &mut resources).unwrap();
     *image_bytes = resources.shadow_image_bytes;
     scene
 }
@@ -51,14 +55,17 @@ fn box_shadow_reuses_mask_across_sizes_colors_and_offsets() {
     });
     let first = ShadowGeometry::new(&first, 2.0).unwrap();
     let second = ShadowGeometry::new(&second, 2.0).unwrap();
-    assert!(first.key == second.key);
+    assert!(first.compact_key() == second.compact_key());
     assert_ne!(first.ink, second.ink);
 }
 
 #[test]
 fn cold_shadow_masks_clear_reused_coverage_storage() {
     let shadow = shadow(PaintRect::new(14.25, 16.5, 200.0, 160.0), 7.0);
-    let mut key = ShadowGeometry::new(&shadow, 2.0).unwrap().key;
+    let mut key = ShadowGeometry::new(&shadow, 2.0)
+        .unwrap()
+        .compact_key()
+        .unwrap();
     let mut scratch = MaskScratch::new();
     ShadowMask::render(&key, &mut scratch);
     key.x.near_phase = 0.25;
@@ -72,20 +79,31 @@ fn cold_shadow_masks_clear_reused_coverage_storage() {
     }
 }
 
-fn render_mask(geometry: &ShadowGeometry, color: PaintColor) -> Vec<u8> {
-    let mask = ShadowMask::render(&geometry.key, &mut MaskScratch::new());
+fn render_mask(geometry: &ShadowGeometry, color: PaintColor, compact: bool) -> Vec<u8> {
+    let output_bounds = Rect::new(0.0, 0.0, 680.0, 470.0);
     let mut output = Vec::new();
+    let mut scratch = MaskScratch::new();
+    let color = to_backend_color(color);
     VelloCpuImageRenderer::new(680, 470).render_to_vec(
         |scene| {
-            let mut resources = RasterPaintResources::new(0);
-            mask.paint(
-                scene,
-                geometry,
-                to_backend_color(color),
-                None,
-                &mut resources,
-            )
-            .unwrap();
+            scene.push_clip_layer(geometry.to_device, &geometry.clip());
+            if compact {
+                let key = geometry.compact_key().unwrap();
+                assert_eq!((key.x.sections[1], key.y.sections[1]), (1, 1));
+                let mask = ShadowMask::render(&key, &mut scratch);
+                let mut resources = RasterPaintResources::new(0);
+                mask.paint(scene, geometry, &key, color, output_bounds, &mut resources)
+                    .unwrap();
+            } else {
+                let mask = rasterize_mask_region(geometry.mask, geometry.ink, &mut scratch);
+                paint_mask_image(
+                    scene,
+                    mask,
+                    Affine::translate(geometry.ink.origin().to_vec2()),
+                    &tint_table(color),
+                );
+            }
+            scene.pop_layer();
         },
         &mut output,
     );
@@ -99,13 +117,9 @@ fn box_shadow_patches_match_full_mask_at_fractional_edges() {
     shadow.radii.bottom_left = PaintCornerRadius::new(16.5, 6.25);
     shadow.spread_radius = 2.0;
     for scale in [1.0, 1.25, 2.0] {
-        let mut geometry = ShadowGeometry::new(&shadow, scale).unwrap();
-        assert_eq!(geometry.key.x.sections[1], 1);
-        assert_eq!(geometry.key.y.sections[1], 1);
-        let compact = render_mask(&geometry, shadow.color);
-        geometry.key.x.sections = [0, geometry.ink.width() as usize, 0];
-        geometry.key.y.sections = [0, geometry.ink.height() as usize, 0];
-        let full = render_mask(&geometry, shadow.color);
+        let geometry = ShadowGeometry::new(&shadow, scale).unwrap();
+        let compact = render_mask(&geometry, shadow.color, true);
+        let full = render_mask(&geometry, shadow.color, false);
         let max_difference = compact
             .iter()
             .zip(full)
@@ -273,11 +287,219 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
 }
 
 #[test]
-fn inset_and_rotated_box_shadows_use_the_general_path() {
-    let mut shadow = shadow(PaintRect::new(14.0, 17.0, 150.0, 100.0), 12.0);
-    shadow.inset = true;
-    assert!(ShadowGeometry::new(&shadow, 1.0).is_none());
-    shadow.inset = false;
-    shadow.transform.coefficients[1] = 0.25;
-    assert!(ShadowGeometry::new(&shadow, 1.0).is_none());
+fn embedded_svg_tile_uses_the_current_shadow_budget() {
+    use moli_layout::svg::{SvgEmbeddedContent, SvgSceneInput, SvgSceneNode};
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let bounds = PaintRect::new(0.0, 0.0, 100.0, 100.0);
+    let size = LayoutSize::new(100.0, 100.0);
+    let mut embedded =
+        PaintSnapshot::new(PaintViewport::new(100, 100, 1.0), PaintColor::TRANSPARENT);
+    embedded.push_fragment(PaintFragment::BoxShadow(shadow(
+        PaintRect::new(22.0, 22.0, 56.0, 56.0),
+        8.0,
+    )));
+    let svg = SvgSceneInput {
+        transform: PaintTransform2D::IDENTITY,
+        clips_overflow: true,
+        root_mask: None,
+        children: vec![SvgSceneNode::Embedded {
+            element_index: 0,
+            transform: PaintTransform2D::IDENTITY,
+            content: Box::new(SvgEmbeddedContent {
+                bounds,
+                clips_overflow: true,
+                clip: None,
+                snapshot: Arc::new(embedded),
+                opacity: 1.0,
+                blend: PaintBlendMode::Normal,
+            }),
+        }],
+    }
+    .project(Some(size), false)
+    .0
+    .unwrap();
+    assert!(!svg.requires_raster_tiles());
+
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(100, 100, 1.0), PaintColor::WHITE);
+    let image = snapshot.add_svg_image(Arc::new(svg));
+    snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Svg(image, size),
+        source_rect: bounds,
+        grid: PaintTileGrid {
+            x: PaintTileAxis::new(0.0, 100.0, 0.0, 1),
+            y: PaintTileAxis::new(0.0, 100.0, 0.0, 1),
+            coverage: bounds,
+            snap_tiles: false,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+    let mut resources = RasterPaintResources::new(0);
+    resources.shadow_image_bytes = 0;
+    let before = resources.remaining_bytes;
+    let mut scene = Scene::new();
+    super::super::paint_snapshot_contents(
+        &mut scene,
+        &snapshot,
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        &mut resources,
+    )
+    .unwrap();
+    assert!(
+        resources.remaining_bytes < before,
+        "embedded shadow paths use the parent budget"
+    );
+    assert!(scene.commands.iter().all(|command| !matches!(
+        command,
+        RenderCommand::BoxShadow(_)
+            | RenderCommand::Fill(anyrender::recording::FillCommand {
+                brush: Paint::Image(_),
+                ..
+            })
+    )));
+}
+
+#[test]
+fn mask_region_preserves_convolution_across_a_crop() {
+    let mut geometry = MaskGeometry {
+        caster: Rect::new(8.25, 30.5, 772.75, 141.25),
+        radii: PaintCornerRadii::all(PaintCornerRadius::new(160.0, 40.0)),
+        blurs: (MaskBlur::new(32.0), MaskBlur::new(1.75)),
+        inset: false,
+    };
+    let full = Rect::new(0.0, 0.0, 800.0, 190.0);
+    let tile = Rect::new(120.0, 37.0, 571.0, 118.0);
+    let mut scratch = MaskScratch::new();
+    for inset in [false, true] {
+        geometry.inset = inset;
+        let all = rasterize_mask_region(geometry, full, &mut scratch)
+            .pixels
+            .to_vec();
+        let piece = rasterize_mask_region(geometry, tile, &mut scratch);
+        for (row, expected) in piece
+            .pixels
+            .as_chunks::<451>()
+            .0
+            .iter()
+            .zip(&all.as_chunks::<800>().0[37..])
+        {
+            assert!(
+                row == &expected[120..571],
+                "tile lost coverage at its halo, inset={inset}"
+            );
+        }
+    }
+}
+
+fn transformed_shadow(inset: bool) -> PaintBoxShadow {
+    let mut shadow = shadow(PaintRect::new(42.25, 56.75, 745.5, 228.5), 14.0);
+    shadow.inset = inset;
+    shadow.spread_radius = if inset { 3.0 } else { -2.0 };
+    shadow.radii.top_right = PaintCornerRadius::new(52.5, 14.5);
+    shadow.radii.bottom_left = PaintCornerRadius::new(7.25, 28.5);
+    shadow.transform = PaintTransform2D::new(
+        (Affine::translate((110.25, 22.25))
+            * Affine::rotate(0.47)
+            * Affine::scale_non_uniform(1.1, 0.9))
+        .as_coeffs(),
+    );
+    shadow
+}
+
+#[test]
+fn rotated_tiles_match_a_single_sampled_mask() {
+    let size = (960, 720);
+    let output = Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+    for inset in [false, true] {
+        let shadow = transformed_shadow(inset);
+        let geometry = ShadowGeometry::new(&shadow, 1.0).unwrap();
+        let bounds = geometry.bounds().expand().inflate(1.0, 1.0);
+        let mut scratch = MaskScratch::new();
+        let mask = rasterize_mask_region(geometry.mask, bounds, &mut scratch);
+        let tint = tint_table(to_backend_color(shadow.color));
+        let mut renderer = VelloCpuImageRenderer::new(size.0, size.1);
+        let mut full = Vec::new();
+        renderer.render_to_vec(
+            |scene| {
+                scene.push_clip_layer(geometry.to_device, &geometry.clip());
+                paint_mask_image(
+                    scene,
+                    mask,
+                    geometry.to_device * Affine::translate(bounds.origin().to_vec2()),
+                    &tint,
+                );
+                scene.pop_layer();
+            },
+            &mut full,
+        );
+        renderer.reset();
+        let mut tiles = Vec::new();
+        renderer.render_to_vec(
+            |scene| {
+                paint_box_shadow(
+                    scene,
+                    &shadow,
+                    1.0,
+                    output,
+                    &mut RasterPaintResources::new(0),
+                )
+                .unwrap();
+            },
+            &mut tiles,
+        );
+        assert!(full.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 30));
+        let max_difference = full
+            .iter()
+            .zip(tiles)
+            .map(|(&a, b)| a.abs_diff(b))
+            .max()
+            .unwrap();
+        assert!(
+            max_difference == 0,
+            "rotated inset={inset}: maximum difference {max_difference}"
+        );
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn rotated_large_shadow_keeps_pixels_under_row_repainting() {
+    use crate::{RasterPixelFormat, raster_snapshot_into, raster_snapshot_rows_into};
+
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(960, 720, 1.0), PaintColor::WHITE);
+    snapshot.push_fragment(PaintFragment::BoxShadow(transformed_shadow(false)));
+    let mut full = vec![0; 960 * 720 * 4];
+    raster_snapshot_into(&snapshot, &mut full, RasterPixelFormat::Bgra8).unwrap();
+    let mut band = full.clone();
+    band[400 * 960 * 4..592 * 960 * 4].fill(0x55);
+    raster_snapshot_rows_into(&snapshot, &mut band, RasterPixelFormat::Bgra8, 400..592).unwrap();
+    assert!(
+        full == band,
+        "tile boundaries changed after Molio's row repaint"
+    );
+}
+
+#[test]
+fn huge_blur_uses_the_same_bounded_kernel_for_the_visible_tiles() {
+    let mut snapshot =
+        PaintSnapshot::new(PaintViewport::new(160, 120, 1.0), PaintColor::TRANSPARENT);
+    let mut shadow = shadow(PaintRect::new(-95000.0, 30.0, 95090.0, 70.0), 270.0);
+    shadow.radii = PaintCornerRadii::default();
+    snapshot.push_fragment(PaintFragment::BoxShadow(shadow.clone()));
+    let capped = crate::raster_snapshot(&snapshot).unwrap();
+    shadow.blur_radius = f32::MAX;
+    snapshot.fragments[0] = PaintFragment::BoxShadow(shadow);
+    let huge = crate::raster_snapshot(&snapshot).unwrap();
+    assert!(
+        capped
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] != 0)
+    );
+    assert!(
+        huge.rgba == capped.rgba,
+        "extreme sigma exceeded the bounded blur kernel"
+    );
 }

@@ -16,9 +16,10 @@ use peniko::{
 
 use super::{
     brush::paint_fill,
-    image::{paint_svg_snapshot, raster_brush, svg_scene_snapshot},
+    image::{raster_brush, svg_scene_snapshot},
 };
 use crate::geometry::{device_transform, to_backend_rect};
+use crate::raster::{RasterPaintResources, paint_fragment_stream};
 use crate::{PaintError, raster_buffer_layout};
 
 pub(crate) const MAX_VECTOR_TILES: usize = 4096;
@@ -30,6 +31,7 @@ pub(super) fn paint_tiles(
     scale: f64,
     output: Rect,
     input: Rect,
+    resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
     let Some(grid) = ResolvedTileGrid::new(tiles.grid, snapshot.pixel_grid()) else {
         return Ok(());
@@ -144,10 +146,10 @@ pub(super) fn paint_tiles(
                     scene,
                     snapshot,
                     &tiles.source,
-                    source,
-                    target,
+                    source_transform(source, target),
                     target,
                     Affine::IDENTITY,
+                    resources,
                 );
                 if result.is_err() {
                     scene.reset();
@@ -179,10 +181,10 @@ pub(super) fn paint_tiles(
                     scene,
                     snapshot,
                     &tiles.source,
-                    source,
-                    tile,
+                    source_transform(source, tile),
                     clip,
                     transform,
+                    resources,
                 )?;
             }
         }
@@ -216,12 +218,11 @@ fn paint_vector_tile(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     source: &PaintTileSource,
-    source_rect: Rect,
-    tile: Rect,
+    mapping: Affine,
     clip: Rect,
     transform: Affine,
+    resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    let mapping = source_transform(source_rect, tile);
     match source {
         PaintTileSource::Brush(brush) => {
             let visible_source = mapping.inverse().transform_rect_bbox(clip);
@@ -241,7 +242,8 @@ fn paint_vector_tile(
             let image = svg_scene_snapshot(snapshot, &resource.image, placement);
             scene.push_clip_layer(transform, &clip);
             let output = transform.transform_rect_bbox(clip);
-            let result = paint_svg_snapshot(scene, &image, 1.0, output, output);
+            let result =
+                paint_fragment_stream(scene, &image, &image.fragments, 1.0, output, resources);
             scene.pop_layer();
             result?;
         }
