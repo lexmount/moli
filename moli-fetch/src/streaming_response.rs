@@ -194,6 +194,27 @@ enum RawBodyChunks {
 }
 
 impl StreamingRawResponse {
+    pub fn from_materialized_raw_response(response: RawResponse) -> Result<Self> {
+        let network_request_extra_info = response.network_request_extra_info().cloned();
+        let (head, body) = response.into_body();
+        let body = body
+            .try_into_materialized_bytes()
+            .map_err(|_| anyhow::anyhow!("navigation response body must be materialized"))?;
+        Ok(Self::from_materialized(head, body)
+            .with_network_request_extra_info(network_request_extra_info))
+    }
+
+    pub fn from_materialized(head: ResponseHead, body: Vec<u8>) -> Self {
+        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        if !body.is_empty() {
+            let _ = body_tx.send(body);
+        }
+        drop(body_tx);
+        let (completion_tx, completion_rx) = oneshot::channel();
+        let _ = completion_tx.send(Ok(()));
+        Self::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
+    }
+
     pub fn new(
         final_url: Url,
         status: u16,

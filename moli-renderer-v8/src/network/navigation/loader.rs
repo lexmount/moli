@@ -286,6 +286,23 @@ impl NavigationResourceLoader {
         Ok(())
     }
 
+    pub(crate) fn restart_after_transport_failure(&self) -> bool {
+        let mut progress = self.inner.progress.lock();
+        if progress.state != NavigationResourceLoaderState::Failed
+            || self.inner.cancel.is_cancelled()
+            || self
+                .inner
+                .cancel
+                .response_timing()
+                .response_started_at()
+                .is_some()
+        {
+            return false;
+        }
+        progress.state = NavigationResourceLoaderState::Created;
+        true
+    }
+
     pub async fn fetch_raw_with_network_metadata(
         &self,
         request: Request,

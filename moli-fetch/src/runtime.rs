@@ -28,7 +28,7 @@ use moli_curl::{
 use moli_url_policy::ensure_http_network_transport_url;
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
-use url::{Host, Url};
+use url::Url;
 
 use crate::{
     FetchCancelHandle, FetchConfig, NegotiatedHttpVersion, NetworkFetchFailureContext,
@@ -685,12 +685,6 @@ impl RuntimeOwner {
                     .context("fetch runtime request cancelled"),
             ));
         }
-        upgrade_same_host_navigation_to_https(
-            &mut job.request,
-            &mut job.current_url,
-            &mut job.current_cookie_context,
-            &mut job.origin_key,
-        );
         if let Err(error) = job.request.admit_request_url_with_web_security(
             &job.current_url,
             self.config.web_security_disabled(),
@@ -872,12 +866,6 @@ impl RuntimeOwner {
                     .context("fetch runtime request cancelled"),
             ));
         }
-        upgrade_same_host_navigation_to_https(
-            &mut job.request,
-            &mut job.current_url,
-            &mut job.current_cookie_context,
-            &mut job.origin_key,
-        );
         if let Err(error) = job.request.admit_request_url_with_web_security(
             &job.current_url,
             self.config.web_security_disabled(),
@@ -1102,12 +1090,6 @@ impl RuntimeOwner {
                     .context("fetch runtime request cancelled"),
             ));
         }
-        upgrade_same_host_navigation_to_https(
-            &mut job.request,
-            &mut job.current_url,
-            &mut job.current_cookie_context,
-            &mut job.origin_key,
-        );
         if let Err(error) = job.request.admit_request_url_with_web_security(
             &job.current_url,
             self.config.web_security_disabled(),
@@ -1396,32 +1378,26 @@ impl RuntimeOwner {
                 job.http_version = RequestHttpVersion::Http1Only;
                 return Ok(JobOutcome::Retry(Box::new(job)));
             }
-            if let Some(upgraded_url) = empty_http_navigation_https_upgrade_url(
-                &job.request,
-                &job.current_url,
-                job.empty_http_https_upgrade_attempted,
-                &error,
-            ) {
+            if !job.request.caller_manages_https_upgrades()
+                && let Some(mut redirect) = job
+                    .request
+                    .https_upgrade_after_empty_response_at(&job.current_url, &error)
+            {
                 tracing::debug!(
                     from_url = %job.current_url,
-                    to_url = %upgraded_url,
+                    to_url = %redirect.to_url,
                     error = %error,
                     "retrying empty HTTP navigation response over HTTPS"
                 );
-                job.current_cookie_context = advance_cookie_request_context(
+                redirect.request_cookie_report = request_cookie_report;
+                job.current_cookie_context = commit_redirect_hop(
+                    &mut job.request,
                     job.current_cookie_context,
-                    &job.request.url,
-                    &upgraded_url,
-                    &job.request.method,
+                    &mut job.current_url,
+                    &mut job.origin_key,
+                    &mut job.redirect_count,
+                    redirect,
                 );
-                job.request.record_redirect(https_upgrade_redirect_info(
-                    job.current_url.clone(),
-                    upgraded_url.clone(),
-                    request_cookie_report,
-                ));
-                job.current_url = upgraded_url;
-                job.origin_key = origin_key_for_url(&job.current_url);
-                job.empty_http_https_upgrade_attempted = true;
                 job.http_version = RequestHttpVersion::PreferHttp2;
                 return Ok(JobOutcome::Retry(Box::new(job)));
             }
@@ -1700,33 +1676,26 @@ impl RuntimeOwner {
             }
             if !response_started
                 && !job.cancel_handle.is_cancelled()
-                && let Some(upgraded_url) = empty_http_navigation_https_upgrade_url(
-                    &job.request,
-                    &job.current_url,
-                    job.empty_http_https_upgrade_attempted,
-                    &error,
-                )
+                && !job.request.caller_manages_https_upgrades()
+                && let Some(mut redirect) = job
+                    .request
+                    .https_upgrade_after_empty_response_at(&job.current_url, &error)
             {
                 tracing::debug!(
                     from_url = %job.current_url,
-                    to_url = %upgraded_url,
+                    to_url = %redirect.to_url,
                     error = %error,
                     "retrying empty HTTP streaming navigation response over HTTPS"
                 );
-                job.current_cookie_context = advance_cookie_request_context(
+                redirect.request_cookie_report = request_cookie_report;
+                job.current_cookie_context = commit_redirect_hop(
+                    &mut job.request,
                     job.current_cookie_context,
-                    &job.request.url,
-                    &upgraded_url,
-                    &job.request.method,
+                    &mut job.current_url,
+                    &mut job.origin_key,
+                    &mut job.redirect_count,
+                    redirect,
                 );
-                job.request.record_redirect(https_upgrade_redirect_info(
-                    job.current_url.clone(),
-                    upgraded_url.clone(),
-                    request_cookie_report,
-                ));
-                job.current_url = upgraded_url;
-                job.origin_key = origin_key_for_url(&job.current_url);
-                job.empty_http_https_upgrade_attempted = true;
                 job.http_version = RequestHttpVersion::PreferHttp2;
                 job.easy = Some(easy);
                 self.start_streaming_job_or_reply(state, job);
@@ -2023,33 +1992,26 @@ impl RuntimeOwner {
             }
             if !response_started
                 && !job.cancel_handle.is_cancelled()
-                && let Some(upgraded_url) = empty_http_navigation_https_upgrade_url(
-                    &job.request,
-                    &job.current_url,
-                    job.empty_http_https_upgrade_attempted,
-                    &error,
-                )
+                && !job.request.caller_manages_https_upgrades()
+                && let Some(mut redirect) = job
+                    .request
+                    .https_upgrade_after_empty_response_at(&job.current_url, &error)
             {
                 tracing::debug!(
                     from_url = %job.current_url,
-                    to_url = %upgraded_url,
+                    to_url = %redirect.to_url,
                     error = %error,
                     "retrying empty HTTP raw streaming navigation response over HTTPS"
                 );
-                job.current_cookie_context = advance_cookie_request_context(
+                redirect.request_cookie_report = request_cookie_report;
+                job.current_cookie_context = commit_redirect_hop(
+                    &mut job.request,
                     job.current_cookie_context,
-                    &job.request.url,
-                    &upgraded_url,
-                    &job.request.method,
+                    &mut job.current_url,
+                    &mut job.origin_key,
+                    &mut job.redirect_count,
+                    redirect,
                 );
-                job.request.record_redirect(https_upgrade_redirect_info(
-                    job.current_url.clone(),
-                    upgraded_url.clone(),
-                    request_cookie_report,
-                ));
-                job.current_url = upgraded_url;
-                job.origin_key = origin_key_for_url(&job.current_url);
-                job.empty_http_https_upgrade_attempted = true;
                 job.http_version = RequestHttpVersion::PreferHttp2;
                 job.easy = Some(easy);
                 self.start_raw_streaming_job_or_reply(state, job);
@@ -2458,7 +2420,10 @@ fn commit_redirect_hop(
     redirect_count: &mut usize,
     redirect: RedirectInfo,
 ) -> NetworkCookieRequestContext {
-    request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
+    if redirect.source != crate::RedirectSource::Internal {
+        request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
+        *redirect_count += 1;
+    }
     request.apply_redirect_status(redirect.status);
     let next_url = redirect.to_url.clone();
     let context =
@@ -2466,7 +2431,6 @@ fn commit_redirect_hop(
     request.record_redirect(redirect);
     *current_url = next_url;
     *origin_key = origin_key_for_url(current_url);
-    *redirect_count += 1;
     context
 }
 
@@ -2481,7 +2445,6 @@ struct RuntimeJob {
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
     http_version: RequestHttpVersion,
-    empty_http_https_upgrade_attempted: bool,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
 }
 
@@ -2503,7 +2466,6 @@ impl RuntimeJob {
             cancel_handle,
             response_progress,
             http_version: RequestHttpVersion::PreferHttp2,
-            empty_http_https_upgrade_attempted: false,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
@@ -2522,7 +2484,6 @@ struct StreamingRuntimeJob {
     response_progress: ResponseProgress,
     easy: Option<Easy2<FetchTransferHandler>>,
     http_version: RequestHttpVersion,
-    empty_http_https_upgrade_attempted: bool,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
 }
 
@@ -2549,7 +2510,6 @@ impl StreamingRuntimeJob {
             response_progress,
             easy: None,
             http_version: RequestHttpVersion::PreferHttp2,
-            empty_http_https_upgrade_attempted: false,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
@@ -2568,7 +2528,6 @@ struct StreamingRawRuntimeJob {
     response_progress: ResponseProgress,
     easy: Option<Easy2<FetchTransferHandler>>,
     http_version: RequestHttpVersion,
-    empty_http_https_upgrade_attempted: bool,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
 }
 
@@ -2595,7 +2554,6 @@ impl StreamingRawRuntimeJob {
             response_progress,
             easy: None,
             http_version: RequestHttpVersion::PreferHttp2,
-            empty_http_https_upgrade_attempted: false,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
@@ -3378,134 +3336,6 @@ fn negotiated_http_version_from_easy<H: Handler>(easy: &Easy2<H>) -> Option<Nego
     }
 }
 
-fn empty_http_navigation_https_upgrade_url(
-    request: &Request,
-    current_url: &Url,
-    already_attempted: bool,
-    error: &anyhow::Error,
-) -> Option<Url> {
-    if already_attempted
-        || !error.chain().any(|cause| {
-            cause
-                .downcast_ref::<curl::Error>()
-                .is_some_and(curl::Error::is_got_nothing)
-        })
-    {
-        return None;
-    }
-    http_navigation_https_url(request, current_url)
-}
-
-fn http_navigation_https_url(request: &Request, current_url: &Url) -> Option<Url> {
-    if !request.is_top_level_navigation_request()
-        || !(request.method.eq_ignore_ascii_case("GET")
-            || request.method.eq_ignore_ascii_case("HEAD"))
-        || current_url.scheme() != "http"
-    {
-        return None;
-    }
-    let Host::Domain(domain) = current_url.host()? else {
-        return None;
-    };
-    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-    if !domain.contains('.') || is_special_use_domain_for_https_upgrade(&domain) {
-        return None;
-    }
-
-    let had_explicit_http_port = current_url.port() == Some(80);
-    let mut upgraded_url = current_url.clone();
-    upgraded_url.set_scheme("https").ok()?;
-    if had_explicit_http_port {
-        upgraded_url.set_port(None).ok()?;
-    }
-    Some(upgraded_url)
-}
-
-fn upgrade_same_host_navigation_to_https(
-    request: &mut Request,
-    current_url: &mut Url,
-    cookie_context: &mut NetworkCookieRequestContext,
-    origin_key: &mut Option<CurlOriginKey>,
-) {
-    let Some(upgraded) = http_navigation_https_url(request, current_url) else {
-        return;
-    };
-    let source = request
-        .redirect_chain()
-        .last()
-        .map(|redirect| &redirect.from_url)
-        .or_else(|| request.initiator_url());
-    // A login return URL can be written with an HTTP scheme even though
-    // the site already serves the same host over HTTPS. Upgrade before
-    // selecting Secure cookies or looking up the HTTP response.
-    if current_url.port().is_some()
-        || !current_url.username().is_empty()
-        || current_url.password().is_some()
-        || !source.is_some_and(|url| {
-            url.scheme() == "https" && url.port().is_none() && url.host() == current_url.host()
-        })
-        || request.redirect_chain().iter().any(|redirect| {
-            redirect.source == crate::RedirectSource::Internal && &redirect.from_url == current_url
-        })
-    {
-        return;
-    }
-
-    *cookie_context = advance_cookie_request_context(
-        cookie_context.clone(),
-        &request.url,
-        &upgraded,
-        &request.method,
-    );
-    let from = std::mem::replace(current_url, upgraded);
-    request.record_redirect(https_upgrade_redirect_info(from, current_url.clone(), None));
-    *origin_key = origin_key_for_url(current_url);
-}
-
-fn is_special_use_domain_for_https_upgrade(domain: &str) -> bool {
-    // ICANN resolution 2024.07.29.06 permanently reserves .internal for
-    // private-use applications, where an implicit HTTPS retry is undesirable.
-    [
-        "localhost",
-        "test",
-        "invalid",
-        "example",
-        "local",
-        "internal",
-    ]
-    .into_iter()
-    .any(|suffix| domain == suffix || domain.ends_with(&format!(".{suffix}")))
-}
-
-fn https_upgrade_redirect_info(
-    from_url: Url,
-    to_url: Url,
-    request_cookie_report: Option<StoredCookieQueryReport>,
-) -> RedirectInfo {
-    RedirectInfo {
-        source: crate::RedirectSource::Internal,
-        from_url,
-        headers: vec![
-            ("location".to_owned(), to_url.to_string().into_bytes()),
-            (
-                "non-authoritative-reason".to_owned(),
-                b"HttpsUpgrades".to_vec(),
-            ),
-        ],
-        to_url,
-        status: 307,
-        network_extra_info_available: false,
-        request_extra_info: None,
-        dispatched_request: None,
-        response_extra_info: None,
-        redirect_has_extra_info: false,
-        request_cookie_report,
-        cookie_set_reports: Vec::new(),
-        from_cache: false,
-        negotiated_http_version: Some(NegotiatedHttpVersion::Http11),
-    }
-}
-
 fn attach_cached_redirect_request(
     redirect_chain: &mut [RedirectInfo],
     config: &FetchConfig,
@@ -4006,49 +3836,41 @@ mod tests {
     }
 
     #[test]
-    fn empty_http_navigation_upgrade_policy_is_narrow() {
+    fn empty_http_navigation_upgrade_policy_is_narrow() -> Result<()> {
         let empty_reply = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_GOT_NOTHING))
             .context("curl request failed");
         let other_error = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_RECV_ERROR));
-        let get = Request::get("http://www.example.org/path").unwrap();
-        let head = Request::new("HEAD", "http://www.example.org/path", None, Vec::new())
-            .unwrap()
+        let get = Request::get("http://www.example.org/path")?;
+        let head = Request::new("HEAD", "http://www.example.org/path", None, Vec::new())?
             .with_top_level_navigation_cookie_context();
-        let post = Request::new("POST", "http://www.example.org/path", None, Vec::new())
-            .unwrap()
+        let post = Request::new("POST", "http://www.example.org/path", None, Vec::new())?
             .with_top_level_navigation_cookie_context();
-        let subresource =
-            Request::new("GET", "http://www.example.org/path", None, Vec::new()).unwrap();
+        let subresource = Request::new("GET", "http://www.example.org/path", None, Vec::new())?;
 
         assert_eq!(
-            empty_http_navigation_https_upgrade_url(&get, &get.url, false, &empty_reply)
+            get.https_upgrade_after_empty_response(&empty_reply)
                 .as_ref()
-                .map(Url::as_str),
+                .map(|hop| hop.to_url.as_str()),
             Some("https://www.example.org/path")
         );
         assert!(
-            empty_http_navigation_https_upgrade_url(&head, &head.url, false, &empty_reply)
+            head.https_upgrade_after_empty_response(&empty_reply)
                 .is_some()
         );
         assert!(
-            empty_http_navigation_https_upgrade_url(&post, &post.url, false, &empty_reply)
+            post.https_upgrade_after_empty_response(&empty_reply)
                 .is_none()
         );
         assert!(
-            empty_http_navigation_https_upgrade_url(
-                &subresource,
-                &subresource.url,
-                false,
-                &empty_reply
-            )
-            .is_none()
+            subresource
+                .https_upgrade_after_empty_response(&empty_reply)
+                .is_none()
         );
         assert!(
-            empty_http_navigation_https_upgrade_url(&get, &get.url, true, &empty_reply).is_none()
+            get.https_upgrade_after_empty_response(&other_error)
+                .is_none()
         );
-        assert!(
-            empty_http_navigation_https_upgrade_url(&get, &get.url, false, &other_error).is_none()
-        );
+        Ok(())
     }
 
     #[test]
@@ -4067,13 +3889,9 @@ mod tests {
         ] {
             let request = Request::get(url).unwrap();
             assert!(
-                empty_http_navigation_https_upgrade_url(
-                    &request,
-                    &request.url,
-                    false,
-                    &empty_reply
-                )
-                .is_none(),
+                request
+                    .https_upgrade_after_empty_response(&empty_reply)
+                    .is_none(),
                 "unexpected HTTPS upgrade for {url}"
             );
         }
@@ -4083,9 +3901,6 @@ mod tests {
     fn same_host_login_return_keeps_the_secure_cookie_on_the_https_hop() -> Result<()> {
         let login = Url::parse("https://www.example.org/login")?;
         let mut request = Request::get("http://www.example.org/home")?.with_initiator_url(&login);
-        let mut url = request.url.clone();
-        let mut cookie_context = request.network_cookie_context();
-        let mut origin = origin_key_for_url(&url);
         let store = moli_cookie_jar::new_shared_browser_cookie_store();
         store.lock().unwrap().store_response_headers(
             &login,
@@ -4094,20 +3909,24 @@ mod tests {
                 b"sid=authenticated; Secure; HttpOnly; SameSite=Lax; Path=/".to_vec(),
             )],
         );
-        let insecure_report =
-            cookie_access_report_for_request(&store, &url, cookie_context.clone())?;
-        assert!(cookie_header_from_report(insecure_report.as_ref()).is_none());
+        let report = cookie_access_report_for_request(
+            &store,
+            &request.url,
+            request.network_cookie_context(),
+        )?;
+        assert!(cookie_header_from_report(report.as_ref()).is_none());
 
-        upgrade_same_host_navigation_to_https(
-            &mut request,
-            &mut url,
-            &mut cookie_context,
-            &mut origin,
-        );
+        let upgrade = request
+            .same_host_https_upgrade()
+            .expect("same-host upgrade");
+        request.follow_redirect(upgrade)?;
 
-        assert_eq!(url.as_str(), "https://www.example.org/home");
-        assert_eq!(origin.unwrap().port, Some(443));
-        let report = cookie_access_report_for_request(&store, &url, cookie_context)?;
+        assert_eq!(request.url.as_str(), "https://www.example.org/home");
+        let report = cookie_access_report_for_request(
+            &store,
+            &request.url,
+            request.network_cookie_context(),
+        )?;
         assert_eq!(
             cookie_header_from_report(report.as_ref()).as_deref(),
             Some("sid=authenticated")
@@ -4118,7 +3937,7 @@ mod tests {
         assert_eq!(hop.source, crate::RedirectSource::Internal);
         assert_eq!(hop.status, 307);
         assert_eq!(hop.from_url.as_str(), "http://www.example.org/home");
-        assert_eq!(hop.to_url, url);
+        assert_eq!(hop.to_url, request.url);
         Ok(())
     }
 
@@ -4126,27 +3945,68 @@ mod tests {
     fn https_login_redirect_upgrades_the_return_url_only_once() -> Result<()> {
         let login = Url::parse("https://www.example.org/login")?;
         let home = Url::parse("http://www.example.org/home")?;
-        let mut request = Request::get(login.as_str())?;
-        let mut redirect = https_upgrade_redirect_info(login, home.clone(), None);
-        redirect.source = crate::RedirectSource::Network;
-        redirect.status = 302;
-        request.follow_redirect(redirect)?;
-        let mut url = home.clone();
-        let mut context = request.network_cookie_context();
-        let mut origin = origin_key_for_url(&url);
-        upgrade_same_host_navigation_to_https(&mut request, &mut url, &mut context, &mut origin);
-        assert_eq!(url.scheme(), "https");
+        let mut request = Request::get(home.as_str())?.with_initiator_url(&login);
+        let upgrade = request
+            .same_host_https_upgrade()
+            .expect("same-host upgrade");
+        request.follow_redirect(upgrade.clone())?;
 
-        let mut repeated = https_upgrade_redirect_info(url, home.clone(), None);
+        let mut repeated = upgrade;
         repeated.source = crate::RedirectSource::Network;
         repeated.status = 302;
+        repeated.from_url = request.url.clone();
+        repeated.to_url = home.clone();
+        repeated.to_url.set_fragment(Some("fragment"));
         request.follow_redirect(repeated)?;
-        let mut url = home.clone();
-        let mut context = request.network_cookie_context();
-        let mut origin = origin_key_for_url(&url);
-        upgrade_same_host_navigation_to_https(&mut request, &mut url, &mut context, &mut origin);
-        assert_eq!(url, home);
-        assert_eq!(request.redirect_chain().len(), 3);
+
+        let empty_reply = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_GOT_NOTHING));
+        assert_eq!(request.url.scheme(), "http");
+        assert!(request.same_host_https_upgrade().is_none());
+        assert!(
+            request
+                .https_upgrade_after_empty_response(&empty_reply)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn https_upgrade_fallback_excludes_certificate_errors_and_explicit_https() -> Result<()> {
+        let login = Url::parse("https://www.example.org/login")?;
+        let home = Url::parse("http://www.example.org/home")?;
+        let mut request = Request::get(home.as_str())?.with_initiator_url(&login);
+        let upgrade = request
+            .same_host_https_upgrade()
+            .expect("same-host upgrade");
+        request.follow_redirect(upgrade)?;
+
+        let no_response = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_GOT_NOTHING));
+        let certificate_error =
+            anyhow::Error::new(curl::Error::new(curl_sys::CURLE_PEER_FAILED_VERIFICATION));
+        let timeout = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_OPERATION_TIMEDOUT));
+        assert!(
+            request
+                .https_upgrade_fallback(&home, &certificate_error)
+                .is_none()
+        );
+        assert!(request.https_upgrade_fallback(&home, &timeout).is_none());
+        let explicit = Request::get(request.url.as_str())?;
+        assert!(
+            explicit
+                .https_upgrade_fallback(&home, &no_response)
+                .is_none()
+        );
+        let fallback = request
+            .https_upgrade_fallback(&home, &no_response)
+            .expect("opportunistic upgrade can fall back");
+        request.follow_redirect(fallback)?;
+        assert_eq!(request.url, home);
+        assert!(request.same_host_https_upgrade().is_none());
+        assert!(
+            request
+                .https_upgrade_after_empty_response(&no_response)
+                .is_none()
+        );
         Ok(())
     }
 

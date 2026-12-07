@@ -2516,6 +2516,7 @@ impl PageScriptHost {
         let completion_tx = self.resource_completion_tx.clone();
         let opener_character_set = self.document_character_set().to_owned();
         let task_resource_loader = resource_loader.clone();
+        let browser_context_runtime = self.browser_context_runtime.clone();
         resource_loader.spawn_resource_task(async move {
             use anyhow::Context as _;
 
@@ -2535,7 +2536,11 @@ impl PageScriptHost {
                                 .with_request_origin(request_origin)
                                 .with_top_level_navigation_cookie_context(),
                         )
-                        .fetch_raw()
+                        .fetch_main_resource(&browser_context_runtime)
+                        .await?
+                        .fetch_result
+                        .into_response()
+                        .into_materialized_raw_response()
                         .await?
                     }
                 };

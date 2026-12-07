@@ -1,4 +1,5 @@
 use super::*;
+mod https_upgrade;
 mod intercepted_headers;
 mod native_xhr;
 mod navigation_disable;

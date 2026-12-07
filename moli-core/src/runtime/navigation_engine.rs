@@ -19,8 +19,7 @@ use moli_page_types::{LayoutConfiguration, LayoutPolicy, OptionalResourceFetchMa
 use moli_renderer_v8::{
     RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwner,
     RendererBrowserContextRuntimeOwnerAccess, RendererReservedServiceWorkerClient,
-    RendererServiceWorkerMainResourceFetch, RendererWebStorageHandles, SharedStorageBucketStore,
-    WeakIndexedDbManager,
+    RendererWebStorageHandles, SharedStorageBucketStore, WeakIndexedDbManager,
     network::{
         BrowserResourceRuntime, BrowserResourceRuntimeOwner, PageNetworkPolicy,
         navigation::{DocumentFetchContextSeed, NavigationResourceLoader},
@@ -1218,13 +1217,18 @@ impl NavigationEngine {
             request.url.clone(),
             FetchCancelHandle::new(),
         )?;
-        moli_renderer_v8::network::navigation::NavigationInterception::new(
+        let resource = moli_renderer_v8::network::navigation::NavigationInterception::new(
             navigation_loader,
             request,
         )
-        .fetch_text()
-        .await
-        .map(|result| result.map_response(NavigationResponse::from))
+        .fetch_main_resource(&self.browser_context_runtime())
+        .await?;
+        let (response, observations) = resource.fetch_result.into_parts_with_observation_journal();
+        let response = response.into_lossy_materialized_text_response().await?;
+        Ok(NetworkFetchResult::with_observation_journal(
+            NavigationResponse::from(response),
+            observations,
+        ))
     }
 
     pub async fn fetch_navigation_response_with_storage_async(
@@ -1309,35 +1313,16 @@ impl NavigationEngine {
         self.fetch_config.bind_additional_cookie_scope(&request);
         let navigation_loader =
             self.navigation_resource_loader(cookie_store, request.url.clone(), cancel_handle)?;
-        let service_worker_fetch = self
-            .browser_context_runtime()
-            .fetch_service_worker_main_resource_for_navigation(&request, &navigation_loader)
-            .await?;
-        let RendererServiceWorkerMainResourceFetch {
-            reserved_client,
-            response,
-        } = service_worker_fetch;
-        if let Some(response) = response {
-            navigation_loader.note_service_worker_response_ready()?;
-            let final_url = response.final_url.clone();
-            return Ok(NavigationStreamingRawResponse {
-                fetch_result: NetworkFetchResult::without_request_observation(
-                    super::streaming_raw_response_from_navigation_response(response)?,
-                ),
-                reserved_service_worker_client: reserved_client,
-                document_fetch_context_seed: navigation_loader.commit(final_url)?,
-            });
-        }
-        let fetch_result = moli_renderer_v8::network::navigation::NavigationInterception::new(
+        let resource = moli_renderer_v8::network::navigation::NavigationInterception::new(
             navigation_loader.clone(),
             request,
         )
-        .fetch_raw_stream()
+        .fetch_main_resource(&self.browser_context_runtime())
         .await?;
-        let final_url = fetch_result.response().final_url.clone();
+        let final_url = resource.fetch_result.response().final_url.clone();
         Ok(NavigationStreamingRawResponse {
-            fetch_result,
-            reserved_service_worker_client: reserved_client,
+            fetch_result: resource.fetch_result,
+            reserved_service_worker_client: resource.reserved_service_worker_client,
             document_fetch_context_seed: navigation_loader.commit(final_url)?,
         })
     }
