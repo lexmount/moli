@@ -1,6 +1,3 @@
-use super::super::events::{
-    xhr_dispatch_progress_event, xhr_fire_readystatechange, xhr_is_aborted,
-};
 use super::super::*;
 use moli_webapi_declare::WebApiObject;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -190,18 +187,7 @@ fn xhr_timeout_callback(
 
 pub(crate) fn apply_xhr_timeout(scope: &mut v8::PinScope<'_, '_>, xhr: v8::Local<'_, v8::Object>) {
     set_xhr_state_number(scope, xhr, XHR_TIMEOUT_TIMER_SLOT, 0.0);
-    super::clear_xhr_request_timers(scope, xhr);
-    clear_xhr_active_request(scope, xhr);
-    if xhr_is_aborted(scope, xhr) {
-        return;
-    }
-    super::prepare_xhr_request_error(scope, xhr);
-    xhr_fire_readystatechange(scope, xhr, XhrReadyState::Done);
-    if xhr_is_aborted(scope, xhr) {
-        return;
-    }
-    xhr_dispatch_progress_event(scope, xhr, "timeout", 0.0, 0.0);
-    xhr_dispatch_progress_event(scope, xhr, "loadend", 0.0, 0.0);
+    super::failure::apply_xhr_request_error(scope, xhr, "timeout");
 }
 
 #[cfg(test)]
