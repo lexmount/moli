@@ -1314,13 +1314,20 @@ fn element_internals_aria_values_use_web_idl_conversion() {
               customElements.define("wpt-aria-internals-element", AriaInternalsElement);
               const element = new AriaInternalsElement();
               const internals = element.internals;
-              if (internals.role !== null || internals.ariaLabel !== null) {
-                throw new Error("unset ARIA strings should be null");
+              const stringValues = [
+                ["role", 7, "7"],
+                ["ariaLabel", { toString() { return "Save"; } }, "Save"]
+              ];
+              for (const [property, value] of stringValues) {
+                if (internals[property] !== null) {
+                  throw new Error(`unset ${property} should be null`);
+                }
+                internals[property] = value;
               }
-              internals.role = 7;
-              internals.ariaLabel = { toString() { return "Save"; } };
-              if (internals.role !== "7" || internals.ariaLabel !== "Save") {
-                throw new Error("ARIA strings should use DOMString conversion");
+              for (const [property, , expected] of stringValues) {
+                if (internals[property] !== expected || element[property] !== null) {
+                  throw new Error(`${property} should reflect an independent DOMString value`);
+                }
               }
               for (const [property, attribute] of [
                 ["ariaColIndexText", "aria-colindextext"],
@@ -1389,9 +1396,11 @@ fn element_internals_aria_values_use_web_idl_conversion() {
                 throw new Error("nullish values should clear the references");
               }
               internals.role = null;
-              internals.ariaLabel = undefined;
-              if (internals.role !== null || internals.ariaLabel !== null) {
-                throw new Error("nullish ARIA strings should reset to null");
+              for (const [property] of stringValues) {
+                if (property !== "role") internals[property] = undefined;
+                if (internals[property] !== null) {
+                  throw new Error(`nullish ${property} should reset to null`);
+                }
               }
               try {
                 internals.role = Symbol("role");
