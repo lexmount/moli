@@ -685,6 +685,12 @@ impl RuntimeOwner {
                     .context("fetch runtime request cancelled"),
             ));
         }
+        upgrade_same_host_navigation_to_https(
+            &mut job.request,
+            &mut job.current_url,
+            &mut job.current_cookie_context,
+            &mut job.origin_key,
+        );
         if let Err(error) = job.request.admit_request_url_with_web_security(
             &job.current_url,
             self.config.web_security_disabled(),
@@ -866,6 +872,12 @@ impl RuntimeOwner {
                     .context("fetch runtime request cancelled"),
             ));
         }
+        upgrade_same_host_navigation_to_https(
+            &mut job.request,
+            &mut job.current_url,
+            &mut job.current_cookie_context,
+            &mut job.origin_key,
+        );
         if let Err(error) = job.request.admit_request_url_with_web_security(
             &job.current_url,
             self.config.web_security_disabled(),
@@ -1090,6 +1102,12 @@ impl RuntimeOwner {
                     .context("fetch runtime request cancelled"),
             ));
         }
+        upgrade_same_host_navigation_to_https(
+            &mut job.request,
+            &mut job.current_url,
+            &mut job.current_cookie_context,
+            &mut job.origin_key,
+        );
         if let Err(error) = job.request.admit_request_url_with_web_security(
             &job.current_url,
             self.config.web_security_disabled(),
@@ -3367,10 +3385,6 @@ fn empty_http_navigation_https_upgrade_url(
     error: &anyhow::Error,
 ) -> Option<Url> {
     if already_attempted
-        || !request.is_top_level_navigation_request()
-        || !(request.method.eq_ignore_ascii_case("GET")
-            || request.method.eq_ignore_ascii_case("HEAD"))
-        || current_url.scheme() != "http"
         || !error.chain().any(|cause| {
             cause
                 .downcast_ref::<curl::Error>()
@@ -3379,7 +3393,17 @@ fn empty_http_navigation_https_upgrade_url(
     {
         return None;
     }
+    http_navigation_https_url(request, current_url)
+}
 
+fn http_navigation_https_url(request: &Request, current_url: &Url) -> Option<Url> {
+    if !request.is_top_level_navigation_request()
+        || !(request.method.eq_ignore_ascii_case("GET")
+            || request.method.eq_ignore_ascii_case("HEAD"))
+        || current_url.scheme() != "http"
+    {
+        return None;
+    }
     let Host::Domain(domain) = current_url.host()? else {
         return None;
     };
@@ -3395,6 +3419,47 @@ fn empty_http_navigation_https_upgrade_url(
         upgraded_url.set_port(None).ok()?;
     }
     Some(upgraded_url)
+}
+
+fn upgrade_same_host_navigation_to_https(
+    request: &mut Request,
+    current_url: &mut Url,
+    cookie_context: &mut NetworkCookieRequestContext,
+    origin_key: &mut Option<CurlOriginKey>,
+) {
+    let Some(upgraded) = http_navigation_https_url(request, current_url) else {
+        return;
+    };
+    let source = request
+        .redirect_chain()
+        .last()
+        .map(|redirect| &redirect.from_url)
+        .or_else(|| request.initiator_url());
+    // A login return URL can be written with an HTTP scheme even though
+    // the site already serves the same host over HTTPS. Upgrade before
+    // selecting Secure cookies or looking up the HTTP response.
+    if current_url.port().is_some()
+        || !current_url.username().is_empty()
+        || current_url.password().is_some()
+        || !source.is_some_and(|url| {
+            url.scheme() == "https" && url.port().is_none() && url.host() == current_url.host()
+        })
+        || request.redirect_chain().iter().any(|redirect| {
+            redirect.source == crate::RedirectSource::Internal && &redirect.from_url == current_url
+        })
+    {
+        return;
+    }
+
+    *cookie_context = advance_cookie_request_context(
+        cookie_context.clone(),
+        &request.url,
+        &upgraded,
+        &request.method,
+    );
+    let from = std::mem::replace(current_url, upgraded);
+    request.record_redirect(https_upgrade_redirect_info(from, current_url.clone(), None));
+    *origin_key = origin_key_for_url(current_url);
 }
 
 fn is_special_use_domain_for_https_upgrade(domain: &str) -> bool {
@@ -4012,6 +4077,77 @@ mod tests {
                 "unexpected HTTPS upgrade for {url}"
             );
         }
+    }
+
+    #[test]
+    fn same_host_login_return_keeps_the_secure_cookie_on_the_https_hop() -> Result<()> {
+        let login = Url::parse("https://www.example.org/login")?;
+        let mut request = Request::get("http://www.example.org/home")?.with_initiator_url(&login);
+        let mut url = request.url.clone();
+        let mut cookie_context = request.network_cookie_context();
+        let mut origin = origin_key_for_url(&url);
+        let store = moli_cookie_jar::new_shared_browser_cookie_store();
+        store.lock().unwrap().store_response_headers(
+            &login,
+            &[(
+                "Set-Cookie".to_owned(),
+                b"sid=authenticated; Secure; HttpOnly; SameSite=Lax; Path=/".to_vec(),
+            )],
+        );
+        let insecure_report =
+            cookie_access_report_for_request(&store, &url, cookie_context.clone())?;
+        assert!(cookie_header_from_report(insecure_report.as_ref()).is_none());
+
+        upgrade_same_host_navigation_to_https(
+            &mut request,
+            &mut url,
+            &mut cookie_context,
+            &mut origin,
+        );
+
+        assert_eq!(url.as_str(), "https://www.example.org/home");
+        assert_eq!(origin.unwrap().port, Some(443));
+        let report = cookie_access_report_for_request(&store, &url, cookie_context)?;
+        assert_eq!(
+            cookie_header_from_report(report.as_ref()).as_deref(),
+            Some("sid=authenticated")
+        );
+        let [hop] = request.redirect_chain() else {
+            panic!("expected an internal HTTPS upgrade");
+        };
+        assert_eq!(hop.source, crate::RedirectSource::Internal);
+        assert_eq!(hop.status, 307);
+        assert_eq!(hop.from_url.as_str(), "http://www.example.org/home");
+        assert_eq!(hop.to_url, url);
+        Ok(())
+    }
+
+    #[test]
+    fn https_login_redirect_upgrades_the_return_url_only_once() -> Result<()> {
+        let login = Url::parse("https://www.example.org/login")?;
+        let home = Url::parse("http://www.example.org/home")?;
+        let mut request = Request::get(login.as_str())?;
+        let mut redirect = https_upgrade_redirect_info(login, home.clone(), None);
+        redirect.source = crate::RedirectSource::Network;
+        redirect.status = 302;
+        request.follow_redirect(redirect)?;
+        let mut url = home.clone();
+        let mut context = request.network_cookie_context();
+        let mut origin = origin_key_for_url(&url);
+        upgrade_same_host_navigation_to_https(&mut request, &mut url, &mut context, &mut origin);
+        assert_eq!(url.scheme(), "https");
+
+        let mut repeated = https_upgrade_redirect_info(url, home.clone(), None);
+        repeated.source = crate::RedirectSource::Network;
+        repeated.status = 302;
+        request.follow_redirect(repeated)?;
+        let mut url = home.clone();
+        let mut context = request.network_cookie_context();
+        let mut origin = origin_key_for_url(&url);
+        upgrade_same_host_navigation_to_https(&mut request, &mut url, &mut context, &mut origin);
+        assert_eq!(url, home);
+        assert_eq!(request.redirect_chain().len(), 3);
+        Ok(())
     }
 
     #[test]
