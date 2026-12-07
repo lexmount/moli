@@ -1547,13 +1547,11 @@ impl DocumentRuntime {
                     namespace,
                     local_name,
                 } => {
-                    if self.dom_host.is_inline_style_sheet_owner(change.owner())
-                        && local_name == "disabled"
-                    {
-                        continue;
-                    }
                     if namespace.is_some()
-                        || !super::attribute_reprocesses_connected_stylesheet(local_name)
+                        || !super::attribute_reprocesses_connected_stylesheet(
+                            local_name,
+                            self.dom_host.is_inline_style_sheet_owner(change.owner()),
+                        )
                     {
                         continue;
                     }

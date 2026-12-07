@@ -302,12 +302,12 @@ fn owner_attribute_projects_css(
     if namespace.is_some() {
         return false;
     }
-    if is_style {
-        return matches!(local_name, "type" | "media");
-    }
-    is_link
-        && (matches!(local_name, "title" | "media")
-            || crate::document_runtime::attribute_reprocesses_connected_stylesheet(local_name))
+    (is_style || is_link)
+        && (local_name == "media"
+            || (is_link && local_name == "title")
+            || crate::document_runtime::attribute_reprocesses_connected_stylesheet(
+                local_name, is_style,
+            ))
 }
 
 #[cfg(test)]
