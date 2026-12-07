@@ -347,6 +347,15 @@ impl ElementRareData {
         self.payload_mut().keep_custom_element_registry_null = true;
     }
 
+    pub(super) fn clear_keep_custom_element_registry_null(&mut self) {
+        if let Some(payload) = self.payload.as_deref_mut()
+            && payload.keep_custom_element_registry_null
+        {
+            payload.keep_custom_element_registry_null = false;
+            self.release_empty_payload();
+        }
+    }
+
     pub(super) fn set_custom_element_state(&mut self, state: CustomElementState) -> bool {
         if self.custom_element_state() == state {
             return false;
