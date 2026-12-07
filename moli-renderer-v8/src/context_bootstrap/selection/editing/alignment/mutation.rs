@@ -117,6 +117,23 @@ impl<'a, 's, 'p> AlignmentEdit<'a, 's, 'p> {
             pending.extend(self.dom().child_handles_reversed(handle));
         }
 
+        if let [handle] = resets.as_slice()
+            && node_edges(self.dom(), *handle) == Some((bounds[0], bounds[1]))
+            && self.dom().is_html_element_named(*handle, "div")
+            && matches!(
+                raw_inline_style_property_value(self.runtime(), *handle, "text-align").as_deref(),
+                Some("left" | "center" | "right" | "justify")
+            )
+            && self
+                .dom()
+                .child_handles(*handle)
+                .all(|child| is_inline_node(self.runtime(), child))
+        {
+            // Keep the existing block and its selection when changing alignment.
+            self.set_alignment_style(*handle, alignment.css_value())?;
+            return Some(false);
+        }
+
         let mut changed_tree = false;
         let bounds = if resets.is_empty() {
             bounds
