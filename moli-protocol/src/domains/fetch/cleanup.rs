@@ -123,7 +123,8 @@ impl PreparedFetchCleanup {
                 if resume_navigations
                     && pending.owner_kind.drains_on_fetch_disable()
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
-                        || pending.residence.has_native_network_pause())
+                        || pending.residence.has_native_network_pause()
+                        || !pending.response_stage_overrides.is_empty())
                 {
                     CleanupSubresource::ContinueRequest {
                         request_id,
@@ -137,7 +138,8 @@ impl PreparedFetchCleanup {
                 if resume_navigations
                     && pending.owner_kind.drains_on_fetch_disable()
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
-                        || pending.residence.has_native_network_pause())
+                        || pending.residence.has_native_network_pause()
+                        || !pending.response_stage_overrides.is_empty())
                 {
                     CleanupSubresource::ContinueAuth {
                         request_id,
@@ -151,7 +153,11 @@ impl PreparedFetchCleanup {
                 if resume_navigations
                     && pending.owner_kind.drains_on_fetch_disable()
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
-                        || pending.residence.has_native_network_pause())
+                        || pending.residence.has_native_network_pause()
+                        || (!pending.response_body_taken_as_stream
+                            && pending
+                                .response_stage_pause_state()
+                                .is_some_and(|chain| !chain.remaining_sessions.is_empty())))
                 {
                     CleanupSubresource::ContinueResponse(pending)
                 } else {
@@ -416,11 +422,7 @@ fn admit_subresource_cleanup(
     let response_candidate = match &resource {
         CleanupSubresource::ContinueRequest {
             pending: request, ..
-        } => conn
-            .target_fetch_subresource_interception_snapshot_for_owner(owner)
-            .is_some_and(|snapshot| {
-                snapshot.has_response_stage_candidate(request.resource_type.into())
-            }),
+        } => super::subresource::needs_response_pause(conn, owner, request),
         _ => false,
     };
     let handle_auth_requests = conn.target_fetch_handle_auth_requests_for_owner(owner);
@@ -496,7 +498,7 @@ fn admit_subresource_cleanup(
         CleanupSubresource::ContinueRequest {
             pending: request,
             request_id,
-        } if target.has_native_network_pause() => {
+        } if target.has_native_network_pause() || response_candidate => {
             super::state::PreparedSubresourceCorrelation::prepare_automatic(
                 conn,
                 owner,
@@ -677,10 +679,12 @@ impl CompletedSubresourceCleanup {
         }
         // An ACK belongs to the admitted native turn, never to a replacement
         // Page's mutable snapshot or network correlation table.
-        if binding
-            .as_ref()
-            .is_none_or(|binding| !conn.target_root_document_output_identity_is_current(binding))
-        {
+        let Some(binding) = binding else {
+            // Native network pauses publish their own settlements. Keep the
+            // request correlation until that output arrives.
+            return Some(plan);
+        };
+        if !conn.target_root_document_output_identity_is_current(&binding) {
             if let Some(correlation) = correlation {
                 correlation.rollback(conn);
             }

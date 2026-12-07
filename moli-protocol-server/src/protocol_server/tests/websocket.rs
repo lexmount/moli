@@ -14,6 +14,7 @@ mod inspector_json;
 mod navigation_debugger;
 mod prepared_document_actions;
 mod shared_script_cancellation;
+mod subresource_response_chain;
 mod target_message;
 
 fn assert_cdp_event_precedes_response(

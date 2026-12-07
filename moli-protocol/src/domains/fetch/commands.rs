@@ -7,7 +7,7 @@ use crate::automation::{
     DevToolsFailInterceptedRequestCommand, DevToolsFulfillInterceptedRequestCommand,
     DevToolsRequestFailure, DevToolsRequestId, FrontendProtocol,
 };
-use crate::conn::{CdpConnection, Cmd, CommandOwnerScope};
+use crate::conn::{CdpConnection, Cmd, CommandOwnerScope, SubresourceResponseStageOverride};
 use crate::domains::command_output::CommandOutputPlan;
 use crate::domains::{activity, page};
 use anyhow::Context as _;
@@ -257,6 +257,24 @@ fn start_devtools_continue_intercepted_request_command(
         &request_id,
     ) {
         let mut pending = pending;
+        let previous_response_overrides = pending.response_stage_overrides.len();
+        if command.intercept_response
+            && let Some(registration) =
+                super::response_interception::capture_request_response_override(
+                    conn,
+                    owner,
+                    action_session_id,
+                    command.context.protocol,
+                    |_| pending.request_stage_intercepts.clone(),
+                )
+        {
+            pending
+                .response_stage_overrides
+                .push(SubresourceResponseStageOverride {
+                    registration,
+                    request_id: request_id.clone(),
+                });
+        }
         let follows_redirect = pending.is_http_redirect
             && !pending
                 .request_stage_pause_state()
@@ -306,17 +324,12 @@ fn start_devtools_continue_intercepted_request_command(
         let method = method.or(chain_method);
         let post_data = post_data.map(Some).or(chain_body);
         let headers = command_headers.or(chain_headers);
-        pending.request_stage_chain = None;
-        let configured_response_stage = conn
-            .target_fetch_subresource_interception_snapshot_for_owner(owner)
-            .is_some_and(|snapshot| {
-                snapshot.has_response_stage_candidate(pending.resource_type.into())
-            });
-        let intercept_response = command.intercept_response || configured_response_stage;
+        let request_stage_chain = pending.request_stage_chain.take();
+        let intercept_response = super::subresource::needs_response_pause(conn, owner, &pending);
         let handle_auth_requests = conn.target_fetch_handle_auth_requests_for_owner(owner);
         let should_register =
             pending.resource_type != SubresourceResourceType::WebSocket || intercept_response;
-        let correlation = match if configured_response_stage && !command.intercept_response {
+        let correlation = match if intercept_response {
             PreparedSubresourceCorrelation::prepare_deferred_response_stage(
                 conn,
                 owner,
@@ -334,6 +347,10 @@ fn start_devtools_continue_intercepted_request_command(
         } {
             Some(correlation) => correlation,
             None => {
+                pending
+                    .response_stage_overrides
+                    .truncate(previous_response_overrides);
+                pending.request_stage_chain = request_stage_chain;
                 conn.register_pending_subresource_fetch_request_for_owner(
                     owner, request_id, pending,
                 );
@@ -362,6 +379,10 @@ fn start_devtools_continue_intercepted_request_command(
             Ok(pending_page) => pending_page,
             Err(message) => {
                 correlation.rollback(conn);
+                pending
+                    .response_stage_overrides
+                    .truncate(previous_response_overrides);
+                pending.request_stage_chain = request_stage_chain;
                 conn.register_pending_subresource_fetch_request_for_owner(
                     owner, request_id, pending,
                 );
@@ -1726,6 +1747,8 @@ mod protocol_neutral_tests {
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
             is_http_redirect: false,
+            request_stage_intercepts: Vec::new(),
+            response_stage_overrides: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
@@ -2026,6 +2049,8 @@ mod protocol_neutral_tests {
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
             is_http_redirect: false,
+            request_stage_intercepts: Vec::new(),
+            response_stage_overrides: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),

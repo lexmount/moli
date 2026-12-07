@@ -16,6 +16,8 @@ mod navigation_interception;
 pub(crate) use navigation_interception::prepare_navigation_request_pause;
 mod params;
 mod patterns;
+mod response_interception;
+pub(crate) use response_interception::response_stage_handlers;
 mod state;
 mod subresource;
 mod subresource_continuation;

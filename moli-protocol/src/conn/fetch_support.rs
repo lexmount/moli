@@ -200,8 +200,8 @@ impl PendingSubresourceFetchOwnerKind {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum NavigationResponseStageOverride {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FetchResponseStageRegistration {
     Fetch {
         session_id: Option<String>,
         lifetime: super::CommandWaitLifetime,
@@ -228,7 +228,7 @@ pub struct PendingFetchNavigation {
     pub navigation: NavigationDispatchState,
     pub(crate) request_cookie_report: Option<StoredCookieQueryReport>,
     pub intercept_response: bool,
-    pub(crate) response_stage_overrides: Vec<NavigationResponseStageOverride>,
+    pub(crate) response_stage_overrides: Vec<FetchResponseStageRegistration>,
 }
 
 impl PendingFetchNavigation {
@@ -307,7 +307,7 @@ pub struct PendingFetchAuthNavigation {
     pub auth_response: Arc<NetworkFetchResult<RawResponse>>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
-    pub(crate) response_stage_overrides: Vec<NavigationResponseStageOverride>,
+    pub(crate) response_stage_overrides: Vec<FetchResponseStageRegistration>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
 
@@ -358,7 +358,7 @@ pub struct PausedDocumentTransfer {
     navigation: NavigationDispatchState,
     interception_session_id: Option<String>,
     interception_owner_kind: PendingSubresourceFetchOwnerKind,
-    remaining_response_handlers: std::collections::VecDeque<NavigationResponseStageOverride>,
+    remaining_response_handlers: std::collections::VecDeque<FetchResponseStageRegistration>,
     response_code_override: Option<u16>,
     response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     fulfilled: bool,
@@ -847,7 +847,7 @@ impl PendingDocumentBodyRead {
 impl PausedDocumentTransfer {
     pub(crate) fn with_response_handlers(
         mut self,
-        remaining: Vec<NavigationResponseStageOverride>,
+        remaining: Vec<FetchResponseStageRegistration>,
         fulfilled: bool,
     ) -> Self {
         self.remaining_response_handlers = remaining.into();
@@ -855,7 +855,7 @@ impl PausedDocumentTransfer {
         self
     }
 
-    pub(crate) fn next_response_handler(&mut self) -> Option<NavigationResponseStageOverride> {
+    pub(crate) fn next_response_handler(&mut self) -> Option<FetchResponseStageRegistration> {
         self.remaining_response_handlers.pop_front()
     }
 
@@ -1601,7 +1601,15 @@ pub struct PendingSubresourceFetchRequest {
     pub resource_type: SubresourceResourceType,
     pub websocket_socket_id: Option<u64>,
     pub(crate) is_http_redirect: bool,
+    pub(crate) request_stage_intercepts: Vec<DevToolsNetworkInterceptId>,
+    pub(crate) response_stage_overrides: Vec<SubresourceResponseStageOverride>,
     pub request_stage_chain: Option<Box<PendingSubresourceFetchRequestStageChain>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SubresourceResponseStageOverride {
+    pub(crate) registration: FetchResponseStageRegistration,
+    pub(crate) request_id: String,
 }
 
 impl PendingSubresourceFetchRequest {
@@ -1886,6 +1894,7 @@ pub struct PendingSubresourceFetchAuthRequest {
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
+    pub(crate) response_stage_overrides: Vec<SubresourceResponseStageOverride>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
 

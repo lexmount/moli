@@ -297,6 +297,8 @@ fn prepare_subresource_fetch_pause_sources(
                 is_http_redirect: redirect
                     .as_ref()
                     .is_some_and(super::helpers::follows_http_loader),
+                request_stage_intercepts: Vec::new(),
+                response_stage_overrides: Vec::new(),
                 request_stage_chain: None,
             };
             if fetch_snapshot.matching_request_stage(resource_type, &info.url)
@@ -412,6 +414,11 @@ fn prepare_subresource_fetch_pause_sources(
         let Some(residence) = residence.clone() else {
             continue;
         };
+        let blocked_intercepts = fetch_snapshot.matching_network_intercepts(
+            FetchRequestStage::Request,
+            resource_type,
+            &info.url,
+        );
         let pending = PendingSubresourceFetchRequest {
             residence,
             owner_session_id: None,
@@ -427,13 +434,16 @@ fn prepare_subresource_fetch_pause_sources(
             is_http_redirect: redirect
                 .as_ref()
                 .is_some_and(super::helpers::follows_http_loader),
+            request_stage_intercepts: if first_pause_session.owner_kind
+                == PendingSubresourceFetchOwnerKind::NetworkOrBidi
+            {
+                blocked_intercepts.clone()
+            } else {
+                Vec::new()
+            },
+            response_stage_overrides: Vec::new(),
             request_stage_chain: None,
         };
-        let blocked_intercepts = fetch_snapshot.matching_network_intercepts(
-            FetchRequestStage::Request,
-            resource_type,
-            &info.url,
-        );
         let mut remaining_sessions = Vec::new();
         for session in request_stage_pause_sessions.into_iter().skip(1) {
             let (next_request_id, redirected_request_id) = if let Some(ids) = child_fetch_ids
@@ -729,6 +739,19 @@ fn blocked_intercepts_from_fetch_payload(payload: &Value) -> Vec<DevToolsNetwork
         .collect()
 }
 
+pub(super) fn needs_response_pause(
+    conn: &CdpConnection,
+    owner: &CommandOwnerScope,
+    request: &PendingSubresourceFetchRequest,
+) -> bool {
+    !request.response_stage_overrides.is_empty()
+        || conn
+            .target_fetch_subresource_interception_snapshot_for_owner(owner)
+            .is_some_and(|snapshot| {
+                snapshot.has_response_stage_candidate(request.resource_type.into())
+            })
+}
+
 pub(super) fn next_chained_subresource_request_pause_event(
     conn: &mut CdpConnection,
     mut pending: PendingSubresourceFetchRequest,
@@ -752,6 +775,7 @@ pub(super) fn next_chained_subresource_request_pause_event(
     };
     pending.action_session_id = next.session_id.clone();
     pending.owner_kind = next.owner_kind;
+    pending.request_stage_intercepts = next.blocked_intercepts.clone();
     let mut payload = subresource_request_paused_payload(
         &next.request_id,
         &pending,
@@ -934,6 +958,8 @@ mod tests {
             resource_type: info.resource_type,
             websocket_socket_id: None,
             is_http_redirect: false,
+            request_stage_intercepts: Vec::new(),
+            response_stage_overrides: Vec::new(),
             request_stage_chain: None,
         };
         let network_output = TargetSubresourceFetchPauseNetworkOutput::from_pending_fetch_info(
