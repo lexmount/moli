@@ -467,6 +467,13 @@ pub(super) struct ElementAriaStringReflectionDeclaration {
     )]
     aria_col_index: (),
     #[webapi(
+        accessor_property = "ariaColIndexText",
+        getter = aria_attribute_getter_callback,
+        setter = aria_string_attribute_setter_callback,
+        data = v8str(scope, "aria-colindextext")
+    )]
+    aria_col_index_text: (),
+    #[webapi(
         accessor_property = "ariaColSpan",
         getter = aria_attribute_getter_callback,
         setter = aria_string_attribute_setter_callback,
@@ -480,6 +487,13 @@ pub(super) struct ElementAriaStringReflectionDeclaration {
         data = v8str(scope, "aria-current")
     )]
     aria_current: (),
+    #[webapi(
+        accessor_property = "ariaDescription",
+        getter = aria_attribute_getter_callback,
+        setter = aria_string_attribute_setter_callback,
+        data = v8str(scope, "aria-description")
+    )]
+    aria_description: (),
     #[webapi(
         accessor_property = "ariaDisabled",
         getter = aria_attribute_getter_callback,
@@ -634,6 +648,13 @@ pub(super) struct ElementAriaStringReflectionDeclaration {
         data = v8str(scope, "aria-rowindex")
     )]
     aria_row_index: (),
+    #[webapi(
+        accessor_property = "ariaRowIndexText",
+        getter = aria_attribute_getter_callback,
+        setter = aria_string_attribute_setter_callback,
+        data = v8str(scope, "aria-rowindextext")
+    )]
+    aria_row_index_text: (),
     #[webapi(
         accessor_property = "ariaRowSpan",
         getter = aria_attribute_getter_callback,

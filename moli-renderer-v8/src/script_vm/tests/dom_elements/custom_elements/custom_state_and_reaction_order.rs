@@ -1311,7 +1311,8 @@ fn element_internals_aria_strings_use_nullable_dom_string_conversion() {
                 }
               }
               customElements.define("wpt-aria-internals-element", AriaInternalsElement);
-              const internals = new AriaInternalsElement().internals;
+              const element = new AriaInternalsElement();
+              const internals = element.internals;
               if (internals.role !== null || internals.ariaLabel !== null) {
                 throw new Error("unset ARIA strings should be null");
               }
@@ -1319,6 +1320,27 @@ fn element_internals_aria_strings_use_nullable_dom_string_conversion() {
               internals.ariaLabel = { toString() { return "Save"; } };
               if (internals.role !== "7" || internals.ariaLabel !== "Save") {
                 throw new Error("ARIA strings should use DOMString conversion");
+              }
+              for (const [property, attribute] of [
+                ["ariaColIndexText", "aria-colindextext"],
+                ["ariaDescription", "aria-description"],
+                ["ariaRowIndexText", "aria-rowindextext"]
+              ]) {
+                if (element[property] !== null || internals[property] !== null) {
+                  throw new Error(`unset ${property} should be null`);
+                }
+                internals[property] = 7;
+                element[property] = { toString() { return "author value"; } };
+                if (internals[property] !== "7" ||
+                    element[property] !== "author value" ||
+                    element.getAttribute(attribute) !== "author value") {
+                  throw new Error(`${property} should reflect separate DOMString values`);
+                }
+                internals[property] = undefined;
+                element[property] = null;
+                if (internals[property] !== null || element.hasAttribute(attribute)) {
+                  throw new Error(`nullish ${property} should clear the values`);
+                }
               }
               const target = document.createElement("div");
               const references = [target];

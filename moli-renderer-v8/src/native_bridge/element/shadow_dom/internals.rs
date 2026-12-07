@@ -130,6 +130,13 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     )]
     aria_col_index: (),
     #[webapi(
+        accessor_property = "ariaColIndexText",
+        getter = element_internals_value_getter_callback,
+        setter = element_internals_value_setter_callback,
+        data = v8str(scope, "ariaColIndexText")
+    )]
+    aria_col_index_text: (),
+    #[webapi(
         accessor_property = "ariaColSpan",
         getter = element_internals_value_getter_callback,
         setter = element_internals_value_setter_callback,
@@ -143,6 +150,13 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
         data = v8str(scope, "ariaCurrent")
     )]
     aria_current: (),
+    #[webapi(
+        accessor_property = "ariaDescription",
+        getter = element_internals_value_getter_callback,
+        setter = element_internals_value_setter_callback,
+        data = v8str(scope, "ariaDescription")
+    )]
+    aria_description: (),
     #[webapi(
         accessor_property = "ariaDisabled",
         getter = element_internals_value_getter_callback,
@@ -297,6 +311,13 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
         data = v8str(scope, "ariaRowIndex")
     )]
     aria_row_index: (),
+    #[webapi(
+        accessor_property = "ariaRowIndexText",
+        getter = element_internals_value_getter_callback,
+        setter = element_internals_value_setter_callback,
+        data = v8str(scope, "ariaRowIndexText")
+    )]
+    aria_row_index_text: (),
     #[webapi(
         accessor_property = "ariaRowSpan",
         getter = element_internals_value_getter_callback,
