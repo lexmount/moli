@@ -507,11 +507,6 @@ fn admit_subresource_cleanup(
                 owner,
                 Some(request_id.clone()),
                 request.clone(),
-                if response_candidate {
-                    super::subresource_continuation::SubresourceResponseInterception::Candidate
-                } else {
-                    super::subresource_continuation::SubresourceResponseInterception::None
-                },
             )
         }
         CleanupSubresource::ContinueAuth {
@@ -519,11 +514,9 @@ fn admit_subresource_cleanup(
             pending,
         } if pending.intercept_response => {
             let continued = super::auth::continued_subresource_request(pending);
-            Some(
-                super::state::PreparedSubresourceCorrelation::prepare_deferred_response_stage(
-                    conn, owner, request_id, &continued,
-                )?,
-            )
+            Some(super::state::PreparedSubresourceCorrelation::prepare(
+                conn, owner, request_id, &continued, true,
+            )?)
         }
         _ => None,
     };

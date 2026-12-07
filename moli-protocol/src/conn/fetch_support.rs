@@ -56,6 +56,7 @@ impl FetchInterceptionPattern {
     }
 }
 
+#[cfg(test)]
 pub fn matching_fetch_pattern<'a>(
     patterns: &'a [FetchInterceptionPattern],
     resource_type: DevToolsNetworkResourceType,
@@ -174,18 +175,6 @@ pub fn fetch_subresource_interception_config_for_patterns(
             )
         })
         .collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseStageUrlMatchPolicy {
-    AlreadyMatched,
-    MatchFinalUrl,
-}
-
-impl ResponseStageUrlMatchPolicy {
-    pub(crate) fn requires_final_url_match(self) -> bool {
-        self == Self::MatchFinalUrl
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1989,10 +1978,9 @@ pub struct PendingSubresourceFetchRequestStage {
 
 #[derive(Debug, Clone)]
 pub struct InFlightSubresourceFetchRequest {
+    /// Correlation retained by the target until the native load reaches its next stage.
     pub request_id: Option<String>,
     pub pending: PendingSubresourceFetchRequest,
-    pub response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
-    pub response_stage_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
 }
 
 /// Exact protocol-side request state claimed together with one renderer

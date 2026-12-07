@@ -3,14 +3,13 @@ use anyhow::{Context as _, Result};
 
 use super::resource_target::ResourceTargetStateMut;
 use super::*;
-use crate::automation::{DevToolsNetworkInterceptId, DevToolsNetworkResourceType};
 use crate::conn::IoStreamState;
 use crate::conn::state::{
     TargetFetchConfig, TargetFetchOwner, TargetFetchSubresourceInterceptionSnapshot,
 };
 use crate::conn::{
     CommandOwnerScope, CompletedFetchResponseBodyStreamReadDispatch, FetchInterceptionPattern,
-    FetchRequestStage, PausedDocumentTransfer, PendingFetchAuthNavigation, PendingFetchNavigation,
+    PausedDocumentTransfer, PendingFetchAuthNavigation, PendingFetchNavigation,
     PendingFetchResponseBodyStreamRead, PendingFetchResponseBodyStreamReadStart,
     PendingSubresourceFetchAuthRequest, PendingSubresourceFetchRequest,
     PendingSubresourceFetchResponseRequest,
@@ -114,14 +113,6 @@ impl CdpConnection {
             .map(|config| config.subresource_interception_snapshot())
     }
 
-    pub(crate) fn target_fetch_event_session_id_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<String> {
-        self.target_session_owner_aggregate_fetch_config_for_owner(owner)
-            .and_then(|config| config.session_id().map(str::to_owned))
-    }
-
     pub(crate) fn target_fetch_handle_auth_requests_for_owner(
         &self,
         owner: &CommandOwnerScope,
@@ -137,28 +128,6 @@ impl CdpConnection {
     ) -> bool {
         self.target_session_owner_aggregate_fetch_config_for_owner(owner)
             .is_some_and(|config| config.matches_auth_required(url))
-    }
-
-    pub(crate) fn target_fetch_matching_auth_required_network_intercepts_for_target(
-        &self,
-        target_id: &str,
-        url: &url::Url,
-    ) -> Vec<DevToolsNetworkInterceptId> {
-        self.target_fetch_config_for_target(target_id)
-            .map(|config| config.matching_auth_required_network_intercepts(url))
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn target_fetch_matching_network_intercepts_for_target(
-        &self,
-        target_id: &str,
-        request_stage: FetchRequestStage,
-        resource_type: DevToolsNetworkResourceType,
-        url: &url::Url,
-    ) -> Vec<DevToolsNetworkInterceptId> {
-        self.target_fetch_config_for_target(target_id)
-            .map(|config| config.matching_network_intercepts(request_stage, resource_type, url))
-            .unwrap_or_default()
     }
 
     fn target_fetch_config_for_target(&self, target_id: &str) -> Option<TargetFetchConfig> {
@@ -896,46 +865,6 @@ impl CdpConnection {
             })
     }
 
-    pub(crate) fn register_in_flight_response_stage_subresource_fetch_request_for_owner(
-        &mut self,
-        owner: &CommandOwnerScope,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-        response_stage_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
-    ) -> bool {
-        if !self.pending_subresource_fetch_request_residence_is_current(&pending) {
-            return false;
-        }
-        self.resource_target_state_mut_for_owner(owner)
-            .is_some_and(|mut owner| {
-                owner.register_in_flight_response_stage_subresource_fetch_request(
-                    request_id,
-                    pending,
-                    response_stage_blocked_intercepts,
-                );
-                true
-            })
-    }
-
-    pub(crate) fn register_in_flight_deferred_response_stage_subresource_fetch_request_for_owner(
-        &mut self,
-        owner: &CommandOwnerScope,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-    ) -> bool {
-        if !self.pending_subresource_fetch_request_residence_is_current(&pending) {
-            return false;
-        }
-        self.resource_target_state_mut_for_owner(owner)
-            .is_some_and(|mut owner| {
-                owner.register_in_flight_subresource_fetch_request_with_response_match_policy(
-                    request_id,
-                    pending,
-                    crate::conn::ResponseStageUrlMatchPolicy::MatchFinalUrl,
-                )
-            })
-    }
-
     pub(crate) fn register_pending_subresource_fetch_auth_request_for_session_owner(
         &mut self,
         session_id: Option<&str>,
@@ -1308,48 +1237,6 @@ impl ResourceTargetStateMut<'_> {
         );
         self.fetch_owner
             .register_in_flight_subresource_fetch_request(request_id, pending);
-        true
-    }
-
-    fn register_in_flight_response_stage_subresource_fetch_request(
-        &mut self,
-        request_id: Option<String>,
-        mut pending: PendingSubresourceFetchRequest,
-        response_stage_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
-    ) -> bool {
-        self.bind_subresource_request(
-            pending.network_request_handle,
-            &pending.network_request_id,
-            &mut pending.owner_session_id,
-            &mut pending.action_session_id,
-        );
-        self.fetch_owner
-            .register_in_flight_response_stage_subresource_fetch_request(
-                request_id,
-                pending,
-                response_stage_blocked_intercepts,
-            );
-        true
-    }
-
-    fn register_in_flight_subresource_fetch_request_with_response_match_policy(
-        &mut self,
-        request_id: Option<String>,
-        mut pending: PendingSubresourceFetchRequest,
-        response_stage_url_match_policy: crate::conn::ResponseStageUrlMatchPolicy,
-    ) -> bool {
-        self.bind_subresource_request(
-            pending.network_request_handle,
-            &pending.network_request_id,
-            &mut pending.owner_session_id,
-            &mut pending.action_session_id,
-        );
-        self.fetch_owner
-            .register_in_flight_subresource_fetch_request_with_response_match_policy(
-                request_id,
-                pending,
-                response_stage_url_match_policy,
-            );
         true
     }
 

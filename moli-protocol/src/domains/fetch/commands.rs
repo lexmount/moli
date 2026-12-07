@@ -322,22 +322,13 @@ fn start_devtools_continue_intercepted_request_command(
         let handle_auth_requests = conn.target_fetch_handle_auth_requests_for_owner(owner);
         let should_register =
             pending.resource_type != SubresourceResourceType::WebSocket || intercept_response;
-        let correlation = match if intercept_response {
-            PreparedSubresourceCorrelation::prepare_deferred_response_stage(
-                conn,
-                owner,
-                &request_id,
-                &pending,
-            )
-        } else {
-            PreparedSubresourceCorrelation::prepare(
-                conn,
-                owner,
-                &request_id,
-                &pending,
-                should_register,
-            )
-        } {
+        let correlation = match PreparedSubresourceCorrelation::prepare(
+            conn,
+            owner,
+            &request_id,
+            &pending,
+            should_register,
+        ) {
             Some(correlation) => correlation,
             None => {
                 pending

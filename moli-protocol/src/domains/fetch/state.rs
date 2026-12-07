@@ -12,7 +12,7 @@ use super::patterns::validate_request_id;
 /// subresource completion. The command keeps this token only so a failed
 /// renderer dispatch can remove the prepared entry again.
 #[derive(Debug, Clone)]
-pub(super) struct PreparedSubresourceCorrelation {
+pub(in crate::domains) struct PreparedSubresourceCorrelation {
     internal_id: u64,
     registered: bool,
     owner_scope: CommandOwnerScope,
@@ -53,7 +53,7 @@ impl PreparedSubresourceCorrelation {
             )
     }
 
-    pub(super) fn rollback(self, conn: &mut CdpConnection) {
+    pub(in crate::domains) fn rollback(self, conn: &mut CdpConnection) {
         if self.registered {
             conn.rollback_in_flight_subresource_fetch_request_for_owner(
                 &self.owner_scope,
@@ -63,54 +63,20 @@ impl PreparedSubresourceCorrelation {
         }
     }
 
-    pub(super) fn prepare_deferred_response_stage(
-        conn: &mut CdpConnection,
-        owner: &CommandOwnerScope,
-        request_id: &str,
-        pending: &PendingSubresourceFetchRequest,
-    ) -> Option<Self> {
-        if !conn.register_in_flight_deferred_response_stage_subresource_fetch_request_for_owner(
-            owner,
-            Some(request_id.to_owned()),
-            pending.clone(),
-        ) {
-            return None;
-        }
-        Some(Self {
-            internal_id: pending.internal_id,
-            registered: true,
-            owner_scope: owner.clone(),
-            network_request_id: pending.network_request_id.clone(),
-        })
-    }
-
-    pub(super) fn prepare_automatic(
+    pub(in crate::domains) fn prepare_automatic(
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
         request_id: Option<String>,
         pending: PendingSubresourceFetchRequest,
-        response: super::subresource_continuation::SubresourceResponseInterception,
     ) -> Option<Self> {
-        use super::subresource_continuation::SubresourceResponseInterception;
         let correlation = Self {
             internal_id: pending.internal_id,
             registered: true,
             owner_scope: owner.clone(),
             network_request_id: pending.network_request_id.clone(),
         };
-        let registered = match response {
-            SubresourceResponseInterception::None => conn
-                .register_in_flight_subresource_fetch_request_for_owner(owner, request_id, pending),
-            SubresourceResponseInterception::Matched(intercepts) => conn
-                .register_in_flight_response_stage_subresource_fetch_request_for_owner(
-                    owner, request_id, pending, intercepts,
-                ),
-            SubresourceResponseInterception::Candidate => conn
-                .register_in_flight_deferred_response_stage_subresource_fetch_request_for_owner(
-                    owner, request_id, pending,
-                ),
-        };
-        registered.then_some(correlation)
+        conn.register_in_flight_subresource_fetch_request_for_owner(owner, request_id, pending)
+            .then_some(correlation)
     }
 }
 
@@ -297,7 +263,6 @@ mod tests {
                 &owner,
                 Some("FETCH-original".into()),
                 original_request,
-                super::super::subresource_continuation::SubresourceResponseInterception::Candidate,
             )
             .unwrap();
             conn.browser_context_by_id_mut("BID-correlation")

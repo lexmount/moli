@@ -58,14 +58,12 @@ pub(crate) use helpers::request_paused_background_event;
 use helpers::response_headers_from_params;
 #[cfg(test)]
 pub(crate) use helpers::{emit_auth_required, extract_auth_challenge, request_auth_for_challenge};
-pub(crate) use helpers::{
-    pending_subresource_auth_required_event,
-    pending_subresource_response_stage_request_paused_event, populate_auth_challenge_origin,
-};
+pub(crate) use helpers::{pending_subresource_auth_required_event, populate_auth_challenge_origin};
 #[cfg(test)]
 pub(crate) use moli_fetch::url_pattern_matches;
 use params::EnableParams;
 use patterns::supported_pattern_config;
+pub(in crate::domains) use state::PreparedSubresourceCorrelation;
 pub(crate) use subresource::{
     emit_subresource_fetch_pause_outputs,
     subresource_fetch_pause_prepared_outputs_for_renderer_record,
@@ -73,7 +71,7 @@ pub(crate) use subresource::{
 };
 pub(in crate::domains) use subresource::{
     next_subresource_response_pause_event, pending_subresource_response,
-    subresource_response_handlers,
+    subresource_interception_snapshot, subresource_response_handlers,
 };
 
 pub(in crate::domains) fn prepare_owner_disposal(
