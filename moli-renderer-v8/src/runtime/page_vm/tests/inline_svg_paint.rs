@@ -607,7 +607,7 @@ async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_con
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn svg_text_length_uses_inferred_viewport_in_nested_iframes() {
+async fn svg_text_length_uses_published_viewport_in_nested_iframes() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
         let mut page = test_page_vm_with_loader_and_document_url(
@@ -617,38 +617,51 @@ async fn svg_text_length_uses_inferred_viewport_in_nested_iframes() {
         );
         let vm = page.vm_mut();
         vm.set_layout_policy(LayoutPolicy::Lazy);
-        assert_eq!(
-            vm.eval(
-                r##"
+        vm.eval(
+            r##"
+                document.body.style.margin = '0';
                 const outer = document.createElement('iframe');
-                outer.style.width = '200px';
+                outer.style.cssText = 'width: 200px; height: 100px; border: 0';
                 document.body.append(outer);
-                const inner = outer.contentDocument.createElement('iframe');
-                inner.style.width = '75%';
-                outer.contentDocument.body.append(inner);
-
+                outer.contentDocument.body.style.margin = '0';
+                outer.contentDocument.body.innerHTML = `
+                    <div style="display: flex; width: 200px">
+                        <div style="flex: 0 0 100px"></div>
+                        <iframe style="width: 180px; min-width: 0; height: 80px; border: 0"></iframe>
+                    </div>`;
+                const inner = outer.contentDocument.querySelector('iframe');
                 const doc = inner.contentDocument;
+                doc.body.style.margin = '0';
                 doc.head.innerHTML = `<style>
                     #responsive { font-size: 12px }
                     @media (min-width: 140px) {
                         #responsive { font-size: 24px }
                     }
                 </style>`;
-                doc.body.innerHTML = `<svg width="140" height="80" style="font-family: monospace">
-                    <text id="fixed" style="font-size: 24px" y="24">MMMM</text>
-                    <text id="responsive" y="56">MMMM</text>
+                doc.body.innerHTML = `<svg width="100" height="80" style="font-family: monospace">
+                    <text id="wide" font-size="24" y="24">MMMM</text>
+                    <text id="narrow" font-size="12" y="42">MMMM</text>
+                    <text id="responsive" y="64">MMMM</text>
                 </svg>`;
-                const fixed = doc.getElementById('fixed').getComputedTextLength();
-                const responsive = doc.getElementById('responsive').getComputedTextLength();
-                JSON.stringify([fixed > 0, responsive === fixed]);
-            "##
-            )?,
-            "[true,true]"
+                const textMatches = expected => {
+                    const length = id => doc.getElementById(id).getComputedTextLength();
+                    return length('wide') > length('narrow') && length('narrow') > 0
+                        && length('responsive') === length(expected);
+                };
+            "##,
+        )?;
+        assert_eq!(vm.eval("textMatches('wide')")?, "true", "authored width");
+
+        vm.publish_layout_for_test()?;
+        assert_eq!(
+            vm.eval("JSON.stringify([inner.getBoundingClientRect().width, inner.contentWindow.innerWidth])")?,
+            "[100,100]"
         );
+        assert_eq!(vm.eval("textMatches('narrow')")?, "true", "used Flex size");
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("SVG text measurement uses the inferred iframe viewport");
+    .expect("SVG text measurement uses the published iframe viewport");
 }
 
 #[tokio::test(flavor = "current_thread")]

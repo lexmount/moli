@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[cfg(feature = "devtools")]
 use moli_layout::RetainedLayoutWorld;
@@ -125,30 +125,16 @@ impl DocumentLayoutState {
         main_document: DomHandle,
         consume: impl FnOnce(&mut DocumentWebFontState, &mut DocumentLayoutServices) -> T,
     ) -> T {
-        if document == main_document {
-            return consume(
-                &mut self.web_fonts,
-                self.latest_layout
-                    .main
-                    .services
-                    .get_mut()
-                    .get_or_insert_with(Default::default),
-            );
-        }
-        let fonts = self
-            .embedded_web_fonts
-            .get_or_insert_with(Default::default)
-            .entry(document)
-            .or_default();
-        let services = self
-            .latest_layout
-            .embedded
-            .entry(document)
-            .or_default()
-            .services
-            .get_mut()
-            .get_or_insert_with(Default::default);
-        consume(fonts, services)
+        let services = self.layout_services_for_document(document, main_document);
+        let fonts = if document == main_document {
+            &mut self.web_fonts
+        } else {
+            self.embedded_web_fonts
+                .get_or_insert_with(Default::default)
+                .entry(document)
+                .or_default()
+        };
+        consume(fonts, &mut services.borrow_mut())
     }
 
     pub(super) fn retire_embedded_document_fonts(&mut self, document: DomHandle) {
@@ -156,7 +142,7 @@ impl DocumentLayoutState {
             if fonts.remove(&document).is_some()
                 && let Some(slot) = self.latest_layout.embedded.get_mut(&document)
             {
-                *slot.services.get_mut() = None;
+                slot.services.take();
             }
             if fonts.is_empty() {
                 self.embedded_web_fonts = None;
@@ -172,44 +158,25 @@ impl DocumentLayoutState {
         self.visual_state_generation = self.visual_state_generation.saturating_add(1);
     }
 
+    pub(super) fn layout_services_for_document(
+        &mut self,
+        document: DomHandle,
+        main_document: DomHandle,
+    ) -> Rc<RefCell<DocumentLayoutServices>> {
+        Rc::clone(
+            self.ensure_document_layout(document, main_document)
+                .layout_services(),
+        )
+    }
+
     pub(crate) fn with_services_for_document<T>(
         &mut self,
         document: DomHandle,
         main_document: DomHandle,
         consume: impl FnOnce(&mut DocumentLayoutServices, &mut HashMap<DomHandle, DocumentLayout>) -> T,
     ) -> T {
-        if document == main_document {
-            return consume(
-                self.latest_layout
-                    .main
-                    .services
-                    .get_mut()
-                    .get_or_insert_with(Default::default),
-                &mut self.latest_layout.embedded,
-            );
-        }
-
-        // Remove the exact child service while its recursive pass runs so the
-        // same map can lend distinct services to nested documents. Reinsert on
-        // every ordinary Result path; no pointer into the map escapes.
-        let mut services = self
-            .latest_layout
-            .embedded
-            .entry(document)
-            .or_default()
-            .services
-            .get_mut()
-            .take()
-            .unwrap_or_default();
-        let output = consume(&mut services, &mut self.latest_layout.embedded);
-        *self
-            .latest_layout
-            .embedded
-            .entry(document)
-            .or_default()
-            .services
-            .get_mut() = Some(services);
-        output
+        let services = self.layout_services_for_document(document, main_document);
+        consume(&mut services.borrow_mut(), &mut self.latest_layout.embedded)
     }
 
     pub(super) fn retain_live_embedded_document_services(
@@ -263,12 +230,20 @@ impl DocumentLayoutState {
         }
     }
 
-    pub(super) fn invalidate_document_resources(&mut self, document: DomHandle, main: DomHandle) {
-        let slot = if document == main {
+    fn ensure_document_layout(
+        &mut self,
+        document: DomHandle,
+        main: DomHandle,
+    ) -> &mut DocumentLayout {
+        if document == main {
             &mut self.latest_layout.main
         } else {
             self.latest_layout.embedded.entry(document).or_default()
-        };
+        }
+    }
+
+    pub(super) fn invalidate_document_resources(&mut self, document: DomHandle, main: DomHandle) {
+        let slot = self.ensure_document_layout(document, main);
         slot.resource_revision = slot.resource_revision.saturating_add(1);
     }
 
@@ -471,14 +446,9 @@ impl DocumentLayoutState {
         resources: impl IntoIterator<Item = &'a StylesheetLoadBlockingResource>,
     ) -> bool {
         if document == main_document {
-            return self.web_fonts.retain_active_slots(
-                resources,
-                self.latest_layout
-                    .main
-                    .services
-                    .get_mut()
-                    .get_or_insert_with(Default::default),
-            );
+            return self.with_web_fonts_for_document(document, main_document, |fonts, services| {
+                fonts.retain_active_slots(resources, services)
+            });
         }
         let mut resources = resources.into_iter().peekable();
         if resources.peek().is_some() {
@@ -493,10 +463,10 @@ impl DocumentLayoutState {
             && let Some(services) = self
                 .latest_layout
                 .embedded
-                .get_mut(&document)
-                .and_then(|slot| slot.services.get_mut().as_mut())
+                .get(&document)
+                .and_then(|slot| slot.services.get())
         {
-            return fonts.retain_active_slots(resources, services);
+            return fonts.retain_active_slots(resources, &mut services.borrow_mut());
         }
         false
     }
@@ -570,9 +540,8 @@ impl DocumentLayoutState {
             self.latest_layout
                 .main
                 .services
-                .borrow()
-                .as_ref()
-                .map_or(0, DocumentLayoutServices::web_font_count),
+                .get()
+                .map_or(0, |services| services.borrow().web_font_count()),
         )
     }
 }

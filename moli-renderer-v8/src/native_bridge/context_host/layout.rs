@@ -1,9 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 use moli_layout::{
-    FramePlacement, FrozenLayoutTree, GeometryProvider, LayoutAnswers, LayoutError,
-    LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutQuery,
+    DocumentLayoutServices, FramePlacement, FrozenLayoutTree, GeometryProvider, LayoutAnswers,
+    LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutQuery,
     LayoutQueryAnswer, LayoutQueryBatch, LayoutSize, LayoutTransform2D, LayoutViewport,
 };
 use moli_page_types::LayoutPolicy;
@@ -487,13 +491,12 @@ impl PageScriptHost {
     pub(crate) fn with_font_services<T>(
         &self,
         document: DomHandle,
-        consume: impl FnOnce(&mut moli_layout::DocumentLayoutServices) -> T,
+        consume: impl FnOnce(&mut DocumentLayoutServices) -> T,
     ) -> T {
-        self.document_layout_state
-            .borrow_mut()
-            .with_services_for_document(document, self.document_handle(), |services, _| {
-                consume(services)
-            })
+        let services = self
+            .layout_services_for_document(document)
+            .expect("font services need an accessible Document layout slot");
+        consume(&mut services.borrow_mut())
     }
 
     pub(crate) fn invalidate_document_font_layout(&self, document: DomHandle) {
@@ -932,14 +935,13 @@ impl PageScriptHost {
     /// The callback cannot retain the tree or force a refresh. Consumers
     /// such as lazy-image admission may combine this sampled geometry with
     /// cheap live browser state, but must tolerate the snapshot being absent
-    /// or stale after DOM/style mutation. A snapshot is also unavailable while
-    /// SVG text measurement borrows layout services and resolves iframe styles.
+    /// or stale after DOM/style mutation.
     pub(crate) fn with_latest_layout_tree_for_document<T>(
         &self,
         document: DomHandle,
         inspect: impl FnOnce(&FrozenLayoutTree<DomHandle>) -> T,
     ) -> Option<T> {
-        let state = self.document_layout_state.try_borrow().ok()?;
+        let state = self.document_layout_state.borrow();
         let member = state.latest_layout.member(document)?;
         self.layout_member_is_live(document, member)
             .then(|| inspect(&member.tree))
@@ -1080,26 +1082,46 @@ impl PageScriptHost {
         self.child_browsing_context_child_is_same_origin(None, frame)
     }
 
+    fn layout_services_for_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<Rc<RefCell<DocumentLayoutServices>>> {
+        let main = self.document_handle();
+        let existing = self
+            .document_layout_state
+            .try_borrow()
+            .ok()?
+            .document_layout(document, main)
+            .map(|slot| Rc::clone(slot.layout_services()));
+        existing.or_else(|| {
+            let mut state = self.document_layout_state.try_borrow_mut().ok()?;
+            Some(state.layout_services_for_document(document, main))
+        })
+    }
+
     pub(crate) fn with_inline_svg_text_services<R>(
         &self,
         document: DomHandle,
-        use_services: impl FnOnce(Option<&mut moli_layout::DocumentLayoutServices>) -> R,
+        use_services: impl FnOnce(Option<&mut DocumentLayoutServices>) -> R,
     ) -> R {
-        let Ok(mut state) = self.document_layout_state.try_borrow_mut() else {
+        // Resolving text styles can read the published iframe viewport. The
+        // service handle lets that read proceed without borrowing layout state here.
+        let Some(services) = self.layout_services_for_document(document) else {
             return use_services(None);
         };
-        state.with_services_for_document(document, self.document_handle(), |services, _| {
-            self.with_inline_svg_font_declarations(document, services, |services| {
-                use_services(Some(services))
-            })
+        let Ok(mut services) = services.try_borrow_mut() else {
+            return use_services(None);
+        };
+        self.with_inline_svg_font_declarations(document, &mut services, |services| {
+            use_services(Some(services))
         })
     }
 
     pub(super) fn with_inline_svg_font_declarations<R>(
         &self,
         document: DomHandle,
-        services: &mut moli_layout::DocumentLayoutServices,
-        use_services: impl FnOnce(&mut moli_layout::DocumentLayoutServices) -> R,
+        services: &mut DocumentLayoutServices,
+        use_services: impl FnOnce(&mut DocumentLayoutServices) -> R,
     ) -> R {
         if services.has_stylesheet_web_fonts()
             && let Some(resources) = self.stylesheet_resource_snapshot_for_document(document)
@@ -1203,10 +1225,10 @@ impl PageScriptHost {
                     .published
                     .as_ref()
                     .and_then(|member| member.work.as_deref());
-                let mut services = slot.services.borrow_mut();
+                let mut services = slot.layout_services().borrow_mut();
                 resolved.extend(self.with_inline_svg_font_declarations(
                     document,
-                    services.get_or_insert_with(Default::default),
+                    &mut services,
                     |services| {
                         crate::layout_renderer::prepare_svg_geometry_for_layout(
                             self,

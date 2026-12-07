@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutSize, LayoutTransform2D, LayoutViewport,
@@ -12,13 +16,18 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct DocumentLayout {
-    // Lazy SVG paint can need shaping or embedded CSS layout while reading
-    // this same Document's published tree.
-    pub(crate) services: RefCell<Option<DocumentLayoutServices>>,
+    // Text shaping can consult published geometry while using these services.
+    pub(crate) services: OnceCell<Rc<RefCell<DocumentLayoutServices>>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
     pub(crate) resource_revision: u64,
     /// Measurements from the current inputs for Lazy SVG DOM queries.
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
+}
+
+impl DocumentLayout {
+    pub(crate) fn layout_services(&self) -> &Rc<RefCell<DocumentLayoutServices>> {
+        self.services.get_or_init(Rc::default)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
