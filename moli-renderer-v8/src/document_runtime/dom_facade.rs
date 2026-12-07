@@ -65,6 +65,7 @@ impl DocumentRuntime {
         dom_host.set_active_element_handle(active_element);
         let _ = dom_host.set_document_url(self.document_url().clone());
         let _ = dom_host.set_document_ready_state(self.document_ready_state());
+        dom_host.record_dialog_opening_changes();
         self.dom_host.dom_host = dom_host;
         self.svg_use_subscriptions = Default::default();
         self.prepare_document_svg_uses(self.dom_host.document_handle());

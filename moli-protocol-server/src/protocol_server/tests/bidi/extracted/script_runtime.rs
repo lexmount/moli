@@ -666,6 +666,32 @@ async fn websocket_bidi_call_function_user_activation_controls_navigator_and_cop
         "activation should survive between BiDi calls until consumed: {consumed:?}"
     );
 
+    for (id, user_activation, expected) in [(7_u64, false, false), (8, true, true)] {
+        let response = send_bidi_command(
+            &mut socket,
+            id,
+            "script.callFunction",
+            json!({
+                "functionDeclaration": "() => document.body.appendChild(document.createTextNode('test')) && document.execCommand('selectAll') && document.execCommand('copy')",
+                "awaitPromise": true,
+                "userActivation": user_activation,
+                "target": {
+                    "context": context_id.clone()
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response["type"], json!("success"));
+        assert_eq!(
+            response["result"]["result"],
+            json!({
+                "type": "boolean",
+                "value": expected
+            }),
+            "execCommand('copy') should follow BiDi userActivation={user_activation}: {response:?}"
+        );
+    }
+
     let copy_context = send_bidi_command(
         &mut socket,
         7,
@@ -688,7 +714,7 @@ async fn websocket_bidi_call_function_user_activation_controls_navigator_and_cop
     );
 
     for (id, user_activation, expected) in
-        [(9_u64, false, false), (10, true, true), (11, false, true)]
+        [(9_u64, false, false), (10, true, true), (11, false, false)]
     {
         let response = send_bidi_command(
             &mut socket,

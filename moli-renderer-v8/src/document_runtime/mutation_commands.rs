@@ -2258,6 +2258,10 @@ pub(super) fn finish_runtime_mutation_effects(
     host_ptr: *mut PageScriptHost,
     mut result: RuntimeMutationApplyResult,
 ) -> bool {
+    // An opening participates in CloseWatcher grouping before the mutation
+    // can run script or enqueue post-connection work.
+    let dialog_changes = runtime.dom_host.take_dialog_opening_changes();
+    unsafe { &mut *host_ptr }.apply_dialog_opening_changes(dialog_changes);
     runtime.finish_stylesheet_mutation_effects(scope, host_ptr, &mut result);
     let RuntimeMutationApplyResult {
         changed,

@@ -284,8 +284,6 @@ pub(super) use content::{
     set_inner_text_in_reaction_scope, title_text_getter_function, title_text_setter_function,
 };
 pub(super) use dataset::{build_dom_string_map_wrapper_template, node_dataset_getter_function};
-#[cfg(feature = "devtools")]
-pub(crate) use details_dialog::light_dismiss_dialogs_for_pointer_event;
 use details_dialog::{
     close_dialog_element, details_open_getter_function, details_open_setter_function,
     dialog_close_callback, dialog_closed_by_getter_function, dialog_closed_by_setter_function,
@@ -293,8 +291,11 @@ use details_dialog::{
     dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
     dialog_show_modal_callback, perform_summary_click_default_action,
 };
+#[cfg(feature = "devtools")]
 pub(crate) use details_dialog::{
-    perform_dialog_escape_default_action_for_dispatched_event,
+    light_dismiss_dialogs_for_pointer_event, request_close_dialog_from_close_watcher,
+};
+pub(crate) use details_dialog::{
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
     queue_parser_details_toggle_events_in_subtree,
 };
