@@ -385,6 +385,21 @@ impl DomHost {
             self.checked_radio_form_owner_snapshots_in_subtrees(&inserted_roots);
         let inserted_option_owner_snapshots =
             self.option_owner_snapshots_in_subtrees(&inserted_roots);
+        let selection_before_move = if is_atomic_move {
+            inserted_option_owner_snapshots
+                .first()
+                .and_then(|&(moved_option, owner, _)| {
+                    let select = owner?;
+                    if self.has_attribute_ns(select, None, "multiple") {
+                        return None;
+                    }
+                    self.select_selected_option_elements(select)
+                        .first()
+                        .map(|&selected| (moved_option, select, selected))
+                })
+        } else {
+            None
+        };
         let inserted_shadow_slot_assignment_snapshots =
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
@@ -426,6 +441,17 @@ impl DomHost {
                 had_implicit_removal,
                 &parser_form_owner_resets,
             );
+            if let Some((moved_option, select, selected)) = selection_before_move
+                && self.option_nearest_ancestor_select(moved_option) == Some(select)
+                && self.select_selected_option_elements(select).first() != Some(&selected)
+            {
+                // A reorder can change which option supplies the single-select fallback.
+                let dirty = self
+                    .node(selected)
+                    .and_then(Node::as_element)
+                    .is_some_and(Element::selected_dirty);
+                let _ = self.set_selected_state_with_dirty(selected, true, dirty);
+            }
             self.normalize_selected_options_after_owner_select_changes(
                 &inserted_option_owner_snapshots,
             );
