@@ -139,6 +139,13 @@ mod tests {
                 "env(test 0 1, green)",
                 "env(test, env(other, 2px))",
                 r"\65 nv(viewport-segment-width 1 0)",
+                // CSS.supports parses the argument list before names resolve.
+                "env(test1 test2, green)",
+                "env(test 0.1, green)",
+                "env(test -1, green)",
+                "env(test, env(bad -2))",
+                r"\65 nv(1)",
+                r"v\61 r(bad)",
                 "var(--size, 1px)",
             ] {
                 assert!(
@@ -148,12 +155,9 @@ mod tests {
             }
             for value in [
                 "env()",
-                "env(test1 test2, green)",
-                "env(test 0.1, green)",
-                "env(test -1, green)",
-                "env(test, env(bad -2))",
-                r"\65 nv(1)",
-                r"v\61 r(bad)",
+                "var()",
+                "env({name} trailing)",
+                "var({--x} trailing)",
             ] {
                 assert!(
                     !css_supports_property_value(property, value),

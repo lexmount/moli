@@ -85,8 +85,9 @@ mod tests {
                 "{value}"
             );
         }
+        // A nonempty argument can become a valid name after substitution.
+        // Preserve the token stream here, including names that will fail later.
         for value in [
-            "var()",
             "var(prop)",
             "var(-prop)",
             "var(20px)",
@@ -95,22 +96,15 @@ mod tests {
             "var(--x(),)",
             "var(--x (),)",
             "var(--x 20px)",
-            "var(--x 20px;",
             "var(--x, var(-prop))",
             "var(--x, [f({var(invalid)})])",
-            "var(--a, {ok} (var(--b extra)))",
-            "var(/**/)",
             "var(/**/ 1)",
             "var(/**/ bad)",
-            r"\76 ar()",
             r"calc(2px + v\61 r(x))",
             r"va\72 (color, red)",
             r"f([v\61 r(bad)])",
-            r"\65 nv()",
             r"calc(2px + \65 nv(1))",
-            r"e\6e v(, red)",
             "env(/**/ 2)",
-            "env(/**/)",
             "env(test ())",
             "env(test(),)",
             "env(test1 test2, green)",
@@ -118,6 +112,27 @@ mod tests {
             "f([env(width 1.5, red)])",
             "f({env(width -2)})",
             "f(env(width+2))",
+        ] {
+            let parsed =
+                parse_typed_property("--token", value, None).unwrap_or_else(|| panic!("{value}"));
+            assert!(parsed.value().is_some(), "{value}");
+            assert!(
+                parse_typed_property("top", value, None)
+                    .is_some_and(|parsed| parsed.has_unresolved_value()),
+                "{value}"
+            );
+        }
+        for value in [
+            "var(--a, {ok} (var(--b extra)))",
+            "var({--x} extra)",
+            "env({name} extra)",
+            r"e\6e v(, red)",
+            "var()",
+            "var(--x 20px;",
+            "var(/**/)",
+            r"\76 ar()",
+            r"\65 nv()",
+            "env(/**/)",
         ] {
             assert!(
                 parse_typed_property("--token", value, None).is_none(),
