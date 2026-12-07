@@ -261,15 +261,28 @@ pub fn raster_snapshot_rows_into(
         convert_raster_output(pixels, format);
         return Ok(layout);
     }
+    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+    let target = render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?;
+    convert_raster_output(target, format);
+    Ok(layout)
+}
+
+#[cfg(feature = "molio")]
+fn render_snapshot_band<'a>(
+    snapshot: &PaintSnapshot,
+    layout: RasterBufferLayout,
+    pixels: &'a mut [u8],
+    rows: Range<u32>,
+    resources: &mut RasterPaintResources,
+) -> Result<&'a mut [u8], PaintError> {
     let row_bytes = layout.width as usize * 4;
-    let target = &mut pixels[start as usize * row_bytes..end as usize * row_bytes];
+    let target = &mut pixels[rows.start as usize * row_bytes..rows.end as usize * row_bytes];
     let region = RasterBufferLayout {
         width: layout.width,
-        height: end - start,
+        height: rows.end - rows.start,
         byte_len: target.len(),
     };
     let mut recording = anyrender::Scene::new();
-    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
     paint_fragment_stream(
         &mut recording,
         snapshot,
@@ -277,22 +290,21 @@ pub fn raster_snapshot_rows_into(
         f64::from(snapshot.surface.device_scale),
         Rect::new(
             0.0,
-            f64::from(start),
+            f64::from(rows.start),
             f64::from(layout.width),
-            f64::from(end),
+            f64::from(rows.end),
         ),
-        &mut resources,
+        resources,
     )?;
     let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
     renderer.render(
         |scene| {
             paint_canvas(scene, snapshot.canvas_color, region.bounds());
-            scene.append_scene(recording, Affine::translate((0.0, -f64::from(start))));
+            scene.append_scene(recording, Affine::translate((0.0, -f64::from(rows.start))));
         },
         target,
     );
-    convert_raster_output(target, format);
-    Ok(layout)
+    Ok(target)
 }
 
 fn convert_raster_output(pixels: &mut [u8], format: RasterPixelFormat) {
@@ -317,12 +329,21 @@ fn render_snapshot(
     dimensions: RasterBufferLayout,
     pixels: &mut [u8],
 ) -> Result<(), PaintError> {
+    let mut resources = RasterPaintResources::for_raster(dimensions.byte_len);
+    render_snapshot_with_resources(snapshot, dimensions, pixels, &mut resources)
+}
+
+fn render_snapshot_with_resources(
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    pixels: &mut [u8],
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
     let mut result = Ok(());
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
-            let mut resources = RasterPaintResources::for_raster(dimensions.byte_len);
-            result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), &mut resources);
+            result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), resources);
             if result.is_err() {
                 scene.reset();
             }
@@ -481,6 +502,12 @@ impl RasterPaintResources {
         }
         Ok(())
     }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), PaintError> {
+        self.check_budget(bytes)?;
+        self.remaining_bytes -= bytes;
+        Ok(())
+    }
 }
 
 fn paint_fragment_stream(
@@ -500,13 +527,13 @@ fn paint_fragment_stream(
         let fragment = &fragments[index];
         let input = filter_inputs.last().map_or(output, |&(_, input)| input);
         if let PaintFragment::BoxShadow(shadow) = fragment
-            && shadows::paint_cached_shadow(
+            && shadows::paint_masked_shadow(
                 scene,
                 shadow,
                 scale,
                 filter_inputs.is_empty().then_some(output),
-                &mut resources.shadow_image_bytes,
-            )
+                resources,
+            )?
         {
             index += 1;
             continue;
@@ -638,8 +665,8 @@ fn raster_filter_source(
     clip: Option<(Rect, Affine)>,
     resources: &mut RasterPaintResources,
 ) -> Result<FilterImage, PaintError> {
-    resources.check_budget(area.layout.byte_len)?;
-    resources.remaining_bytes -= area.layout.byte_len;
+    let remaining_bytes = resources.remaining_bytes;
+    resources.reserve(area.layout.byte_len)?;
     let translated;
     let fragments = if area.origin() == peniko::kurbo::Vec2::ZERO {
         fragments
@@ -678,7 +705,9 @@ fn raster_filter_source(
         },
         &mut rgba,
     );
-    resources.remaining_bytes += area.layout.byte_len;
+    // The source renderer and its mask paths are gone before evaluating
+    // and recording the filter result in the parent scene.
+    resources.remaining_bytes = remaining_bytes;
     result?;
     unpremultiply::<false>(&mut rgba);
     Ok(FilterImage {
