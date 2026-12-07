@@ -288,6 +288,19 @@ impl Element {
         self.find_attribute_ns(namespace, local_name).is_some()
     }
 
+    pub fn internals_accessibility_value(&self, role: bool) -> Option<&super::DomStringValue> {
+        self.rare_data.internals_accessibility_value(role)
+    }
+
+    pub fn set_internals_accessibility_value(
+        &mut self,
+        role: bool,
+        value: Option<super::DomStringValue>,
+    ) {
+        self.rare_data
+            .set_internals_accessibility_value(role, value);
+    }
+
     pub fn custom_element_state(&self) -> CustomElementState {
         self.rare_data.custom_element_state()
     }

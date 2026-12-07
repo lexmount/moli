@@ -68,9 +68,9 @@ struct ElementInternalsCorePrototypeDeclaration {
 struct ElementInternalsAccessibilityPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "role")
+        getter = element_internals_accessibility_getter,
+        setter = element_internals_accessibility_setter,
+        data = v8::Boolean::new(scope, true)
     )]
     role: (),
     #[webapi(
@@ -201,9 +201,9 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_key_shortcuts: (),
     #[webapi(
         accessor_property = "ariaLabel",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaLabel")
+        getter = element_internals_accessibility_getter,
+        setter = element_internals_accessibility_setter,
+        data = v8::Boolean::new(scope, false)
     )]
     aria_label: (),
     #[webapi(
@@ -952,6 +952,55 @@ fn custom_state_set_for_each_callback<'s>(
         "CustomStateSet forEach",
     ) {
         rv.set(result);
+    }
+}
+
+fn element_internals_accessibility_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let value = internals_target(scope, args.this())
+        .and_then(|target| node_runtime_and_handle_from_object_or_detached(scope, target).ok())
+        .and_then(|(runtime, handle)| unsafe { &*runtime }.dom_host().node(handle))
+        .and_then(Node::as_element)
+        .and_then(|element| element.internals_accessibility_value(args.data().is_true()));
+    let value = value
+        .and_then(|value| crate::util::v8_string_from_utf16_units(scope, &value.utf16_units()));
+    if let Some(value) = value {
+        rv.set(value.into());
+    } else {
+        rv.set_null();
+    }
+}
+
+fn element_internals_accessibility_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let argument = args.get(0);
+    let value = if argument.is_null_or_undefined() {
+        None
+    } else {
+        let Some(units) = v8_value_to_dom_string_u16(scope, argument, false) else {
+            return;
+        };
+        Some(moli_dom::native::DomStringValue::from_utf16(
+            units.as_slice(),
+        ))
+    };
+    let Some((runtime, handle)) = internals_target(scope, args.this())
+        .and_then(|target| node_runtime_and_handle_from_object_or_detached(scope, target).ok())
+    else {
+        return;
+    };
+    if let Some(element) = unsafe { &mut *runtime }
+        .dom_host_mut()
+        .node_mut(handle)
+        .and_then(|node| node.data_mut().as_element_mut())
+    {
+        element.set_internals_accessibility_value(args.data().is_true(), value);
     }
 }
 
