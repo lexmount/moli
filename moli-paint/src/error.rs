@@ -42,7 +42,7 @@ pub enum PaintError {
         /// Height in device pixels.
         height: u32,
     },
-    /// Nested filters would exceed the transient RGBA budget.
+    /// The output and raster effects would exceed the transient memory budget.
     TransientRasterBudgetExceeded {
         required_bytes: usize,
         max_bytes: usize,
@@ -111,7 +111,7 @@ impl fmt::Display for PaintError {
                 max_bytes,
             } => write!(
                 formatter,
-                "raster and nested filter surfaces conservatively account for {required_bytes} RGBA bytes, exceeding the {max_bytes}-byte transient budget"
+                "raster surfaces and effects require up to {required_bytes} bytes, exceeding the {max_bytes}-byte transient budget"
             ),
             Self::UnexpectedBufferLength { expected, actual } => write!(
                 formatter,

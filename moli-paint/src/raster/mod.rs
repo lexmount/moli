@@ -26,20 +26,25 @@ use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
-use moli_layout::{PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot};
+use moli_layout::{
+    PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,
+};
 use peniko::kurbo::{Affine, Rect, Shape};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,
 };
+#[cfg(feature = "pdf")]
+pub(crate) use shadows::box_shadow_bounds;
+pub(crate) use shadows::paint_box_shadow;
 #[cfg(feature = "molio")]
 use std::ops::Range;
 use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
 use svg_image::SvgImageRasterCache;
 
-/// Maximum estimated RGBA bytes simultaneously owned by the output and nested
-/// filter surfaces in one raster call.
+/// Maximum estimated bytes simultaneously owned by the output, filters, and
+/// shadow masks in one raster call.
 pub const MAX_TRANSIENT_RASTER_BYTES: usize = 256 * 1024 * 1024;
 
 /// The device-pixel dimensions and storage size of a tightly packed 32-bit target.
@@ -470,7 +475,7 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
     );
 }
 
-struct RasterPaintResources {
+pub(crate) struct RasterPaintResources {
     shadow_image_bytes: usize,
     svg_images: Option<SvgImageRasterCache>,
     remaining_bytes: usize,
@@ -510,7 +515,45 @@ impl RasterPaintResources {
     }
 }
 
-fn paint_fragment_stream(
+#[cfg(feature = "pdf")]
+pub(crate) fn record_fragment(
+    snapshot: &PaintSnapshot,
+    fragment: &PaintFragment,
+    output: Rect,
+) -> Result<anyrender::Scene, PaintError> {
+    let mut scene = anyrender::Scene::new();
+    let mut resources = RasterPaintResources::new(0);
+    paint_fragment(
+        &mut scene,
+        snapshot,
+        fragment,
+        1.0,
+        output,
+        output,
+        &mut resources,
+    )?;
+    Ok(scene)
+}
+
+pub(crate) fn paint_svg_image(
+    scene: &mut impl PaintScene,
+    snapshot: &PaintSnapshot,
+    image: &PaintSvgImage,
+    scale: f64,
+    input: Rect,
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
+    let rasterized = resources
+        .svg_images
+        .as_mut()
+        .is_some_and(|cache| cache.paint(scene, snapshot, image, scale, input));
+    if !rasterized && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {
+        paint_fragment_stream(scene, &svg, &svg.fragments, scale, input, resources)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn paint_fragment_stream(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     fragments: &[PaintFragment],
@@ -526,29 +569,6 @@ fn paint_fragment_stream(
     while index < fragments.len() {
         let fragment = &fragments[index];
         let input = filter_inputs.last().map_or(output, |&(_, input)| input);
-        if let PaintFragment::BoxShadow(shadow) = fragment
-            && shadows::paint_masked_shadow(
-                scene,
-                shadow,
-                scale,
-                filter_inputs.is_empty().then_some(output),
-                resources,
-            )?
-        {
-            index += 1;
-            continue;
-        }
-        if let PaintFragment::SvgImage(image) = fragment {
-            let rasterized = resources
-                .svg_images
-                .as_mut()
-                .is_some_and(|cache| cache.paint(scene, snapshot, image, scale, input));
-            if !rasterized && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {
-                paint_fragment_stream(scene, &svg, &svg.fragments, scale, input, resources)?;
-            }
-            index += 1;
-            continue;
-        }
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
                 filter: Some(filter),
@@ -582,7 +602,7 @@ fn paint_fragment_stream(
                 }
                 _ => {}
             }
-            paint_fragment(scene, snapshot, fragment, scale, output, input)?;
+            paint_fragment(scene, snapshot, fragment, scale, output, input, resources)?;
             index += 1;
             continue;
         };
@@ -666,6 +686,7 @@ fn raster_filter_source(
     resources: &mut RasterPaintResources,
 ) -> Result<FilterImage, PaintError> {
     let remaining_bytes = resources.remaining_bytes;
+    let shadow_image_bytes = resources.shadow_image_bytes;
     resources.reserve(area.layout.byte_len)?;
     let translated;
     let fragments = if area.origin() == peniko::kurbo::Vec2::ZERO {
@@ -705,9 +726,10 @@ fn raster_filter_source(
         },
         &mut rgba,
     );
-    // The source renderer and its mask paths are gone before evaluating
+    // The source renderer and its shadow commands are gone before evaluating
     // and recording the filter result in the parent scene.
     resources.remaining_bytes = remaining_bytes;
+    resources.shadow_image_bytes = shadow_image_bytes;
     result?;
     unpremultiply::<false>(&mut rgba);
     Ok(FilterImage {

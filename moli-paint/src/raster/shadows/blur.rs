@@ -7,18 +7,17 @@ pub(super) enum MaskBlur {
 }
 
 impl MaskBlur {
-    pub(super) fn new(sigma: f64) -> Option<Self> {
+    pub(super) fn new(sigma: f64) -> Self {
         // The large-blur windows and their summed 8-bit coverage must fit
-        // in a u32. Use the same supported sigma range as Skia's CPU blur.
-        if !(0.0..=135.0).contains(&sigma) || sigma == 0.0 {
-            return None;
-        }
+        // in a u32. Cap each axis at Skia's CPU sigma limit regardless of
+        // cache admission, tile size, or the area being repainted.
+        let sigma = sigma.min(135.0);
         if sigma < 2.0 {
-            Some(Self::Small(sigma))
+            Self::Small(sigma)
         } else {
             // SVG's three-box Gaussian approximation, also used by Skia.
             let window = (sigma * (0.75 * std::f64::consts::TAU.sqrt())).round() as usize;
-            Some(Self::Boxes(window))
+            Self::Boxes(window)
         }
     }
 
@@ -29,32 +28,37 @@ impl MaskBlur {
         }
     }
 
-    pub(super) fn apply(self, alpha: &mut [u8], width: usize, height: usize) {
+    pub(super) fn apply(self, vertical: Self, alpha: &mut [u8], width: usize, height: usize) {
+        if self.radius() == 0 && vertical.radius() == 0 {
+            return;
+        }
+        let mut intermediate = vec![0; alpha.len()];
+        self.blur_transposed(alpha, &mut intermediate, width, height);
+        vertical.blur_transposed(&intermediate, alpha, height, width);
+    }
+
+    fn blur_transposed(self, src: &[u8], dst: &mut [u8], width: usize, height: usize) {
         match self {
             Self::Small(sigma) => {
                 let weights = discrete_gaussian(sigma, self.radius());
-                if weights.len() > 1 {
-                    blur_axes(alpha, width, height, |src, dst| {
-                        gaussian_row(src, dst, &weights)
-                    });
-                }
+                transpose_rows(src, dst, width, height, |src, dst| {
+                    gaussian_row(src, dst, &weights)
+                });
             }
             Self::Boxes(window) => {
-                let mut first = vec![0; width.max(height)];
+                let mut first = vec![0; width];
                 let mut second = first.clone();
                 let left = (window - 1) / 2;
                 let right = window / 2;
                 let divisor = (window * window * (2 * right + 1)) as u32;
-                blur_axes(alpha, width, height, |src, dst| {
-                    let a = &mut first[..src.len()];
-                    let b = &mut second[..src.len()];
-                    for (dst, &coverage) in a.iter_mut().zip(src) {
+                transpose_rows(src, dst, width, height, |src, dst| {
+                    for (dst, &coverage) in first.iter_mut().zip(src) {
                         *dst = u32::from(coverage);
                     }
-                    box_sums(a, b, left, right);
-                    box_sums(b, a, right, left);
-                    box_sums(a, b, right, right);
-                    for (dst, &total) in dst.iter_mut().zip(b.iter()) {
+                    box_sums(&first, &mut second, left, right);
+                    box_sums(&second, &mut first, right, left);
+                    box_sums(&first, &mut second, right, right);
+                    for (dst, &total) in dst.iter_mut().zip(&second) {
                         *dst = ((total + divisor / 2) / divisor) as u8;
                     }
                 });
@@ -63,24 +67,18 @@ impl MaskBlur {
     }
 }
 
-fn blur_axes(
-    alpha: &mut [u8],
+fn transpose_rows(
+    src: &[u8],
+    dst: &mut [u8],
     width: usize,
     height: usize,
     mut blur_row: impl FnMut(&[u8], &mut [u8]),
 ) {
-    let mut intermediate = vec![0; alpha.len()];
-    let mut line = vec![0; width.max(height)];
-    for (y, row) in alpha.chunks_exact(width).enumerate() {
-        blur_row(row, &mut line[..width]);
-        for (x, &value) in line[..width].iter().enumerate() {
-            intermediate[x * height + y] = value;
-        }
-    }
-    for (x, column) in intermediate.chunks_exact(height).enumerate() {
-        blur_row(column, &mut line[..height]);
-        for (y, &value) in line[..height].iter().enumerate() {
-            alpha[y * width + x] = value;
+    let mut line = vec![0; width];
+    for (y, row) in src.chunks_exact(width).enumerate() {
+        blur_row(row, &mut line);
+        for (x, &value) in line.iter().enumerate() {
+            dst[x * height + y] = value;
         }
     }
 }

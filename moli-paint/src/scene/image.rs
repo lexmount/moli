@@ -16,7 +16,6 @@ use moli_layout::{
     svg::SvgPaintScene,
 };
 use peniko::kurbo::Affine;
-use peniko::kurbo::Rect;
 use peniko::{
     Blob, Extend, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, ImageSampler,
 };
@@ -111,31 +110,4 @@ pub(crate) fn svg_scene_snapshot(
     let mut image = PaintSnapshot::new(snapshot.viewport, PaintColor::TRANSPARENT);
     svg.paint_image(&mut image, transform);
     image
-}
-
-pub(super) fn paint_svg_image(
-    scene: &mut impl PaintScene,
-    snapshot: &PaintSnapshot,
-    image: &PaintSvgImage,
-    scale: f64,
-    output: Rect,
-    input: Rect,
-) -> Result<(), crate::PaintError> {
-    if let Some(image) = svg_image_snapshot(snapshot, image) {
-        paint_svg_snapshot(scene, &image, scale, output, input)?;
-    }
-    Ok(())
-}
-
-pub(super) fn paint_svg_snapshot(
-    scene: &mut impl PaintScene,
-    image: &PaintSnapshot,
-    scale: f64,
-    output: Rect,
-    input: Rect,
-) -> Result<(), crate::PaintError> {
-    for fragment in &image.fragments {
-        super::paint_fragment(scene, image, fragment, scale, output, input)?;
-    }
-    Ok(())
 }

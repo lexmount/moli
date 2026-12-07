@@ -294,18 +294,10 @@ impl<'a, 's> PdfPainter<'a, 's> {
                 _ => {
                     // Share the existing lowering of border styles, decorations,
                     // gradients and SVG paths. Text bypasses AnyRender entirely.
-                    let mut scene = Scene::new();
                     let output = self
                         .source
                         .intersect(*self.clips.last().expect("document clip"));
-                    crate::scene::paint_fragment(
-                        &mut scene,
-                        self.snapshot,
-                        fragment,
-                        1.0,
-                        output,
-                        output,
-                    )?;
+                    let scene = crate::raster::record_fragment(self.snapshot, fragment, output)?;
                     if supported(&scene) {
                         self.commands(scene)?;
                     } else {
@@ -646,15 +638,13 @@ fn fragment_bounds(
         PaintFragment::GlyphRun(run) => {
             return super::text::ink_bounds(snapshot, run, glyphs).map(Some);
         }
-        PaintFragment::BoxShadow(shadow) => (
-            super::rect(shadow.rect).inflate(
-                (shadow.blur_radius * 3.0 + shadow.spread_radius.abs() + shadow.offset.x.abs())
-                    as f64,
-                (shadow.blur_radius * 3.0 + shadow.spread_radius.abs() + shadow.offset.y.abs())
-                    as f64,
-            ),
-            shadow.transform,
-        ),
+        PaintFragment::BoxShadow(shadow) => {
+            let scale = f64::from(EFFECT_RASTER_SCALE);
+            let bounds = crate::raster::box_shadow_bounds(shadow, scale);
+            return Ok(Some(
+                Affine::scale(scale.recip()).transform_rect_bbox(bounds),
+            ));
+        }
         PaintFragment::TextShadow(shadow) => {
             let mut bounds = Rect::ZERO;
             for (i, g) in shadow.run.glyphs.iter().enumerate() {

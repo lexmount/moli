@@ -229,20 +229,6 @@ pub(crate) fn outset_radii(radii: PaintCornerRadii, spread: f32) -> PaintCornerR
     }
 }
 
-pub(crate) fn average_radius(radii: PaintCornerRadii) -> f64 {
-    let values = [
-        radii.top_left,
-        radii.top_right,
-        radii.bottom_right,
-        radii.bottom_left,
-    ];
-    values
-        .into_iter()
-        .map(|radius| f64::from(radius.x + radius.y) * 0.5)
-        .sum::<f64>()
-        / 4.0
-}
-
 pub(crate) fn device_transform(transform: PaintTransform2D, scale: f64) -> Affine {
     Affine::scale(scale) * to_backend_transform(transform)
 }
