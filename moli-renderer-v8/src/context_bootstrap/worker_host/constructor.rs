@@ -297,6 +297,7 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             .with_script_kind(worker_options.worker_type)
             .with_module_credentials_mode(worker_options.credentials_mode.0)
             .with_module_static_import_initiator_url(base_url.clone())
+            .with_content_security_policies(document_content_security_policies.clone())
             .with_module_static_import_content_security_policies(document_content_security_policies)
             .with_network_policy(network_policy)
             .with_policy_context(worker_policy_context)
@@ -314,6 +315,15 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                 host.browser_context_runtime()
                     .dedicated_worker_waits_for_debugger(),
             );
+            if let Some(policy) = host.document_policy_container_for_inheritance(dispatch_scope) {
+                options = options
+                    .with_content_security_report_only_policies(
+                        policy.response_content_security_report_only_policies,
+                    )
+                    .with_content_security_reporting_endpoints(
+                        policy.content_security_reporting_endpoints,
+                    );
+            }
             if let Some(client_id) = reserved_service_worker_client_id {
                 options = options.with_reserved_service_worker_client_id(client_id);
             }
@@ -508,7 +518,7 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
         if resolved_url.scheme() == "data" {
             worker_policy_context.cross_origin_isolated = false;
         }
-        let options = WorkerSpawnOptions::new_with_request_client(
+        let mut options = WorkerSpawnOptions::new_with_request_client(
             script_source,
             script_url,
             nested_context.loader.request_client().clone(),
@@ -517,9 +527,6 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
         .with_script_kind(worker_options.worker_type)
         .with_module_credentials_mode(worker_options.credentials_mode.0)
         .with_module_static_import_initiator_url(nested_context.base_url.clone())
-        .with_module_static_import_content_security_policies(
-            nested_context.module_static_import_content_security_policies,
-        )
         .with_network_policy(network_policy)
         .with_policy_context(worker_policy_context)
         .with_worker_context_runtime(nested_context.worker_context_runtime.clone())
@@ -531,6 +538,23 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
         .with_creator_message_security(Some(nested_context.creator_message_security.clone()))
         .with_indexed_db_manager(nested_context.indexed_db_manager.clone())
         .with_storage_bucket_store(nested_context.storage_bucket_store.clone());
+        if matches!(resolved_url.scheme(), "blob" | "data") {
+            options = options
+                .with_content_security_policies(
+                    nested_context
+                        .module_static_import_content_security_policies
+                        .clone(),
+                )
+                .with_content_security_report_only_policies(
+                    nested_context.content_security_report_only_policies,
+                )
+                .with_content_security_reporting_endpoints(
+                    nested_context.content_security_reporting_endpoints,
+                );
+        }
+        let options = options.with_module_static_import_content_security_policies(
+            nested_context.module_static_import_content_security_policies,
+        );
         let options = if let Some(runtime) = nested_context.service_worker_runtime.clone() {
             options.with_service_worker_runtime(runtime)
         } else {

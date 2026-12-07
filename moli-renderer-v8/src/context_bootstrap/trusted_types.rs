@@ -1,3 +1,5 @@
+use std::{cell::RefCell, collections::HashSet};
+
 use super::*;
 use crate::content_security_policy::TrustedTypesForScriptRequirements;
 use crate::dom::native::DomStringValue;
@@ -20,20 +22,64 @@ pub(crate) use realm_state::trusted_types_lazy_state_materialized;
 
 const TRUSTED_TYPE_POLICY_PROTOTYPE_SLOT: &str = "__moliTrustedTypePolicyPrototype";
 const TRUSTED_TYPE_POLICY_CONSTRUCTOR_SLOT: &str = "__moliTrustedTypePolicyConstructor";
+const TRUSTED_TYPE_POLICY_FACTORY_CONSTRUCTOR_SLOT: &str =
+    "__moliTrustedTypePolicyFactoryConstructor";
 const TRUSTED_TYPES_POLICY_NAME_SLOT: &str = "__moliTrustedTypesPolicyName";
 const TRUSTED_TYPES_DEFAULT_POLICY_SLOT: &str = "__moliTrustedTypesDefaultPolicy";
+const TRUSTED_TYPES_EMPTY_HTML_SLOT: &str = "__moliTrustedTypesEmptyHTML";
+const TRUSTED_TYPES_EMPTY_SCRIPT_SLOT: &str = "__moliTrustedTypesEmptyScript";
+const TRUSTED_TYPES_EMPTY_VALUE_SLOTS: [&str; 2] = [
+    TRUSTED_TYPES_EMPTY_HTML_SLOT,
+    TRUSTED_TYPES_EMPTY_SCRIPT_SLOT,
+];
 
-#[derive(Default, WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::TrustedTypePolicyFactory)]
-struct TrustedTypesFactoryDeclaration {
-    #[webapi(method, callback = trusted_types_create_policy_callback, length = 2)]
+#[derive(Default)]
+struct TrustedTypePolicyNames(RefCell<HashSet<Vec<u16>>>);
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(
+    interface = web_api_interfaces::TrustedTypePolicyFactory,
+    constructor = "illegal",
+    constructor_length = 0,
+    readonly_prototype,
+    prototype_to_string_tag = "TrustedTypePolicyFactory"
+)]
+struct TrustedTypePolicyFactoryInterfaceDeclaration {
+    #[webapi(method, callback = trusted_types_create_policy_callback, length = 2, enumerable)]
     create_policy: (),
-    #[webapi(method = "isHTML", callback = trusted_types_is_html_callback, length = 1)]
+    #[webapi(method = "isHTML", callback = trusted_types_is_html_callback, length = 1, enumerable)]
     is_html: (),
-    #[webapi(method, callback = trusted_types_is_script_callback, length = 1)]
+    #[webapi(method, callback = trusted_types_is_script_callback, length = 1, enumerable)]
     is_script: (),
-    #[webapi(method = "isScriptURL", callback = trusted_types_is_script_url_callback, length = 1)]
+    #[webapi(method = "isScriptURL", callback = trusted_types_is_script_url_callback, length = 1, enumerable)]
     is_script_url: (),
+    #[webapi(
+        accessor_property = "emptyHTML",
+        getter = trusted_types_empty_value_getter_callback,
+        data = crate::util::callback_data_index_value(scope, 0),
+        enumerable
+    )]
+    empty_html: (),
+    #[webapi(
+        accessor_property,
+        getter = trusted_types_empty_value_getter_callback,
+        data = crate::util::callback_data_index_value(scope, 1),
+        enumerable
+    )]
+    empty_script: (),
+    #[webapi(accessor_property, getter = trusted_types_default_policy_getter_callback, enumerable)]
+    default_policy: (),
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::TrustedTypePolicyFactory)]
+struct TrustedTypesFactoryObjectDeclaration<'scope> {
+    #[webapi(prototype)]
+    prototype: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = TRUSTED_TYPES_EMPTY_HTML_SLOT)]
+    empty_html: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = TRUSTED_TYPES_EMPTY_SCRIPT_SLOT)]
+    empty_script: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -455,8 +501,8 @@ fn apply_default_trusted_type_policy_outcome<'s>(
     kind: TrustedTypeKind,
     sink: &'static str,
 ) -> DefaultTrustedTypePolicyOutcome {
-    let global = scope.get_current_context().global(scope);
-    let Some(policy) = get_private_value(scope, global, TRUSTED_TYPES_DEFAULT_POLICY_SLOT)
+    let Some(policy) = realm_state::trusted_types_factory(scope)
+        .and_then(|factory| get_private_value(scope, factory, TRUSTED_TYPES_DEFAULT_POLICY_SLOT))
         .and_then(|policy| v8::Local::<v8::Object>::try_from(policy).ok())
     else {
         return DefaultTrustedTypePolicyOutcome::Unavailable;
@@ -493,7 +539,7 @@ fn trusted_types_create_policy_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(name) = webidl::required_argument::<webidl::DomString>(
+    let Some(name) = webidl::required_argument::<webidl::DomString16>(
         scope,
         &args,
         0,
@@ -502,20 +548,36 @@ fn trusted_types_create_policy_callback<'s>(
     ) else {
         return;
     };
-    let name: String = name.into();
     let Some(callbacks) = parse_policy_callbacks(scope, args.get(1)) else {
         return;
     };
+    let factory = args.this();
+    let Some(context) = factory.get_creation_context(scope) else {
+        throw_type_error(scope, "Illegal invocation");
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let policy_names = context
+        .get_slot::<TrustedTypePolicyNames>()
+        .expect("the native factory's realm must track created policy names");
+    let duplicate = policy_names.0.borrow().contains(&name.0);
+    let name_string = String::from_utf16_lossy(&name.0);
 
-    if !trusted_types_policy_name_allowed(scope, &name) {
+    if !trusted_types_policy_name_allowed(scope, &name_string, duplicate) {
         throw_type_error(
             scope,
             "Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Content Security Policy disallows creating a policy with the given name.",
         );
         return;
     }
+    if name_string == "default" && duplicate {
+        throw_type_error(scope, "A Trusted Types default policy already exists.");
+        return;
+    }
 
-    let policy_name = v8_string(scope, &name).unwrap_or_else(|| v8::String::empty(scope));
+    let Some(policy_name) = crate::util::v8_string_from_utf16_units(scope, &name.0) else {
+        return;
+    };
     let global = scope.get_current_context().global(scope);
     let prototype = get_private_value(scope, global, TRUSTED_TYPE_POLICY_PROTOTYPE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
@@ -528,26 +590,58 @@ fn trusted_types_create_policy_callback<'s>(
     .expect("TrustedTypePolicy declaration should bind");
     install_policy_callbacks(scope, policy, callbacks);
 
-    if name == "default" {
-        let global = scope.get_current_context().global(scope);
+    if name_string == "default" {
         set_private_value(
             scope,
-            global,
+            factory,
             TRUSTED_TYPES_DEFAULT_POLICY_SLOT,
             policy.into(),
         );
     }
+    policy_names.0.borrow_mut().insert(name.0);
     rv.set(policy.into());
 }
 
-fn trusted_types_policy_name_allowed(scope: &mut v8::PinScope<'_, '_>, name: &str) -> bool {
-    if let Some(allowed) = crate::worker::worker_allows_trusted_type_policy_name(scope, name) {
+fn trusted_types_policy_name_allowed(
+    scope: &mut v8::PinScope<'_, '_>,
+    name: &str,
+    duplicate: bool,
+) -> bool {
+    if let Some(allowed) =
+        crate::worker::worker_allows_trusted_type_policy_name(scope, name, duplicate)
+    {
         return allowed;
     }
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return true;
     };
-    unsafe { &*host_ptr }.allows_trusted_type_policy_name(scope, name)
+    unsafe { &*host_ptr }.allows_trusted_type_policy_name(scope, name, duplicate)
+}
+
+fn trusted_types_default_policy_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let policy = get_private_value(scope, args.this(), TRUSTED_TYPES_DEFAULT_POLICY_SLOT)
+        .unwrap_or_else(|| v8::null(scope).into());
+    rv.set(policy);
+}
+
+fn trusted_types_empty_value_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(slot) = crate::util::callback_data_item(
+        scope,
+        &args,
+        &TRUSTED_TYPES_EMPTY_VALUE_SLOTS,
+        "TrustedTypePolicyFactory empty values",
+    ) && let Some(value) = get_private_value(scope, args.this(), slot)
+    {
+        rv.set(value);
+    }
 }
 
 fn trusted_type_policy_create_callback<'s>(

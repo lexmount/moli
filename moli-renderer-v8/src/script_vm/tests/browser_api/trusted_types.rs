@@ -1,6 +1,135 @@
 use super::*;
 
 #[test]
+fn trusted_types_factory_keeps_empty_values_and_default_policy_per_realm() {
+    let mut vm = new_storage_html_test_vm("https://trusted-types-factory.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const factory = trustedTypes;
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const childFactory = frame.contentWindow.trustedTypes;
+  const initialDefaults = [factory.defaultPolicy, childFactory.defaultPolicy];
+  const childPolicy = factory.createPolicy.call(childFactory, "default", {createHTML: value => value});
+  const parentUnchanged = factory.defaultPolicy === null;
+  const parentPolicy = factory.createPolicy("default");
+  const errorName = callback => {
+    try { callback(); return "allowed"; } catch (error) { return error.name; }
+  };
+  return JSON.stringify({
+    initialDefaults,
+    prototype: Object.getPrototypeOf(factory) === TrustedTypePolicyFactory.prototype,
+    parentUnchanged,
+    defaults: [factory.defaultPolicy === parentPolicy, childFactory.defaultPolicy === childPolicy],
+    empty: [factory.isHTML(factory.emptyHTML), factory.isScript(factory.emptyScript),
+      String(factory.emptyHTML), String(factory.emptyScript), factory.emptyHTML === factory.emptyHTML,
+      factory.emptyHTML !== childFactory.emptyHTML],
+    errors: [
+      errorName(() => factory.createPolicy("default")),
+      errorName(() => new TrustedTypePolicyFactory()),
+      errorName(() => Object.getOwnPropertyDescriptor(TrustedTypePolicyFactory.prototype,
+        "defaultPolicy").get.call({}))
+    ]
+  });
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"{"initialDefaults":[null,null],"prototype":true,"parentUnchanged":true,"defaults":[true,true],"empty":[true,true,"","",true,true],"errors":["TypeError","TypeError","TypeError"]}"#,
+    );
+}
+
+#[test]
+fn trusted_types_duplicate_names_follow_the_enforced_policy_list() {
+    for (policies, expected) in [
+        (&[][..], "allowed"),
+        (&["trusted-types ap"][..], "TypeError"),
+        (&["trusted-types ap 'allow-duplicates'"][..], "allowed"),
+        (&["trusted-types ap allow-duplicates"][..], "TypeError"),
+        (
+            &["trusted-types ap 'allow-duplicates'", "trusted-types *"][..],
+            "TypeError",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://trusted-types-duplicate-names.test/");
+        vm.set_response_content_security_policies(
+            &policies
+                .iter()
+                .map(|policy| (*policy).to_owned())
+                .collect::<Vec<_>>(),
+        );
+        let result = vm
+            .eval(
+                r#"
+(() => {
+  trustedTypes.createPolicy("ap");
+  try {
+    trustedTypes.createPolicy("ap");
+    return "allowed";
+  } catch (error) {
+    return error.name;
+  }
+})()
+"#,
+            )
+            .unwrap();
+        assert_eq!(result, expected, "{policies:?}");
+    }
+}
+
+#[tokio::test]
+async fn blob_worker_inherits_trusted_types_string_compilation_policy() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let url = url::Url::parse("https://blob-worker-trusted-types.test/").unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(url.as_str(), &loader);
+    vm.set_main_navigation_policy_container(
+        crate::document_runtime::DocumentPolicyContainer::from_navigation_response_headers(
+            &[(
+                "content-security-policy".into(),
+                b"require-trusted-types-for 'script'; trusted-types ap; worker-src blob:".to_vec(),
+            )],
+            &url,
+        ),
+    );
+    vm.eval(
+        r#"
+const source = `
+  const outcome = callback => {
+    try { callback(); return "allowed"; } catch (error) { return error.name; }
+  };
+  trustedTypes.createPolicy("ap");
+  postMessage([
+    outcome(() => eval("1 + 1")),
+    outcome(() => new Function("return 1 + 1")),
+    outcome(() => trustedTypes.createPolicy("ap"))
+  ].join("|"));
+  close();
+`;
+const workerUrl = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+const policy = trustedTypes.createPolicy("ap", { createScriptURL: value => value });
+const worker = new Worker(policy.createScriptURL(workerUrl));
+worker.onmessage = ({data}) => {
+  URL.revokeObjectURL(workerUrl);
+  globalThis.workerTrustedTypesResult = data;
+};
+"#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.workerTrustedTypesResult)",
+        "EvalError|EvalError|TypeError",
+        "blob Worker Trusted Types policy",
+    )
+    .await;
+}
+
+#[test]
 fn trusted_types_csp_policy_creation_matches_only_valid_name_tokens() {
     for (policy, name, expected) in [
         ("trusted-types valid policy*name", "valid", "allowed"),
