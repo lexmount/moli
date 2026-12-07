@@ -10,7 +10,9 @@ use crate::{
     client_hints::{ClientHintPreferences, ClientHintResponsePolicy, SharedClientHintPreferences},
     network_fetch_result::{NetworkFetchFailureContext, NetworkObservationRecorder},
     response_effects::{apply_http_response_effects, can_apply_response_effect},
-    runtime::{FetchRuntimeHandle, FetchRuntimeJoinReport, FetchRuntimeOwner},
+    runtime::{
+        FetchRuntimeHandle, FetchRuntimeJoinReport, FetchRuntimeOwner, RuntimeTextResponseCallback,
+    },
 };
 
 /// Cloneable request-side access to a fetch client.
@@ -83,10 +85,17 @@ impl FetchClientHandle {
             // collector can model intermediate auth challenges without
             // surfacing them as final responses.
             return self
-                .runtime
-                .submit_auth_raw(request, cancel_handle)?
-                .await
-                .context("fetch runtime task dropped raw response channel")?;
+                .fetch_with_navigation_compatibility(
+                    request,
+                    cancel_handle,
+                    |request, cancel| async move {
+                        self.runtime
+                            .submit_auth_raw(request, cancel)?
+                            .await
+                            .context("fetch runtime task dropped raw response channel")?
+                    },
+                )
+                .await;
         }
 
         let response = self
@@ -121,10 +130,17 @@ impl FetchClientHandle {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<StreamingRawResponse> {
-        self.runtime
-            .submit_raw_stream(request, cancel_handle)?
-            .into_response()
-            .await
+        self.fetch_with_navigation_compatibility(
+            request,
+            cancel_handle,
+            |request, cancel| async move {
+                self.runtime
+                    .submit_raw_stream(request, cancel)?
+                    .into_response()
+                    .await
+            },
+        )
+        .await
     }
 
     /// Streams a local file URL that the caller has authorized, using the
@@ -163,10 +179,17 @@ impl FetchClientHandle {
             // streaming responses. Manual redirect callers also need the
             // intermediate 3xx response before any raw streaming body starts.
             return self
-                .runtime
-                .submit_with_cancel(request, cancel_handle)?
-                .await
-                .context("fetch runtime task dropped response channel")?;
+                .fetch_with_navigation_compatibility(
+                    request,
+                    cancel_handle,
+                    |request, cancel| async move {
+                        self.runtime
+                            .submit_with_cancel(request, cancel)?
+                            .await
+                            .context("fetch runtime task dropped response channel")?
+                    },
+                )
+                .await;
         }
 
         let response = self
@@ -197,15 +220,114 @@ impl FetchClientHandle {
     where
         F: FnOnce(Result<Response>) + Send + 'static,
     {
-        self.runtime
-            .submit_with_cancel_callback(request, cancel_handle, Box::new(callback))
+        self.submit_navigation_compatible_callback(request, cancel_handle, Box::new(callback))
+            .map_err(|(_, error)| error)
     }
 
     pub async fn fetch_html_stream(&self, request: Request) -> Result<StreamingHtmlResponse> {
-        self.runtime
-            .submit_html_stream(request)?
-            .into_response()
-            .await
+        self.fetch_with_navigation_compatibility(
+            request,
+            FetchCancelHandle::new(),
+            |request, cancel| async move {
+                self.runtime
+                    .submit_html_stream_with_cancel(request, cancel)?
+                    .into_response()
+                    .await
+            },
+        )
+        .await
+    }
+
+    // Standalone automatic navigations historically tried HTTPS after an
+    // empty HTTP response. Browser owners run their own redirect admission.
+    async fn fetch_with_navigation_compatibility<T, F>(
+        &self,
+        mut request: Request,
+        cancel: FetchCancelHandle,
+        fetch: impl Fn(Request, FetchCancelHandle) -> F,
+    ) -> Result<T>
+    where
+        F: std::future::Future<Output = Result<T>>,
+    {
+        if !has_navigation_compatibility_retry(&request) {
+            return fetch(request, cancel).await;
+        }
+        loop {
+            let result = fetch(request.clone(), cancel.clone()).await;
+            if let Err(error) = &result
+                && let Some(next) = self.next_compatibility_request(&request, &cancel, error)?
+            {
+                request = next;
+                continue;
+            }
+            return result;
+        }
+    }
+
+    fn submit_navigation_compatible_callback(
+        &self,
+        request: Request,
+        cancel: FetchCancelHandle,
+        callback: RuntimeTextResponseCallback,
+    ) -> std::result::Result<(), (RuntimeTextResponseCallback, anyhow::Error)> {
+        if !has_navigation_compatibility_retry(&request) {
+            return self
+                .runtime
+                .submit_with_cancel_callback(request, cancel, callback);
+        }
+        let client = self.clone();
+        self.runtime.submit_with_cancel_callback(
+            request.clone(),
+            cancel.clone(),
+            Box::new(move |result| {
+                let result = match result {
+                    Err(error) => {
+                        match client.next_compatibility_request(&request, &cancel, &error) {
+                            Ok(Some(next)) => {
+                                if let Err((callback, error)) = client
+                                    .submit_navigation_compatible_callback(next, cancel, callback)
+                                {
+                                    callback(Err(error));
+                                }
+                                return;
+                            }
+                            Ok(None) => Err(error),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    result => result,
+                };
+                callback(result);
+            }),
+        )
+    }
+
+    fn next_compatibility_request(
+        &self,
+        request: &Request,
+        cancel: &FetchCancelHandle,
+        error: &anyhow::Error,
+    ) -> Result<Option<Request>> {
+        if cancel.is_cancelled() || cancel.response_timing().response_started_at().is_some() {
+            return Ok(None);
+        }
+        let Some(failed) = error
+            .downcast_ref::<NetworkFetchFailureContext>()
+            .and_then(NetworkFetchFailureContext::request_context)
+        else {
+            return Ok(None);
+        };
+        let mut next = request
+            .clone()
+            .with_response_redirect_chain(failed.redirect_chain().iter().cloned());
+        next.observe_redirect_requests(failed.redirect_chain());
+        next.url = failed.current_url().clone();
+        let Some(mut redirect) = next.https_upgrade_after_empty_response(error) else {
+            return Ok(None);
+        };
+        redirect.request_cookie_report = failed.request_cookie_report().cloned();
+        next.follow_redirect_with_web_security(redirect, self.web_security_disabled())?;
+        Ok(Some(next))
     }
 
     pub fn user_agent(&self) -> &str {
@@ -310,6 +432,12 @@ impl FetchClientHandle {
     pub(crate) fn runtime_owner_count_for_testing(&self) -> usize {
         self.runtime.owner_count_for_testing()
     }
+}
+
+fn has_navigation_compatibility_retry(request: &Request) -> bool {
+    request.transport_follows_redirects()
+        && request.is_top_level_navigation_request()
+        && matches!(request.url.scheme(), "http" | "https")
 }
 
 impl FetchClient {

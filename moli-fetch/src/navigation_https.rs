@@ -1,6 +1,6 @@
 use url::{Host, Position, Url};
 
-use crate::{NegotiatedHttpVersion, RedirectInfo, RedirectSource, Request};
+use crate::{InternalRedirectKind, NegotiatedHttpVersion, RedirectInfo, RedirectSource, Request};
 
 const UPGRADE: &[u8] = b"HttpsUpgrades";
 const REDIRECT_REASON: &str = "non-authoritative-reason";
@@ -31,17 +31,10 @@ impl Request {
         &self,
         error: &anyhow::Error,
     ) -> Option<RedirectInfo> {
-        self.https_upgrade_after_empty_response_at(&self.url, error)
-    }
-
-    pub(crate) fn https_upgrade_after_empty_response_at(
-        &self,
-        url: &Url,
-        error: &anyhow::Error,
-    ) -> Option<RedirectInfo> {
-        has_curl_error(error, curl::Error::is_got_nothing)
-            .then(|| self.https_upgrade_redirect(url))
-            .flatten()
+        if !has_curl_error(error, curl::Error::is_got_nothing) {
+            return None;
+        }
+        self.https_upgrade_redirect(&self.url)
     }
 
     /// The caller records `original` only for an opportunistic upgrade. Run
@@ -74,7 +67,11 @@ impl Request {
         {
             return None;
         }
-        Some(redirect(self.url.clone(), original.clone()))
+        Some(redirect(
+            self.url.clone(),
+            original.clone(),
+            InternalRedirectKind::HttpsFallback,
+        ))
     }
 
     fn https_upgrade_redirect(&self, url: &Url) -> Option<RedirectInfo> {
@@ -87,7 +84,11 @@ impl Request {
             return None;
         }
         let upgraded = http_navigation_https_url(url)?;
-        Some(redirect(url.clone(), upgraded))
+        Some(redirect(
+            url.clone(),
+            upgraded,
+            InternalRedirectKind::HttpsUpgrade,
+        ))
     }
 
     fn is_safe_top_level_navigation(&self) -> bool {
@@ -97,13 +98,7 @@ impl Request {
 }
 
 fn is_https_upgrade(redirect: &RedirectInfo) -> bool {
-    redirect.source == RedirectSource::Internal
-        && redirect.from_url.scheme() == "http"
-        && redirect.to_url.scheme() == "https"
-        && redirect
-            .headers
-            .iter()
-            .any(|(name, value)| name == REDIRECT_REASON && value == UPGRADE)
+    redirect.source == RedirectSource::Internal(InternalRedirectKind::HttpsUpgrade)
 }
 
 fn has_curl_error(error: &anyhow::Error, matches: impl Fn(&curl::Error) -> bool) -> bool {
@@ -141,14 +136,18 @@ fn http_navigation_https_url(url: &Url) -> Option<Url> {
     Some(upgraded)
 }
 
-fn redirect(from_url: Url, to_url: Url) -> RedirectInfo {
+fn redirect(from_url: Url, to_url: Url, kind: InternalRedirectKind) -> RedirectInfo {
+    let mut headers = vec![("location".to_owned(), to_url.to_string().into_bytes())];
+    match kind {
+        InternalRedirectKind::HttpsUpgrade | InternalRedirectKind::HttpsFallback => {
+            headers.push((REDIRECT_REASON.to_owned(), UPGRADE.to_vec()));
+        }
+        InternalRedirectKind::CriticalClientHintRestart => {}
+    }
     RedirectInfo {
-        source: RedirectSource::Internal,
+        source: RedirectSource::Internal(kind),
         from_url,
-        headers: vec![
-            ("location".to_owned(), to_url.to_string().into_bytes()),
-            (REDIRECT_REASON.to_owned(), UPGRADE.to_vec()),
-        ],
+        headers,
         to_url,
         status: 307,
         network_extra_info_available: false,

@@ -6,10 +6,7 @@ pub mod storage_partition;
 pub use crate::config::BrowserConfig;
 
 use crate::{
-    network::{
-        DocumentFetchContextSeed, NavigationInterception, NavigationResourceLoader,
-        ResourceRequestClient,
-    },
+    network::{NavigationInterception, NavigationResourceLoader, ResourceRequestClient},
     page::{DocumentStartScript, Page},
     renderer::{JsRuntime, RendererOwnerCommand, materialize_page_created_reply},
     selector::QueryEngine,
@@ -24,6 +21,7 @@ use moli_renderer_v8::network::{
 };
 use moli_url::is_about_blank as is_about_blank_url;
 use moli_web_mime::response_headers_indicate_raw_document;
+use navigation_engine::NavigationStreamingRawResponse;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -553,7 +551,7 @@ impl Browser {
         deadline: FetchDeadline,
         allow_http_error: bool,
     ) -> Result<Page> {
-        let mut page = match self
+        let fetched = self
             .fetch_document_to_base_stage(
                 request,
                 wait_until,
@@ -562,8 +560,8 @@ impl Browser {
                 None,
                 RawDocumentFetchPolicy::RequirePage,
             )
-            .await?
-        {
+            .await?;
+        let mut page = match fetched {
             FetchedDocument::Page(page) => page,
             FetchedDocument::Raw(_) => unreachable!(
                 "the Page fetch path rejects raw documents before body materialization"
@@ -629,7 +627,7 @@ impl Browser {
     /// Reaches the concrete lifecycle boundary that makes a live Page
     /// available. For Idle, NetworkIdle and DomStable this is only the Load or
     /// DCL base stage; their observations run outside materialization.
-    async fn fetch_document_to_base_stage(
+    fn fetch_document_to_base_stage(
         &self,
         request: Request,
         wait_until: RenderedDomWaitUntil,
@@ -637,115 +635,120 @@ impl Browser {
         reply_boundary: RendererReplyBoundary,
         lifecycle_decider: Option<RendererLifecycleDecider>,
         raw_document_policy: RawDocumentFetchPolicy,
-    ) -> Result<FetchedDocument> {
-        let request = self.initial_navigation_request(request);
-        let timeout = deadline.timeout();
-        let stage = wait_until.base_stage();
+    ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<FetchedDocument>> + '_>> {
+        // Keep the shared load and parser state off the caller's async stack.
+        Box::pin(async move {
+            let request = self.initial_navigation_request(request);
+            let timeout = deadline.timeout();
+            let stage = wait_until.base_stage();
 
-        let raw_url = request.url.as_str().to_owned();
-        debug!(
-            url = %raw_url,
-            wait_until = ?wait_until,
-            timeout_ms = timeout.as_millis(),
-            stage = ?stage,
-            "starting fetch_document_allow_http_error_with_wait_until deadline"
-        );
-        // This deadline is strict: if the response or base DCL/Load stage does
-        // not arrive in time, there is no Page on which best-effort readiness
-        // can operate. Only the later NetworkIdle/DomStable observation may
-        // soften an expired deadline.
-        let outer_deadline = deadline.at();
-        let requested_url = request.url.clone();
-        if is_about_blank_url(&requested_url) {
-            return self
+            let raw_url = request.url.as_str().to_owned();
+            debug!(
+                url = %raw_url,
+                wait_until = ?wait_until,
+                timeout_ms = timeout.as_millis(),
+                stage = ?stage,
+                "starting fetch_document_allow_http_error_with_wait_until deadline"
+            );
+            // This deadline is strict: if the response or base DCL/Load stage does
+            // not arrive in time, there is no Page on which best-effort readiness
+            // can operate. Only the later NetworkIdle/DomStable observation may
+            // soften an expired deadline.
+            let outer_deadline = deadline.at();
+            let requested_url = request.url.clone();
+            if is_about_blank_url(&requested_url) {
+                return self
+                    .fetch_document_wait_timeout(
+                        &raw_url,
+                        wait_until,
+                        timeout,
+                        stage,
+                        outer_deadline,
+                        || fetch_timeout_phase_for_stage(stage),
+                        self.materialize_static_html_page(
+                            &raw_url,
+                            requested_url,
+                            stage,
+                            reply_boundary,
+                            lifecycle_decider,
+                            String::new(),
+                            StaticPageCreation::default(),
+                        ),
+                    )
+                    .await
+                    .map(FetchedDocument::Page);
+            }
+            let navigation_loader = NavigationResourceLoader::new(
+                self.resource_request_client(),
+                requested_url.clone(),
+                moli_renderer_v8::network::RendererResourceTaskRunner::from_current_tokio()?,
+            );
+            let renderer_runtime = self.js_runtime.browser_context_runtime();
+            let resource = self
                 .fetch_document_wait_timeout(
                     &raw_url,
                     wait_until,
                     timeout,
                     stage,
                     outer_deadline,
-                    || fetch_timeout_phase_for_stage(stage),
-                    self.materialize_static_html_page(
-                        &raw_url,
-                        requested_url,
-                        stage,
-                        reply_boundary,
-                        lifecycle_decider,
-                        String::new(),
-                        StaticPageCreation::default(),
-                    ),
+                    || FetchTimeoutPhase::WaitingForResponseHeaders,
+                    NavigationInterception::new(navigation_loader.clone(), request)
+                        .fetch_main_resource(&renderer_runtime),
                 )
-                .await
-                .map(FetchedDocument::Page);
-        }
-        let navigation_loader = NavigationResourceLoader::new(
-            self.resource_request_client(),
-            requested_url.clone(),
-            moli_renderer_v8::network::RendererResourceTaskRunner::from_current_tokio()?,
-        );
-        let renderer_runtime = self.js_runtime.browser_context_runtime();
-        let resource = self
-            .fetch_document_wait_timeout(
+                .await?;
+            let response = resource.fetch_result.response();
+            if response_headers_indicate_raw_document(&response.headers) {
+                let response = resource.fetch_result.into_response();
+                if !raw_document_policy.should_materialize_body(response.status)? {
+                    let raw_response = RawResponse::from_head_and_body(response.head(), Vec::new());
+                    return Ok(FetchedDocument::Raw(Box::new(RawDocument::from_response(
+                        raw_response,
+                    ))));
+                }
+                // Binary/download-like main resources have no DOM lifecycle
+                // milestones, but materializing a RawDocument still consumes the
+                // caller-owned absolute fetch-readiness budget.
+                return self
+                    .fetch_document_wait_timeout(
+                        &raw_url,
+                        wait_until,
+                        timeout,
+                        stage,
+                        outer_deadline,
+                        || FetchTimeoutPhase::StreamingMainBody,
+                        self.materialize_streaming_raw_response_raw_document(response),
+                    )
+                    .await
+                    .map(|raw| FetchedDocument::Raw(Box::new(raw)));
+            }
+
+            let document_fetch_context_seed =
+                navigation_loader.commit(response.final_url.clone())?;
+            let page_creation_progress = moli_renderer_v8::RendererPageCreationProgress::new();
+            let timeout_progress = page_creation_progress.clone();
+            self.fetch_document_wait_timeout(
                 &raw_url,
                 wait_until,
                 timeout,
                 stage,
                 outer_deadline,
-                || FetchTimeoutPhase::WaitingForResponseHeaders,
-                NavigationInterception::new(navigation_loader.clone(), request)
-                    .fetch_main_resource(&renderer_runtime),
-            )
-            .await?;
-        let response = resource.fetch_result.into_response();
-        let reserved_client = resource.reserved_service_worker_client;
-        if response_headers_indicate_raw_document(&response.headers) {
-            if !raw_document_policy.should_materialize_body(response.status)? {
-                let raw_response = RawResponse::from_head_and_body(response.head(), Vec::new());
-                return Ok(FetchedDocument::Raw(Box::new(RawDocument::from_response(
-                    raw_response,
-                ))));
-            }
-            // Binary/download-like main resources have no DOM lifecycle
-            // milestones, but materializing a RawDocument still consumes the
-            // caller-owned absolute fetch-readiness budget.
-            return self
-                .fetch_document_wait_timeout(
+                move || FetchTimeoutPhase::from_renderer_phase(timeout_progress.phase()),
+                self.materialize_streaming_raw_response_page_with_page_creation_progress(
                     &raw_url,
-                    wait_until,
-                    timeout,
+                    requested_url,
                     stage,
-                    outer_deadline,
-                    || FetchTimeoutPhase::StreamingMainBody,
-                    self.materialize_streaming_raw_response_raw_document(response),
-                )
-                .await
-                .map(|raw| FetchedDocument::Raw(Box::new(raw)));
-        }
-
-        let document_fetch_context_seed = navigation_loader.commit(response.final_url.clone())?;
-        let page_creation_progress = moli_renderer_v8::RendererPageCreationProgress::new();
-        let timeout_progress = page_creation_progress.clone();
-        self.fetch_document_wait_timeout(
-            &raw_url,
-            wait_until,
-            timeout,
-            stage,
-            outer_deadline,
-            move || FetchTimeoutPhase::from_renderer_phase(timeout_progress.phase()),
-            self.materialize_streaming_raw_response_page_with_page_creation_progress(
-                &raw_url,
-                requested_url,
-                stage,
-                reply_boundary,
-                lifecycle_decider,
-                response,
-                document_fetch_context_seed,
-                reserved_client,
-                page_creation_progress,
-            ),
-        )
-        .await
-        .map(FetchedDocument::Page)
+                    reply_boundary,
+                    lifecycle_decider,
+                    NavigationStreamingRawResponse {
+                        resource,
+                        document_fetch_context_seed,
+                    },
+                    page_creation_progress,
+                ),
+            )
+            .await
+            .map(FetchedDocument::Page)
+        })
     }
 
     pub async fn wait_for_page_delay(&self, page: &mut Page, delay: Duration) -> Result<()> {
@@ -998,8 +1001,7 @@ impl Browser {
         let resource = NavigationInterception::new(navigation_loader.clone(), request)
             .fetch_main_resource(&self.js_runtime.browser_context_runtime())
             .await?;
-        let response = resource.fetch_result.into_response();
-        let reserved_client = resource.reserved_service_worker_client;
+        let response = resource.fetch_result.response();
         let document_fetch_context_seed = navigation_loader.commit(response.final_url.clone())?;
         self.materialize_streaming_raw_response_page(
             &raw_url,
@@ -1007,9 +1009,10 @@ impl Browser {
             stage,
             RendererReplyBoundary::Stage,
             None,
-            response,
-            document_fetch_context_seed,
-            reserved_client,
+            NavigationStreamingRawResponse {
+                resource,
+                document_fetch_context_seed,
+            },
         )
         .await
     }
@@ -1045,12 +1048,13 @@ impl Browser {
         let resource = NavigationInterception::new(navigation_loader.clone(), request)
             .fetch_main_resource(&self.js_runtime.browser_context_runtime())
             .await?;
-        let response = resource.fetch_result.into_response();
-        let reserved_client = resource.reserved_service_worker_client;
+        let response = resource.fetch_result.response();
         let document_fetch_context_seed = navigation_loader.commit(response.final_url.clone())?;
         if response_headers_indicate_raw_document(&response.headers) {
             return self
-                .materialize_streaming_raw_response_raw_document(response)
+                .materialize_streaming_raw_response_raw_document(
+                    resource.fetch_result.into_response(),
+                )
                 .await
                 .map(|raw| FetchedDocument::Raw(Box::new(raw)));
         }
@@ -1060,9 +1064,10 @@ impl Browser {
             stage,
             reply_boundary,
             None,
-            response,
-            document_fetch_context_seed,
-            reserved_client,
+            NavigationStreamingRawResponse {
+                resource,
+                document_fetch_context_seed,
+            },
         )
         .await
         .map(FetchedDocument::Page)
@@ -1217,9 +1222,7 @@ impl Browser {
         stage: PageVmInitStage,
         reply_boundary: RendererReplyBoundary,
         lifecycle_decider: Option<RendererLifecycleDecider>,
-        response: StreamingRawResponse,
-        document_fetch_context_seed: DocumentFetchContextSeed,
-        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
+        navigation: NavigationStreamingRawResponse,
     ) -> Result<Page> {
         self.materialize_streaming_raw_response_page_with_page_creation_progress(
             raw_url,
@@ -1227,9 +1230,7 @@ impl Browser {
             stage,
             reply_boundary,
             lifecycle_decider,
-            response,
-            document_fetch_context_seed,
-            reserved_service_worker_client,
+            navigation,
             moli_renderer_v8::RendererPageCreationProgress::new(),
         )
         .await
@@ -1242,9 +1243,7 @@ impl Browser {
         stage: PageVmInitStage,
         reply_boundary: RendererReplyBoundary,
         lifecycle_decider: Option<RendererLifecycleDecider>,
-        response: StreamingRawResponse,
-        document_fetch_context_seed: DocumentFetchContextSeed,
-        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
+        navigation: NavigationStreamingRawResponse,
         page_creation_progress: moli_renderer_v8::RendererPageCreationProgress,
     ) -> Result<Page> {
         let started = Instant::now();
@@ -1254,6 +1253,12 @@ impl Browser {
             "starting raw streaming fetch_internal"
         );
 
+        let NavigationStreamingRawResponse {
+            resource,
+            document_fetch_context_seed,
+        } = navigation;
+        let response = resource.fetch_result.into_response();
+        let reserved_service_worker_client = resource.reserved_service_worker_client;
         let final_url = response.final_url.clone();
         if document_fetch_context_seed.final_url() != &final_url {
             return Err(anyhow!(
@@ -1450,10 +1455,9 @@ fn external_raw_document_body_from_streaming_response_with_observer_and_progress
 pub fn streaming_raw_response_from_navigation_response(
     mut response: NavigationResponse,
 ) -> Result<StreamingRawResponse> {
-    let head = response.head();
-    let body = response.take_body_bytes();
-    streaming_raw_response_from_raw_response(moli_fetch::RawResponse::from_head_and_body(
-        head, body,
+    Ok(StreamingRawResponse::from_materialized(
+        response.head(),
+        response.take_body_bytes(),
     ))
 }
 

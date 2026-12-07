@@ -423,22 +423,34 @@ impl FetchRuntimeHandle {
         request: Request,
         cancel_handle: FetchCancelHandle,
         callback: RuntimeTextResponseCallback,
-    ) -> Result<()> {
-        self.enqueue(RuntimeJob::new(
+    ) -> std::result::Result<(), (RuntimeTextResponseCallback, anyhow::Error)> {
+        self.try_enqueue(RuntimeJob::new(
             request,
             RuntimeResponseTx::TextCallback(callback),
             cancel_handle,
         ))
+        .map_err(|(response, error)| match response {
+            RuntimeResponseTx::TextCallback(callback) => (callback, error),
+            _ => unreachable!("a callback submission uses a callback response"),
+        })
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_html_stream(
         &self,
         request: Request,
     ) -> Result<PendingStreamingHtmlResponse> {
+        self.submit_html_stream_with_cancel(request, FetchCancelHandle::new())
+    }
+
+    pub(crate) fn submit_html_stream_with_cancel(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+    ) -> Result<PendingStreamingHtmlResponse> {
         let (started_tx, started_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::unbounded_channel();
         let (completion_tx, completion_rx) = oneshot::channel();
-        let cancel_handle = FetchCancelHandle::new();
         let job = StreamingRuntimeJob::new(
             request,
             started_tx,
@@ -480,15 +492,28 @@ impl FetchRuntimeHandle {
     }
 
     fn enqueue(&self, job: RuntimeJob) -> Result<()> {
-        ensure_http_network_transport_url(&job.current_url)?;
+        self.try_enqueue(job).map_err(|(_, error)| error)
+    }
+
+    fn try_enqueue(
+        &self,
+        job: RuntimeJob,
+    ) -> std::result::Result<(), (RuntimeResponseTx, anyhow::Error)> {
+        if let Err(error) = ensure_http_network_transport_url(&job.current_url) {
+            return Err((job.response_tx, error.into()));
+        }
         if self.inner.shutdown_requested.load(Ordering::SeqCst) {
-            return Err(anyhow!("fetch runtime is shutting down"));
+            return Err((job.response_tx, anyhow!("fetch runtime is shutting down")));
         }
         self.inner
             .request_tx
             .send(RuntimeCommand::Request(job))
-            .map_err(|_| anyhow!("fetch runtime is shutting down"))?;
-        Ok(())
+            .map_err(|error| {
+                let RuntimeCommand::Request(job) = error.0 else {
+                    unreachable!("only a buffered request was submitted");
+                };
+                (job.response_tx, anyhow!("fetch runtime is shutting down"))
+            })
     }
 
     fn enqueue_streaming(&self, job: StreamingRuntimeJob) -> Result<()> {
@@ -1378,29 +1403,12 @@ impl RuntimeOwner {
                 job.http_version = RequestHttpVersion::Http1Only;
                 return Ok(JobOutcome::Retry(Box::new(job)));
             }
-            if !job.request.caller_manages_https_upgrades()
-                && let Some(mut redirect) = job
-                    .request
-                    .https_upgrade_after_empty_response_at(&job.current_url, &error)
-            {
-                tracing::debug!(
-                    from_url = %job.current_url,
-                    to_url = %redirect.to_url,
-                    error = %error,
-                    "retrying empty HTTP navigation response over HTTPS"
-                );
-                redirect.request_cookie_report = request_cookie_report;
-                job.current_cookie_context = commit_redirect_hop(
-                    &mut job.request,
-                    job.current_cookie_context,
-                    &mut job.current_url,
-                    &mut job.origin_key,
-                    &mut job.redirect_count,
-                    redirect,
-                );
-                job.http_version = RequestHttpVersion::PreferHttp2;
-                return Ok(JobOutcome::Retry(Box::new(job)));
-            }
+            let error = network_fetch_failure_for_request(
+                &job.request,
+                &job.current_url,
+                request_cookie_report,
+                error,
+            );
             return Err((job.response_tx, error));
         }
         let Some(mut easy) = easy else {
@@ -1674,33 +1682,6 @@ impl RuntimeOwner {
                 self.start_streaming_job_or_reply(state, job);
                 return;
             }
-            if !response_started
-                && !job.cancel_handle.is_cancelled()
-                && !job.request.caller_manages_https_upgrades()
-                && let Some(mut redirect) = job
-                    .request
-                    .https_upgrade_after_empty_response_at(&job.current_url, &error)
-            {
-                tracing::debug!(
-                    from_url = %job.current_url,
-                    to_url = %redirect.to_url,
-                    error = %error,
-                    "retrying empty HTTP streaming navigation response over HTTPS"
-                );
-                redirect.request_cookie_report = request_cookie_report;
-                job.current_cookie_context = commit_redirect_hop(
-                    &mut job.request,
-                    job.current_cookie_context,
-                    &mut job.current_url,
-                    &mut job.origin_key,
-                    &mut job.redirect_count,
-                    redirect,
-                );
-                job.http_version = RequestHttpVersion::PreferHttp2;
-                job.easy = Some(easy);
-                self.start_streaming_job_or_reply(state, job);
-                return;
-            }
             let header_terminated = easy
                 .get_ref()
                 .streaming()
@@ -1712,6 +1693,12 @@ impl RuntimeOwner {
                     .and_then(StreamingResponseCollector::take_callback_error)
                     .map(anyhow::Error::msg)
                     .unwrap_or(error);
+                let error = network_fetch_failure_for_request(
+                    &job.request,
+                    &job.current_url,
+                    request_cookie_report,
+                    error,
+                );
                 fail_streaming_job_with_easy(job, Some(easy), error);
                 return;
             }
@@ -1990,33 +1977,6 @@ impl RuntimeOwner {
                 self.start_raw_streaming_job_or_reply(state, job);
                 return;
             }
-            if !response_started
-                && !job.cancel_handle.is_cancelled()
-                && !job.request.caller_manages_https_upgrades()
-                && let Some(mut redirect) = job
-                    .request
-                    .https_upgrade_after_empty_response_at(&job.current_url, &error)
-            {
-                tracing::debug!(
-                    from_url = %job.current_url,
-                    to_url = %redirect.to_url,
-                    error = %error,
-                    "retrying empty HTTP raw streaming navigation response over HTTPS"
-                );
-                redirect.request_cookie_report = request_cookie_report;
-                job.current_cookie_context = commit_redirect_hop(
-                    &mut job.request,
-                    job.current_cookie_context,
-                    &mut job.current_url,
-                    &mut job.origin_key,
-                    &mut job.redirect_count,
-                    redirect,
-                );
-                job.http_version = RequestHttpVersion::PreferHttp2;
-                job.easy = Some(easy);
-                self.start_raw_streaming_job_or_reply(state, job);
-                return;
-            }
             let header_terminated = easy
                 .get_ref()
                 .raw_streaming()
@@ -2028,6 +1988,12 @@ impl RuntimeOwner {
                     .and_then(RawStreamingResponseCollector::take_callback_error)
                     .map(anyhow::Error::msg)
                     .unwrap_or(error);
+                let error = network_fetch_failure_for_request(
+                    &job.request,
+                    &job.current_url,
+                    request_cookie_report,
+                    error,
+                );
                 fail_raw_streaming_job_with_easy(job, Some(easy), error);
                 return;
             }
@@ -2420,7 +2386,7 @@ fn commit_redirect_hop(
     redirect_count: &mut usize,
     redirect: RedirectInfo,
 ) -> NetworkCookieRequestContext {
-    if redirect.source != crate::RedirectSource::Internal {
+    if !redirect.source.is_internal() {
         request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
         *redirect_count += 1;
     }
@@ -3391,7 +3357,9 @@ fn critical_client_hint_restart_redirect_info(
     response_extra_info: NetworkResponseExtraInfo,
 ) -> RedirectInfo {
     RedirectInfo {
-        source: crate::RedirectSource::Internal,
+        source: crate::RedirectSource::Internal(
+            crate::InternalRedirectKind::CriticalClientHintRestart,
+        ),
         from_url: url.clone(),
         to_url: url.clone(),
         status: 307,
@@ -3621,12 +3589,7 @@ fn fail_streaming_job_with_easy(
     } else {
         error
     };
-    let error = network_fetch_failure_for_request(
-        &job.request,
-        &job.current_url,
-        &job.request.redirect_chain,
-        error,
-    );
+    let error = network_fetch_failure_for_request(&job.request, &job.current_url, None, error);
     job.response_progress.commit();
     if let Some(easy) = easy.as_mut()
         && let Some(streaming) = easy.get_mut().streaming_mut()
@@ -3668,12 +3631,7 @@ fn fail_raw_streaming_job_with_easy(
     } else {
         error
     };
-    let error = network_fetch_failure_for_request(
-        &job.request,
-        &job.current_url,
-        &job.request.redirect_chain,
-        error,
-    );
+    let error = network_fetch_failure_for_request(&job.request, &job.current_url, None, error);
     job.response_progress.commit();
     if let Some(easy) = easy.as_mut()
         && let Some(streaming) = easy.get_mut().raw_streaming_mut()
@@ -3701,25 +3659,30 @@ fn fail_raw_streaming_job_with_easy(
 fn network_fetch_failure_for_request(
     request: &Request,
     current_url: &Url,
-    redirect_chain: &[RedirectInfo],
+    request_cookie_report: Option<StoredCookieQueryReport>,
     error: anyhow::Error,
 ) -> anyhow::Error {
     if error.is::<NetworkFetchFailureContext>() {
         return error;
     }
-    let Some(recorder) = request.network_observation_recorder() else {
-        return error;
+    let observations = match request.network_observation_recorder() {
+        Some(recorder) => recorder.snapshot(),
+        // A transport failure can be retried by a caller that needs the
+        // effective request URL even when it did not request observations.
+        None if error.is::<curl::Error>() => Default::default(),
+        None => return error,
     };
     NetworkFetchFailureContext::attach_with_request_context(
         error,
-        recorder.snapshot(),
+        observations,
         NetworkFetchFailureRequestContext::new(
             current_url.clone(),
             request.method.clone(),
             request.body.clone(),
             request.request_headers.clone(),
-            redirect_chain.to_vec(),
-        ),
+            request.redirect_chain.clone(),
+        )
+        .with_request_cookie_report(request_cookie_report),
     )
 }
 
@@ -3934,7 +3897,10 @@ mod tests {
         let [hop] = request.redirect_chain() else {
             panic!("expected an internal HTTPS upgrade");
         };
-        assert_eq!(hop.source, crate::RedirectSource::Internal);
+        assert_eq!(
+            hop.source,
+            crate::RedirectSource::Internal(crate::InternalRedirectKind::HttpsUpgrade)
+        );
         assert_eq!(hop.status, 307);
         assert_eq!(hop.from_url.as_str(), "http://www.example.org/home");
         assert_eq!(hop.to_url, request.url);
@@ -3946,9 +3912,10 @@ mod tests {
         let login = Url::parse("https://www.example.org/login")?;
         let home = Url::parse("http://www.example.org/home")?;
         let mut request = Request::get(home.as_str())?.with_initiator_url(&login);
-        let upgrade = request
+        let mut upgrade = request
             .same_host_https_upgrade()
             .expect("same-host upgrade");
+        upgrade.headers.clear();
         request.follow_redirect(upgrade.clone())?;
 
         let mut repeated = upgrade;

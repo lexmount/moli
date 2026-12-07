@@ -6,9 +6,9 @@ pub use moli_renderer_v8::network::{
     context::{DocumentResourceLoader, DocumentResourceLoaderDiagnostics},
     deep_clone_shared_web_storage_store,
     navigation::{
-        DocumentFetchContextSeed, NavigationInterception, NavigationMainResource,
-        NavigationResourceLoader, NavigationResourceLoaderDiagnostics,
-        NavigationResourceLoaderState,
+        DocumentFetchContextSeed, NavigationHopResponse, NavigationInterception,
+        NavigationMainResource, NavigationMainResourceHop, NavigationResourceLoader,
+        NavigationResourceLoaderDiagnostics, NavigationResourceLoaderState,
     },
     new_shared_web_storage_store, web_storage_partitioned_area_key,
 };

@@ -4,6 +4,7 @@ use anyhow::Context;
 use data_url::DataUrl;
 use moli_core::{
     RendererOutputFence,
+    network::NavigationMainResource,
     page::{
         RendererMainDocumentCommit, RendererPageCreationArtifacts, RendererPageCreationDiagnostics,
         RendererPageReplacementError, RendererPendingDownloadActivation, RendererRuntimeRealmInfo,
@@ -1007,7 +1008,6 @@ pub(crate) struct BackgroundNavigationLoadJob {
 }
 
 pub(crate) struct PreparedStreamingNavigationResponse {
-    reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
     body_completion_sink: Option<BackgroundNavigationBodyCompletionSink>,
     engine: NavigationEngine,
     page_reservation: RendererDocumentPreparationTarget,
@@ -1015,8 +1015,7 @@ pub(crate) struct PreparedStreamingNavigationResponse {
     requested_url: Url,
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
-    response: StreamingRawResponse,
-    network_observation_journal: NetworkObservationJournal,
+    resource: NavigationMainResource,
     response_code: Option<u16>,
     response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     body_progress_source: MainDocumentBodyProgressSource,
@@ -1268,11 +1267,7 @@ impl BackgroundNavigationLoadJob {
                     return Err(error.context(format!("failed to fetch page `{}`", self.raw_url)));
                 }
             };
-            let (response, network_observation_journal) = navigation_response
-                .fetch_result
-                .into_parts_with_observation_journal();
-            let reserved_service_worker_client = navigation_response.reserved_service_worker_client;
-            let document_fetch_context_seed = navigation_response.document_fetch_context_seed;
+            let response = navigation_response.resource.fetch_result.response();
             let defer_early_result_for_http_error_body =
                 response_status_may_use_http_error_page(response.status);
             if !super::downloads::response_headers_indicate_download(&response.headers)
@@ -1289,14 +1284,12 @@ impl BackgroundNavigationLoadJob {
                 requested_url,
                 self.method,
                 self.request_headers,
-                response,
-                network_observation_journal,
+                navigation_response.resource,
                 None,
                 None,
                 self.body_progress_source,
                 body_completion_sink,
-                reserved_service_worker_client,
-                CommittedDocumentResourceSource::Navigation(Box::new(document_fetch_context_seed)),
+                CommittedDocumentResourceSource::Navigation(Box::new(navigation_response.document_fetch_context_seed)),
                 reply_boundary,
             )
             .await;
@@ -1320,14 +1313,6 @@ impl BackgroundNavigationLoadJob {
 }
 
 impl PreparedStreamingNavigationResponse {
-    pub(crate) fn with_service_worker_client(
-        mut self,
-        client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    ) -> Self {
-        self.reserved_service_worker_client = client;
-        self
-    }
-
     pub(crate) async fn run(mut self) -> Result<NavigationLoadOutcome> {
         let mut engine = self.engine;
         if let Some(resource_runtime) = self.shared_resource_runtime.take()
@@ -1349,13 +1334,11 @@ impl PreparedStreamingNavigationResponse {
             self.requested_url,
             self.request_method,
             self.request_headers,
-            self.response,
-            self.network_observation_journal,
+            self.resource,
             self.response_code,
             self.response_headers_override,
             self.body_progress_source,
             self.body_completion_sink,
-            self.reserved_service_worker_client,
             CommittedDocumentResourceSource::Synthetic,
             reply_boundary,
         )
@@ -1583,16 +1566,17 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     requested_url: Url,
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
-    mut response: StreamingRawResponse,
-    network_observation_journal: NetworkObservationJournal,
+    resource: NavigationMainResource,
     response_code: Option<u16>,
     response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     body_progress_source: MainDocumentBodyProgressSource,
     body_completion_sink: Option<BackgroundNavigationBodyCompletionSink>,
-    reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
     resource_source: CommittedDocumentResourceSource,
     reply_boundary: RendererReplyBoundary,
 ) -> Result<NavigationLoadOutcome> {
+    let (mut response, network_observation_journal) =
+        resource.fetch_result.into_parts_with_observation_journal();
+    let reserved_service_worker_client = resource.reserved_service_worker_client;
     let timing_enabled = moli_trace::cdp_nav_timing_enabled();
     let timing_started = std::time::Instant::now();
     let network_extra_info_available = network_observation_journal
@@ -2391,9 +2375,10 @@ impl CdpConnection {
             requested_url,
             "GET".to_owned(),
             Vec::new().into(),
-            head,
-            CapturedBody::from_string(response_body),
-            NetworkObservationJournal::default(),
+            NavigationMainResource::without_request_observation((
+                head,
+                CapturedBody::from_string(response_body),
+            )),
             MainDocumentBodyProgressSource::default(),
         ))
     }
@@ -2674,19 +2659,17 @@ impl CdpConnection {
         &mut self,
         token: &DocumentNavigationToken,
         navigation: &NavigationDispatchState,
-        response: NetworkFetchResult<StreamingRawResponse>,
+        resource: NavigationMainResource,
         body_progress_source: MainDocumentBodyProgressSource,
         response_code: Option<u16>,
         response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     ) -> Result<PreparedStreamingNavigationResponse, BackgroundNavigationClaimError> {
         // Reject stale or duplicate work before reserving a renderer Page.
         // Dropping the rejected response cancels only its own transport.
-        let (response, network_observation_journal) =
-            response.into_parts_with_observation_journal();
         let BackgroundNavigationClaim { load_inputs, .. } = self.claim_background_navigation(
             token,
             navigation,
-            Some(response.cancellation_handle()),
+            Some(resource.fetch_result.response().cancellation_handle()),
         )?;
         let shared_resource_runtime =
             self.shared_resource_runtime_for_navigation_load_inputs(&load_inputs);
@@ -2706,7 +2689,6 @@ impl CdpConnection {
                 )
             });
         Ok(PreparedStreamingNavigationResponse {
-            reserved_service_worker_client: None,
             body_completion_sink,
             engine,
             page_reservation,
@@ -2714,8 +2696,7 @@ impl CdpConnection {
             requested_url: navigation.requested_url.clone(),
             request_method: navigation.request_method.clone(),
             request_headers: navigation.request_headers.clone(),
-            response,
-            network_observation_journal,
+            resource,
             response_code,
             response_headers_override,
             body_progress_source,
@@ -3396,8 +3377,6 @@ impl CdpConnection {
         response_headers_override: Option<Vec<(String, Vec<u8>)>>,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<NavigationLoadOutcome> {
-        let (response, network_observation_journal) =
-            resource.fetch_result.into_parts_with_observation_journal();
         if load_inputs.browser_context_id.is_none() {
             let page_reservation = self
                 .standalone_navigation_engine
@@ -3410,13 +3389,11 @@ impl CdpConnection {
                 requested_url,
                 request_method,
                 request_headers,
-                response,
-                network_observation_journal,
+                resource,
                 response_code,
                 response_headers_override,
                 body_progress_source,
                 None,
-                resource.reserved_service_worker_client,
                 CommittedDocumentResourceSource::Synthetic,
                 RendererReplyBoundary::Stage,
             )
@@ -3432,13 +3409,11 @@ impl CdpConnection {
             requested_url,
             request_method,
             request_headers,
-            response,
-            network_observation_journal,
+            resource,
             response_code,
             response_headers_override,
             body_progress_source,
             None,
-            resource.reserved_service_worker_client,
             CommittedDocumentResourceSource::Synthetic,
             RendererReplyBoundary::Stage,
         )

@@ -3,7 +3,7 @@ use moli_cookie_jar::same_site_urls;
 use moli_url::{WebOrigin, same_origin};
 use url::Url;
 
-use crate::{RedirectInfo, RedirectSource, RequestMode};
+use crate::{RedirectInfo, RequestMode};
 
 /// A borrowed view of the URLs visited by a fetch. Requests and responses use
 /// the same rules for redirect taint, including synthetic redirects.
@@ -78,7 +78,7 @@ impl<'a> FetchUrlList<'a> {
     pub fn redirect_count(self) -> usize {
         self.redirects
             .iter()
-            .filter(|redirect| redirect.source != RedirectSource::Internal)
+            .filter(|redirect| !redirect.source.is_internal())
             .count()
     }
 }

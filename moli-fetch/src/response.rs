@@ -877,7 +877,20 @@ pub enum RedirectSource {
     /// A response returned by a service worker's FetchEvent.respondWith().
     ServiceWorker,
     /// A browser-generated redirect such as an HTTPS upgrade or client hint retry.
-    Internal,
+    Internal(InternalRedirectKind),
+}
+
+impl RedirectSource {
+    pub fn is_internal(self) -> bool {
+        matches!(self, Self::Internal(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InternalRedirectKind {
+    HttpsUpgrade,
+    HttpsFallback,
+    CriticalClientHintRestart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

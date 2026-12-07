@@ -11,6 +11,7 @@ use crate::conn::{
 };
 use crate::domains::{command_output::CommandOutputBuffer, network};
 use moli_cookie_jar::StoredCookieQueryReport;
+use moli_core::network::NavigationMainResource;
 use moli_core::page::{SubresourceAuthCredentials, SubresourceAuthScheme};
 use moli_fetch::{
     NetworkFetchResult, NetworkObservationJournal, RawResponse, RedirectSource, ResponseHead,
@@ -342,15 +343,16 @@ fn prepare_response_stage_navigation_progress(
 }
 
 pub(super) fn append_prior_network_observations<R>(
-    response: NetworkFetchResult<R>,
+    mut resource: NavigationMainResource<R>,
     prior: Option<NetworkObservationJournal>,
-) -> NetworkFetchResult<R> {
+) -> NavigationMainResource<R> {
     let Some(mut prior) = prior else {
-        return response;
+        return resource;
     };
-    let (response, current) = response.into_parts_with_observation_journal();
+    let (response, current) = resource.fetch_result.into_parts_with_observation_journal();
     prior.append(current);
-    NetworkFetchResult::with_observation_journal(response, prior)
+    resource.fetch_result = NetworkFetchResult::with_observation_journal(response, prior);
+    resource
 }
 
 fn update_navigation_request_for_response(

@@ -1,7 +1,7 @@
 use std::{future::Future, pin::Pin, time::Instant};
 
 use anyhow::{Result, anyhow, ensure};
-use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, Request, StreamingRawResponse};
+use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, Request};
 use tokio::sync::oneshot;
 use tracing::debug;
 use url::Url;
@@ -10,7 +10,10 @@ use crate::local_executor::{JsLocalExecutor, is_on_named_owner_execution_lane_fo
 use crate::native_bridge::{PendingLocationNavigation, PendingLocationNavigationKind};
 use crate::network::{
     ResourceRequestClient,
-    navigation::{DocumentFetchContextSeed, NavigationInterception, NavigationResourceLoader},
+    navigation::{
+        DocumentFetchContextSeed, NavigationInterception, NavigationMainResource,
+        NavigationResourceLoader,
+    },
 };
 use crate::runtime::page::PageVmNavigationResponse;
 use crate::runtime::phase_one::{
@@ -23,7 +26,6 @@ use crate::runtime::{
     PageVmPendingPhaseOneNavigation, PendingDocumentLifecycleTurn, RendererBrowserContextRuntime,
     RendererCapturedDocumentEnvironment, RendererLifecycleStartReason, RendererNavigationInitiator,
     RendererPendingDownloadActivation, RendererPendingDownloadResponse,
-    RendererReservedServiceWorkerClient,
 };
 
 use super::{PageVm, PageVmEnvConfig, PageVmRuntimeHooks};
@@ -33,9 +35,8 @@ pub(in crate::runtime) enum LoadedFollowedLocationNavigation {
     Download(RendererPendingDownloadActivation),
     StreamingDocument {
         requested_url: Url,
-        response: Box<StreamingRawResponse>,
+        resource: Box<NavigationMainResource>,
         file_seed: Option<Box<DocumentFetchContextSeed>>,
-        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
         document_referrer: String,
     },
     ExternalDocument {
@@ -71,7 +72,8 @@ impl LoadedFollowedLocationNavigation {
     fn document_response(&self) -> Option<(&Url, &[(String, Vec<u8>)])> {
         match self {
             Self::NoDocument | Self::Download(_) => None,
-            Self::StreamingDocument { response, .. } => {
+            Self::StreamingDocument { resource, .. } => {
+                let response = resource.fetch_result.response();
                 Some((&response.final_url, &response.headers))
             }
             Self::ExternalDocument {
@@ -161,8 +163,13 @@ pub(super) async fn load_followed_location_navigation(
     let file_navigation = (url.scheme() == "file").then(|| {
         NavigationResourceLoader::new(loader.clone(), url.clone(), loader.resource_task_runner())
     });
-    let (mut response, reserved_service_worker_client) = match &file_navigation {
-        Some(navigation) => (navigation.fetch_raw_stream(request).await?, None),
+    let resource = match &file_navigation {
+        Some(navigation) => NavigationMainResource {
+            fetch_result: navigation
+                .fetch_raw_stream_with_network_metadata(request)
+                .await?,
+            reserved_service_worker_client: None,
+        },
         None => {
             // The navigation request carries its own cookie context. The
             // current Document may still be an opaque initial about:blank.
@@ -177,21 +184,20 @@ pub(super) async fn load_followed_location_navigation(
                 loader.resource_task_runner(),
                 cancel,
             );
-            let resource = NavigationInterception::new(navigation, request)
+            NavigationInterception::new(navigation, request)
                 .fetch_main_resource(runtime)
-                .await?;
-            (
-                resource.fetch_result.into_response(),
-                resource.reserved_service_worker_client,
-            )
+                .await?
         }
     };
+    let response = resource.fetch_result.response();
     if matches!(response.status, 204 | 205) {
+        let mut response = resource.fetch_result.into_response();
         while response.next_chunk().await.is_some() {}
         response.finish().await?;
         return Ok(LoadedFollowedLocationNavigation::NoDocument);
     }
     if response_headers_indicate_download(&response.headers) {
+        let response = resource.fetch_result.into_response();
         let final_url = response.final_url.as_str().to_owned();
         let status = response.status;
         let (headers, body) = if stream_downloads {
@@ -202,6 +208,7 @@ pub(super) async fn load_followed_location_navigation(
                 ),
             )
         } else {
+            let mut response = response;
             let mut body = Vec::new();
             while let Some(chunk) = response.next_chunk().await {
                 body.extend_from_slice(&chunk);
@@ -229,7 +236,7 @@ pub(super) async fn load_followed_location_navigation(
                 return source.document_referrer(&response.final_url);
             }
             for redirect in &response.redirect_chain {
-                if redirect.source != moli_fetch::RedirectSource::Internal {
+                if !redirect.source.is_internal() {
                     request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
                 }
             }
@@ -243,9 +250,8 @@ pub(super) async fn load_followed_location_navigation(
         .transpose()?;
     Ok(LoadedFollowedLocationNavigation::StreamingDocument {
         requested_url: url,
-        response: Box::new(response),
+        resource: Box::new(resource),
         file_seed,
-        reserved_service_worker_client,
         document_referrer,
     })
 }
@@ -276,11 +282,13 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
             "injected failure after main navigation commit for testing"
         ));
     }
-    if let LoadedFollowedLocationNavigation::StreamingDocument { response, .. } = &loaded
-        && response.redirected
+    if let LoadedFollowedLocationNavigation::StreamingDocument { resource, .. } = &loaded
         && let Some(seed) = &mut navigation_bootstrap_entry
     {
-        update_history_entry_after_redirect(seed, &response.final_url);
+        let response = resource.fetch_result.response();
+        if response.redirected {
+            update_history_entry_after_redirect(seed, &response.final_url);
+        }
     }
     let mut env_for_bootstrap = page_vm_env_for_navigation_bootstrap(
         env,
@@ -320,10 +328,11 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
         }
         LoadedFollowedLocationNavigation::StreamingDocument {
             requested_url,
-            response,
+            resource,
             file_seed,
             ..
         } => {
+            let response = Box::new(resource.fetch_result.into_response());
             let loader_for_bootstrap = match file_seed.as_deref() {
                 Some(seed) => ResourceRequestClient::for_committed_navigation(seed),
                 None => {
@@ -1079,10 +1088,9 @@ impl PageVm {
             ..
         } = request;
         let fetched_service_worker_client = match &mut loaded {
-            Ok(LoadedFollowedLocationNavigation::StreamingDocument {
-                reserved_service_worker_client,
-                ..
-            }) => reserved_service_worker_client.take(),
+            Ok(LoadedFollowedLocationNavigation::StreamingDocument { resource, .. }) => {
+                resource.reserved_service_worker_client.take()
+            }
             _ => None,
         };
         // A FetchEvent's resultingClientId belongs to the accepted document.

@@ -14,6 +14,7 @@ use crate::automation::{DevToolsNetworkInterceptId, DevToolsNetworkResourceType}
 use crate::domains::fetch::PreparedFetchNavigationResponse;
 use crate::domains::network::MainDocumentBodyProgressSource;
 use moli_cookie_jar::StoredCookieQueryReport;
+use moli_core::network::NavigationMainResource;
 use moli_core::page::{
     SubresourceInterceptionClasses, SubresourceNetworkRequestHandle, SubresourceResourceType,
 };
@@ -1131,31 +1132,30 @@ impl PausedDocumentTransfer {
                     conn,
                     self.pending.document_navigation_token.as_ref(),
                     &self.pending.navigation,
-                    NetworkFetchResult::with_observation_journal(
-                        response,
-                        network_observation_journal,
-                    ),
+                    NavigationMainResource {
+                        fetch_result: NetworkFetchResult::with_observation_journal(
+                            response,
+                            network_observation_journal,
+                        ),
+                        reserved_service_worker_client: self.pending.reserved_service_worker_client,
+                    },
                     body_progress_source,
                     self.response_chain.status,
                     self.response_chain.headers,
-                    self.pending.reserved_service_worker_client,
                 ));
             }
         };
         let response = conn.prepare_captured_navigation_response(
             self.pending.document_navigation_token.as_ref(),
             &self.pending.navigation,
-            head,
-            body,
-            journal,
+            NavigationMainResource {
+                fetch_result: NetworkFetchResult::with_observation_journal((head, body), journal),
+                reserved_service_worker_client: self.pending.reserved_service_worker_client,
+            },
             progress,
             interception,
         );
-        Ready(Prepared::Captured(response.map(|response| {
-            Box::new(
-                response.with_service_worker_client(self.pending.reserved_service_worker_client),
-            )
-        })))
+        Ready(Prepared::Captured(response.map(Box::new)))
     }
 
     pub(crate) fn replace_with_synthetic_response(

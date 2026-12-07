@@ -894,7 +894,7 @@ impl PageScriptHost {
         mut fetch: ChildDocumentFetch,
     ) -> Option<u64> {
         if let Some(request) = fetch.request.as_mut() {
-            request.set_manual_redirects(false);
+            request.set_caller_follows_redirects(false);
         }
         let Some(request) = fetch.request.as_ref().filter(|request| {
             matches!(request.request().url.scheme(), "http" | "https")
@@ -1103,7 +1103,7 @@ impl ChildDocumentFetch {
     pub(crate) fn set_network_info(&mut self, info: PendingSubresourceFetchInfo) {
         self.network_info = Some(info);
         if let Some(request) = self.request.as_mut() {
-            request.set_manual_redirects(true);
+            request.set_caller_follows_redirects(true);
         }
     }
 
@@ -1536,8 +1536,8 @@ fn child_document_navigation_response(
     {
         redirect.response_extra_info =
             observed_response(index, redirect.cookie_set_reports.clone());
-        let has_extra_info = redirect.response_extra_info.is_some()
-            && redirect.source != moli_fetch::RedirectSource::Internal;
+        let has_extra_info =
+            redirect.response_extra_info.is_some() && !redirect.source.is_internal();
         redirect.network_extra_info_available = has_extra_info;
         redirect.redirect_has_extra_info = has_extra_info;
     }

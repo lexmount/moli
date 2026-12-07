@@ -1819,14 +1819,19 @@ async fn navigation_engine_bypasses_service_worker_for_main_resource() -> Result
         )
         .await?;
     assert!(
-        navigation.reserved_service_worker_client.is_some(),
+        navigation.resource.reserved_service_worker_client.is_some(),
         "bypass should retain an uncontrolled client reservation for document commit"
     );
     assert!(
-        navigation.fetch_result.request_observation().is_some(),
+        navigation
+            .resource
+            .fetch_result
+            .request_observation()
+            .is_some(),
         "the bypassed main resource should retain direct network transport metadata"
     );
     let response = navigation
+        .resource
         .fetch_result
         .into_response()
         .into_lossy_materialized_text_response()
@@ -1895,10 +1900,15 @@ async fn navigation_engine_service_worker_main_resource_has_no_network_transport
         )
         .await?;
     assert!(
-        navigation.fetch_result.request_observation().is_none(),
+        navigation
+            .resource
+            .fetch_result
+            .request_observation()
+            .is_none(),
         "a Service Worker synthetic response must not look like a network-service raw callback"
     );
     let response = navigation
+        .resource
         .fetch_result
         .into_response()
         .into_lossy_materialized_text_response()
@@ -1993,6 +2003,7 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                 )
                 .await?;
             let response = navigation
+                .resource
                 .fetch_result
                 .into_response()
                 .into_lossy_materialized_text_response()
@@ -2103,8 +2114,15 @@ async fn navigation_engine_cookie_scope_is_bound_before_service_worker_intercept
             None,
         )
         .await?;
-    assert!(navigation.fetch_result.request_observation().is_none());
+    assert!(
+        navigation
+            .resource
+            .fetch_result
+            .request_observation()
+            .is_none()
+    );
     let response = navigation
+        .resource
         .fetch_result
         .into_response()
         .into_lossy_materialized_text_response()
@@ -2137,6 +2155,7 @@ async fn navigation_engine_cookie_scope_is_bound_before_service_worker_intercept
                 None,
             )
             .await?
+            .resource
             .fetch_result
             .into_response()
             .into_lossy_materialized_text_response()
@@ -3107,12 +3126,13 @@ async fn standalone_precommit_navigation_failure_keeps_current_document() -> Res
         .evaluate_runtime_expression_async(&expression)
         .await
         .expect_err("connection failure should reject the navigation initiator");
+    let message = format!("{error:#}");
     assert!(
-        error.to_string().contains("Cannot navigate")
-            || error.to_string().contains("curl request failed")
-            || error.to_string().contains("connect")
-            || error.to_string().contains("Connection"),
-        "unexpected navigation failure: {error:#}"
+        message.contains("Cannot navigate")
+            || message.contains("curl request failed")
+            || message.contains("connect")
+            || message.contains("Connection"),
+        "unexpected navigation failure: {message}"
     );
     let settled_view = page.handle_for_testing().renderer_page_view_async().await?;
     assert_eq!(settled_view.vm_creation_id, initial_view.vm_creation_id);

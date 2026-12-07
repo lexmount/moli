@@ -27,6 +27,7 @@ use crate::{
             set_object_value,
         },
     },
+    network::navigation::{NavigationInterception, NavigationMainResource},
     runtime::RendererPendingPopupActivation,
     types::{
         LoadedChildDocument, LoadedChildScriptSource, PopupClassicScriptLoadCompletion,
@@ -43,7 +44,7 @@ use crate::{
 };
 use anyhow::Result;
 use moli_encoding::decode_html_document_with_fallback;
-use moli_fetch::Request;
+use moli_fetch::{NetworkFetchResult, Request};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
 use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
@@ -2499,10 +2500,9 @@ impl PageScriptHost {
             };
             let completion = PopupDocumentLoadCompletion::new(
                 target,
-                Ok(PopupDocumentLoadOutcome::Loaded {
-                    document: Box::new(loaded),
-                    reserved_service_worker_client: None,
-                }),
+                Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
+                    NavigationMainResource::without_request_observation(loaded),
+                ))),
             );
             if self
                 .resource_completion_tx
@@ -2525,16 +2525,17 @@ impl PageScriptHost {
             use anyhow::Context as _;
 
             let result: Result<PopupDocumentLoadOutcome> = async {
-                let (response, reserved_service_worker_client) = match response {
+                let (response, observation_journal, reserved_service_worker_client) = match response
+                {
                     Some(receiver) => {
                         let response = receiver
                             .await
                             .context("auxiliary navigation was cancelled")??;
                         task_resource_loader.note_external_response_ready()?;
-                        (response, None)
+                        (response, Default::default(), None)
                     }
                     None => {
-                        let resource = crate::network::navigation::NavigationInterception::new(
+                        let resource = NavigationInterception::new(
                             task_resource_loader.clone(),
                             request
                                 .with_request_origin(request_origin)
@@ -2542,12 +2543,13 @@ impl PageScriptHost {
                         )
                         .fetch_main_resource(&browser_context_runtime)
                         .await?;
-                        let response = resource
-                            .fetch_result
-                            .into_response()
-                            .into_materialized_raw_response()
-                            .await?;
-                        (response, resource.reserved_service_worker_client)
+                        let (response, observation_journal) =
+                            resource.fetch_result.into_parts_with_observation_journal();
+                        (
+                            response.into_materialized_raw_response().await?,
+                            observation_journal,
+                            resource.reserved_service_worker_client,
+                        )
                     }
                 };
                 let head = response.head();
@@ -2579,17 +2581,23 @@ impl PageScriptHost {
                     &head.headers,
                     &head.final_url,
                 );
-                Ok(PopupDocumentLoadOutcome::Loaded {
-                    document: Box::new(LoadedChildDocument {
-                        final_url: head.final_url,
-                        policy_container,
-                        content_type,
-                        character_set: character_set.to_owned(),
-                        markup,
-                        document_network: None,
-                    }),
-                    reserved_service_worker_client,
-                })
+                let loaded = LoadedChildDocument {
+                    final_url: head.final_url,
+                    policy_container,
+                    content_type,
+                    character_set: character_set.to_owned(),
+                    markup,
+                    document_network: None,
+                };
+                Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
+                    NavigationMainResource {
+                        fetch_result: NetworkFetchResult::with_observation_journal(
+                            loaded,
+                            observation_journal,
+                        ),
+                        reserved_service_worker_client,
+                    },
+                )))
             }
             .await;
             let _ =
@@ -2703,11 +2711,8 @@ impl PageScriptHost {
                 self.finish_service_worker_clients_open_window_popup(document_owner);
                 return PopupDocumentLoadApplication::Applied { body_activity };
             }
-            Ok(PopupDocumentLoadOutcome::Loaded {
-                document,
-                reserved_service_worker_client,
-            }) => {
-                let mut loaded = *document;
+            Ok(PopupDocumentLoadOutcome::Loaded(resource)) => {
+                let mut loaded = resource.fetch_result.into_response();
                 let opener_sandbox = self
                     .lightweight_popup_record(popup_id)
                     .and_then(|record| record.opener_sandbox_policy);
@@ -2751,7 +2756,7 @@ impl PageScriptHost {
                     let _ = self.register_or_update_service_worker_popup_client(
                         document_owner,
                         final_url.clone(),
-                        reserved_service_worker_client,
+                        resource.reserved_service_worker_client,
                     );
                 } else {
                     self.unregister_service_worker_popup_client(popup_id);

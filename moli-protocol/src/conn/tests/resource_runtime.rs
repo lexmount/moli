@@ -143,9 +143,10 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
         .prepare_captured_navigation_response(
             Some(&token),
             &navigation,
-            head,
-            crate::conn::CapturedBody::from_string("<main>target</main>".to_owned()),
-            Default::default(),
+            moli_core::network::NavigationMainResource::without_request_observation((
+                head,
+                crate::conn::CapturedBody::from_string("<main>target</main>".to_owned()),
+            )),
             Default::default(),
             Some(moli_fetch::InterceptedResponseKind::Fulfill),
         )

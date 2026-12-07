@@ -69,7 +69,7 @@ async fn prepare_commit_fixture(
             conn.prepare_streaming_navigation_response(
                 &token,
                 &navigation,
-                moli_fetch::NetworkFetchResult::without_request_observation(response),
+                moli_core::network::NavigationMainResource::without_request_observation(response),
                 Default::default(),
                 None,
                 None,
@@ -94,9 +94,10 @@ async fn prepare_commit_fixture(
             conn.prepare_captured_navigation_response(
                 Some(&token),
                 &navigation,
-                head,
-                CapturedBody::from_string("<title>prepared</title><p>first</p>".into()),
-                Default::default(),
+                moli_core::network::NavigationMainResource::without_request_observation((
+                    head,
+                    CapturedBody::from_string("<title>prepared</title><p>first</p>".into()),
+                )),
                 Default::default(),
                 Some(moli_fetch::InterceptedResponseKind::Fulfill),
             )

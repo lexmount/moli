@@ -605,7 +605,7 @@ fn streaming_response_job(
     let job = conn.prepare_streaming_navigation_response(
         token,
         navigation,
-        moli_fetch::NetworkFetchResult::without_request_observation(response),
+        moli_core::network::NavigationMainResource::without_request_observation(response),
         Default::default(),
         None,
         None,

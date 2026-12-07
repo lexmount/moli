@@ -6010,7 +6010,7 @@ fn fetch_runtime_does_not_replay_post_after_http2_protocol_error() -> Result<()>
 }
 
 #[tokio::test]
-async fn fetch_runtime_retries_streaming_html_empty_http_navigation_over_https() -> Result<()> {
+async fn fetch_client_retries_streaming_html_empty_http_navigation_over_https() -> Result<()> {
     let server = EmptyHttpHttpsUpgradeServer::spawn();
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
@@ -6037,7 +6037,7 @@ async fn fetch_runtime_retries_streaming_html_empty_http_navigation_over_https()
 }
 
 #[tokio::test]
-async fn fetch_runtime_retries_raw_streaming_empty_http_navigation_over_https() -> Result<()> {
+async fn fetch_client_retries_raw_streaming_empty_http_navigation_over_https() -> Result<()> {
     let server = EmptyHttpHttpsUpgradeServer::spawn();
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
@@ -6064,15 +6064,21 @@ async fn fetch_runtime_retries_raw_streaming_empty_http_navigation_over_https() 
 }
 
 #[test]
-fn fetch_runtime_retries_buffered_empty_http_navigation_over_https() -> Result<()> {
+fn fetch_client_retries_buffered_empty_http_navigation_over_https() -> Result<()> {
     let server = EmptyHttpHttpsUpgradeServer::spawn();
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
     config.set_http_host_resolve(vec![server.resolve_entry()]);
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
-    let request = Request::get(&server.url())?.with_single_hop();
-
-    let response = fetch_response_for_test(&client, request)?;
+    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
+    client.fetch_with_cancel_callback(
+        Request::get(&server.url())?,
+        FetchCancelHandle::new(),
+        move |result| {
+            let _ = result_tx.send(result);
+        },
+    )?;
+    let response = result_rx.recv_timeout(Duration::from_secs(5))??;
 
     assert_eq!(response.body_text(), "https upgrade fallback");
     assert_eq!(response.final_url.scheme(), "https");
@@ -6088,6 +6094,10 @@ fn fetch_runtime_retries_buffered_empty_http_navigation_over_https() -> Result<(
 fn assert_https_upgrade_redirect(redirect_chain: &[crate::RedirectInfo]) {
     assert_eq!(redirect_chain.len(), 1);
     let redirect = &redirect_chain[0];
+    assert_eq!(
+        redirect.source,
+        crate::RedirectSource::Internal(crate::InternalRedirectKind::HttpsUpgrade)
+    );
     assert_eq!(redirect.status, 307);
     assert_eq!(redirect.from_url.scheme(), "http");
     assert_eq!(redirect.to_url.scheme(), "https");
@@ -6096,6 +6106,32 @@ fn assert_https_upgrade_redirect(redirect_chain: &[crate::RedirectInfo]) {
             name == "non-authoritative-reason" && value == b"HttpsUpgrades"
         })
     );
+}
+
+#[tokio::test]
+async fn fetch_client_leaves_empty_http_navigation_to_the_redirect_owner() -> Result<()> {
+    use crate::RequestRedirectHandling::{Error, FollowByCaller, Manual};
+
+    let server = EmptyHttpHttpsUpgradeServer::spawn();
+    let mut config = FetchConfig::default();
+    config.set_tls_verify_host(false);
+    config.set_http_host_resolve(vec![server.resolve_entry()]);
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    for handling in [FollowByCaller, Manual, Error] {
+        let error = client
+            .fetch(Request::get(&server.url())?.with_redirect_handling(handling))
+            .await
+            .expect_err("explicit redirect handling should expose the empty HTTP response");
+        assert!(
+            error
+                .downcast_ref::<curl::Error>()
+                .is_some_and(curl::Error::is_got_nothing)
+        );
+    }
+    assert_eq!(server.http_hits(), 3);
+    assert_eq!(server.https_hits(), 0);
+    server.shutdown();
+    Ok(())
 }
 
 #[test]
@@ -6422,6 +6458,7 @@ fn owner_thread_can_release_request_handle_before_external_owner_join() {
                     .expect("test should still be waiting for callback exit");
             }),
         )
+        .map_err(|(_, error)| error)
         .unwrap();
 
     let body = callback_entered_rx
