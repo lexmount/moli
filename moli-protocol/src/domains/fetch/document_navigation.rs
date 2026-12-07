@@ -112,7 +112,11 @@ pub(crate) fn prepare_document_navigation_request(
     if handle_auth
         || matches!(scheme, "http" | "https")
         || (scheme != "data"
-            && (pending.intercept_response || !pending.response_stage_overrides.is_empty()))
+            && (pending.intercept_response
+                || pending
+                    .response_stage_decisions
+                    .iter()
+                    .any(|decision| decision.intercept_response)))
     {
         return DocumentNavigationResponse::Request(Box::new(
             super::document_request::PreparedInterceptedNavigationRequest::new(

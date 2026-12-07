@@ -17,7 +17,6 @@ pub(crate) use navigation_interception::prepare_navigation_request_pause;
 mod params;
 mod patterns;
 mod response_interception;
-pub(crate) use response_interception::response_stage_handlers;
 mod state;
 mod subresource;
 mod subresource_continuation;
@@ -71,6 +70,10 @@ pub(crate) use subresource::{
     emit_subresource_fetch_pause_outputs,
     subresource_fetch_pause_prepared_outputs_for_renderer_record,
     worker_fetch_pause_prepared_outputs,
+};
+pub(in crate::domains) use subresource::{
+    next_subresource_response_pause_event, pending_subresource_response,
+    subresource_response_handlers,
 };
 
 pub(in crate::domains) fn prepare_owner_disposal(
@@ -210,9 +213,7 @@ enum ResourceFetchCompletion {
     WebSocket {
         operation: commands::PendingWebSocketCommandOperation,
     },
-    ContinueResponse {
-        state: Box<commands::PendingContinueResponseState>,
-    },
+    SettleResponse(Box<crate::conn::PendingSubresourceFetchResponseRequest>),
 }
 
 enum PendingFetchCommandOperation {
@@ -726,12 +727,12 @@ fn complete_resource_fetch_command(
         ResourceFetchCompletion::FulfillRequest { state } => {
             commands::complete_fulfill_request_command(conn, owner, completed, *state, &mut output);
         }
-        ResourceFetchCompletion::ContinueResponse { state } => {
-            commands::complete_continue_response_command(
+        ResourceFetchCompletion::SettleResponse(pending) => {
+            commands::complete_subresource_response_command(
                 conn,
                 owner,
                 completed,
-                *state,
+                *pending,
                 &mut output,
             );
         }

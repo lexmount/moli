@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use anyhow::Context;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
 use std::sync::Arc;
 use url::Url;
@@ -212,6 +212,28 @@ pub(crate) enum FetchResponseStageRegistration {
     },
 }
 
+impl FetchResponseStageRegistration {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Fetch { session_id, .. } | Self::NetworkOrBidi { session_id, .. } => {
+                session_id.as_deref()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FetchResponseHandler {
+    pub(crate) registration: FetchResponseStageRegistration,
+    pub(crate) request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FetchResponseDecision {
+    pub(crate) handler: FetchResponseHandler,
+    pub(crate) intercept_response: bool,
+}
+
 #[derive(Debug)]
 pub struct PendingFetchNavigation {
     pub(crate) reserved_service_worker_client:
@@ -228,7 +250,7 @@ pub struct PendingFetchNavigation {
     pub navigation: NavigationDispatchState,
     pub(crate) request_cookie_report: Option<StoredCookieQueryReport>,
     pub intercept_response: bool,
-    pub(crate) response_stage_overrides: Vec<FetchResponseStageRegistration>,
+    pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
 }
 
 impl PendingFetchNavigation {
@@ -307,7 +329,7 @@ pub struct PendingFetchAuthNavigation {
     pub auth_response: Arc<NetworkFetchResult<RawResponse>>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
-    pub(crate) response_stage_overrides: Vec<FetchResponseStageRegistration>,
+    pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
 
@@ -358,7 +380,7 @@ pub struct PausedDocumentTransfer {
     navigation: NavigationDispatchState,
     interception_session_id: Option<String>,
     interception_owner_kind: PendingSubresourceFetchOwnerKind,
-    remaining_response_handlers: std::collections::VecDeque<FetchResponseStageRegistration>,
+    remaining_response_handlers: VecDeque<FetchResponseHandler>,
     response_code_override: Option<u16>,
     response_headers_override: Option<Vec<(String, Vec<u8>)>>,
     fulfilled: bool,
@@ -847,16 +869,16 @@ impl PendingDocumentBodyRead {
 impl PausedDocumentTransfer {
     pub(crate) fn with_response_handlers(
         mut self,
-        remaining: Vec<FetchResponseStageRegistration>,
+        remaining: VecDeque<FetchResponseHandler>,
         fulfilled: bool,
     ) -> Self {
-        self.remaining_response_handlers = remaining.into();
+        self.remaining_response_handlers = remaining;
         self.fulfilled = fulfilled;
         self
     }
 
-    pub(crate) fn next_response_handler(&mut self) -> Option<FetchResponseStageRegistration> {
-        self.remaining_response_handlers.pop_front()
+    pub(crate) fn response_handlers_mut(&mut self) -> &mut VecDeque<FetchResponseHandler> {
+        &mut self.remaining_response_handlers
     }
 
     pub(crate) fn set_response_handler(
@@ -1602,14 +1624,8 @@ pub struct PendingSubresourceFetchRequest {
     pub websocket_socket_id: Option<u64>,
     pub(crate) is_http_redirect: bool,
     pub(crate) request_stage_intercepts: Vec<DevToolsNetworkInterceptId>,
-    pub(crate) response_stage_overrides: Vec<SubresourceResponseStageOverride>,
+    pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
     pub request_stage_chain: Option<Box<PendingSubresourceFetchRequestStageChain>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SubresourceResponseStageOverride {
-    pub(crate) registration: FetchResponseStageRegistration,
-    pub(crate) request_id: String,
 }
 
 impl PendingSubresourceFetchRequest {
@@ -1785,6 +1801,7 @@ impl PendingSubresourceFetchRequest {
         }
         if let Some(method) = method {
             chain.method = method;
+            chain.method_overridden = true;
         }
         if let Some(body) = body {
             chain.body = Some(String::from_utf8_lossy(&body).into_owned());
@@ -1810,7 +1827,7 @@ impl PendingSubresourceFetchRequest {
         };
         (
             chain.url_overridden.then(|| chain.url.clone()),
-            Some(chain.method.clone()),
+            chain.method_overridden.then(|| chain.method.clone()),
             chain.body_override.clone().map(Some),
             chain.header_override.clone(),
         )
@@ -1834,6 +1851,7 @@ pub struct PendingSubresourceFetchRequestStageChain {
     pub url: Url,
     pub(crate) url_overridden: bool,
     pub method: String,
+    pub(crate) method_overridden: bool,
     pub headers: moli_fetch::RequestHeaders,
     pub body: Option<String>,
     /// None preserves the renderer's upload; Some(empty) explicitly clears it.
@@ -1894,7 +1912,7 @@ pub struct PendingSubresourceFetchAuthRequest {
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
-    pub(crate) response_stage_overrides: Vec<SubresourceResponseStageOverride>,
+    pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
 
@@ -1949,23 +1967,23 @@ pub struct PendingSubresourceFetchResponseRequest {
     pub response_body_taken_as_stream: bool,
     /// Exact paused response body for `Fetch.getResponseBody` and IO streams.
     pub response_body: CapturedBody,
-    pub response_stage_chain: Option<Box<PendingSubresourceFetchResponseStageChain>>,
+    pub(crate) response_handlers: VecDeque<FetchResponseHandler>,
+    pub(crate) replacement: Option<SubresourceResponseReplacement>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SubresourceResponseReplacement {
+    pub(crate) body: bytes::Bytes,
+    /// The loader can still be paused at request stage while Fetch inspects a synthetic response.
+    pub(crate) request: Option<FulfilledSubresourceRequest>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FulfilledSubresourceRequest {
+    pub(crate) overrides: Option<Box<moli_fetch::RequestOverrides>>,
 }
 
 impl PendingSubresourceFetchResponseRequest {
-    pub fn pop_next_response_stage_pause(
-        &mut self,
-    ) -> Option<PendingSubresourceFetchResponseStage> {
-        let chain = self.response_stage_chain.as_mut()?;
-        let next = chain.remaining_sessions.first().cloned()?;
-        chain.remaining_sessions.remove(0);
-        Some(next)
-    }
-
-    pub fn response_stage_pause_state(&self) -> Option<&PendingSubresourceFetchResponseStageChain> {
-        self.response_stage_chain.as_deref()
-    }
-
     pub fn apply_response_head_override(
         &mut self,
         response_status: u16,
@@ -1975,19 +1993,24 @@ impl PendingSubresourceFetchResponseRequest {
         self.response_headers = response_headers;
         self.response_head_overridden = true;
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingSubresourceFetchResponseStageChain {
-    pub remaining_sessions: Vec<PendingSubresourceFetchResponseStage>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingSubresourceFetchResponseStage {
-    pub session_id: Option<String>,
-    pub owner_kind: PendingSubresourceFetchOwnerKind,
-    pub request_id: String,
-    pub blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
+    pub(crate) fn replace_response(
+        &mut self,
+        status: u16,
+        headers: Vec<(String, Vec<u8>)>,
+        body: Vec<u8>,
+    ) -> &mut SubresourceResponseReplacement {
+        let body = bytes::Bytes::from(body);
+        self.apply_response_head_override(status, headers);
+        self.response_body = CapturedBody::from_bytes(body.clone());
+        let request = self
+            .replacement
+            .take()
+            .and_then(|replacement| replacement.request);
+        self.response_body_taken_as_stream = false;
+        self.replacement
+            .insert(SubresourceResponseReplacement { body, request })
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -23,7 +23,7 @@ fn request(token: &DocumentNavigationToken, id: &str) -> PendingFetchNavigation 
         navigation: navigation(token, id),
         request_cookie_report: None,
         intercept_response: false,
-        response_stage_overrides: Vec::new(),
+        response_stage_decisions: Vec::new(),
     }
 }
 

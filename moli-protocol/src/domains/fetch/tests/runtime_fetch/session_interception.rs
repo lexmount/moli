@@ -850,7 +850,7 @@ async fn multiple_fetch_sessions_chain_subresource_response_stage_pauses() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn response_body_stream_taken_blocks_chained_response_stage_continue() {
+async fn response_body_stream_taken_requires_replacement_before_next_fetch_handler() {
     async fn page() -> impl IntoResponse {
         (
             [(CONTENT_TYPE.as_str(), "text/html")],
@@ -1003,13 +1003,46 @@ async fn response_body_stream_taken_blocks_chained_response_stage_continue() {
     .await;
     ctx.expect_result(35_955, json!({}), Some("SID-1"));
 
+    let replacement = wait_for_attached_fetch_request_paused(
+        &mut ctx,
+        "SID-attached",
+        &api_url,
+        Some(200),
+        "replacement body for the next Fetch handler",
+    )
+    .await;
+    assert_eq!(
+        replacement["params"]["networkId"],
+        first_paused["params"]["networkId"]
+    );
+    ctx.process_async(json!({
+        "id": 35_967,
+        "method": "Fetch.getResponseBody",
+        "sessionId": "SID-attached",
+        "params": { "requestId": replacement["params"]["requestId"] }
+    }))
+    .await;
+    ctx.expect_result(
+        35_967,
+        json!({ "body": BASE64_STANDARD.encode("multi stream body"), "base64Encoded": true }),
+        Some("SID-attached"),
+    );
+    ctx.process_async(json!({
+        "id": 35_968,
+        "method": "Fetch.continueResponse",
+        "sessionId": "SID-attached",
+        "params": { "requestId": replacement["params"]["requestId"] }
+    }))
+    .await;
+    ctx.expect_result(35_968, json!({}), Some("SID-attached"));
+
     evaluate_until_value_async(
         &mut ctx,
         "SID-1",
         35_956,
         "globalThis.__lm_multi_stream_taken_result",
         &json!("multi stream body"),
-        "body-taken terminal fulfill fetch result",
+        "replaced stream response reaches the page",
     )
     .await;
 
@@ -1025,7 +1058,7 @@ async fn response_body_stream_taken_blocks_chained_response_stage_continue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn response_body_stream_taken_blocks_chained_bidi_response_stage_pause() {
+async fn response_body_stream_taken_requires_replacement_before_bidi_response_handler() {
     async fn page() -> impl IntoResponse {
         (
             [(CONTENT_TYPE.as_str(), "text/html")],
@@ -1222,13 +1255,55 @@ async fn response_body_stream_taken_blocks_chained_bidi_response_stage_pause() {
     .await;
     ctx.expect_result(35_964, json!({}), Some("SID-1"));
 
+    let replacement = wait_for_attached_fetch_request_paused(
+        &mut ctx,
+        "BIDI-SID",
+        &hit_url,
+        Some(200),
+        "replacement body for the next BiDi handler",
+    )
+    .await;
+    assert_eq!(
+        replacement["params"]["networkId"],
+        cdp_pause["params"]["networkId"]
+    );
+    assert_eq!(
+        replacement["params"]["__moliBlockedInterceptors"],
+        json!(["intercept-hit"])
+    );
+    let continued = ctx
+        .execute_automation_command_through_renderer_fence_for_test(
+            AutomationCommand::ContinueInterceptedResponse(
+                crate::automation::DevToolsContinueInterceptedResponseCommand {
+                    context: AutomationContext {
+                        protocol: FrontendProtocol::WebDriverBidi,
+                        session_id: Some(DevToolsSessionId::from("BIDI-SID")),
+                        target_id: Some(DevToolsTargetId::from("TID-1")),
+                        browser_context_id: None,
+                    },
+                    request_id: crate::automation::DevToolsRequestId::from(
+                        replacement["params"]["requestId"].as_str().unwrap(),
+                    ),
+                    response_code: None,
+                    response_headers: None,
+                    response_phrase: None,
+                    auth_credentials: None,
+                },
+            ),
+        )
+        .await;
+    assert!(
+        continued.is_ok(),
+        "BiDi should continue the replacement: {continued:?}"
+    );
+
     evaluate_until_value_async(
         &mut ctx,
         "SID-1",
         35_965,
         "globalThis.__lm_mixed_stream_taken_result",
         &json!("mixed fulfilled body"),
-        "body-taken mixed-chain terminal fulfill fetch result",
+        "BiDi continued the replaced stream response",
     )
     .await;
 

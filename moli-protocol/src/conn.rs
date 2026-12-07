@@ -169,10 +169,11 @@ pub use dispatch::{CdpCommandTaskStep, CompletedCdpCommandDispatch, PendingCdpCo
 pub(crate) use downloads::{DownloadCommandError, SharedDownloadRegistry};
 pub(crate) use fetch_support::{
     ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead,
-    CompletedFetchResponseBodyStreamReadDispatch, FetchResponseStageRegistration,
-    FinishedDocumentBodyRead, PendingDocumentBodyRead, PendingFetchResponseBodyStreamRead,
+    CompletedFetchResponseBodyStreamReadDispatch, FetchResponseDecision, FetchResponseHandler,
+    FetchResponseStageRegistration, FinishedDocumentBodyRead, FulfilledSubresourceRequest,
+    PendingDocumentBodyRead, PendingFetchResponseBodyStreamRead,
     PendingFetchResponseBodyStreamReadDispatch, PendingFetchResponseBodyStreamReadStart,
-    PendingSubresourceFetchResidence, SubresourceResponseStageOverride,
+    PendingSubresourceFetchResidence,
 };
 pub use fetch_support::{
     DocumentBodySource, FetchAuthChallenge, FetchInterceptionPattern, FetchRequestStage,
@@ -182,8 +183,7 @@ pub use fetch_support::{
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
     PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
     PendingSubresourceFetchRequestStage, PendingSubresourceFetchRequestStageChain,
-    PendingSubresourceFetchResponseRequest, PendingSubresourceFetchResponseStage,
-    PendingSubresourceFetchResponseStageChain, ResponseStageUrlMatchPolicy,
+    PendingSubresourceFetchResponseRequest, ResponseStageUrlMatchPolicy,
     fetch_subresource_interception_config_for_patterns,
 };
 pub use moli_protocol_cdp::{

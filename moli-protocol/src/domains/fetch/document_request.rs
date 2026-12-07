@@ -104,12 +104,7 @@ impl PreparedInterceptedNavigationRequest {
         } else if handle_auth
             && buffered
             && (pending.intercept_response
-                || navigation::navigation_response_handlers(
-                    conn,
-                    &pending,
-                    &pending.navigation.requested_url,
-                )
-                .is_some())
+                || navigation::has_requested_navigation_response_pause(conn, &pending))
         {
             // Keep the existing protocol limitation; do not expose libcurl's
             // intermediate Digest challenge as a final streaming response.
@@ -470,13 +465,10 @@ pub(super) fn prepare_fulfilled_navigation(
         if let Some(mut handlers) =
             navigation::navigation_response_handlers(conn, &pending, &head.final_url)
         {
-            handlers.retain(|handler| handler.session_id != pending.interception_session_id);
+            handlers.retain(|handler| {
+                handler.registration.session_id() != pending.interception_session_id.as_deref()
+            });
             if !handlers.is_empty() {
-                pending.fetch_request_id = conn
-                    .allocate_fetch_navigation_request_id_for_owner(
-                        &pending.navigation.protocol_scope(),
-                    )
-                    .context("synthetic response lost its navigation target")?;
                 let mut out = CommandOutputBuffer::default();
                 navigation::pause_captured_navigation_response_into_buffer(
                     conn,
@@ -565,6 +557,7 @@ pub(crate) fn prepare_navigation_redirect(
     pending.url_overridden = false;
     pending.request_cookie_report = observe_navigation_request_cookies(&executor);
     pending.fetch_request_id = id;
+    pending.response_stage_decisions.clear();
     // The same selector and per-handler hop IDs serve root and child Documents.
     let paused = super::prepare_navigation_request_pause(conn, &mut pending);
     // Freeze this hop's method, headers and body before another redirect can

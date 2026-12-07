@@ -53,7 +53,7 @@ fn pending_request(
         websocket_socket_id: None,
         is_http_redirect: false,
         request_stage_intercepts: Vec::new(),
-        response_stage_overrides: Vec::new(),
+        response_stage_decisions: Vec::new(),
         request_stage_chain: None,
     }
 }
@@ -91,7 +91,7 @@ fn pending_auth(
             realm: "private".to_owned(),
         },
         intercept_response: true,
-        response_stage_overrides: Vec::new(),
+        response_stage_decisions: Vec::new(),
         auth_stage_chain: None,
     }
 }
@@ -127,7 +127,8 @@ fn pending_response(
         response_head_overridden: false,
         response_body_taken_as_stream: false,
         response_body: CapturedBody::from_bytes(Vec::new()),
-        response_stage_chain: None,
+        response_handlers: Default::default(),
+        replacement: None,
     }
 }
 

@@ -950,6 +950,7 @@ impl CdpConnection {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn register_pending_subresource_fetch_response_request_for_session_owner(
         &mut self,
         session_id: Option<&str>,

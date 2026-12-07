@@ -1749,17 +1749,17 @@ async fn cdp_fetch_then_bidi_network_intercept_response_stage_chain_completes() 
             )
         })
         .expect("CDP response-stage pending request");
-    let pending_chain = pending_cdp_pause
-        .response_stage_pause_state()
-        .expect("CDP response-stage pending should have chained BiDi response pause");
-    assert_eq!(pending_chain.remaining_sessions.len(), 1);
+    assert_eq!(pending_cdp_pause.response_handlers.len(), 1);
+    let crate::conn::FetchResponseStageRegistration::NetworkOrBidi {
+        session_id,
+        intercepts,
+    } = &pending_cdp_pause.response_handlers[0].registration
+    else {
+        panic!("expected a BiDi response handler");
+    };
+    assert_eq!(session_id.as_deref(), Some("BIDI-SID"));
     assert_eq!(
-        pending_chain.remaining_sessions[0].session_id.as_deref(),
-        Some("BIDI-SID")
-    );
-    assert_eq!(
-        pending_chain.remaining_sessions[0]
-            .blocked_intercepts
+        intercepts
             .iter()
             .map(|intercept| intercept.as_str())
             .collect::<Vec<_>>(),
