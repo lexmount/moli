@@ -126,7 +126,11 @@ pub(crate) fn start_stylesheet_subresource_fetch(
             options.request_mode,
             prepared.network_partition_key.clone(),
             prepared.network_context.policy_context,
-            crate::types::PendingSubresourceContinuation::StylesheetSubresource { binding, target },
+            crate::types::PendingSubresourceContinuation::StylesheetSubresource {
+                binding,
+                target,
+                start_unix_millis: crate::context_bootstrap::unix_epoch_millis(),
+            },
             prepared.pending_info.clone(),
         )
         .context("resource owner changed before request binding")?;

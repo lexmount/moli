@@ -906,13 +906,23 @@ impl ScriptVm {
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,
                             target,
+                            start_unix_millis,
                         } => {
                             completed_web_font = match target {
                                 StylesheetSubresourceTarget::Image(identity) => {
+                                    let encoded = parkable_image
+                                        .as_ref()
+                                        .expect("a CSS image response must be parkable");
+                                    let timing = crate::context_bootstrap::FetchResourceTiming::stylesheet_image(start_unix_millis);
+                                    let entry = timing.completed(
+                                        &pending.info.url,
+                                        &response_head,
+                                        encoded.len(),
+                                        &metadata,
+                                        response_filter.as_ref(),
+                                    );
+                                    crate::context_bootstrap::record_resource_performance_entry(scope, entry);
                                     if let Some(identity) = identity {
-                                        let encoded = parkable_image
-                                            .as_ref()
-                                            .expect("a CSS image response must be parkable");
                                         let descriptor = crate::network_host::image_response_descriptor_from_parkable(
                                             &observable_response, encoded,
                                         ).map(|descriptor| {
@@ -1060,6 +1070,7 @@ impl ScriptVm {
                         PendingSubresourceContinuation::StylesheetSubresource {
                             binding,
                             target,
+                            ..
                         } => {
                             completed_web_font = match target {
                                 StylesheetSubresourceTarget::Image(identity) => {
