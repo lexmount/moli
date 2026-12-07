@@ -169,9 +169,9 @@ fn target_fetch_owner_projects_config_without_exposing_slots() {
         "handleAuthRequests routes HTTP classes through the protocol"
     );
     assert_eq!(
-        snapshot.event_session_id(None),
-        Some("FETCH-SID"),
-        "subresource snapshot preserves the event session id"
+        snapshot.fetch_session_ids(None),
+        vec![Some("FETCH-SID".to_owned())],
+        "subresource snapshot preserves the registered handler"
     );
     assert_eq!(
         snapshot.matching_request_stage(
@@ -886,7 +886,10 @@ fn cdp_auth_is_independent_of_network_intercept_registration() {
             .is_empty()
     );
     assert_eq!(
-        snapshot.auth_required_owner_kind(&any_url),
+        snapshot
+            .matching_auth_required_pause_sessions(None, &any_url)
+            .first()
+            .map(|session| session.owner_kind),
         Some(PendingSubresourceFetchOwnerKind::Fetch)
     );
     assert_eq!(
@@ -916,7 +919,10 @@ fn cdp_auth_is_independent_of_network_intercept_registration() {
     assert!(config.matches_auth_required(&other_url));
     assert!(snapshot.matches_auth_required(&other_url));
     assert_eq!(
-        snapshot.auth_required_owner_kind(&other_url),
+        snapshot
+            .matching_auth_required_pause_sessions(None, &other_url)
+            .first()
+            .map(|session| session.owner_kind),
         Some(PendingSubresourceFetchOwnerKind::NetworkOrBidi)
     );
     // A real auth rule still requires all HTTP resource classes even though it
@@ -963,7 +969,11 @@ fn network_auth_without_url_patterns_does_not_broaden_or_authorize_requests() {
     assert!(owner.handle_auth_requests());
     assert!(!config.matches_auth_required(&url));
     assert!(!snapshot.matches_auth_required(&url));
-    assert_eq!(snapshot.auth_required_owner_kind(&url), None);
+    assert!(
+        snapshot
+            .matching_auth_required_pause_sessions(None, &url)
+            .is_empty()
+    );
     assert_eq!(
         owner.subresource_interception_config(),
         SubresourceInterceptionClasses::IMAGE

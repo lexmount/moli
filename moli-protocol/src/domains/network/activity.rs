@@ -611,6 +611,15 @@ mod tests {
         let mut bc = BrowserContext::new("BID-1".into());
         bc.set_active_target_id("TID-1");
         bc.attach_active_session("SID-1");
+        bc.active_page_target_mut().fetch_owner.configure(
+            Some("SID-1".to_owned()),
+            false,
+            vec![crate::conn::FetchInterceptionPattern {
+                url_pattern: "https://example.test/api".to_owned(),
+                resource_type_filter: None,
+                request_stage: crate::conn::FetchRequestStage::Response,
+            }],
+        );
         bc.active_page_target_mut()
             .runtime_slot
             .set_page_attachment_id_for_test(1);

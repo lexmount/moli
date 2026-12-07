@@ -183,8 +183,7 @@ pub use fetch_support::{
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
     PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
     PendingSubresourceFetchRequestStage, PendingSubresourceFetchRequestStageChain,
-    PendingSubresourceFetchResponseRequest, ResponseStageUrlMatchPolicy,
-    fetch_subresource_interception_config_for_patterns,
+    PendingSubresourceFetchResponseRequest, fetch_subresource_interception_config_for_patterns,
 };
 pub use moli_protocol_cdp::{
     CdpRendererCommandAccess, CdpRendererCommandPolicy, CdpRendererCommandReplacement,

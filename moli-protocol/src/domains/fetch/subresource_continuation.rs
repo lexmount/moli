@@ -3,17 +3,10 @@ use moli_core::RendererDevToolsPageCommand;
 use moli_core::page::{CompletedResourceCommand, PendingResourceCommand};
 
 use super::state::PreparedSubresourceCorrelation;
-use crate::automation::DevToolsNetworkInterceptId;
 use crate::conn::{
     CdpConnection, CommandOwnerScope, PendingSubresourceFetchRequest, ProtocolWorkflowDriver,
     TargetRootDocumentProtocolAttachmentIdentity,
 };
-
-pub(super) enum SubresourceResponseInterception {
-    None,
-    Matched(Vec<DevToolsNetworkInterceptId>),
-    Candidate,
-}
 
 pub(crate) struct PreparedSubresourceAutoContinue {
     owner: CommandOwnerScope,
@@ -30,8 +23,10 @@ impl PreparedSubresourceAutoContinue {
         request_id: Option<String>,
         request: PendingSubresourceFetchRequest,
         handle_auth_requests: bool,
-        response: SubresourceResponseInterception,
+        intercept_response: bool,
     ) -> Option<Self> {
+        let target_owner = conn.document_resource_owner_for_owner(owner);
+        let owner = target_owner.as_ref().unwrap_or(owner);
         let binding = if let Some(target) = request.document_command_target() {
             Some(conn.target_root_document_output_identity_for_owner(owner, target.document())?)
         } else if request.residence.native_pause().is_some() {
@@ -39,14 +34,12 @@ impl PreparedSubresourceAutoContinue {
         } else {
             return None;
         };
-        let intercept_response = !matches!(response, SubresourceResponseInterception::None);
         let internal_id = request.internal_id;
         let residence = request.residence.clone();
         // The renderer may publish a continuation before its command reply is
         // consumed. Freeze its original correlation before native dispatch.
-        let correlation = PreparedSubresourceCorrelation::prepare_automatic(
-            conn, owner, request_id, request, response,
-        )?;
+        let correlation =
+            PreparedSubresourceCorrelation::prepare_automatic(conn, owner, request_id, request)?;
         Some(Self {
             owner: owner.clone(),
             residence,

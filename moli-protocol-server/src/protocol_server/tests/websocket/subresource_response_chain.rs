@@ -26,6 +26,147 @@ enum RequestDecision {
 }
 
 #[tokio::test]
+async fn websocket_cdp_response_only_pause_survives_first_handler_disable() {
+    verify_handler_disable_before_response_headers(false).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_late_auth_reaches_response_handler_after_auth_handler_disable() {
+    verify_handler_disable_before_response_headers(true).await;
+}
+
+async fn verify_handler_disable_before_response_headers(auth_required: bool) {
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let probe = {
+        let (requested, release, hits) = (requested.clone(), release.clone(), hits.clone());
+        move || {
+            let (requested, release, hits) = (requested.clone(), release.clone(), hits.clone());
+            async move {
+                if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                    requested.notify_one();
+                    release.notified().await;
+                }
+                if auth_required {
+                    (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        [("WWW-Authenticate", "Basic realm=\"late-auth\"")],
+                        "probe body",
+                    )
+                        .into_response()
+                } else {
+                    "probe body".into_response()
+                }
+            }
+        }
+    };
+    let (fixture_addr, _fixture_server) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/page",
+                get(|| async { axum::response::Html("<main>container</main>") }),
+            )
+            .route("/probe", get(probe)),
+        "fetch-disable-before-response-headers",
+    );
+    let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
+    let (mut driver, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut driver, 1).await;
+    let target = cdp_create_attached_target(&mut driver, 2, &context).await;
+    let navigation = send_cdp_command(
+        &mut driver,
+        3,
+        "Page.navigate",
+        Some(&target.session_id),
+        json!({"url": format!("http://{fixture_addr}/page")}),
+    )
+    .await;
+    assert!(
+        navigation.last().unwrap()["result"]["loaderId"].is_string(),
+        "{navigation:?}"
+    );
+    let response_filter =
+        json!({"patterns": [{"urlPattern": "*/probe", "requestStage": "Response"}]});
+    let first_filter = if auth_required {
+        json!({"handleAuthRequests": true, "patterns": [{"urlPattern": "*/probe", "requestStage": "Request"}]})
+    } else {
+        response_filter.clone()
+    };
+    let (mut first, first_session) =
+        attach_fetch_handler(&endpoint, &target.target_id, first_filter).await;
+    let (mut second, second_session) =
+        attach_fetch_handler(&endpoint, &target.target_id, response_filter).await;
+    let url = format!("http://{fixture_addr}/probe");
+    send_cdp_command_without_wait(
+        &mut driver, 4, "Runtime.evaluate", Some(&target.session_id),
+        json!({"expression": "fetch('/probe').then(async r => [r.status, await r.text()])", "awaitPromise": true, "returnByValue": true}),
+    ).await;
+    let request = if auth_required {
+        let pause = pause_for(&mut first, &first_session, &url, None).await;
+        expect_command_success(
+            &mut first,
+            3,
+            &first_session,
+            "Fetch.continueRequest",
+            json!({
+                "requestId": pause["requestId"], "interceptResponse": true,
+            }),
+        )
+        .await;
+        Some(pause)
+    } else {
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(5), requested.notified())
+        .await
+        .unwrap();
+    expect_command_success(&mut first, 4, &first_session, "Fetch.disable", json!({})).await;
+    release.notify_one();
+
+    let is_probe_pause = |event: &Value| {
+        matches!(
+            event["method"].as_str(),
+            Some("Fetch.authRequired" | "Fetch.requestPaused")
+        ) && event["params"]["request"]["url"] == url
+    };
+    let messages = tokio::select! {
+        events = recv_until_match(&mut second, is_probe_pause) => events,
+        events = recv_until_match(&mut first, is_probe_pause) => panic!("disabled handler received a pause: {events:?}"),
+        events = recv_until_match(&mut driver, |event| event["id"] == 4 || is_probe_pause(event)) => {
+            panic!("the remaining handler must receive the response before the request settles: {events:?}");
+        }
+    };
+    let event = messages.last().unwrap();
+    let status = if auth_required { 401 } else { 200 };
+    assert_eq!(event["method"], "Fetch.requestPaused", "{messages:?}");
+    assert_eq!(event["sessionId"], second_session);
+    assert_eq!(event["params"]["responseStatusCode"], status, "{event:?}");
+    if let Some(request) = request {
+        assert_eq!(event["params"]["networkId"], request["networkId"]);
+    }
+    expect_command_success(
+        &mut second,
+        3,
+        &second_session,
+        "Fetch.continueResponse",
+        json!({
+            "requestId": event["params"]["requestId"],
+        }),
+    )
+    .await;
+    let result = recv_until_id(&mut driver, 4).await;
+    assert_eq!(
+        result.last().unwrap()["result"]["result"]["value"],
+        json!([status, "probe body"]),
+        "{result:?}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    abort_test_cdp_server(protocol_server).await;
+}
+
+#[tokio::test]
 async fn websocket_cdp_subresource_response_stage_honors_each_request_override() {
     let fetch = "fetch('/probe').then(response => response.text())";
     for expression in [

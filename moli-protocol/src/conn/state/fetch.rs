@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Value, json};
 use url::Url;
 
+#[cfg(test)]
+use super::super::fetch_support::matching_fetch_pattern;
 use super::super::fetch_support::{
     ClaimedSubresourceContinueRequest, CompletedDocumentBodyRead, FetchResponseStageRegistration,
     FinishedDocumentBodyRead, InFlightSubresourceFetchRequest, PausedDocumentTransfer,
@@ -10,8 +12,7 @@ use super::super::fetch_support::{
     PendingFetchNavigation, PendingFetchResponseBodyStreamRead,
     PendingFetchResponseBodyStreamReadStart, PendingSubresourceFetchAuthRequest,
     PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
-    PendingSubresourceFetchResponseRequest, ResponseStageUrlMatchPolicy,
-    fetch_subresource_interception_config_for_patterns, matching_fetch_pattern,
+    PendingSubresourceFetchResponseRequest, fetch_subresource_interception_config_for_patterns,
 };
 pub(super) use super::super::fetch_support::{
     FetchInterceptionPattern, FetchRequestStage, FetchResourceTypeFilter,
@@ -288,28 +289,6 @@ impl TargetFetchState {
             }
         }
         drained
-    }
-
-    fn clear_in_flight_response_stage_for_session(&mut self, session_id: Option<&str>) {
-        for in_flight in self.in_flight_subresource_fetches.values_mut() {
-            // This entry also correlates response decisions from earlier
-            // request handlers. Resolve their registration lifetimes when the
-            // response arrives, even if the last request handler has left.
-            if !in_flight.pending.response_stage_decisions.is_empty()
-                || !Self::pending_fetch_owner_matches_disable(
-                    in_flight.pending.owner_kind,
-                    &in_flight.pending.owner_session_id,
-                    session_id,
-                )
-            {
-                continue;
-            }
-            if let Some(request_id) = in_flight.request_id.take() {
-                self.pending_fetch_request_ids.remove(&request_id);
-            }
-            in_flight.response_stage_url_match_policy = ResponseStageUrlMatchPolicy::AlreadyMatched;
-            in_flight.response_stage_blocked_intercepts.clear();
-        }
     }
 
     fn prune_request_stage_chains_for_session(&mut self, session_id: Option<&str>) {
@@ -872,56 +851,11 @@ impl TargetFetchState {
         request_id: Option<String>,
         pending: PendingSubresourceFetchRequest,
     ) {
-        self.register_in_flight_subresource_fetch_request_with_response_match_policy_and_intercepts(
-            request_id,
-            pending,
-            ResponseStageUrlMatchPolicy::AlreadyMatched,
-            Vec::new(),
-        );
-    }
-
-    pub(crate) fn register_in_flight_subresource_fetch_request_with_response_match_policy(
-        &mut self,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-        response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
-    ) {
-        self.register_in_flight_subresource_fetch_request_with_response_match_policy_and_intercepts(
-            request_id,
-            pending,
-            response_stage_url_match_policy,
-            Vec::new(),
-        );
-    }
-
-    pub(crate) fn register_in_flight_response_stage_subresource_fetch_request(
-        &mut self,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-        response_stage_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
-    ) {
-        self.register_in_flight_subresource_fetch_request_with_response_match_policy_and_intercepts(
-            request_id,
-            pending,
-            ResponseStageUrlMatchPolicy::AlreadyMatched,
-            response_stage_blocked_intercepts,
-        );
-    }
-
-    fn register_in_flight_subresource_fetch_request_with_response_match_policy_and_intercepts(
-        &mut self,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-        response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
-        response_stage_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
-    ) {
         self.in_flight_subresource_fetches.insert(
             pending.internal_id,
             InFlightSubresourceFetchRequest {
                 request_id,
                 pending,
-                response_stage_url_match_policy,
-                response_stage_blocked_intercepts,
             },
         );
     }
@@ -1001,7 +935,6 @@ impl TargetFetchState {
         let pending_subresource_responses =
             self.drain_pending_subresource_responses_for_session(session_id);
 
-        self.clear_in_flight_response_stage_for_session(session_id);
         self.prune_request_stage_chains_for_session(session_id);
         self.prune_auth_stage_chains_for_session(session_id);
         self.clear_orphan_pending_request_ids_for_disable(session_id);
@@ -1129,6 +1062,7 @@ impl TargetFetchConfig {
         self.enabled
     }
 
+    #[cfg(test)]
     pub(crate) fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
@@ -1182,7 +1116,6 @@ impl TargetFetchConfig {
     ) -> TargetFetchSubresourceInterceptionSnapshot {
         TargetFetchSubresourceInterceptionSnapshot {
             enabled: self.enabled,
-            event_session_id: self.session_id.clone(),
             fetch_sessions: self.fetch_sessions.clone(),
             fetch_session_order: self.fetch_session_order.clone(),
             patterns: self.patterns().to_vec(),
@@ -1232,6 +1165,7 @@ impl TargetFetchConfig {
         matches_auth_required(&self.fetch_sessions, &self.network_intercepts, url)
     }
 
+    #[cfg(test)]
     pub(crate) fn matching_auth_required_network_intercepts(
         &self,
         url: &Url,
@@ -1239,6 +1173,7 @@ impl TargetFetchConfig {
         matching_auth_required_network_intercepts(&self.network_intercepts, url)
     }
 
+    #[cfg(test)]
     pub(crate) fn matching_network_intercepts(
         &self,
         request_stage: FetchRequestStage,
@@ -1396,7 +1331,6 @@ impl Drop for TargetFetchOwner {
 #[derive(Debug, Clone)]
 pub(crate) struct TargetFetchSubresourceInterceptionSnapshot {
     enabled: bool,
-    event_session_id: Option<String>,
     fetch_sessions: BTreeMap<Option<String>, TargetFetchSessionConfig>,
     fetch_session_order: Vec<Option<String>>,
     patterns: Vec<FetchInterceptionPattern>,
@@ -1449,13 +1383,7 @@ impl TargetFetchSubresourceInterceptionSnapshot {
             .collect()
     }
 
-    pub(crate) fn event_session_id<'a>(
-        &'a self,
-        default_session_id: Option<&'a str>,
-    ) -> Option<&'a str> {
-        self.event_session_id.as_deref().or(default_session_id)
-    }
-
+    #[cfg(test)]
     pub(crate) fn matching_request_stage(
         &self,
         resource_type: DevToolsNetworkResourceType,
@@ -1679,71 +1607,6 @@ impl TargetFetchSubresourceInterceptionSnapshot {
         })
     }
 
-    pub(crate) fn response_stage_owner_kind(
-        &self,
-        resource_type: DevToolsNetworkResourceType,
-        url: &Url,
-    ) -> Option<PendingSubresourceFetchOwnerKind> {
-        if !self.enabled {
-            return None;
-        }
-        if self.fetch_sessions.values().any(|config| {
-            matching_fetch_pattern(&config.patterns, resource_type, url)
-                .is_some_and(|pattern| pattern.request_stage == FetchRequestStage::Response)
-        }) {
-            return Some(PendingSubresourceFetchOwnerKind::Fetch);
-        }
-        (!matching_network_intercepts(
-            &self.network_intercepts,
-            FetchRequestStage::Response,
-            resource_type,
-            url,
-        )
-        .is_empty())
-        .then_some(PendingSubresourceFetchOwnerKind::NetworkOrBidi)
-    }
-
-    pub(crate) fn response_stage_candidate_owner_kind(
-        &self,
-        resource_type: DevToolsNetworkResourceType,
-    ) -> Option<PendingSubresourceFetchOwnerKind> {
-        if !self.enabled {
-            return None;
-        }
-        if self.fetch_sessions.values().any(|config| {
-            config.patterns.iter().any(|pattern| {
-                pattern.request_stage == FetchRequestStage::Response
-                    && pattern
-                        .resource_type_filter
-                        .is_none_or(|filter| filter.matches_resource_type(resource_type))
-            })
-        }) {
-            return Some(PendingSubresourceFetchOwnerKind::Fetch);
-        }
-        self.network_intercepts
-            .values()
-            .any(|intercept| {
-                intercept.patterns.iter().any(|pattern| {
-                    pattern.request_stage == FetchRequestStage::Response
-                        && pattern
-                            .resource_type_filter
-                            .is_none_or(|filter| filter.matches_resource_type(resource_type))
-                })
-            })
-            .then_some(PendingSubresourceFetchOwnerKind::NetworkOrBidi)
-    }
-
-    pub(crate) fn auth_required_owner_kind(
-        &self,
-        url: &Url,
-    ) -> Option<PendingSubresourceFetchOwnerKind> {
-        if fetch_sessions_handle_auth_requests(&self.fetch_sessions) {
-            return Some(PendingSubresourceFetchOwnerKind::Fetch);
-        }
-        (!matching_auth_required_network_intercepts(&self.network_intercepts, url).is_empty())
-            .then_some(PendingSubresourceFetchOwnerKind::NetworkOrBidi)
-    }
-
     pub(crate) fn matching_network_intercepts(
         &self,
         request_stage: FetchRequestStage,
@@ -1760,6 +1623,7 @@ impl TargetFetchSubresourceInterceptionSnapshot {
         matches_auth_required(&self.fetch_sessions, &self.network_intercepts, url)
     }
 
+    #[cfg(test)]
     pub(crate) fn matching_auth_required_network_intercepts(
         &self,
         url: &Url,
@@ -2223,34 +2087,6 @@ impl TargetFetchOwner {
     ) {
         self.pending
             .register_in_flight_subresource_fetch_request(request_id, pending);
-    }
-
-    pub(crate) fn register_in_flight_response_stage_subresource_fetch_request(
-        &mut self,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-        response_stage_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
-    ) {
-        self.pending
-            .register_in_flight_response_stage_subresource_fetch_request(
-                request_id,
-                pending,
-                response_stage_blocked_intercepts,
-            );
-    }
-
-    pub(crate) fn register_in_flight_subresource_fetch_request_with_response_match_policy(
-        &mut self,
-        request_id: Option<String>,
-        pending: PendingSubresourceFetchRequest,
-        response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
-    ) {
-        self.pending
-            .register_in_flight_subresource_fetch_request_with_response_match_policy(
-                request_id,
-                pending,
-                response_stage_url_match_policy,
-            );
     }
 
     pub(crate) fn register_pending_subresource_fetch_auth_request(
@@ -2774,15 +2610,13 @@ mod tests {
             "RESP-B".to_owned(),
             pending_subresource_response(21, Some("SID-B")),
         );
-        owner.register_in_flight_subresource_fetch_request_with_response_match_policy(
+        owner.register_in_flight_subresource_fetch_request(
             Some("IN-FLIGHT-A".to_owned()),
             pending_subresource_fetch(30, Some("SID-A")),
-            ResponseStageUrlMatchPolicy::MatchFinalUrl,
         );
-        owner.register_in_flight_subresource_fetch_request_with_response_match_policy(
+        owner.register_in_flight_subresource_fetch_request(
             Some("IN-FLIGHT-B".to_owned()),
             pending_subresource_fetch(31, Some("SID-B")),
-            ResponseStageUrlMatchPolicy::MatchFinalUrl,
         );
 
         let DrainedFetchRequests {
@@ -2811,7 +2645,10 @@ mod tests {
         assert!(owner.has_pending_fetch_request_id_for_test("AUTH-B"));
         assert!(owner.has_pending_fetch_request_id_for_test("RESP-B"));
 
-        assert_eq!(owner.in_flight_subresource_fetch_request_id(30), None);
+        assert_eq!(
+            owner.in_flight_subresource_fetch_request_id(30),
+            Some("IN-FLIGHT-A")
+        );
         assert_eq!(
             owner.in_flight_subresource_fetch_request_id(31),
             Some("IN-FLIGHT-B")
@@ -2819,10 +2656,7 @@ mod tests {
         let in_flight_a = owner
             .take_in_flight_subresource_fetch_request(30)
             .expect("disabled session in-flight entry should remain for renderer completion");
-        assert_eq!(
-            in_flight_a.response_stage_url_match_policy,
-            ResponseStageUrlMatchPolicy::AlreadyMatched
-        );
+        assert_eq!(in_flight_a.request_id.as_deref(), Some("IN-FLIGHT-A"));
 
         let pending_b = owner
             .take_pending_subresource_fetch_request("FETCH-B", Some("SID-B"))
@@ -2963,19 +2797,17 @@ mod tests {
                 PendingSubresourceFetchOwnerKind::NetworkOrBidi,
             ),
         );
-        owner.register_in_flight_subresource_fetch_request_with_response_match_policy(
+        owner.register_in_flight_subresource_fetch_request(
             Some("IN-FLIGHT-FETCH".to_owned()),
             pending_subresource_fetch(30, Some("SID-A")),
-            ResponseStageUrlMatchPolicy::MatchFinalUrl,
         );
-        owner.register_in_flight_subresource_fetch_request_with_response_match_policy(
+        owner.register_in_flight_subresource_fetch_request(
             Some("IN-FLIGHT-NETWORK".to_owned()),
             pending_subresource_fetch_with_owner_kind(
                 31,
                 Some("SID-A"),
                 PendingSubresourceFetchOwnerKind::NetworkOrBidi,
             ),
-            ResponseStageUrlMatchPolicy::MatchFinalUrl,
         );
 
         let DrainedFetchRequests {
@@ -2999,7 +2831,10 @@ mod tests {
         assert!(owner.has_pending_fetch_request_id_for_test("AUTH-NETWORK"));
         assert!(owner.has_pending_fetch_request_id_for_test("RESP-NETWORK"));
 
-        assert_eq!(owner.in_flight_subresource_fetch_request_id(30), None);
+        assert_eq!(
+            owner.in_flight_subresource_fetch_request_id(30),
+            Some("IN-FLIGHT-FETCH")
+        );
         assert_eq!(
             owner.in_flight_subresource_fetch_request_id(31),
             Some("IN-FLIGHT-NETWORK")
