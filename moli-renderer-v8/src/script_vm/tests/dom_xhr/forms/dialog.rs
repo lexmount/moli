@@ -879,3 +879,35 @@ fn dialog_details_open_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn dialog_closed_by_reflects_the_computed_state_and_keeps_raw_attribute_values() {
+    let mut vm = new_storage_html_test_vm("https://dialog-closed-by.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const dialog = document.body.appendChild(document.createElement("dialog"));
+          const states = [dialog.closedBy];
+          dialog.closedBy = "ANY";
+          states.push(dialog.getAttribute("closedby"), dialog.closedBy);
+          dialog.closedBy = "unsupported";
+          states.push(dialog.closedBy);
+          dialog.showModal();
+          states.push(dialog.closedBy);
+          dialog.setAttribute("closedby", "NONE");
+          states.push(dialog.closedBy);
+          dialog.removeAttribute("closedby");
+          states.push(dialog.closedBy);
+          dialog.close();
+          states.push(dialog.closedBy);
+          return states.join("|");
+        })()
+    "#,
+        )
+        .expect("closedBy reflects the computed dialog closing state");
+    assert_eq!(
+        result,
+        "none|ANY|any|none|closerequest|none|closerequest|none"
+    );
+}
