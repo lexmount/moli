@@ -382,6 +382,64 @@ fn dynamic_inline_script_csp_blocks_untrusted_source_and_accepts_matching_nonce(
 }
 
 #[test]
+fn inline_script_csp_reports_to_document_if_script_is_removed_before_dispatch() {
+    let mut vm = new_storage_test_vm("https://inline-csp.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    vm.set_response_content_security_policies(&["script-src 'none'".to_owned()]);
+    vm.eval(
+        r#"
+        globalThis.violations = [];
+        window.addEventListener("securitypolicyviolation", event => {
+            violations.push({
+                directive: event.effectiveDirective,
+                target: event.effectiveDirective === "script-src-elem" ? event.target.nodeName : null
+            });
+        });
+        globalThis.triggerInlineViolations = removeScript => {
+            const script = document.createElement("script");
+            script.text = "globalThis.inlineScriptRan = true";
+            document.body.appendChild(script);
+            if (removeScript) script.remove();
+
+            const button = document.createElement("button");
+            button.setAttribute("onclick", "globalThis.inlineHandlerRan = true");
+            document.body.appendChild(button);
+            button.click();
+        };
+        "#,
+    )
+    .unwrap();
+
+    for (remove_script, script_target) in [(false, "SCRIPT"), (true, "#document")] {
+        vm.eval(&format!("triggerInlineViolations({remove_script})"))
+            .unwrap();
+        drain_pre_domcontentloaded_non_script_page_tasks_for_test(&mut vm);
+        let result = vm
+            .eval(
+                r#"JSON.stringify({
+                    violations: violations.splice(0),
+                    inlineScriptRan: !!globalThis.inlineScriptRan,
+                    inlineHandlerRan: !!globalThis.inlineHandlerRan
+                })"#,
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!({
+                "violations": [
+                    {"directive": "script-src-elem", "target": script_target},
+                    {"directive": "script-src-attr", "target": null}
+                ],
+                "inlineScriptRan": false,
+                "inlineHandlerRan": false
+            })
+        );
+    }
+}
+
+#[test]
 fn report_only_inline_script_csp_reports_without_blocking_execution() {
     let mut vm = new_storage_test_vm("https://inline-script-report-only.test/page.html");
     vm.set_response_content_security_report_only_policies(&["script-src 'none'".to_owned()]);

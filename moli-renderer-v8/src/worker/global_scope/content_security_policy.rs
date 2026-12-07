@@ -46,12 +46,19 @@ pub(super) fn dispatch_worker_content_security_policy_violation_event_for_state<
     state: &Rc<RefCell<WorkerGlobalState>>,
     violation: &ContentSecurityPolicyUrlViolation,
 ) {
+    send_worker_content_security_policy_reports_for_state(state, violation);
+    dispatch_worker_csp_violation_event_to_global(scope, violation);
+}
+
+pub(in crate::worker) fn dispatch_worker_csp_violation_event_to_global<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    violation: &ContentSecurityPolicyUrlViolation,
+) {
     let global = scope.get_current_context().global(scope);
     let Some(event) = create_worker_content_security_policy_violation_event(scope, violation)
     else {
         return;
     };
-    send_worker_content_security_policy_reports_for_state(state, violation);
     dispatch_simple_event_target_event(scope, global, "securitypolicyviolation", event);
 }
 
@@ -438,6 +445,9 @@ fn worker_allows_compilation_by_csp(
     }
     let allowed = enforce_violations.is_empty();
     for violation in report_only_violations.into_iter().chain(enforce_violations) {
+        // A violation event can close the worker before later event tasks run.
+        // Submit each keepalive report while the compilation's worker is live.
+        send_worker_content_security_policy_reports_for_state(&state, &violation);
         let _ = wake_tx.send(
             crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
                 violation,
@@ -445,16 +455,6 @@ fn worker_allows_compilation_by_csp(
         );
     }
     Some(allowed)
-}
-
-pub(in crate::worker) fn dispatch_worker_csp_violation_event_for_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    state: &Rc<RefCell<WorkerGlobalState>>,
-    violation: &crate::content_security_policy::ContentSecurityPolicyUrlViolation,
-) {
-    self::dispatch_worker_content_security_policy_violation_event_for_state(
-        scope, state, violation,
-    );
 }
 
 pub(crate) fn worker_allows_wasm_code_generation_by_csp(

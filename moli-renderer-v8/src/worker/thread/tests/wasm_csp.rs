@@ -41,6 +41,65 @@ fn assert_wasm_compilation_result(result: &serde_json::Value, allowed: bool) {
 }
 
 #[tokio::test]
+async fn worker_wasm_csp_reports_both_policies_when_first_event_closes_worker() {
+    ensure_v8();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let script_url = format!("http://{}/worker.js", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut dispositions = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_http_request_with_body(&mut stream).await.unwrap();
+            assert!(request.starts_with("POST /csp-report HTTP/1.1"));
+            let (_, body) = request.split_once("\r\n\r\n").unwrap();
+            let report: serde_json::Value = serde_json::from_str(body).unwrap();
+            let report = &report["csp-report"];
+            assert_eq!(report["blocked-uri"], "wasm-eval");
+            assert_eq!(report["effective-directive"], "script-src");
+            dispositions.push(report["disposition"].as_str().unwrap().to_owned());
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+        dispositions.sort_unstable();
+        dispositions
+    });
+    let client = ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+    let policy = "script-src 'self'; report-uri /csp-report";
+    let mut worker = spawn_test_worker_with_options(
+        WorkerSpawnOptions::new(
+            r#"
+            let blocked = false;
+            addEventListener("securitypolicyviolation", event => {
+                postMessage([blocked, event.blockedURI, event.disposition]);
+                close();
+            }, { once: true });
+            try {
+                new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+            } catch (error) {
+                blocked = error instanceof WebAssembly.CompileError;
+            }
+            "#
+            .into(),
+            script_url,
+        )
+        .with_request_client(client.clone())
+        .with_content_security_policies(vec![policy.into()])
+        .with_content_security_report_only_policies(vec![policy.into()]),
+    );
+    assert_eq!(
+        recv_post_json(&mut worker).await,
+        r#"[true,"wasm-eval","report"]"#
+    );
+    let dispositions = timeout(TIMEOUT, server)
+        .await
+        .expect("both violation reports should reach the server")
+        .unwrap();
+    assert_eq!(dispositions, ["enforce", "report"]);
+}
+
+#[tokio::test]
 async fn worker_wasm_csp_covers_sync_async_and_streaming_compilation() {
     ensure_v8();
     for (policy, allowed) in [

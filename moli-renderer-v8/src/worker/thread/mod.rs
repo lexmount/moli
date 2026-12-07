@@ -2702,8 +2702,8 @@ async fn worker_main(
                 let ctx = v8::Local::new(scope, &context);
                 let scope = &mut v8::ContextScope::new(scope, ctx);
                 run_worker_task(scope, |scope| {
-                    super::global_scope::dispatch_worker_csp_violation_event_for_state(
-                        scope, &state, &violation,
+                    super::global_scope::dispatch_worker_csp_violation_event_to_global(
+                        scope, &violation,
                     );
                     true
                 });
