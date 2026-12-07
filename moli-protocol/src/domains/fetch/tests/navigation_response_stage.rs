@@ -1363,6 +1363,105 @@ async fn response_stage_continue_response_publishes_one_main_document_network_co
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn continue_request_requires_a_live_navigation_after_get_response_body() {
+    const BODY: &str = "<!doctype html><title>buffered response</title>";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/page",
+            get(|| async { ([(CONTENT_TYPE, "text/html")], BODY) }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    for retire_navigation in [false, true] {
+        let mut ctx = TestContext::new();
+        ctx.with_fixture(|conn| {
+            conn.install_browser_context_fixture_for_test(attached_browser_context());
+        });
+        ctx.process_async(json!({
+            "id": 1,
+            "method": "Fetch.enable",
+            "sessionId": "SID-1",
+            "params": {"patterns": [{"requestStage": "Response", "resourceType": "Document"}]}
+        }))
+        .await;
+        ctx.expect_result(1, json!({}), Some("SID-1"));
+
+        ctx.process_async(json!({
+            "id": 2,
+            "method": "Page.navigate",
+            "sessionId": "SID-1",
+            "params": {"url": url}
+        }))
+        .await;
+        let pause = take_main_document_request_pause(&mut ctx).await;
+        assert_eq!(pause["params"]["responseStatusCode"], 200);
+        let request_id = pause["params"]["requestId"].as_str().unwrap();
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 3,
+            "method": "Fetch.getResponseBody",
+            "sessionId": "SID-1",
+            "params": {"requestId": request_id}
+        }))
+        .await;
+        ctx.expect_result(
+            3,
+            json!({
+                "body": base64::engine::general_purpose::STANDARD.encode(BODY),
+                "base64Encoded": true
+            }),
+            Some("SID-1"),
+        );
+
+        let resume = json!({
+            "id": 4,
+            "method": "Fetch.continueRequest",
+            "sessionId": "SID-1",
+            "params": {"requestId": request_id}
+        });
+        if retire_navigation {
+            // Retire the navigation with the buffered transfer still registered.
+            ctx.with_fixture(|conn| {
+                let owner = crate::conn::CommandOwnerScope::capture(conn, Some("SID-1"));
+                let token = conn
+                    .pending_document_response_for_owner(&owner, owner.session_id(), request_id)
+                    .and_then(|transfer| transfer.navigation_token().cloned())
+                    .expect("document response pause with a navigation token");
+                conn.clear_pending_document_navigation_for_owner_if_loader_matches(
+                    &owner,
+                    &token.loader_id,
+                );
+                assert!(!conn.accepts_pending_document_navigation_for_owner(&owner, &token));
+            });
+            ctx.process_async(resume).await;
+            ctx.expect_error(4, -32000, "RequestNotFound");
+        } else {
+            ctx.resolve_fetch_pause_and_wait_for_navigation(resume)
+                .await;
+            ctx.expect_result(4, json!({}), Some("SID-1"));
+            ctx.expect_result(
+                2,
+                json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
+                Some("SID-1"),
+            );
+        }
+
+        ctx.process_async(json!({
+            "id": 5,
+            "method": "Fetch.continueRequest",
+            "sessionId": "SID-1",
+            "params": {"requestId": request_id}
+        }))
+        .await;
+        ctx.expect_error(5, -32000, "RequestNotFound");
+    }
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn continue_response_can_override_status_and_headers() {
     async fn handler() -> impl IntoResponse {
         (
