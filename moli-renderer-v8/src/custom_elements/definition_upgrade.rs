@@ -1,9 +1,9 @@
-use super::element_state::definition_name_for_handle;
+use super::CustomElementRegistryKey;
 use super::reactions::{CustomElementReaction, enqueue_custom_element_reaction};
 use super::registry_roots::is_shadow_including_rooted_in_browsing_context_document;
 use super::traversal::shadow_including_subtree_handles;
+use super::upgrade_eligibility::{UpgradeDefinition, upgrade_definition_for_handle};
 use super::with_custom_element_reaction_scope;
-use super::{CustomElementRegistryAssociation, CustomElementRegistryKey};
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 
 pub(crate) fn upgrade_existing_definition_for_child(
@@ -12,29 +12,27 @@ pub(crate) fn upgrade_existing_definition_for_child(
     child_handle: Option<DomHandle>,
     definition_name: &str,
 ) {
-    let document_handle = match child_handle {
+    let owner = unsafe { &*host_ptr }.custom_element_registry_owner_id();
+    let (document_handle, registry_key) = match child_handle {
         Some(handle) => {
             let Some(document_handle) =
                 unsafe { &*host_ptr }.child_browsing_context_document_handle(handle)
             else {
                 return;
             };
-            document_handle
+            (
+                document_handle,
+                CustomElementRegistryKey::child(owner, handle),
+            )
         }
-        None => unsafe { &*host_ptr }.dom_host().document_handle(),
+        None => (
+            unsafe { &*host_ptr }.dom_host().document_handle(),
+            CustomElementRegistryKey::global(owner),
+        ),
     };
-    let mut handles = Vec::new();
-    collect_matching_definition_handles(host_ptr, document_handle, definition_name, &mut handles);
-    with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-        for handle in handles {
-            enqueue_custom_element_reaction(
-                scope,
-                host_ptr,
-                handle,
-                CustomElementReaction::Upgrade,
-            );
-        }
-    });
+    let candidates =
+        matching_definition_candidates(host_ptr, document_handle, registry_key, definition_name);
+    enqueue_definition_upgrades(scope, host_ptr, candidates);
 }
 
 pub(crate) fn upgrade_existing_definition_for_registry(
@@ -71,16 +69,12 @@ pub(crate) fn upgrade_existing_definition_for_registry(
         {
             continue;
         }
-        let handles = shadow_including_subtree_handles(target, associated.document)
-            .into_iter()
-            .filter(|handle| {
-                target_host.effective_custom_element_registry_association(*handle)
-                    == CustomElementRegistryAssociation::Registry(registry_key)
-            })
-            .filter(|handle| {
-                definition_name_for_handle(target, *handle).as_deref() == Some(definition_name)
-            })
-            .collect::<Vec<_>>();
+        let handles = matching_definition_candidates(
+            target,
+            associated.document,
+            registry_key,
+            definition_name,
+        );
         candidates.push((owner, handles));
     }
     // Keep native owners pinned for this reaction turn. Their local handles
@@ -90,28 +84,39 @@ pub(crate) fn upgrade_existing_definition_for_registry(
         if unsafe { &*target }.browsing_context_is_closed() {
             continue;
         }
-        with_custom_element_reaction_scope(scope, target, |scope| {
-            for handle in handles {
-                enqueue_custom_element_reaction(
-                    scope,
-                    target,
-                    handle,
-                    CustomElementReaction::Upgrade,
-                );
-            }
-        });
+        enqueue_definition_upgrades(scope, target, handles);
     }
 }
 
-fn collect_matching_definition_handles(
+fn matching_definition_candidates(
     host_ptr: *mut PageScriptHost,
     root: DomHandle,
+    registry_key: CustomElementRegistryKey,
     definition_name: &str,
-    handles: &mut Vec<DomHandle>,
+) -> Vec<(DomHandle, UpgradeDefinition)> {
+    shadow_including_subtree_handles(host_ptr, root)
+        .into_iter()
+        .filter_map(|handle| {
+            let definition = upgrade_definition_for_handle(host_ptr, handle)?;
+            (definition.registry_key == registry_key && definition.name == definition_name)
+                .then_some((handle, definition))
+        })
+        .collect()
+}
+
+fn enqueue_definition_upgrades(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    candidates: Vec<(DomHandle, UpgradeDefinition)>,
 ) {
-    for handle in shadow_including_subtree_handles(host_ptr, root) {
-        if definition_name_for_handle(host_ptr, handle).as_deref() == Some(definition_name) {
-            handles.push(handle);
+    with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+        for (handle, definition) in candidates {
+            enqueue_custom_element_reaction(
+                scope,
+                host_ptr,
+                handle,
+                CustomElementReaction::Upgrade(definition),
+            );
         }
-    }
+    });
 }

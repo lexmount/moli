@@ -3011,19 +3011,19 @@ impl PageScriptHost {
             .find_map(|store| store.take_pending_wrapper_for(scope, new_target))
     }
 
-    pub(crate) fn pending_custom_element_constructor_interface(
+    pub(crate) fn pending_custom_element_html_constructor(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> Option<&'static str> {
+    ) -> Option<crate::custom_elements::PendingHtmlConstructor> {
         if let Some(bindings) = &self.custom_element_registry_bindings {
-            return bindings.pending_constructor_interface(scope, new_target);
+            return bindings.pending_html_constructor(scope, new_target);
         }
         std::iter::once(&self.custom_elements)
             .chain(self.child_custom_elements.values())
             .chain(self.scoped_custom_elements.values())
             .chain(self.foreign_custom_elements.values())
-            .find_map(|store| store.pending_constructor_interface(scope, new_target))
+            .find_map(|store| store.pending_html_constructor(scope, new_target))
     }
 
     pub(crate) fn renderer_backend_node_id_for_live_handle(

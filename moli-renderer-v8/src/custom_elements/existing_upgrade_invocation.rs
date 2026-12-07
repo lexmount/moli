@@ -1,4 +1,5 @@
 use super::super::{document_runtime::DomHandle, native_bridge::PageScriptHost};
+use super::construction::CustomElementConstructionId;
 use super::construction_failure::ConstructionFailure;
 use super::construction_invocation::{
     CustomElementConstructorInvocation, call_custom_element_constructor,
@@ -14,6 +15,7 @@ use super::existing_upgrade_completion::{
 use super::existing_upgrade_failure::fail_existing_custom_element_construction;
 use super::existing_upgrade_reentry::already_constructed_reentry_consumed_pending_handle;
 use super::reactions::enter_upgrade_dynamic_markup_insertion;
+use super::upgrade_eligibility::UpgradeDefinition;
 
 pub(super) fn upgrade_existing_custom_element_with_constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -21,23 +23,20 @@ pub(super) fn upgrade_existing_custom_element_with_constructor<'s>(
     handle: DomHandle,
     wrapper: v8::Local<'s, v8::Object>,
     constructor: v8::Local<'s, v8::Function>,
-    definition_name: &str,
+    definition: &UpgradeDefinition,
     failure_prototype: FailedExistingConstructionPrototype,
 ) -> bool {
-    let initial_attributes =
-        observed_attributes_with_current_values(host_ptr, handle, definition_name);
+    let initial_attributes = observed_attributes_with_current_values(host_ptr, handle, definition);
     enqueue_existing_upgrade_callbacks(scope, host_ptr, handle, initial_attributes);
-    let construction_owner = unsafe { &*host_ptr }.custom_element_registry_owner_id();
+    let host = unsafe { &*host_ptr };
+    let id = CustomElementConstructionId {
+        owner: host.custom_element_registry_owner_id(),
+        handle,
+    };
+    let active_registry = host.effective_custom_element_registry_association(handle);
     unsafe { &mut *host_ptr }
-        .custom_elements_mut_for_node_handle(handle)
-        .begin_construction(
-            scope,
-            construction_owner,
-            constructor,
-            wrapper,
-            handle,
-            definition_name,
-        );
+        .custom_elements_mut_for_registry_key(definition.registry_key)
+        .begin_construction(scope, id, constructor, wrapper, definition, active_registry);
     let dynamic_markup = enter_upgrade_dynamic_markup_insertion(host_ptr, handle);
     let result = match call_custom_element_constructor(scope, host_ptr, constructor) {
         CustomElementConstructorInvocation::Created(created) => {
@@ -55,7 +54,7 @@ pub(super) fn upgrade_existing_custom_element_with_constructor<'s>(
                     failure_prototype,
                 );
             } else {
-                complete_existing_custom_element_upgrade(scope, host_ptr, handle, definition_name);
+                complete_existing_custom_element_upgrade(scope, host_ptr, handle, &definition.name);
             }
             true
         }
@@ -68,9 +67,9 @@ pub(super) fn upgrade_existing_custom_element_with_constructor<'s>(
                 handle,
                 exception,
                 constructor,
-                definition_name,
+                &definition.name,
             ) {
-                complete_existing_custom_element_upgrade(scope, host_ptr, handle, definition_name);
+                complete_existing_custom_element_upgrade(scope, host_ptr, handle, &definition.name);
             } else {
                 fail_existing_custom_element_construction(
                     scope,

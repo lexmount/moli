@@ -302,36 +302,47 @@ pub(crate) fn html_element_constructor_callback<'s>(
         throw_type_error(scope, "Invalid custom element constructor target");
         return;
     };
-    match unsafe { &mut *host_ptr }.take_pending_custom_element_wrapper_for(scope, new_target) {
-        Some(custom_elements::PendingCustomElementConstruction::Wrapper(wrapper, _handle)) => {
-            custom_elements::set_wrapper_custom_element_constructor_prototype(
-                scope, wrapper, new_target,
-            );
-            rv.set(wrapper.into());
+    let wrapper = match custom_elements::html_constructor_target(
+        scope,
+        host_ptr,
+        new_target,
+        &active_constructor_name,
+    ) {
+        Some(custom_elements::HtmlConstructorTarget::Pending) => {
+            match unsafe { &mut *host_ptr }
+                .take_pending_custom_element_wrapper_for(scope, new_target)
+            {
+                Some(custom_elements::PendingCustomElementConstruction::Wrapper(wrapper, _id)) => {
+                    custom_elements::set_wrapper_custom_element_constructor_prototype(
+                        scope, wrapper, new_target,
+                    );
+                    Some(wrapper)
+                }
+                Some(custom_elements::PendingCustomElementConstruction::AlreadyConstructed(
+                    handle,
+                )) => {
+                    custom_elements::throw_already_constructed_custom_element_error(scope, handle);
+                    return;
+                }
+                None => None,
+            }
         }
-        Some(custom_elements::PendingCustomElementConstruction::AlreadyConstructed(handle)) => {
-            custom_elements::throw_already_constructed_custom_element_error(scope, handle);
-        }
-        None => {
-            match custom_elements::create_element_from_registered_constructor(
+        Some(custom_elements::HtmlConstructorTarget::NewElement(definition)) => {
+            custom_elements::create_element_from_registered_constructor(
                 scope,
                 host_ptr,
                 new_target,
                 &active_constructor_name,
                 args.this(),
-            ) {
-                Some(wrapper) => {
-                    rv.set(wrapper.into());
-                }
-                None => {
-                    throw_html_constructor_error(
-                        scope,
-                        &active_constructor_name,
-                        "Illegal constructor",
-                    );
-                }
-            }
+                definition,
+            )
         }
+        None => None,
+    };
+    if let Some(wrapper) = wrapper {
+        rv.set(wrapper.into());
+    } else {
+        throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
     }
 }
 
@@ -381,12 +392,13 @@ fn html_element_constructor_construct_trap_callback<'s>(
         || v8::Local::<v8::Proxy>::try_from(new_target_value)
             .is_ok_and(|proxy| proxy.get_target(scope).strict_equals(active_target));
     if new_target_is_active_interface
-        || !custom_elements::html_constructor_new_target_passes_early_sanity(
+        || custom_elements::html_constructor_target(
             scope,
             host_ptr,
             new_target,
             &active_constructor_name,
         )
+        .is_none()
     {
         throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
         return;
