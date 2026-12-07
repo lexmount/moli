@@ -1201,6 +1201,7 @@ fn custom_element_attach_internals_exposes_element_internals_surface() {
               element.internals.role = "button";
               element.internals.ariaLabel = "Save";
               const target = document.createElement("div");
+              element.append(target);
               element.internals.ariaControlsElements = [target];
               const stateMethodDescriptors = ["add", "delete", "clear", "has"]
                 .map(name => {
@@ -1341,12 +1342,6 @@ fn element_internals_aria_strings_use_nullable_dom_string_conversion() {
                 if (internals[property] !== null || element.hasAttribute(attribute)) {
                   throw new Error(`nullish ${property} should clear the values`);
                 }
-              }
-              const target = document.createElement("div");
-              const references = [target];
-              internals.ariaControlsElements = references;
-              if (internals.ariaControlsElements !== references) {
-                throw new Error("element-reference values should retain their own conversion path");
               }
               internals.role = null;
               internals.ariaLabel = undefined;
@@ -1820,4 +1815,64 @@ fn aria_idrefs_include_detached_roots_in_tree_order_and_preserve_tree_scope() {
             "shadow":0,"connected":["div#label"], "adopted":["div#label"],
         })
     );
+}
+
+#[test]
+fn element_internals_aria_references_use_web_idl_and_live_element_scope() {
+    let mut vm = new_storage_test_vm("https://element-internals-aria-refs.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  class AccessibleControl extends HTMLElement {
+    constructor() {
+      super();
+      this.internals = this.attachInternals();
+    }
+  }
+  customElements.define("accessible-control", AccessibleControl);
+  const control = new AccessibleControl();
+  const internals = control.internals;
+  const target = control.attachShadow({mode: "closed"}).appendChild(document.createElement("span"));
+  const references = [target];
+  internals.ariaControlsElements = references;
+  internals.ariaActiveDescendantElement = target;
+  const reflected = internals.ariaControlsElements;
+  references.length = 0;
+  if (reflected === references || !Object.isFrozen(reflected) || reflected[0] !== target ||
+      internals.ariaControlsElements !== reflected ||
+      internals.ariaActiveDescendantElement !== target || control.hasAttribute("aria-controls")) {
+    throw new Error("expected frozen ElementInternals reflection");
+  }
+  for (const [property, value] of [
+    ["ariaControlsElements", [target, 7]], ["ariaActiveDescendantElement", 7]
+  ]) {
+    try {
+      internals[property] = value;
+      throw new Error("element reflection accepted a number");
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  if (internals.ariaControlsElements !== reflected ||
+      internals.ariaActiveDescendantElement !== target) {
+    throw new Error("failed conversion changed the references");
+  }
+  target.remove();
+  if (internals.ariaControlsElements.length || internals.ariaActiveDescendantElement !== null) {
+    throw new Error("element references should leave scope when detached");
+  }
+  control.append(target);
+  if (internals.ariaControlsElements[0] !== target ||
+      internals.ariaActiveDescendantElement !== target) {
+    throw new Error("element references should return when the roots match again");
+  }
+  internals.ariaControlsElements = undefined;
+  internals.ariaActiveDescendantElement = null;
+  return internals.ariaControlsElements === null && internals.ariaActiveDescendantElement === null;
+})()
+"#,
+        )
+        .expect("ElementInternals ARIA reference probe should evaluate");
+    assert_eq!(result, "true");
 }

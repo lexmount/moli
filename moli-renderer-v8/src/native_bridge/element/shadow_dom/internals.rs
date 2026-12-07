@@ -13,6 +13,7 @@ use crate::{
         get_private_object, get_private_value, set_private_value, string_from_utf16_units_lossy,
         throw_type_error, v8_string, v8_value_to_dom_string_u16, v8str,
     },
+    webidl,
     webidl_iterator::{
         SetlikeWebIdlIteratorKind, SetlikeWebIdlIteratorMethod, call_setlike_webidl_for_each,
         new_setlike_webidl_iterator,
@@ -34,6 +35,10 @@ use super::super::super::{
 use super::super::form_associated_form_owner;
 use super::super::forms::{dispatch_invalid_event, form_control_is_effectively_disabled};
 use super::super::reflection::property_dom_string_value;
+use super::super::{
+    AriaElementReferenceValue, aria_element_reference_handle_for_owner,
+    aria_element_reference_is_singular, aria_element_reference_result,
+};
 
 const ELEMENT_INTERNALS_SLOT: &str = "__moliElementInternals";
 const ELEMENT_INTERNALS_TARGET_SLOT: &str = "__moliElementInternalsTarget";
@@ -376,58 +381,58 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_value_text: (),
     #[webapi(
         accessor_property = "ariaActiveDescendantElement",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaActiveDescendantElement")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-activedescendant")
     )]
     aria_active_descendant_element: (),
     #[webapi(
         accessor_property = "ariaControlsElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaControlsElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-controls")
     )]
     aria_controls_elements: (),
     #[webapi(
         accessor_property = "ariaDescribedByElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaDescribedByElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-describedby")
     )]
     aria_described_by_elements: (),
     #[webapi(
         accessor_property = "ariaDetailsElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaDetailsElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-details")
     )]
     aria_details_elements: (),
     #[webapi(
         accessor_property = "ariaErrorMessageElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaErrorMessageElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-errormessage")
     )]
     aria_error_message_elements: (),
     #[webapi(
         accessor_property = "ariaFlowToElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaFlowToElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-flowto")
     )]
     aria_flow_to_elements: (),
     #[webapi(
         accessor_property = "ariaLabelledByElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaLabelledByElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-labelledby")
     )]
     aria_labelled_by_elements: (),
     #[webapi(
         accessor_property = "ariaOwnsElements",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_element_reference_value_setter_callback,
-        data = v8str(scope, "ariaOwnsElements")
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-owns")
     )]
     aria_owns_elements: (),
 }
@@ -1008,16 +1013,77 @@ fn element_internals_value_setter_callback<'s>(
     rv.set_undefined();
 }
 
-fn element_internals_element_reference_value_setter_callback<'s>(
+fn internals_reference_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    internals: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let target = internals_target(scope, internals)?;
+    node_runtime_and_handle_from_object_or_detached(scope, target).ok()
+}
+
+fn element_internals_reference_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(slot) = element_internals_value_slot(scope, args.data()) else {
-        rv.set_undefined();
+    let attribute = args.data().to_rust_string_lossy(scope);
+    let Some((runtime, owner)) = internals_reference_target(scope, args.this()) else {
+        rv.set_null();
         return;
     };
-    set_private_value(scope, args.this(), &slot, args.get(0));
+    let handles = unsafe { &*runtime }
+        .dom_host()
+        .internals_element_reference_handles(owner, &attribute);
+    rv.set(aria_element_reference_result(
+        scope,
+        args.this(),
+        runtime,
+        &attribute,
+        handles,
+    ));
+}
+
+fn element_internals_reference_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let attribute = args.data().to_rust_string_lossy(scope);
+    let value = args.get(0);
+    let references = if value.is_null_or_undefined() {
+        None
+    } else {
+        let context = webidl::Context::argument("ElementInternals ARIA element reflection", 1);
+        let converted = if aria_element_reference_is_singular(&attribute) {
+            webidl::convert::<AriaElementReferenceValue<'s>>(scope, value, context)
+                .map(|reference| vec![reference])
+        } else {
+            webidl::convert::<webidl::Sequence<AriaElementReferenceValue<'s>>>(
+                scope, value, context,
+            )
+            .map(|sequence| sequence.0)
+        };
+        match converted {
+            Ok(references) => Some(references),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    };
+    if let Some((runtime, owner)) = internals_reference_target(scope, args.this()) {
+        let handles = references.map(|references| {
+            references
+                .into_iter()
+                .filter_map(|reference| {
+                    aria_element_reference_handle_for_owner(scope, runtime, reference)
+                })
+                .collect()
+        });
+        unsafe { &mut *runtime }
+            .dom_host_mut()
+            .set_internals_element_references(owner, &attribute, handles);
+    }
     rv.set_undefined();
 }
 

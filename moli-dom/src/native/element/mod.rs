@@ -184,6 +184,21 @@ impl Element {
         self.prefix.as_ref().map(AsRef::as_ref)
     }
 
+    pub(super) fn internals_element_references(&self, name: &str) -> Option<&[NativeNodeId]> {
+        self.control_state().internals_element_references(name)
+    }
+
+    pub(super) fn set_internals_element_references(
+        &mut self,
+        name: &str,
+        references: Option<Vec<NativeNodeId>>,
+    ) {
+        if references.is_some() || self.internals_element_references(name).is_some() {
+            self.control_state_mut()
+                .set_internals_element_references(name, references);
+        }
+    }
+
     pub fn explicit_element_references(&self, attribute: &str) -> Option<&[NativeNodeId]> {
         self.control_state().explicit_element_references(attribute)
     }
