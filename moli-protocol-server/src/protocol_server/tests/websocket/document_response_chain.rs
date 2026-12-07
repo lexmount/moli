@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResponseChainDecision {
     Continue,
+    Redirect,
     ReenableFirst,
     FailAtSecond,
     SupersedeAtSecond,
@@ -13,6 +14,7 @@ enum ResponseChainDecision {
 async fn websocket_cdp_document_response_chain_honors_each_request_override() {
     for decision in [
         ResponseChainDecision::Continue,
+        ResponseChainDecision::Redirect,
         ResponseChainDecision::ReenableFirst,
         ResponseChainDecision::FailAtSecond,
         ResponseChainDecision::SupersedeAtSecond,
@@ -23,13 +25,26 @@ async fn websocket_cdp_document_response_chain_honors_each_request_override() {
 
 async fn verify_request_overrides(decision: ResponseChainDecision) {
     let (fixture_addr, _fixture_server) = spawn_dedicated_fixture_server(
-        Router::new().route(
-            "/page",
-            get(|| async { axum::response::Html("<!doctype html><main>original document</main>") }),
-        ),
+        Router::new()
+            .route(
+                "/page-redirect",
+                get(|| async { axum::response::Redirect::temporary("/page") }),
+            )
+            .route(
+                "/page",
+                get(|| async {
+                    axum::response::Html("<!doctype html><main>original document</main>")
+                }),
+            ),
         "per-request-response-overrides",
     );
     let url = format!("http://{fixture_addr}/page");
+    let redirect = format!("{url}-redirect");
+    let navigation_url = if decision == ResponseChainDecision::Redirect {
+        &redirect
+    } else {
+        &url
+    };
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
     let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
     let (mut driver, _) = connect_async(&endpoint).await.unwrap();
@@ -44,7 +59,7 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     )
     .await;
 
-    let request_filter = json!({"patterns": [{"urlPattern": "*page", "requestStage": "Request"}]});
+    let request_filter = json!({"patterns": [{"urlPattern": "*page*", "requestStage": "Request"}]});
     let (mut first, first_session) =
         attach_fetch_handler(&endpoint, &target.target_id, request_filter.clone()).await;
     let (mut second, second_session) =
@@ -60,9 +75,26 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
         4,
         "Page.navigate",
         Some(&target.session_id),
-        json!({"url": url}),
+        json!({"url": navigation_url}),
     )
     .await;
+    let mut redirected_ids = Vec::new();
+    if decision == ResponseChainDecision::Redirect {
+        for (socket, session) in [(&mut first, &first_session), (&mut second, &second_session)] {
+            let pause = pause_for(socket, session, &redirect, None).await;
+            expect_command_success(
+                socket,
+                7,
+                session,
+                "Fetch.continueRequest",
+                json!({
+                    "requestId": pause["requestId"], "interceptResponse": true,
+                }),
+            )
+            .await;
+            redirected_ids.push(pause["requestId"].clone());
+        }
+    }
     let first_request = pause_for(&mut first, &first_session, &url, None).await;
     let network_id = &first_request["networkId"];
     assert!(network_id.is_string());
@@ -78,6 +110,15 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     .await;
     let second_request = pause_for(&mut second, &second_session, &url, None).await;
     assert_eq!(second_request["networkId"], *network_id);
+    if decision == ResponseChainDecision::Redirect {
+        for (pause, previous_id) in [&first_request, &second_request]
+            .into_iter()
+            .zip(redirected_ids)
+        {
+            assert_ne!(pause["requestId"], previous_id);
+            assert_eq!(pause["redirectedRequestId"], previous_id);
+        }
+    }
     if decision == ResponseChainDecision::ReenableFirst {
         expect_command_success(&mut first, 4, &first_session, "Fetch.disable", json!({})).await;
         expect_command_success(
@@ -103,6 +144,7 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     let second_status = if decision != ResponseChainDecision::ReenableFirst {
         let pause = pause_for(&mut first, &first_session, &url, Some(200)).await;
         assert_eq!(pause["networkId"], *network_id);
+        assert_eq!(pause["requestId"], first_request["requestId"]);
         expect_command_success(&mut first, 6, &first_session, "Fetch.continueResponse", json!({
             "requestId": pause["requestId"], "responseCode": 201, "responsePhrase": "Created",
             "responseHeaders": [{"name": "Content-Type", "value": "text/html"}, {"name": "X-First", "value": "one"}],
@@ -113,15 +155,20 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     };
     let pause = pause_for(&mut second, &second_session, &url, Some(second_status)).await;
     assert_eq!(pause["networkId"], *network_id);
+    assert_eq!(pause["requestId"], second_request["requestId"]);
     let new_document = "data:text/html,%3Cmain%3Ereplacement%20navigation%3C%2Fmain%3E";
     let succeeds = matches!(
         decision,
-        ResponseChainDecision::Continue | ResponseChainDecision::ReenableFirst
+        ResponseChainDecision::Continue
+            | ResponseChainDecision::Redirect
+            | ResponseChainDecision::ReenableFirst
     );
     match decision {
-        ResponseChainDecision::Continue | ResponseChainDecision::ReenableFirst => {
+        ResponseChainDecision::Continue
+        | ResponseChainDecision::Redirect
+        | ResponseChainDecision::ReenableFirst => {
             let mut headers = pause["responseHeaders"].as_array().unwrap().clone();
-            if decision == ResponseChainDecision::Continue {
+            if decision != ResponseChainDecision::ReenableFirst {
                 assert!(has_header(&headers, "X-First", "one"), "{pause:?}");
             }
             headers.push(json!({"name": "X-Second", "value": "two"}));
@@ -133,7 +180,7 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
             let headers = last["responseHeaders"].as_array().unwrap();
             assert_eq!(
                 has_header(headers, "X-First", "one"),
-                decision == ResponseChainDecision::Continue
+                decision != ResponseChainDecision::ReenableFirst
             );
             assert!(has_header(headers, "X-Second", "two"), "{last:?}");
             expect_command_success(

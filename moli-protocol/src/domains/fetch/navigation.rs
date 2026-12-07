@@ -1,9 +1,11 @@
+use std::collections::VecDeque;
+
 use anyhow::Result;
 
 use crate::automation::DevToolsNetworkResourceType;
 use crate::conn::{
     BackgroundProtocolEvent, CapturedBody, CdpConnection, DocumentBodySource, FetchAuthChallenge,
-    NavigationDispatchState, PausedDocumentTransfer, PendingFetchNavigation,
+    FetchResponseHandler, NavigationDispatchState, PausedDocumentTransfer, PendingFetchNavigation,
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
     TargetFetchAuthRequiredSession, TargetFetchResponseStageSession, decode_data_url_response,
 };
@@ -18,16 +20,33 @@ use url::Url;
 use super::helpers::{
     navigation_response_stage_request_paused_event, pending_fetch_auth_navigation_required_event,
 };
-use super::response_interception::{
-    capture_response_handler, registered_response_handler, response_stage_handlers,
-};
+use super::response_interception::{next_response_handler, response_stage_handlers};
 
-pub(super) fn navigation_response_handlers(
+pub(super) fn has_requested_navigation_response_pause(
     conn: &CdpConnection,
     pending: &PendingFetchNavigation,
+) -> bool {
+    conn.target_fetch_subresource_interception_snapshot_for_owner(
+        &pending.navigation.protocol_scope(),
+    )
+    .is_some_and(|snapshot| {
+        pending.response_stage_decisions.iter().any(|decision| {
+            decision.intercept_response
+                && super::response_interception::registered_response_handler(
+                    &snapshot,
+                    &decision.handler.registration,
+                )
+                .is_some()
+        })
+    })
+}
+
+pub(super) fn navigation_response_handlers(
+    conn: &mut CdpConnection,
+    pending: &PendingFetchNavigation,
     final_url: &Url,
-) -> Option<Vec<TargetFetchResponseStageSession>> {
-    if !pending.intercept_response && pending.response_stage_overrides.is_empty() {
+) -> Option<VecDeque<FetchResponseHandler>> {
+    if !pending.intercept_response && pending.response_stage_decisions.is_empty() {
         return None;
     }
     let owner = &pending.navigation.protocol_scope();
@@ -41,17 +60,27 @@ pub(super) fn navigation_response_handlers(
     } else {
         Vec::new()
     };
-    let handlers: Vec<_> = response_stage_handlers(
+    let mut unassigned_id = pending
+        .response_stage_decisions
+        .is_empty()
+        .then(|| pending.fetch_request_id.clone());
+    let handlers = response_stage_handlers(
+        conn,
+        owner,
         &snapshot,
-        pending
-            .response_stage_overrides
-            .iter()
-            .map(|registration| (registration, None)),
+        &pending.response_stage_decisions,
         configured,
-    )
-    .into_iter()
-    .map(|(handler, _)| handler)
-    .collect();
+        |conn, handler| {
+            // A request-stage fulfill can leave the decisions empty even though
+            // its ID was already exposed to the request handler.
+            if handler.session_id == pending.interception_session_id
+                && let Some(id) = unassigned_id.take()
+            {
+                return Some(id);
+            }
+            conn.allocate_fetch_navigation_request_id_for_owner(owner)
+        },
+    );
     (!handlers.is_empty()).then_some(handlers)
 }
 
@@ -61,14 +90,9 @@ pub(super) fn next_navigation_response_handler(
 ) -> Option<TargetFetchResponseStageSession> {
     let owner = &transfer.navigation().protocol_scope();
     let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
-    while let Some(stage) = transfer.next_response_handler() {
-        if let Some(handler) = registered_response_handler(&snapshot, &stage) {
-            let request_id = conn.allocate_fetch_navigation_request_id_for_owner(owner)?;
-            transfer.set_response_handler(request_id, &handler);
-            return Some(handler);
-        }
-    }
-    None
+    let (handler, request_id) = next_response_handler(&snapshot, transfer.response_handlers_mut())?;
+    transfer.set_response_handler(request_id, &handler);
+    Some(handler)
 }
 
 pub(super) fn register_navigation_response_pause(
@@ -97,26 +121,23 @@ fn pause_with_response_handlers(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     pending: PendingFetchNavigation,
-    handlers: Vec<TargetFetchResponseStageSession>,
+    handlers: VecDeque<FetchResponseHandler>,
     body: DocumentBodySource,
     fulfilled: bool,
 ) {
-    let mut handlers = handlers.into_iter();
-    let handler = handlers.next().expect("a response has a matching handler");
-    let owner = pending.navigation.protocol_scope();
-    let remaining = handlers
-        .filter_map(|handler| capture_response_handler(conn, &owner, handler))
-        .collect();
-    let transfer = PausedDocumentTransfer::pending(
+    let mut transfer = PausedDocumentTransfer::pending(
         pending.fetch_request_id,
         pending.document_navigation_token,
         pending.navigation,
-        handler.session_id.clone(),
-        handler.owner_kind,
+        pending.interception_session_id,
+        crate::conn::PendingSubresourceFetchOwnerKind::Fetch,
         body,
     )
-    .with_response_handlers(remaining, fulfilled)
+    .with_response_handlers(handlers, fulfilled)
     .with_service_worker_client(pending.reserved_service_worker_client);
+    let Some(handler) = next_navigation_response_handler(conn, &mut transfer) else {
+        return;
+    };
     out.extend_background_events_after_messages(register_navigation_response_pause(
         conn, transfer, handler,
     ));
@@ -135,7 +156,7 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     mut pending: PendingFetchNavigation,
-    handlers: Vec<TargetFetchResponseStageSession>,
+    handlers: VecDeque<FetchResponseHandler>,
     response: NetworkFetchResult<StreamingRawResponse>,
 ) {
     let response_head = response.response().head();
@@ -165,7 +186,7 @@ pub(super) fn pause_data_url_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     pending: PendingFetchNavigation,
-    handlers: Vec<TargetFetchResponseStageSession>,
+    handlers: VecDeque<FetchResponseHandler>,
 ) {
     let (content_type, body) =
         match decode_data_url_response(pending.navigation.requested_url.as_str())
@@ -207,7 +228,7 @@ pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     pending: PendingFetchNavigation,
-    handlers: Vec<TargetFetchResponseStageSession>,
+    handlers: VecDeque<FetchResponseHandler>,
     response: NetworkFetchResult<RawResponse>,
 ) {
     let response = response.map_response(|response| {
@@ -224,7 +245,7 @@ pub(super) fn pause_captured_navigation_response_into_buffer(
     conn: &mut CdpConnection,
     out: &mut CommandOutputBuffer,
     mut pending: PendingFetchNavigation,
-    handlers: Vec<TargetFetchResponseStageSession>,
+    handlers: VecDeque<FetchResponseHandler>,
     response: NetworkFetchResult<(ResponseHead, CapturedBody)>,
     fulfilled: bool,
 ) {
@@ -363,7 +384,7 @@ pub(super) fn register_navigation_auth_required_event(
         auth_response: std::sync::Arc::new(response),
         challenge,
         intercept_response: pending.intercept_response,
-        response_stage_overrides: pending.response_stage_overrides.clone(),
+        response_stage_decisions: pending.response_stage_decisions.clone(),
         auth_stage_chain: (!remaining_sessions.is_empty())
             .then(|| Box::new(PendingSubresourceFetchAuthStageChain { remaining_sessions })),
     };

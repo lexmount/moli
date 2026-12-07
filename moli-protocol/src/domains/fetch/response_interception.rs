@@ -1,28 +1,46 @@
-use crate::automation::{DevToolsNetworkInterceptId, FrontendProtocol};
+use std::collections::VecDeque;
+
+use crate::automation::{
+    DevToolsContinueInterceptedRequestCommand, DevToolsNetworkInterceptId, FrontendProtocol,
+};
 use crate::conn::{
-    CdpConnection, CommandOwnerScope, FetchResponseStageRegistration,
-    PendingSubresourceFetchOwnerKind, TargetFetchResponseStageSession,
-    TargetFetchSubresourceInterceptionSnapshot,
+    CdpConnection, CommandOwnerScope, FetchResponseDecision, FetchResponseHandler,
+    FetchResponseStageRegistration, PendingSubresourceFetchOwnerKind,
+    TargetFetchResponseStageSession, TargetFetchSubresourceInterceptionSnapshot,
 };
 
-pub(super) fn capture_request_response_override(
+pub(super) fn capture_response_decision(
     conn: &CdpConnection,
     owner: &CommandOwnerScope,
     session_id: Option<&str>,
-    protocol: FrontendProtocol,
+    command: &DevToolsContinueInterceptedRequestCommand,
     request_intercepts: impl FnOnce(
         &TargetFetchSubresourceInterceptionSnapshot,
     ) -> Vec<DevToolsNetworkInterceptId>,
-) -> Option<FetchResponseStageRegistration> {
-    if protocol == FrontendProtocol::Cdp {
-        return capture_fetch_handler(conn, owner, session_id.map(str::to_owned));
-    }
-    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
-    let mut intercepts = request_intercepts(&snapshot);
-    intercepts.retain(|id| snapshot.network_intercept_is_registered(id, session_id));
-    (!intercepts.is_empty()).then_some(FetchResponseStageRegistration::NetworkOrBidi {
-        session_id: session_id.map(str::to_owned),
-        intercepts,
+) -> Option<FetchResponseDecision> {
+    let registration = if command.context.protocol == FrontendProtocol::Cdp {
+        capture_fetch_handler(conn, owner, session_id.map(str::to_owned))?
+    } else {
+        if !command.intercept_response {
+            return None;
+        }
+        let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
+        let mut intercepts = request_intercepts(&snapshot);
+        intercepts.retain(|id| snapshot.network_intercept_is_registered(id, session_id));
+        if intercepts.is_empty() {
+            return None;
+        }
+        FetchResponseStageRegistration::NetworkOrBidi {
+            session_id: session_id.map(str::to_owned),
+            intercepts,
+        }
+    };
+    Some(FetchResponseDecision {
+        handler: FetchResponseHandler {
+            registration,
+            request_id: command.request_id.as_str().to_owned(),
+        },
+        intercept_response: command.intercept_response,
     })
 }
 
@@ -39,7 +57,7 @@ fn capture_fetch_handler(
     })
 }
 
-pub(super) fn capture_response_handler(
+fn capture_response_handler(
     conn: &CdpConnection,
     owner: &CommandOwnerScope,
     handler: TargetFetchResponseStageSession,
@@ -91,29 +109,77 @@ pub(super) fn registered_response_handler(
 
 /// A request's explicit decisions are applied in request-handler order. Merge
 /// configured matches after them so the same registration sees one response.
-pub(crate) fn response_stage_handlers<'a>(
+pub(crate) fn response_stage_handlers(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
     snapshot: &TargetFetchSubresourceInterceptionSnapshot,
-    requested: impl IntoIterator<Item = (&'a FetchResponseStageRegistration, Option<&'a str>)>,
+    decisions: &[FetchResponseDecision],
     configured: Vec<TargetFetchResponseStageSession>,
-) -> Vec<(TargetFetchResponseStageSession, Option<&'a str>)> {
-    let requested = requested.into_iter().filter_map(|(stage, request_id)| {
-        Some((registered_response_handler(snapshot, stage)?, request_id))
-    });
-    let mut handlers: Vec<(TargetFetchResponseStageSession, Option<&str>)> = Vec::new();
-    for (handler, request_id) in
-        requested.chain(configured.into_iter().map(|handler| (handler, None)))
-    {
-        if let Some((current, _)) = handlers.iter_mut().find(|(current, _)| {
-            current.session_id == handler.session_id && current.owner_kind == handler.owner_kind
-        }) {
+    mut allocate_id: impl FnMut(&mut CdpConnection, &TargetFetchResponseStageSession) -> Option<String>,
+) -> VecDeque<FetchResponseHandler> {
+    let decisions: Vec<_> = decisions
+        .iter()
+        .filter_map(|decision| {
+            Some((
+                registered_response_handler(snapshot, &decision.handler.registration)?,
+                decision,
+            ))
+        })
+        .collect();
+    let requested = decisions
+        .iter()
+        .filter(|(_, decision)| decision.intercept_response)
+        .map(|(handler, _)| handler.clone());
+    let mut handlers: Vec<TargetFetchResponseStageSession> = Vec::new();
+    for handler in requested.chain(configured) {
+        if let Some(current) = handlers
+            .iter_mut()
+            .find(|current| same_handler(current, &handler))
+        {
             for intercept in handler.blocked_intercepts {
                 if !current.blocked_intercepts.contains(&intercept) {
                     current.blocked_intercepts.push(intercept);
                 }
             }
         } else {
-            handlers.push((handler, request_id));
+            handlers.push(handler);
         }
     }
     handlers
+        .into_iter()
+        .filter_map(|handler| {
+            let request_id = match decisions
+                .iter()
+                .find(|(prior, _)| same_handler(prior, &handler))
+            {
+                Some((_, decision)) => decision.handler.request_id.clone(),
+                None => allocate_id(conn, &handler)?,
+            };
+            let registration = capture_response_handler(conn, owner, handler)?;
+            registered_response_handler(snapshot, &registration)?;
+            Some(FetchResponseHandler {
+                registration,
+                request_id,
+            })
+        })
+        .collect()
+}
+
+fn same_handler(
+    left: &TargetFetchResponseStageSession,
+    right: &TargetFetchResponseStageSession,
+) -> bool {
+    left.session_id == right.session_id && left.owner_kind == right.owner_kind
+}
+
+pub(crate) fn next_response_handler(
+    snapshot: &TargetFetchSubresourceInterceptionSnapshot,
+    handlers: &mut VecDeque<FetchResponseHandler>,
+) -> Option<(TargetFetchResponseStageSession, String)> {
+    while let Some(stage) = handlers.pop_front() {
+        if let Some(handler) = registered_response_handler(snapshot, &stage.registration) {
+            return Some((handler, stage.request_id));
+        }
+    }
+    None
 }

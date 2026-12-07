@@ -60,7 +60,7 @@ pub(super) fn navigation_for_auth_retry(
         navigation: pending.navigation,
         request_cookie_report: None,
         intercept_response: pending.intercept_response,
-        response_stage_overrides: pending.response_stage_overrides,
+        response_stage_decisions: pending.response_stage_decisions,
     }
 }
 
@@ -88,7 +88,7 @@ pub(super) fn canceled_auth_response(
             navigation: pending.navigation,
             request_cookie_report: pending.request_cookie_report,
             intercept_response: pending.intercept_response,
-            response_stage_overrides: pending.response_stage_overrides,
+            response_stage_decisions: pending.response_stage_decisions,
         },
         response,
     )
@@ -439,7 +439,7 @@ pub(super) fn continued_subresource_request(
         websocket_socket_id: pending.websocket_socket_id,
         is_http_redirect: false,
         request_stage_intercepts: Vec::new(),
-        response_stage_overrides: pending.response_stage_overrides.clone(),
+        response_stage_decisions: pending.response_stage_decisions.clone(),
         request_stage_chain: None,
     }
 }

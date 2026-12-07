@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use crate::automation::{DevToolsNetworkResourceType, FrontendProtocol};
+use crate::automation::{DevToolsContinueInterceptedRequestCommand, DevToolsNetworkResourceType};
 use crate::conn::{
     CdpConnection, CommandOwnerScope, DocumentNavigationToken, FetchRequestStage,
-    FetchResponseStageRegistration, NavigationDispatchState, PausedDocumentTransfer,
+    FetchResponseDecision, NavigationDispatchState, PausedDocumentTransfer,
     PendingFetchAuthNavigation, PendingFetchNavigation, PendingSubresourceFetchOwnerKind,
     PendingSubresourceFetchRequestStage, TargetFetchSubresourceInterceptionSnapshot,
 };
@@ -141,17 +141,17 @@ pub(super) fn advance_navigation_request_stage(
     true
 }
 
-pub(super) fn capture_navigation_response_stage_override(
+pub(super) fn capture_navigation_response_decision(
     conn: &CdpConnection,
     pending: &PendingFetchNavigation,
     session_id: Option<&str>,
-    protocol: FrontendProtocol,
-) -> Option<FetchResponseStageRegistration> {
-    super::response_interception::capture_request_response_override(
+    command: &DevToolsContinueInterceptedRequestCommand,
+) -> Option<FetchResponseDecision> {
+    super::response_interception::capture_response_decision(
         conn,
         &pending.navigation.protocol_scope(),
         session_id,
-        protocol,
+        command,
         |snapshot| {
             snapshot.matching_network_intercepts(
                 FetchRequestStage::Request,

@@ -124,7 +124,10 @@ impl PreparedFetchCleanup {
                     && pending.owner_kind.drains_on_fetch_disable()
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
                         || pending.residence.has_native_network_pause()
-                        || !pending.response_stage_overrides.is_empty())
+                        || pending
+                            .response_stage_decisions
+                            .iter()
+                            .any(|decision| decision.intercept_response))
                 {
                     CleanupSubresource::ContinueRequest {
                         request_id,
@@ -139,7 +142,10 @@ impl PreparedFetchCleanup {
                     && pending.owner_kind.drains_on_fetch_disable()
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
                         || pending.residence.has_native_network_pause()
-                        || !pending.response_stage_overrides.is_empty())
+                        || pending
+                            .response_stage_decisions
+                            .iter()
+                            .any(|decision| decision.intercept_response))
                 {
                     CleanupSubresource::ContinueAuth {
                         request_id,
@@ -152,12 +158,11 @@ impl PreparedFetchCleanup {
             .chain(subresponses.into_iter().map(|(_, pending)| {
                 if resume_navigations
                     && pending.owner_kind.drains_on_fetch_disable()
+                    && !pending.response_body_taken_as_stream
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
                         || pending.residence.has_native_network_pause()
-                        || (!pending.response_body_taken_as_stream
-                            && pending
-                                .response_stage_pause_state()
-                                .is_some_and(|chain| !chain.remaining_sessions.is_empty())))
+                        || pending.response_head_overridden
+                        || !pending.response_handlers.is_empty())
                 {
                     CleanupSubresource::ContinueResponse(pending)
                 } else {
@@ -396,14 +401,16 @@ fn admit_subresource_cleanup(
                 super::subresource::next_chained_subresource_request_pause_event(conn, request)?;
             return Some(PreparedSubresourceCleanup::ChainedPause(Box::new(event)));
         }
-        CleanupSubresource::ContinueResponse(request)
-            if request
-                .response_stage_pause_state()
-                .is_some_and(|chain| !chain.remaining_sessions.is_empty()) =>
-        {
-            let event =
-                super::subresource::next_chained_subresource_response_pause_event(conn, request)?;
-            return Some(PreparedSubresourceCleanup::ChainedPause(Box::new(event)));
+        CleanupSubresource::ContinueResponse(mut response) => {
+            if let Some(event) = super::subresource::next_subresource_response_pause_event(
+                conn,
+                owner,
+                &mut response,
+                None,
+            ) {
+                return Some(PreparedSubresourceCleanup::ChainedPause(Box::new(event)));
+            }
+            CleanupSubresource::ContinueResponse(response)
         }
         CleanupSubresource::ContinueAuth { pending, .. }
             if pending
@@ -475,22 +482,16 @@ fn admit_subresource_cleanup(
         ),
         CleanupSubresource::ContinueResponse(request) => (
             Some(&request.residence),
-            RendererPageCommand::DevTools(
-                RendererDevToolsPageCommand::ContinuePendingSubresourceResponse {
-                    internal_id: request.internal_id,
-                    response_code: None,
-                    response_headers: None,
-                },
-            ),
+            RendererPageCommand::DevTools(super::subresource::settle_subresource_response(
+                request, None, None,
+            )),
         ),
         CleanupSubresource::Response(request) => (
             Some(&request.residence),
-            RendererPageCommand::DevTools(
-                RendererDevToolsPageCommand::FailPendingSubresourceResponse {
-                    internal_id: request.internal_id,
-                    error_text: reason.to_owned(),
-                },
-            ),
+            RendererPageCommand::DevTools(super::subresource::fail_subresource_response(
+                request,
+                reason.to_owned(),
+            )),
         ),
     };
     let target = target?;

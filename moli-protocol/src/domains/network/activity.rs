@@ -306,7 +306,7 @@ impl NetworkPreparedOutputs {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: None,
         };
         let network_output =
@@ -555,7 +555,7 @@ mod tests {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: None,
         }
     }
@@ -633,7 +633,7 @@ mod tests {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: None,
         };
         ctx.with_fixture(|conn| {

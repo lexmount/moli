@@ -4,15 +4,13 @@ use crate::conn::{
     FetchAuthChallenge, FetchRequestStage, PendingSubresourceFetchAuthRequest,
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
     PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
-    PendingSubresourceFetchResponseRequest, PendingSubresourceFetchResponseStage,
-    PendingSubresourceFetchResponseStageChain, TargetPageResidenceIdentity,
+    PendingSubresourceFetchResponseRequest, TargetPageResidenceIdentity,
 };
 use crate::domains::fetch;
 use anyhow::Result;
 use moli_core::RendererDevToolsPageCommand;
 use moli_core::page::{
-    PendingSubresourceAuthInfo, PendingSubresourceContinueEvent, PendingSubresourceResponseInfo,
-    SubresourceNetworkRequestHandle,
+    PendingSubresourceAuthInfo, PendingSubresourceContinueEvent, SubresourceNetworkRequestHandle,
 };
 
 use super::contextual_projection::MainDocumentBodyCompleteProjection;
@@ -185,7 +183,7 @@ pub(crate) fn prepare_subresource_continue_action(
             let Some(ClaimedSubresourceContinueRequest::InFlight(in_flight)) = request else {
                 return None;
             };
-            let Some(mut request_id) = in_flight.request_id else {
+            let Some(request_id) = in_flight.request_id else {
                 return PreparedSubresourceContinuation::prepare(
                     conn,
                     command_owner,
@@ -193,35 +191,29 @@ pub(crate) fn prepare_subresource_continue_action(
                     SubresourceContinuationKind::Response(response_info.internal_id),
                 );
             };
-            let snapshot = conn
-                .target_fetch_subresource_interception_snapshot_for_target(
-                    &in_flight.pending.frame_id,
-                )
-                .or_else(|| {
-                    conn.target_fetch_subresource_interception_snapshot_for_owner(command_owner)
-                });
-            let overrides = &in_flight.pending.response_stage_overrides;
-            let response_stage_sessions = snapshot
-                .as_ref()
-                .map(|snapshot| {
-                    fetch::response_stage_handlers(
-                        snapshot,
-                        overrides
-                            .iter()
-                            .map(|entry| (&entry.registration, Some(entry.request_id.as_str()))),
-                        snapshot.matching_response_stage_pause_sessions(
-                            session_id,
-                            response_info.resource_type.into(),
-                            &response_info.final_url,
-                        ),
-                    )
-                })
-                .unwrap_or_default();
-            if response_stage_sessions.is_empty()
-                && (!overrides.is_empty()
-                    || in_flight
-                        .response_stage_url_match_policy
-                        .requires_final_url_match())
+            let mut pending_response =
+                fetch::pending_subresource_response(&in_flight.pending, &response_info);
+            pending_response.response_handlers = fetch::subresource_response_handlers(
+                conn,
+                command_owner,
+                &in_flight.pending,
+                &response_info.final_url,
+                Some(&request_id),
+                false,
+            );
+            if let Some(event) = fetch::next_subresource_response_pause_event(
+                conn,
+                command_owner,
+                &mut pending_response,
+                None,
+            ) {
+                out.push(event);
+                return None;
+            }
+            if !in_flight.pending.response_stage_decisions.is_empty()
+                || in_flight
+                    .response_stage_url_match_policy
+                    .requires_final_url_match()
             {
                 return PreparedSubresourceContinuation::prepare(
                     conn,
@@ -253,56 +245,7 @@ pub(crate) fn prepare_subresource_continue_action(
             } else {
                 blocked_intercepts
             };
-            let mut pending_response = pending_response_request(&in_flight.pending, &response_info);
-            let mut response_event_session_id = fetch_event_session_id.map(str::to_owned);
-            let mut response_event_blocked_intercepts = blocked_intercepts.clone();
-            let mut response_stage_sessions = response_stage_sessions.into_iter();
-            if let Some((first_pause_session, original_id)) = response_stage_sessions.next() {
-                if let Some(original_id) = original_id {
-                    request_id = original_id.to_owned();
-                }
-                pending_response.owner_session_id = routable_stage_owner_session_id(
-                    conn,
-                    session_id,
-                    first_pause_session.session_id.as_deref(),
-                );
-                pending_response.owner_kind = first_pause_session.owner_kind;
-                response_event_session_id = first_pause_session.session_id.clone();
-                response_event_blocked_intercepts = stage_blocked_intercepts(
-                    first_pause_session.owner_kind,
-                    first_pause_session.blocked_intercepts,
-                    &blocked_intercepts,
-                );
-                let mut remaining_sessions = Vec::new();
-                for (session, original_id) in response_stage_sessions {
-                    let next_request_id = match original_id {
-                        Some(id) => id.to_owned(),
-                        None => {
-                            conn.allocate_pending_subresource_fetch_request_ids_for_owner(
-                                command_owner,
-                            )?
-                            .0
-                        }
-                    };
-                    remaining_sessions.push(PendingSubresourceFetchResponseStage {
-                        session_id: session.session_id,
-                        owner_kind: session.owner_kind,
-                        request_id: next_request_id,
-                        blocked_intercepts: stage_blocked_intercepts(
-                            session.owner_kind,
-                            session.blocked_intercepts,
-                            &blocked_intercepts,
-                        ),
-                    });
-                }
-                if !remaining_sessions.is_empty() {
-                    pending_response.response_stage_chain =
-                        Some(Box::new(PendingSubresourceFetchResponseStageChain {
-                            remaining_sessions,
-                        }));
-                }
-            }
-            pending_response.action_session_id = response_event_session_id.clone();
+            pending_response.action_session_id = fetch_event_session_id.map(str::to_owned);
             let pending_owner_session_id = pending_response.owner_session_id.clone();
             let pending_owner_session_id = pending_owner_session_id.as_deref().or(session_id);
             let pending_owner = pending_owner_session_id
@@ -317,10 +260,10 @@ pub(crate) fn prepare_subresource_continue_action(
             }
             out.push(
                 fetch::pending_subresource_response_stage_request_paused_event(
-                    response_event_session_id.as_deref(),
+                    fetch_event_session_id,
                     &request_id,
                     &pending_response,
-                    &response_event_blocked_intercepts,
+                    &blocked_intercepts,
                 ),
             );
         }
@@ -480,40 +423,8 @@ fn pending_auth_request(
             realm: auth_info.challenge.realm.clone(),
         },
         intercept_response: auth_info.intercept_response,
-        response_stage_overrides: pending.response_stage_overrides.clone(),
+        response_stage_decisions: pending.response_stage_decisions.clone(),
         auth_stage_chain: None,
-    }
-}
-
-fn pending_response_request(
-    pending: &PendingSubresourceFetchRequest,
-    response_info: &PendingSubresourceResponseInfo,
-) -> PendingSubresourceFetchResponseRequest {
-    PendingSubresourceFetchResponseRequest {
-        residence: pending.residence.clone(),
-        owner_session_id: pending.owner_session_id.clone(),
-        action_session_id: pending.action_session_id.clone(),
-        owner_kind: pending.owner_kind,
-        internal_id: pending.internal_id,
-        network_request_id: pending.network_request_id.clone(),
-        network_request_handle: pending.network_request_handle,
-        frame_id: pending.frame_id.clone(),
-        document_url: pending.document_url.clone(),
-        resource_type: pending.resource_type,
-        websocket_socket_id: pending.websocket_socket_id,
-        url: response_info.final_url.clone(),
-        method: response_info.method.clone(),
-        request_headers: response_info.request_headers.clone(),
-        request_body: response_info.request_body.clone(),
-        request_cookie_report: response_info.request_cookie_report.clone(),
-        response_status: response_info.response_status,
-        response_headers: response_info.response_headers.clone(),
-        response_head_overridden: false,
-        response_body_taken_as_stream: false,
-        response_body: crate::conn::CapturedBody::from_subresource_response_body(
-            &response_info.response_body,
-        ),
-        response_stage_chain: None,
     }
 }
 

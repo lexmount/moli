@@ -1,5 +1,5 @@
 use moli_protocol_cdp_defs::LocalCdpEvent;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Value, json};
 use url::Url;
@@ -11,12 +11,16 @@ use crate::automation::{
 };
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, DEFAULT_LOADER_ID,
-    FetchRequestStage, PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequest,
-    PendingSubresourceFetchRequestStage, PendingSubresourceFetchRequestStageChain,
-    PendingSubresourceFetchResponseRequest, monotonic_timestamp_seconds,
+    FetchRequestStage, FetchResponseHandler, PendingSubresourceFetchOwnerKind,
+    PendingSubresourceFetchRequest, PendingSubresourceFetchRequestStage,
+    PendingSubresourceFetchRequestStageChain, PendingSubresourceFetchResponseRequest,
+    TargetFetchSubresourceInterceptionSnapshot, monotonic_timestamp_seconds,
 };
 use crate::domains::network;
-use moli_core::page::SubresourceRequestInitiatorType;
+use moli_core::RendererDevToolsPageCommand;
+use moli_core::page::{
+    PendingSubresourceResponseInfo, RendererSyntheticResponseBody, SubresourceRequestInitiatorType,
+};
 
 use super::subresource_continuation::{
     PreparedSubresourceAutoContinue, SubresourceResponseInterception,
@@ -298,7 +302,7 @@ fn prepare_subresource_fetch_pause_sources(
                     .as_ref()
                     .is_some_and(super::helpers::follows_http_loader),
                 request_stage_intercepts: Vec::new(),
-                response_stage_overrides: Vec::new(),
+                response_stage_decisions: Vec::new(),
                 request_stage_chain: None,
             };
             if fetch_snapshot.matching_request_stage(resource_type, &info.url)
@@ -441,7 +445,7 @@ fn prepare_subresource_fetch_pause_sources(
             } else {
                 Vec::new()
             },
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: None,
         };
         let mut remaining_sessions = Vec::new();
@@ -468,20 +472,18 @@ fn prepare_subresource_fetch_pause_sources(
             });
         }
         let mut pending = pending;
-        if !remaining_sessions.is_empty() {
-            pending.request_stage_chain =
-                Some(Box::new(PendingSubresourceFetchRequestStageChain {
-                    header_override: None,
-                    url: info.url.clone(),
-                    url_overridden: false,
-                    method: info.method.clone(),
-                    headers: info.request_headers.clone(),
-                    body: info.request_body.clone(),
-                    body_override: None,
-                    request_cookie_report: info.request_cookie_report.clone(),
-                    remaining_sessions,
-                }));
-        }
+        pending.request_stage_chain = Some(Box::new(PendingSubresourceFetchRequestStageChain {
+            header_override: None,
+            url: info.url.clone(),
+            url_overridden: false,
+            method: info.method.clone(),
+            method_overridden: false,
+            headers: info.request_headers.clone(),
+            body: info.request_body.clone(),
+            body_override: None,
+            request_cookie_report: info.request_cookie_report.clone(),
+            remaining_sessions,
+        }));
         let network_output =
             network::TargetSubresourceFetchPauseNetworkOutput::from_pending_fetch_info(
                 pending.network_request_id.clone(),
@@ -744,7 +746,10 @@ pub(super) fn needs_response_pause(
     owner: &CommandOwnerScope,
     request: &PendingSubresourceFetchRequest,
 ) -> bool {
-    !request.response_stage_overrides.is_empty()
+    request
+        .response_stage_decisions
+        .iter()
+        .any(|decision| decision.intercept_response)
         || conn
             .target_fetch_subresource_interception_snapshot_for_owner(owner)
             .is_some_and(|snapshot| {
@@ -810,42 +815,206 @@ pub(super) fn next_chained_subresource_request_pause_event(
     Some(event)
 }
 
-pub(super) fn next_chained_subresource_response_pause_event(
-    conn: &mut CdpConnection,
-    mut pending: PendingSubresourceFetchResponseRequest,
-) -> Option<BackgroundProtocolEvent> {
-    let previous_owner_session_id = pending.owner_session_id.clone();
-    let next = pending.pop_next_response_stage_pause()?;
-    let next_session_has_route = next
-        .session_id
-        .as_deref()
-        .is_some_and(|session_id| conn.session_route(Some(session_id)).is_some());
-    pending.owner_session_id = if next_session_has_route {
-        next.session_id.clone()
-    } else {
-        previous_owner_session_id.clone()
-    };
-    pending.action_session_id = next.session_id.clone();
-    pending.owner_kind = next.owner_kind;
-    let event = pending_subresource_response_stage_request_paused_event(
-        next.session_id.as_deref(),
-        &next.request_id,
-        &pending,
-        &next.blocked_intercepts,
-    );
-    let pending_owner_session_id = next
-        .session_id
-        .as_deref()
-        .filter(|_| next_session_has_route)
-        .or(previous_owner_session_id.as_deref());
-    if !conn.register_pending_subresource_fetch_response_request_for_session_owner(
-        pending_owner_session_id,
-        next.request_id,
-        pending,
-    ) {
-        return None;
+pub(in crate::domains) fn pending_subresource_response(
+    pending: &PendingSubresourceFetchRequest,
+    response_info: &PendingSubresourceResponseInfo,
+) -> PendingSubresourceFetchResponseRequest {
+    PendingSubresourceFetchResponseRequest {
+        residence: pending.residence.clone(),
+        owner_session_id: pending.owner_session_id.clone(),
+        action_session_id: pending.action_session_id.clone(),
+        owner_kind: pending.owner_kind,
+        internal_id: pending.internal_id,
+        network_request_id: pending.network_request_id.clone(),
+        network_request_handle: pending.network_request_handle,
+        frame_id: pending.frame_id.clone(),
+        document_url: pending.document_url.clone(),
+        resource_type: pending.resource_type,
+        websocket_socket_id: pending.websocket_socket_id,
+        url: response_info.final_url.clone(),
+        method: response_info.method.clone(),
+        request_headers: response_info.request_headers.clone(),
+        request_body: response_info.request_body.clone(),
+        request_cookie_report: response_info.request_cookie_report.clone(),
+        response_status: response_info.response_status,
+        response_headers: response_info.response_headers.clone(),
+        response_head_overridden: false,
+        response_body_taken_as_stream: false,
+        response_body: crate::conn::CapturedBody::from_subresource_response_body(
+            &response_info.response_body,
+        ),
+        response_handlers: Default::default(),
+        replacement: None,
     }
-    Some(event)
+}
+
+fn response_snapshot(
+    conn: &CdpConnection,
+    owner: &CommandOwnerScope,
+    frame_id: &str,
+) -> Option<TargetFetchSubresourceInterceptionSnapshot> {
+    conn.target_fetch_subresource_interception_snapshot_for_target(frame_id)
+        .or_else(|| conn.target_fetch_subresource_interception_snapshot_for_owner(owner))
+}
+
+pub(in crate::domains) fn subresource_response_handlers(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    request: &PendingSubresourceFetchRequest,
+    url: &Url,
+    unassigned_id: Option<&str>,
+    fulfilling: bool,
+) -> VecDeque<FetchResponseHandler> {
+    let Some(snapshot) = response_snapshot(conn, owner, &request.frame_id) else {
+        return VecDeque::new();
+    };
+    let configured = snapshot.matching_response_stage_pause_sessions(
+        owner.session_id(),
+        request.resource_type.into(),
+        url,
+    );
+    // A response-only request has a correlation ID that no handler has seen.
+    let mut unassigned_id = unassigned_id.filter(|_| {
+        request.request_stage_chain.is_none()
+            && request.request_stage_intercepts.is_empty()
+            && request.response_stage_decisions.is_empty()
+    });
+    let mut handlers = super::response_interception::response_stage_handlers(
+        conn,
+        owner,
+        &snapshot,
+        &request.response_stage_decisions,
+        configured,
+        |conn, _| match unassigned_id.take() {
+            Some(id) => Some(id.to_owned()),
+            None => conn
+                .allocate_pending_subresource_fetch_request_ids_for_owner(owner)
+                .map(|ids| ids.0),
+        },
+    );
+    if fulfilling {
+        handlers.retain(|handler| {
+            handler.registration.session_id() != request.action_session_id.as_deref()
+        });
+    }
+    handlers
+}
+
+pub(super) fn has_next_subresource_response_handler(
+    conn: &CdpConnection,
+    owner: &CommandOwnerScope,
+    pending: &PendingSubresourceFetchResponseRequest,
+) -> bool {
+    response_snapshot(conn, owner, &pending.frame_id).is_some_and(|snapshot| {
+        pending.response_handlers.iter().any(|stage| {
+            super::response_interception::registered_response_handler(
+                &snapshot,
+                &stage.registration,
+            )
+            .is_some()
+        })
+    })
+}
+
+pub(in crate::domains) fn next_subresource_response_pause_event(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    pending: &mut PendingSubresourceFetchResponseRequest,
+    head: Option<(u16, &[(String, Vec<u8>)])>,
+) -> Option<BackgroundProtocolEvent> {
+    let snapshot = response_snapshot(conn, owner, &pending.frame_id)?;
+    let (handler, request_id) = super::response_interception::next_response_handler(
+        &snapshot,
+        &mut pending.response_handlers,
+    )?;
+    let handler_owner = handler
+        .session_id
+        .as_deref()
+        .filter(|session_id| conn.session_route(Some(session_id)).is_some())
+        .map(CommandOwnerScope::for_session);
+    let pending_owner = handler_owner.as_ref().unwrap_or(owner);
+    let mut next = pending.clone();
+    next.owner_session_id = pending_owner.session_id().map(str::to_owned);
+    next.action_session_id.clone_from(&handler.session_id);
+    next.owner_kind = handler.owner_kind;
+    if let Some((code, headers)) = head {
+        next.apply_response_head_override(code, headers.to_vec());
+    }
+    let event = pending_subresource_response_stage_request_paused_event(
+        handler.session_id.as_deref(),
+        &request_id,
+        &next,
+        &handler.blocked_intercepts,
+    );
+    conn.register_pending_subresource_fetch_response_request_for_owner(
+        pending_owner,
+        request_id,
+        next,
+    )
+    .then_some(event)
+}
+
+pub(super) fn settle_subresource_response(
+    pending: &PendingSubresourceFetchResponseRequest,
+    response_code: Option<u16>,
+    response_headers: Option<Vec<(String, Vec<u8>)>>,
+) -> RendererDevToolsPageCommand {
+    let internal_id = pending.internal_id;
+    if let Some(replacement) = &pending.replacement {
+        let response_code = response_code.unwrap_or(pending.response_status);
+        let response_headers = response_headers.unwrap_or_else(|| pending.response_headers.clone());
+        let response_body = RendererSyntheticResponseBody::from_bytes(replacement.body.to_vec());
+        return match &replacement.request {
+            Some(request) => RendererDevToolsPageCommand::FulfillPendingSubresourceFetch {
+                internal_id,
+                request_overrides: request.overrides.clone(),
+                response_code,
+                response_headers,
+                response_body,
+            },
+            None => RendererDevToolsPageCommand::FulfillPendingSubresourceResponse {
+                internal_id,
+                response_code,
+                response_headers,
+                response_body,
+            },
+        };
+    }
+    RendererDevToolsPageCommand::ContinuePendingSubresourceResponse {
+        internal_id,
+        response_code: response_code.or_else(|| {
+            pending
+                .response_head_overridden
+                .then_some(pending.response_status)
+        }),
+        response_headers: response_headers.or_else(|| {
+            pending
+                .response_head_overridden
+                .then(|| pending.response_headers.clone())
+        }),
+    }
+}
+
+pub(super) fn fail_subresource_response(
+    pending: &PendingSubresourceFetchResponseRequest,
+    error_text: String,
+) -> RendererDevToolsPageCommand {
+    let internal_id = pending.internal_id;
+    if pending
+        .replacement
+        .as_ref()
+        .is_some_and(|replacement| replacement.request.is_some())
+    {
+        RendererDevToolsPageCommand::FailPendingSubresourceFetch {
+            internal_id,
+            error_text,
+        }
+    } else {
+        RendererDevToolsPageCommand::FailPendingSubresourceResponse {
+            internal_id,
+            error_text,
+        }
+    }
 }
 
 pub(crate) fn worker_fetch_pause_prepared_outputs(
@@ -959,7 +1128,7 @@ mod tests {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: None,
         };
         let network_output = TargetSubresourceFetchPauseNetworkOutput::from_pending_fetch_info(

@@ -43,7 +43,7 @@ fn pending_subresource_fetch_with_owner_kind(
         websocket_socket_id: None,
         is_http_redirect: false,
         request_stage_intercepts: Vec::new(),
-        response_stage_overrides: Vec::new(),
+        response_stage_decisions: Vec::new(),
         request_stage_chain: None,
     }
 }
@@ -82,7 +82,7 @@ fn pending_subresource_fetch_auth(
             realm: "private".to_owned(),
         },
         intercept_response: false,
-        response_stage_overrides: Vec::new(),
+        response_stage_decisions: Vec::new(),
         auth_stage_chain: None,
     }
 }
@@ -1278,7 +1278,7 @@ async fn disable_clears_fetch_state() {
             },
             request_cookie_report: None,
             intercept_response: false,
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
         });
     bc.active_page_target_mut()
         .fetch_owner
@@ -1331,7 +1331,7 @@ async fn disable_clears_fetch_state() {
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
                 intercept_response: false,
-                response_stage_overrides: Vec::new(),
+                response_stage_decisions: Vec::new(),
                 auth_stage_chain: None,
             },
         );
@@ -1578,7 +1578,7 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
                 intercept_response: false,
-                response_stage_overrides: Vec::new(),
+                response_stage_decisions: Vec::new(),
                 auth_stage_chain: None,
             },
         );
@@ -1661,7 +1661,7 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
                 intercept_response: false,
-                response_stage_overrides: Vec::new(),
+                response_stage_decisions: Vec::new(),
                 auth_stage_chain: None,
             },
         );
@@ -1836,7 +1836,7 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
         },
         request_cookie_report: None,
         intercept_response: false,
-        response_stage_overrides: Vec::new(),
+        response_stage_decisions: Vec::new(),
     };
     let challenge = FetchAuthChallenge {
         origin: "http://example.test".to_owned(),
@@ -1934,7 +1934,7 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                         },
                         request_cookie_report: None,
                         intercept_response: false,
-                        response_stage_overrides: Vec::new(),
+                        response_stage_decisions: Vec::new(),
                         auth_stage_chain: None,
                     },
                 )
@@ -1956,7 +1956,7 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                         navigation,
                         request_cookie_report: None,
                         intercept_response: false,
-                        response_stage_overrides: Vec::new(),
+                        response_stage_decisions: Vec::new(),
                     },
                 )
                 .unwrap()

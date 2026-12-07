@@ -7,13 +7,14 @@ use crate::automation::{
     DevToolsFailInterceptedRequestCommand, DevToolsFulfillInterceptedRequestCommand,
     DevToolsRequestFailure, DevToolsRequestId, FrontendProtocol,
 };
-use crate::conn::{CdpConnection, Cmd, CommandOwnerScope, SubresourceResponseStageOverride};
+use crate::conn::{CdpConnection, Cmd, CommandOwnerScope, PendingSubresourceFetchResponseRequest};
 use crate::domains::command_output::CommandOutputPlan;
 use crate::domains::{activity, page};
 use anyhow::Context as _;
 use moli_core::RendererPageCommand;
 use moli_core::page::{
-    CompletedResourceCommand, RendererSyntheticResponseBody, SubresourceResourceType,
+    CompletedResourceCommand, PendingSubresourceResponseInfo, RendererSyntheticResponseBody,
+    SubresourceResourceType,
 };
 use moli_url_policy::BrowserUrlScheme;
 use url::Url;
@@ -257,23 +258,15 @@ fn start_devtools_continue_intercepted_request_command(
         &request_id,
     ) {
         let mut pending = pending;
-        let previous_response_overrides = pending.response_stage_overrides.len();
-        if command.intercept_response
-            && let Some(registration) =
-                super::response_interception::capture_request_response_override(
-                    conn,
-                    owner,
-                    action_session_id,
-                    command.context.protocol,
-                    |_| pending.request_stage_intercepts.clone(),
-                )
-        {
-            pending
-                .response_stage_overrides
-                .push(SubresourceResponseStageOverride {
-                    registration,
-                    request_id: request_id.clone(),
-                });
+        let previous_response_decisions = pending.response_stage_decisions.len();
+        if let Some(decision) = super::response_interception::capture_response_decision(
+            conn,
+            owner,
+            action_session_id,
+            command,
+            |_| pending.request_stage_intercepts.clone(),
+        ) {
+            pending.response_stage_decisions.push(decision);
         }
         let follows_redirect = pending.is_http_redirect
             && !pending
@@ -348,8 +341,8 @@ fn start_devtools_continue_intercepted_request_command(
             Some(correlation) => correlation,
             None => {
                 pending
-                    .response_stage_overrides
-                    .truncate(previous_response_overrides);
+                    .response_stage_decisions
+                    .truncate(previous_response_decisions);
                 pending.request_stage_chain = request_stage_chain;
                 conn.register_pending_subresource_fetch_request_for_owner(
                     owner, request_id, pending,
@@ -380,8 +373,8 @@ fn start_devtools_continue_intercepted_request_command(
             Err(message) => {
                 correlation.rollback(conn);
                 pending
-                    .response_stage_overrides
-                    .truncate(previous_response_overrides);
+                    .response_stage_decisions
+                    .truncate(previous_response_decisions);
                 pending.request_stage_chain = request_stage_chain;
                 conn.register_pending_subresource_fetch_request_for_owner(
                     owner, request_id, pending,
@@ -405,16 +398,13 @@ fn start_devtools_continue_intercepted_request_command(
     }
     if let Some(mut pending) = take_pending_navigation(conn, owner, action_session_id, &request_id)
     {
-        if command.intercept_response
-            && let Some(stage) =
-                super::navigation_interception::capture_navigation_response_stage_override(
-                    conn,
-                    &pending,
-                    action_session_id,
-                    command.context.protocol,
-                )
-        {
-            pending.response_stage_overrides.push(stage);
+        if let Some(decision) = super::navigation_interception::capture_navigation_response_decision(
+            conn,
+            &pending,
+            action_session_id,
+            command,
+        ) {
+            pending.response_stage_decisions.push(decision);
         }
         let (method, body) = continue_request_method_and_body(
             command,
@@ -645,12 +635,10 @@ fn start_devtools_fail_intercepted_request_command(
         let pending_page = match conn.start_subresource_command(
             owner,
             &pending.residence,
-            RendererPageCommand::DevTools(
-                RendererDevToolsPageCommand::FailPendingSubresourceResponse {
-                    internal_id: pending.internal_id,
-                    error_text: error_text.clone(),
-                },
-            ),
+            RendererPageCommand::DevTools(super::subresource::fail_subresource_response(
+                &pending,
+                error_text.clone(),
+            )),
         ) {
             Ok(pending_page) => pending_page,
             Err(error) => {
@@ -736,9 +724,6 @@ pub(super) enum PendingFulfillRequestState {
         network_request_id: String,
         websocket_socket_id: Option<u64>,
         register_synthetic_websocket: bool,
-    },
-    SubresourceResponse {
-        pending: Box<crate::conn::PendingSubresourceFetchResponseRequest>,
     },
 }
 
@@ -835,7 +820,7 @@ fn start_devtools_fulfill_intercepted_request_command(
     let request_id = command.request_id.into_string();
     let response_code = command.response_code;
     let response_headers = command.response_headers;
-    let decoded_body = command.body.map(RendererSyntheticResponseBody::from_bytes);
+    let decoded_body = command.body;
     let _ = command.response_phrase;
 
     let action_session_id = action_session_id_for_devtools_context(
@@ -849,7 +834,6 @@ fn start_devtools_fulfill_intercepted_request_command(
         action_session_id,
         &request_id,
     ) {
-        let pending = pending;
         let (url, method, body, headers) =
             pending.accumulated_request_stage_continue_modifications();
         let request_overrides =
@@ -865,6 +849,54 @@ fn start_devtools_fulfill_intercepted_request_command(
         let websocket_socket_id = pending.websocket_socket_id;
         let register_synthetic_websocket =
             pending.resource_type == SubresourceResourceType::WebSocket && response_code == 101;
+        if pending.resource_type != SubresourceResourceType::WebSocket
+            && let Some(request) = pending.request_stage_pause_state()
+        {
+            let handlers = super::subresource::subresource_response_handlers(
+                conn,
+                owner,
+                &pending,
+                &request.url,
+                None,
+                true,
+            );
+            if !handlers.is_empty() {
+                let mut response = super::subresource::pending_subresource_response(
+                    &pending,
+                    &PendingSubresourceResponseInfo {
+                        internal_id: pending.internal_id,
+                        url: request.url.clone(),
+                        final_url: request.url.clone(),
+                        method: request.method.clone(),
+                        request_headers: request.headers.clone(),
+                        request_body: request.body.clone(),
+                        resource_type: pending.resource_type,
+                        request_cookie_report: request.request_cookie_report.clone(),
+                        network_request_headers: None,
+                        response_status: response_code,
+                        response_headers: Vec::new(),
+                        response_body: moli_core::page::SubresourceResponseBody::from_bytes(
+                            Vec::new(),
+                        ),
+                        from_cache: false,
+                        cache_state: Default::default(),
+                    },
+                );
+                response.response_handlers = handlers;
+                response
+                    .replace_response(
+                        response_code,
+                        response_headers,
+                        decoded_body.unwrap_or_default(),
+                    )
+                    .request = Some(crate::conn::FulfilledSubresourceRequest {
+                    overrides: request_overrides.map(Box::new),
+                });
+                return start_subresource_response_action(
+                    conn, command_id, owner, request_id, response, None, None,
+                );
+            }
+        }
         let pending_page = match conn.start_subresource_command(
             owner,
             &pending.residence,
@@ -873,9 +905,10 @@ fn start_devtools_fulfill_intercepted_request_command(
                     internal_id: pending.internal_id,
                     request_overrides: request_overrides.map(Box::new),
                     response_code,
-                    response_headers: response_headers.clone(),
-                    response_body: decoded_body
-                        .unwrap_or_else(RendererSyntheticResponseBody::empty),
+                    response_headers,
+                    response_body: RendererSyntheticResponseBody::from_bytes(
+                        decoded_body.unwrap_or_default(),
+                    ),
                 },
             ),
         ) {
@@ -908,48 +941,20 @@ fn start_devtools_fulfill_intercepted_request_command(
         ));
     }
 
-    if let Some(pending) = take_pending_subresource_response_request_for_action_session(
+    if let Some(mut pending) = take_pending_subresource_response_request_for_action_session(
         conn,
         owner,
         action_session_id,
         &request_id,
     ) {
-        let pending_page = match conn.start_subresource_command(
-            owner,
-            &pending.residence,
-            RendererPageCommand::DevTools(
-                RendererDevToolsPageCommand::FulfillPendingSubresourceResponse {
-                    internal_id: pending.internal_id,
-                    response_code,
-                    response_headers: response_headers.clone(),
-                    response_body: decoded_body
-                        .unwrap_or_else(RendererSyntheticResponseBody::empty),
-                },
-            ),
-        ) {
-            Ok(pending_page) => pending_page,
-            Err(error) => {
-                conn.register_pending_subresource_fetch_response_request_for_owner(
-                    owner, request_id, pending,
-                );
-                return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                    -32000,
-                    format!("subresource response fulfill failed: {error:#}"),
-                ));
-            }
-        };
-        return FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
-            command_id,
-            owner.clone(),
-            PendingFetchCommandOperation::Resource {
-                pending: pending_page,
-                finish: ResourceFetchCompletion::FulfillRequest {
-                    state: Box::new(PendingFulfillRequestState::SubresourceResponse {
-                        pending: Box::new(pending),
-                    }),
-                },
-            },
-        ));
+        pending.replace_response(
+            response_code,
+            response_headers,
+            decoded_body.unwrap_or_default(),
+        );
+        return start_subresource_response_action(
+            conn, command_id, owner, request_id, pending, None, None,
+        );
     }
 
     if let Some(pending) = take_pending_navigation(conn, owner, action_session_id, &request_id) {
@@ -958,7 +963,7 @@ fn start_devtools_fulfill_intercepted_request_command(
             pending,
             response_code,
             response_headers,
-            decoded_body,
+            decoded_body.map(RendererSyntheticResponseBody::from_bytes),
         );
     }
 
@@ -982,7 +987,7 @@ fn start_devtools_fulfill_intercepted_request_command(
             transfer,
             response_code,
             response_headers,
-            decoded_body,
+            decoded_body.map(RendererSyntheticResponseBody::from_bytes),
         );
     }
 
@@ -1031,17 +1036,6 @@ pub(super) fn complete_fulfill_request_command(
             emit_devtools_empty_success(out);
             let mut events = Vec::new();
             activity::flush_post_subresource_fetch_request_activity_background_events(
-                conn,
-                &mut events,
-                owner.session_id(),
-                &pending,
-            );
-            out.extend_background_events(events);
-        }
-        PendingFulfillRequestState::SubresourceResponse { pending } => {
-            emit_devtools_empty_success(out);
-            let mut events = Vec::new();
-            activity::flush_post_subresource_response_activity_background_events(
                 conn,
                 &mut events,
                 owner.session_id(),
@@ -1243,12 +1237,6 @@ pub(super) fn complete_websocket_page_command(
     }
 }
 
-pub(super) enum PendingContinueResponseState {
-    SubresourceResponse {
-        pending: Box<crate::conn::PendingSubresourceFetchResponseRequest>,
-    },
-}
-
 pub(super) fn start_continue_response_command(
     conn: &mut CdpConnection,
     cmd: &Cmd<'_>,
@@ -1383,103 +1371,30 @@ fn start_devtools_continue_intercepted_response_command(
                 CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR,
             ));
         }
-        let has_remaining_response_stage_chain = pending
-            .response_stage_pause_state()
-            .is_some_and(|chain| !chain.remaining_sessions.is_empty());
-        if has_remaining_response_stage_chain && command.auth_credentials.is_none() {
-            if response_code.is_none()
-                && response_headers.is_none()
-                && command.response_phrase.is_none()
-            {
-                let Some(event) = super::subresource::next_chained_subresource_response_pause_event(
-                    conn, pending,
-                ) else {
-                    return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                        -32000,
-                        "RequestNotFound",
-                    ));
-                };
-                let mut plan = CommandOutputPlan::default();
-                plan.push_success();
-                plan.push_background_event(event);
-                return FetchCommandTaskStep::Complete(plan);
-            }
-            if let (Some(override_response_code), Some(response_headers)) =
-                (response_code, response_headers.clone())
-            {
-                let mut pending = pending;
-                pending.apply_response_head_override(override_response_code, response_headers);
-                let Some(event) = super::subresource::next_chained_subresource_response_pause_event(
-                    conn, pending,
-                ) else {
-                    return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                        -32000,
-                        "RequestNotFound",
-                    ));
-                };
-                let mut plan = CommandOutputPlan::default();
-                plan.push_success();
-                plan.push_background_event(event);
-                return FetchCommandTaskStep::Complete(plan);
-            }
-            if response_code.is_some()
+        if command.auth_credentials.is_none()
+            && (response_code.is_some()
                 || response_headers.is_some()
-                || command.response_phrase.is_some()
-            {
-                conn.register_pending_subresource_fetch_response_request_for_owner(
-                    owner, request_id, pending,
-                );
-                return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                    -32602,
-                    CONTINUE_RESPONSE_PARTIAL_OVERRIDE_ERROR,
-                ));
-            }
+                || command.response_phrase.is_some())
+            && (response_code.is_none() || response_headers.is_none())
+            && super::subresource::has_next_subresource_response_handler(conn, owner, &pending)
+        {
+            conn.register_pending_subresource_fetch_response_request_for_owner(
+                owner, request_id, pending,
+            );
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                -32602,
+                CONTINUE_RESPONSE_PARTIAL_OVERRIDE_ERROR,
+            ));
         }
-        let accumulated_response_head_override = pending.response_head_overridden
-            && response_code.is_none()
-            && response_headers.is_none()
-            && command.auth_credentials.is_none();
-        let continue_response_code = response_code
-            .or_else(|| accumulated_response_head_override.then_some(pending.response_status));
-        let continue_response_headers = if accumulated_response_head_override {
-            Some(pending.response_headers.clone())
-        } else {
-            response_headers
-        };
-        let pending_page = match conn.start_subresource_command(
-            owner,
-            &pending.residence,
-            RendererPageCommand::DevTools(
-                RendererDevToolsPageCommand::ContinuePendingSubresourceResponse {
-                    internal_id: pending.internal_id,
-                    response_code: continue_response_code,
-                    response_headers: continue_response_headers,
-                },
-            ),
-        ) {
-            Ok(pending_page) => pending_page,
-            Err(error) => {
-                conn.register_pending_subresource_fetch_response_request_for_owner(
-                    owner, request_id, pending,
-                );
-                return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                    -32000,
-                    format!("subresource response continue failed: {error:#}"),
-                ));
-            }
-        };
-        return FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
+        return start_subresource_response_action(
+            conn,
             command_id,
-            owner.clone(),
-            PendingFetchCommandOperation::Resource {
-                pending: pending_page,
-                finish: ResourceFetchCompletion::ContinueResponse {
-                    state: Box::new(PendingContinueResponseState::SubresourceResponse {
-                        pending: Box::new(pending),
-                    }),
-                },
-            },
-        ));
+            owner,
+            request_id,
+            pending,
+            response_code,
+            response_headers,
+        );
     }
     if let Some(step) = super::auth::start_devtools_continue_with_auth_command_for_pending(
         conn,
@@ -1522,38 +1437,75 @@ fn continue_response_auth_command(
     }
 }
 
-pub(super) fn complete_continue_response_command(
+fn start_subresource_response_action(
+    conn: &mut CdpConnection,
+    command_id: Option<u64>,
+    owner: &CommandOwnerScope,
+    request_id: String,
+    mut pending: PendingSubresourceFetchResponseRequest,
+    response_code: Option<u16>,
+    response_headers: Option<Vec<(String, Vec<u8>)>>,
+) -> FetchCommandTaskStep {
+    if !pending.response_handlers.is_empty()
+        && let Some(event) = super::subresource::next_subresource_response_pause_event(
+            conn,
+            owner,
+            &mut pending,
+            response_code.zip(response_headers.as_deref()),
+        )
+    {
+        let mut plan = CommandOutputPlan::success();
+        plan.push_background_event(event);
+        return FetchCommandTaskStep::Complete(plan);
+    }
+    let command =
+        super::subresource::settle_subresource_response(&pending, response_code, response_headers);
+    let pending_page = match conn.start_subresource_command(
+        owner,
+        &pending.residence,
+        RendererPageCommand::DevTools(command),
+    ) {
+        Ok(pending_page) => pending_page,
+        Err(error) => {
+            conn.register_pending_subresource_fetch_response_request_for_owner(
+                owner, request_id, pending,
+            );
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                -32000,
+                format!("subresource response action failed: {error:#}"),
+            ));
+        }
+    };
+    FetchCommandTaskStep::Pending(PendingFetchCommandDispatch::new_for_owner(
+        command_id,
+        owner.clone(),
+        PendingFetchCommandOperation::Resource {
+            pending: pending_page,
+            finish: ResourceFetchCompletion::SettleResponse(Box::new(pending)),
+        },
+    ))
+}
+
+pub(super) fn complete_subresource_response_command(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
     completed: Result<CompletedResourceCommand>,
-    state: PendingContinueResponseState,
+    pending: PendingSubresourceFetchResponseRequest,
     out: &mut FetchCommandOutput,
 ) {
-    match state {
-        PendingContinueResponseState::SubresourceResponse { pending } => {
-            let pending = *pending;
-            let completion = match completed {
-                Ok(completion) => completion,
-                Err(error) => {
-                    out.push_error(-32000, format!("{error:#}"));
-                    return;
-                }
-            };
-            if let Err(error) = completion.into_unit_reply() {
-                out.push_error(-32000, format!("{error:#}"));
-                return;
-            }
-            emit_devtools_empty_success(out);
-            let mut events = Vec::new();
-            activity::flush_post_subresource_response_activity_background_events(
-                conn,
-                &mut events,
-                owner.session_id(),
-                &pending,
-            );
-            out.extend_background_events(events);
-        }
+    if let Err(error) = completed.and_then(CompletedResourceCommand::into_unit_reply) {
+        out.push_error(-32000, format!("{error:#}"));
+        return;
     }
+    emit_devtools_empty_success(out);
+    let mut events = Vec::new();
+    activity::flush_post_subresource_response_activity_for_owner_background_events(
+        conn,
+        &mut events,
+        owner,
+        &pending,
+    );
+    out.extend_background_events(events);
 }
 
 #[cfg(test)]
@@ -1581,10 +1533,10 @@ mod protocol_neutral_tests {
     use url::Url;
 
     use crate::conn::{
-        BrowserContext, CapturedBody, CdpConnection, Cmd, PendingSubresourceFetchOwnerKind,
+        BrowserContext, CapturedBody, CdpConnection, Cmd, FetchResponseHandler,
+        FetchResponseStageRegistration, PendingSubresourceFetchOwnerKind,
         PendingSubresourceFetchRequest, PendingSubresourceFetchRequestStage,
         PendingSubresourceFetchRequestStageChain, PendingSubresourceFetchResponseRequest,
-        PendingSubresourceFetchResponseStage, PendingSubresourceFetchResponseStageChain,
     };
 
     use super::{
@@ -1748,12 +1700,13 @@ mod protocol_neutral_tests {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
                 url_overridden: false,
                 method: "GET".to_owned(),
+                method_overridden: true,
                 headers: vec![("x-old".to_owned(), "1".to_owned())].into(),
                 body: None,
                 body_override: None,
@@ -1897,6 +1850,7 @@ mod protocol_neutral_tests {
             .set_page_attachment_id_for_test(1);
         conn.install_browser_context_fixture_for_test(browser_context);
 
+        let registration_owner = crate::conn::CommandWaitLifetimeOwner::default();
         let page_owner = conn
             .target_page_residence_identity_for_session(Some("SID-primary"))
             .expect("test target should expose a Page residence identity");
@@ -1922,14 +1876,15 @@ mod protocol_neutral_tests {
             response_head_overridden: false,
             response_body_taken_as_stream: false,
             response_body: CapturedBody::from_bytes(br#"{"ok":true}"#.to_vec()),
-            response_stage_chain: Some(Box::new(PendingSubresourceFetchResponseStageChain {
-                remaining_sessions: vec![PendingSubresourceFetchResponseStage {
+            response_handlers: [FetchResponseHandler {
+                registration: FetchResponseStageRegistration::Fetch {
                     session_id: Some("SID-attached".to_owned()),
-                    owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
-                    request_id: "FETCH-response-aux".to_owned(),
-                    blocked_intercepts: Vec::new(),
-                }],
-            })),
+                    lifetime: registration_owner.lifetime(),
+                },
+                request_id: "FETCH-response-aux".to_owned(),
+            }]
+            .into(),
+            replacement: None,
         };
         assert!(
             conn.register_pending_subresource_fetch_response_request_for_session_owner(
@@ -2050,12 +2005,13 @@ mod protocol_neutral_tests {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
                 url_overridden: false,
                 method: "GET".to_owned(),
+                method_overridden: true,
                 headers: Vec::new().into(),
                 body: None,
                 body_override: None,

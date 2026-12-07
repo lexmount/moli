@@ -295,7 +295,7 @@ impl TargetFetchState {
             // This entry also correlates response decisions from earlier
             // request handlers. Resolve their registration lifetimes when the
             // response arrives, even if the last request handler has left.
-            if !in_flight.pending.response_stage_overrides.is_empty()
+            if !in_flight.pending.response_stage_decisions.is_empty()
                 || !Self::pending_fetch_owner_matches_disable(
                     in_flight.pending.owner_kind,
                     &in_flight.pending.owner_session_id,
@@ -325,16 +325,6 @@ impl TargetFetchState {
                     !stage.owner_kind.drains_on_fetch_disable()
                         || stage.session_id.as_deref() != session_id
                 });
-            }
-        }
-    }
-
-    fn prune_response_stage_chains_for_session(&mut self, session_id: Option<&str>) {
-        for pending in self.pending_subresource_fetch_responses.values_mut() {
-            if let Some(chain) = pending.response_stage_chain.as_mut() {
-                chain
-                    .remaining_sessions
-                    .retain(|stage| stage.session_id.as_deref() != session_id);
             }
         }
     }
@@ -1013,7 +1003,6 @@ impl TargetFetchState {
 
         self.clear_in_flight_response_stage_for_session(session_id);
         self.prune_request_stage_chains_for_session(session_id);
-        self.prune_response_stage_chains_for_session(session_id);
         self.prune_auth_stage_chains_for_session(session_id);
         self.clear_orphan_pending_request_ids_for_disable(session_id);
 
@@ -2523,7 +2512,7 @@ mod tests {
             websocket_socket_id: None,
             is_http_redirect: false,
             request_stage_intercepts: Vec::new(),
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             request_stage_chain: None,
         }
     }
@@ -2568,7 +2557,7 @@ mod tests {
                 realm: "test".to_owned(),
             },
             intercept_response: false,
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             auth_stage_chain: None,
         }
     }
@@ -2611,7 +2600,8 @@ mod tests {
             response_head_overridden: false,
             response_body_taken_as_stream: false,
             response_body: CapturedBody::from_bytes(Vec::new()),
-            response_stage_chain: None,
+            response_handlers: Default::default(),
+            replacement: None,
         }
     }
 
@@ -2663,7 +2653,7 @@ mod tests {
                 realm: "test".to_owned(),
             },
             intercept_response: false,
-            response_stage_overrides: Vec::new(),
+            response_stage_decisions: Vec::new(),
             auth_stage_chain: None,
         }
     }
@@ -2755,6 +2745,7 @@ mod tests {
             url: test_url("api"),
             url_overridden: false,
             method: "GET".to_owned(),
+            method_overridden: true,
             headers: Vec::new().into(),
             body: None,
             body_override: None,
@@ -2932,6 +2923,7 @@ mod tests {
                 url: test_url("api"),
                 url_overridden: false,
                 method: "GET".to_owned(),
+                method_overridden: true,
                 headers: Vec::new().into(),
                 body: None,
                 body_override: None,
