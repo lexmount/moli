@@ -12,10 +12,12 @@ use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use moli_layout::{PaintBoxShadow, PaintCornerRadii, PaintCornerRadius};
-use peniko::kurbo::{Affine, Rect, Vec2};
+use peniko::kurbo::{Affine, BezPath, PathEl, Rect, Shape, Vec2};
 use peniko::{Blob, Color, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 
 use self::blur::MaskBlur;
+use super::RasterPaintResources;
+use crate::PaintError;
 use crate::geometry::{
     device_transform, normalize_radii, outset_radii, rect_path, rounded_rect_path, to_backend_rect,
 };
@@ -30,6 +32,7 @@ thread_local! {
     static SHADOWS: RefCell<ShadowCache> = const { RefCell::new(ShadowCache {
         entries: VecDeque::new(),
         bytes: 0,
+        scratch: MaskScratch::new(),
     }) };
 }
 
@@ -198,8 +201,48 @@ struct ShadowMask {
     bytes: usize,
 }
 
+struct MaskScratch {
+    renderer: Option<VelloCpuImageRenderer>,
+    dimensions: (u32, u32),
+    rgba: Vec<u8>,
+    alpha: Vec<u8>,
+}
+
+impl MaskScratch {
+    const fn new() -> Self {
+        Self {
+            renderer: None,
+            dimensions: (0, 0),
+            rgba: Vec::new(),
+            alpha: Vec::new(),
+        }
+    }
+
+    fn coverage(&mut self, width: u32, height: u32, path: &BezPath) -> &mut [u8] {
+        let dimensions = (width, height);
+        match &mut self.renderer {
+            Some(renderer) if self.dimensions == dimensions => renderer.reset(),
+            Some(renderer) => renderer.resize(width, height),
+            None => self.renderer = Some(VelloCpuImageRenderer::new(width, height)),
+        }
+        self.dimensions = dimensions;
+        self.rgba.clear();
+        self.renderer
+            .as_mut()
+            .expect("mask renderer was initialized")
+            .render_to_vec(
+                |scene| scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, path),
+                &mut self.rgba,
+            );
+        self.alpha.clear();
+        self.alpha
+            .extend(self.rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[3]));
+        &mut self.alpha
+    }
+}
+
 impl ShadowMask {
-    fn render(key: &MaskKey) -> Self {
+    fn render(key: &MaskKey, scratch: &mut MaskScratch) -> Self {
         let width = key.x.length();
         let height = key.y.length();
         let halo = key.blur.radius() as f64;
@@ -210,18 +253,8 @@ impl ShadowMask {
             height as f64 - halo - key.y.far_phase,
         );
         let path = rounded_rect_path(caster, key.radii, true);
-        let mut rgba = Vec::new();
-        VelloCpuImageRenderer::new(width as u32, height as u32).render_to_vec(
-            |scene| scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &path),
-            &mut rgba,
-        );
-        let mut alpha: Vec<_> = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|pixel| pixel[3])
-            .collect();
-        key.blur.apply(&mut alpha, width, height);
+        let alpha = scratch.coverage(width as u32, height as u32, &path);
+        key.blur.apply(alpha, width, height);
 
         let mut patches = Vec::with_capacity(9);
         let mut y = 0;
@@ -257,8 +290,8 @@ impl ShadowMask {
         geometry: &ShadowGeometry,
         color: Color,
         output: Option<Rect>,
-        image_bytes: &mut usize,
-    ) -> bool {
+        resources: &mut RasterPaintResources,
+    ) -> Result<(), PaintError> {
         let x = geometry
             .key
             .x
@@ -267,7 +300,7 @@ impl ShadowMask {
             .key
             .y
             .destinations(geometry.ink.y0, geometry.ink.y1);
-        let visible = self.patches.iter().filter_map(|patch| {
+        let mut visible = self.patches.iter().filter_map(|patch| {
             let dst = Rect::new(
                 x[patch.column],
                 y[patch.row],
@@ -282,10 +315,20 @@ impl ShadowMask {
             .clone()
             .map(|(patch, _)| patch.image_bytes())
             .sum::<usize>();
-        if bytes > *image_bytes {
-            return false;
+        let use_images = bytes <= resources.shadow_image_bytes;
+        if use_images {
+            resources.shadow_image_bytes -= bytes;
         }
-        *image_bytes -= bytes;
+        let [r, g, b, opacity] = color.components;
+        let tint = std::array::from_fn(|coverage| {
+            let a = coverage as f32 * opacity;
+            [
+                (r * a).round() as u8,
+                (g * a).round() as u8,
+                (b * a).round() as u8,
+                a.round() as u8,
+            ]
+        });
         let mut clip = rect_path(geometry.ink.union(geometry.border).inflate(1.0, 1.0), true);
         clip.extend(rounded_rect_path(
             geometry.border,
@@ -293,11 +336,19 @@ impl ShadowMask {
             false,
         ));
         scene.push_clip_layer(Affine::IDENTITY, &clip);
-        for (patch, dst) in visible {
-            patch.paint(scene, dst, color);
-        }
+        let result = visible.try_for_each(|(patch, dst)| {
+            if patch.alpha.len() == 1 {
+                let color = color.multiply_alpha(f32::from(patch.alpha[0]) / 255.0);
+                scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &dst);
+            } else if use_images {
+                patch.paint_image(scene, dst, &tint);
+            } else {
+                patch.paint_coverage_runs(scene, dst, output, &tint, resources)?;
+            }
+            Ok(())
+        });
         scene.pop_layer();
-        true
+        result
     }
 }
 
@@ -310,29 +361,13 @@ impl MaskPatch {
         }
     }
 
-    fn paint(&self, scene: &mut impl PaintScene, dst: Rect, color: Color) {
-        if self.alpha.len() == 1 {
-            let color = color.multiply_alpha(f32::from(self.alpha[0]) / 255.0);
-            scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &dst);
-            return;
-        }
-
+    fn paint_image(&self, scene: &mut impl PaintScene, dst: Rect, tint: &[[u8; 4]; 256]) {
         // AnyRender's sampled images are RGBA/BGRA. Tint only the compact
         // patches submitted to the scene and keep the shared mask in A8.
-        let [r, g, b, opacity] = color.components;
-        let rgba = self
-            .alpha
-            .iter()
-            .flat_map(|&alpha| {
-                let a = f32::from(alpha) * opacity;
-                [
-                    (r * a).round() as u8,
-                    (g * a).round() as u8,
-                    (b * a).round() as u8,
-                    a.round() as u8,
-                ]
-            })
-            .collect::<Vec<_>>();
+        let mut rgba = Vec::with_capacity(self.image_bytes());
+        for &alpha in &self.alpha {
+            rgba.extend_from_slice(&tint[usize::from(alpha)]);
+        }
         let image = ImageBrush::new(ImageData {
             data: Blob::new(Arc::new(rgba)),
             format: ImageFormat::Rgba8,
@@ -350,11 +385,64 @@ impl MaskPatch {
                 ),
         );
     }
+
+    fn paint_coverage_runs(
+        &self,
+        scene: &mut impl PaintScene,
+        dst: Rect,
+        output: Option<Rect>,
+        tint: &[[u8; 4]; 256],
+        resources: &mut RasterPaintResources,
+    ) -> Result<(), PaintError> {
+        // A patch either keeps its source length or stretches a single
+        // texel on an axis. Every texel maps to whole device pixels, so
+        // solid runs reproduce nearest-neighbor sampling of the same mask.
+        // Account for the path elements and allocation slack when images
+        // cannot be used; the runs are kept by the paint scene until raster.
+        const RUN_PATH_BYTES: usize = 2 * 5 * size_of::<PathEl>();
+        let mut paths: [BezPath; 256] = std::array::from_fn(|_| BezPath::new());
+        let sx = dst.width() / self.width as f64;
+        let sy = dst.height() / self.height as f64;
+        for (y, row) in self.alpha.chunks_exact(self.width).enumerate() {
+            let mut x = 0;
+            for run in row.chunk_by(|&a, &b| tint[usize::from(a)] == tint[usize::from(b)]) {
+                let coverage = usize::from(run[0]);
+                let end = x + run.len();
+                if tint[coverage][3] != 0 {
+                    let rect = Rect::new(
+                        dst.x0 + x as f64 * sx,
+                        dst.y0 + y as f64 * sy,
+                        dst.x0 + end as f64 * sx,
+                        dst.y0 + (y + 1) as f64 * sy,
+                    );
+                    if output.is_none_or(|output| !rect.intersect(output).is_zero_area()) {
+                        resources.reserve(RUN_PATH_BYTES)?;
+                        paths[coverage].extend(rect.path_elements(0.0));
+                    }
+                }
+                x = end;
+            }
+        }
+        for (path, [r, g, b, a]) in paths.iter().zip(tint) {
+            if !path.is_empty() {
+                let a = f32::from(*a);
+                let color = Color::new([
+                    f32::from(*r) / a,
+                    f32::from(*g) / a,
+                    f32::from(*b) / a,
+                    a / 255.0,
+                ]);
+                scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, path);
+            }
+        }
+        Ok(())
+    }
 }
 
 struct ShadowCache {
     entries: VecDeque<(MaskKey, ShadowMask)>,
     bytes: usize,
+    scratch: MaskScratch,
 }
 
 impl ShadowCache {
@@ -367,7 +455,7 @@ impl ShadowCache {
             let entry = self.entries.remove(index).expect("located shadow entry");
             self.entries.push_back(entry);
         } else {
-            let mask = ShadowMask::render(key);
+            let mask = ShadowMask::render(key, &mut self.scratch);
             while self.entries.len() >= MAX_ENTRIES || self.bytes + mask.bytes > MAX_CACHE_BYTES {
                 self.bytes -= self
                     .entries
@@ -383,29 +471,27 @@ impl ShadowCache {
     }
 }
 
-pub(super) fn paint_cached_shadow(
+pub(super) fn paint_masked_shadow(
     scene: &mut impl PaintScene,
     shadow: &PaintBoxShadow,
     scale: f64,
     output: Option<Rect>,
-    image_bytes: &mut usize,
-) -> bool {
+    resources: &mut RasterPaintResources,
+) -> Result<bool, PaintError> {
     let color = to_backend_color(shadow.color);
     if color.components[3] == 0.0 {
-        return true;
+        return Ok(true);
     }
     let Some(geometry) = ShadowGeometry::new(shadow, scale) else {
-        return false;
+        return Ok(false);
     };
     if output.is_some_and(|output| output.intersect(geometry.ink).is_zero_area()) {
-        return true;
-    }
-    if *image_bytes == 0 {
-        return false;
+        return Ok(true);
     }
     SHADOWS.with_borrow_mut(|cache| {
         cache
             .get(&geometry.key)
-            .paint(scene, &geometry, color, output, image_bytes)
-    })
+            .paint(scene, &geometry, color, output, resources)
+    })?;
+    Ok(true)
 }
