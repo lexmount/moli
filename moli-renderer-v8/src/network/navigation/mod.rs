@@ -3,7 +3,10 @@ mod interception;
 mod loader;
 
 pub use context::DocumentFetchContextSeed;
-pub use interception::{NavigationInterception, NavigationMainResource};
+pub use interception::{
+    NavigationHopResponse, NavigationInterception, NavigationMainResource,
+    NavigationMainResourceHop,
+};
 pub use loader::{
     NavigationResourceLoader, NavigationResourceLoaderDiagnostics, NavigationResourceLoaderState,
 };

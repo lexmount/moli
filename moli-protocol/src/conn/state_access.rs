@@ -357,7 +357,7 @@ impl ProtocolWorkflowState<'_> {
     pub(crate) fn accept_fetch_navigation_response(
         self,
         pending: super::PendingFetchNavigation,
-        response: Result<crate::domains::fetch::FetchNavigationResponse>,
+        response: Result<moli_core::network::NavigationHopResponse>,
         handle_auth: bool,
         prior_journal: Option<moli_fetch::NetworkObservationJournal>,
         redirect_source: moli_fetch::RedirectSource,

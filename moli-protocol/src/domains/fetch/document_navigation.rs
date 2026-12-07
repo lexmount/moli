@@ -6,6 +6,7 @@ use crate::domains::{
     command_output::{CommandOutputBuffer, CommandOutputPlan},
     network, page,
 };
+use moli_core::network::NavigationMainResource;
 
 use super::document_request::NavigationResponseHop;
 use super::{FetchCommandTaskStep, PreparedFetchNavigationResponse};
@@ -337,9 +338,13 @@ fn prepare_auth_challenge_response(
     let response = conn.prepare_captured_navigation_response(
         Some(token),
         &pending.navigation,
-        head,
-        crate::conn::CapturedBody::from_bytes(body),
-        journal,
+        NavigationMainResource {
+            fetch_result: moli_fetch::NetworkFetchResult::with_observation_journal(
+                (head, crate::conn::CapturedBody::from_bytes(body)),
+                journal,
+            ),
+            reserved_service_worker_client: None,
+        },
         network::MainDocumentBodyProgressSource::default(),
         None,
     );

@@ -3,6 +3,7 @@ use super::*;
 use crate::native_bridge::{
     LightweightPopupDocumentFetchTarget, LightweightPopupNavigationTaskToken,
 };
+use crate::network::navigation::NavigationMainResource;
 use crate::types::{LoadedChildDocument, PopupDocumentLoadCompletion, PopupDocumentLoadOutcome};
 
 fn owner_attached_popup_page_vm(
@@ -75,8 +76,8 @@ fn loaded_popup_completion(
 ) -> PopupDocumentLoadCompletion {
     PopupDocumentLoadCompletion::new(
         target,
-        Ok(PopupDocumentLoadOutcome::Loaded {
-            document: Box::new(LoadedChildDocument {
+        Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
+            NavigationMainResource::without_request_observation(LoadedChildDocument {
                 final_url: Url::parse(final_url).expect("popup completion final URL"),
                 policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                 content_type: Some("text/html".to_owned()),
@@ -84,8 +85,7 @@ fn loaded_popup_completion(
                 markup: markup.to_owned(),
                 document_network: None,
             }),
-            reserved_service_worker_client: None,
-        }),
+        ))),
     )
 }
 

@@ -1916,10 +1916,7 @@ impl PopupClassicScriptLoadCompletion {
 
 #[derive(Debug)]
 pub(super) enum PopupDocumentLoadOutcome {
-    Loaded {
-        document: Box<LoadedChildDocument>,
-        reserved_service_worker_client: Option<crate::runtime::RendererReservedServiceWorkerClient>,
-    },
+    Loaded(Box<crate::network::navigation::NavigationMainResource<LoadedChildDocument>>),
     IgnoredNavigation,
 }
 

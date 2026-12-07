@@ -505,6 +505,7 @@ pub struct NetworkFetchFailureRequestContext {
     request_body: Option<bytes::Bytes>,
     request_headers: crate::RequestHeaders,
     redirect_chain: Vec<RedirectInfo>,
+    request_cookie_report: Option<StoredCookieQueryReport>,
 }
 
 impl NetworkFetchFailureRequestContext {
@@ -521,7 +522,20 @@ impl NetworkFetchFailureRequestContext {
             request_body,
             request_headers,
             redirect_chain,
+            request_cookie_report: None,
         }
+    }
+
+    pub(crate) fn with_request_cookie_report(
+        mut self,
+        report: Option<StoredCookieQueryReport>,
+    ) -> Self {
+        self.request_cookie_report = report;
+        self
+    }
+
+    pub(crate) fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
+        self.request_cookie_report.as_ref()
     }
 
     pub fn current_url(&self) -> &Url {

@@ -1228,7 +1228,9 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
         .with_network_observation_journal(journal);
     events.network_extra_info_available = true;
     events.redirect_chain = vec![RedirectInfo {
-        source: moli_fetch::RedirectSource::Internal,
+        source: moli_fetch::RedirectSource::Internal(
+            moli_fetch::InternalRedirectKind::CriticalClientHintRestart,
+        ),
         from_url: navigation_url.clone(),
         to_url: navigation_url.clone(),
         status: 307,

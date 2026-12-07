@@ -1,4 +1,4 @@
-use crate::network::{ResourceRequestClient, SharedWebStorageStore};
+use crate::network::{NavigationMainResource, ResourceRequestClient, SharedWebStorageStore};
 #[cfg(feature = "devtools")]
 use crate::page::CompletedPageCommand;
 use crate::page::{
@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow};
 use moli_cookie_jar::{SharedBrowserCookieStore, new_shared_browser_cookie_store};
 use moli_fetch::{
     BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, NetworkFetchResult, Request,
-    StreamingRawResponse, ensure_http_status_success,
+    ensure_http_status_success,
 };
 use moli_page_types::{LayoutConfiguration, LayoutPolicy, OptionalResourceFetchMask};
 use moli_renderer_v8::{
@@ -120,8 +120,7 @@ pub struct NavigationPageStorageHandles {
 }
 
 pub struct NavigationStreamingRawResponse {
-    pub fetch_result: NetworkFetchResult<StreamingRawResponse>,
-    pub reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
+    pub resource: NavigationMainResource,
     pub document_fetch_context_seed: DocumentFetchContextSeed,
 }
 
@@ -1321,8 +1320,7 @@ impl NavigationEngine {
         .await?;
         let final_url = resource.fetch_result.response().final_url.clone();
         Ok(NavigationStreamingRawResponse {
-            fetch_result: resource.fetch_result,
-            reserved_service_worker_client: resource.reserved_service_worker_client,
+            resource,
             document_fetch_context_seed: navigation_loader.commit(final_url)?,
         })
     }

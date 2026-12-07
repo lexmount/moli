@@ -8,11 +8,14 @@ use crate::conn::{
 use crate::domains::{
     command_output::CommandOutputBuffer, command_output::CommandOutputPlan, network,
 };
-use moli_core::network::NavigationInterception;
+use moli_core::network::{
+    NavigationHopResponse, NavigationInterception, NavigationMainResource,
+    NavigationMainResourceHop,
+};
 use moli_core::page::SubresourceAuthCredentials;
 use moli_fetch::{
-    InterceptedResponseKind, NetworkFetchFailureContext, NetworkFetchResult,
-    NetworkObservationJournal, RawResponse, RedirectSource, ResponseHead, StreamingRawResponse,
+    InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RedirectSource,
+    ResponseHead,
 };
 
 use super::{
@@ -38,11 +41,6 @@ pub(crate) struct PreparedInterceptedNavigationRequest {
 )]
 struct UnsupportedNavigationAuthInterception(moli_core::page::SubresourceAuthScheme);
 
-pub(crate) enum FetchNavigationResponse {
-    Streaming(NetworkFetchResult<StreamingRawResponse>),
-    Captured(NetworkFetchResult<RawResponse>),
-}
-
 pub(crate) enum NavigationResponseHop {
     Follow(Box<PendingFetchNavigation>),
     Ready(PreparedFetchNavigationResponse),
@@ -61,11 +59,10 @@ impl PreparedFetchNavigationResponse {
         conn: &mut CdpConnection,
         token: Option<&DocumentNavigationToken>,
         navigation: &NavigationDispatchState,
-        response: NetworkFetchResult<StreamingRawResponse>,
+        resource: NavigationMainResource,
         progress: network::MainDocumentBodyProgressSource,
         response_code: Option<u16>,
         response_headers: Option<Vec<(String, Vec<u8>)>>,
-        service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
     ) -> Self {
         let Some(token) = token else {
             return Self::Superseded;
@@ -73,14 +70,12 @@ impl PreparedFetchNavigationResponse {
         match conn.prepare_streaming_navigation_response(
             token,
             navigation,
-            response,
+            resource,
             progress,
             response_code,
             response_headers,
         ) {
-            Ok(response) => Self::Streaming(Box::new(
-                response.with_service_worker_client(service_worker_client),
-            )),
+            Ok(response) => Self::Streaming(Box::new(response)),
             Err(BackgroundNavigationClaimError::AlreadyClaimed) => {
                 Self::Transferred(CommandOutputPlan::default())
             }
@@ -121,7 +116,7 @@ impl PreparedInterceptedNavigationRequest {
             let prepared = prepare_request_executor(conn, &mut pending, auth);
             Some(prepared.map(|mut prepared| {
                 pending.navigation.load_metadata = Some(prepared.request().load_metadata());
-                prepared.set_manual_redirects(true);
+                prepared.set_caller_follows_redirects(true);
                 prepared
             }))
         };
@@ -151,34 +146,31 @@ impl PreparedInterceptedNavigationRequest {
             Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
         };
         loop {
-            let upgraded = match request.follow_https_upgrade_if_needed() {
-                Ok(upgraded) => upgraded,
+            let hop = match request
+                .execute_hop(self.renderer_runtime.as_ref(), self.buffered)
+                .await
+            {
+                Ok(hop) => hop,
                 Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
             };
-            let accepted = if upgraded {
-                Self::prepare_https_redirect(driver, self.pending, request, None)
-            } else {
-                let (response, redirect_source) = match self.fetch_hop(&request).await {
-                    Ok(response) => response,
-                    Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
-                };
-                let retry = if let Err(error) = &response {
-                    match request.follow_https_redirect_on_transport_failure(error) {
-                        Ok(retry) => retry,
-                        Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
-                    }
-                } else {
-                    request.clear_https_upgrade_fallback();
-                    false
-                };
-                if retry {
-                    let observations = response
-                        .as_ref()
-                        .err()
-                        .and_then(|error| error.downcast_ref::<NetworkFetchFailureContext>())
-                        .map(NetworkFetchFailureContext::observation_journal);
-                    Self::prepare_https_redirect(driver, self.pending, request, observations)
-                } else {
+            let accepted = match hop {
+                NavigationMainResourceHop::InternalRedirect(observations) => {
+                    Self::prepare_https_redirect(
+                        driver,
+                        self.pending,
+                        request,
+                        observations.as_ref(),
+                    )
+                }
+                NavigationMainResourceHop::Response { result, source } => {
+                    let response = match result.map(|response| *response) {
+                        Ok(NavigationHopResponse::Streaming(resource)) => {
+                            self.prepare_streaming_hop(resource).await
+                        }
+                        result => result.with_context(|| {
+                            format!("failed to fetch page `{}`", request.request().url)
+                        }),
+                    };
                     self.pending.interception = Some(request);
                     let pending = self.pending;
                     let handle_auth = self.handle_auth;
@@ -189,7 +181,7 @@ impl PreparedInterceptedNavigationRequest {
                             response,
                             handle_auth,
                             prior_journal,
-                            redirect_source,
+                            source,
                         )
                     })
                 }
@@ -221,79 +213,35 @@ impl PreparedInterceptedNavigationRequest {
             .with_state(move |state| state.prepare_fetch_navigation_redirect(pending, observations))
     }
 
-    async fn fetch_hop(
-        &mut self,
-        request: &NavigationInterception,
-    ) -> Result<(Result<FetchNavigationResponse>, RedirectSource)> {
-        let service_worker_response = if let Some(runtime) = &self.renderer_runtime {
-            let fetch = runtime
-                .fetch_service_worker_main_resource_for_navigation(
-                    request.request(),
-                    request.resource_loader(),
-                )
-                .await?;
-            self.pending.reserved_service_worker_client = fetch.reserved_client;
-            fetch.response
-        } else {
-            None
-        };
-        let redirect_source = service_worker_response
-            .as_ref()
-            .map_or(RedirectSource::Network, |response| {
-                response.redirect_source()
-            });
-        let response = if self.buffered && service_worker_response.is_none() {
-            request
-                .fetch_buffered()
-                .await
-                .with_context(|| format!("failed to fetch page `{}`", request.request().url))
-                .map(FetchNavigationResponse::Captured)
-        } else {
-            let response = if let Some(response) = service_worker_response {
-                request
-                    .resource_loader()
-                    .note_service_worker_response_ready()
-                    .and_then(|()| {
-                        moli_core::runtime::streaming_raw_response_from_navigation_response(
-                            response,
-                        )
-                    })
-                    .map(NetworkFetchResult::without_request_observation)
-            } else {
-                request.fetch_raw_stream().await
-            };
-            match response
-                .with_context(|| format!("failed to fetch page `{}`", request.request().url))
-            {
-                Ok(response)
-                    if moli_web_mime::response_headers_indicate_attachment_download(
-                        &response.response().headers,
-                    ) || (self.handle_auth
-                        && matches!(response.response().status, 401 | 407)
-                        && extract_auth_challenge(&response.response().headers).is_some()) =>
-                {
-                    let (response, journal) = response.into_parts_with_observation_journal();
-                    response
-                        .into_materialized_raw_response()
-                        .await
-                        .map(|response| {
-                            FetchNavigationResponse::Captured(
-                                NetworkFetchResult::with_observation_journal(response, journal),
-                            )
-                        })
-                        .map_err(|error| error.context("failed to read page body from stream"))
-                }
-                response => response.map(FetchNavigationResponse::Streaming),
-            }
-        };
-        Ok((response, redirect_source))
+    async fn prepare_streaming_hop(
+        &self,
+        resource: NavigationMainResource,
+    ) -> Result<NavigationHopResponse> {
+        let response = resource.fetch_result.response();
+        let capture =
+            moli_web_mime::response_headers_indicate_attachment_download(&response.headers)
+                || (self.handle_auth
+                    && matches!(response.status, 401 | 407)
+                    && extract_auth_challenge(&response.headers).is_some());
+        if !capture {
+            return Ok(NavigationHopResponse::Streaming(resource));
+        }
+        let (response, journal) = resource.fetch_result.into_parts_with_observation_journal();
+        let response = response
+            .into_materialized_raw_response()
+            .await
+            .context("failed to read page body from stream")?;
+        Ok(NavigationHopResponse::Buffered(NavigationMainResource {
+            fetch_result: NetworkFetchResult::with_observation_journal(response, journal),
+            reserved_service_worker_client: resource.reserved_service_worker_client,
+        }))
     }
 }
 
 pub(crate) fn accept_navigation_response(
     conn: &mut CdpConnection,
     mut pending: PendingFetchNavigation,
-    response: Result<FetchNavigationResponse>,
+    response: Result<NavigationHopResponse>,
     handle_auth: bool,
     prior_journal: Option<NetworkObservationJournal>,
     redirect_source: RedirectSource,
@@ -309,17 +257,17 @@ pub(crate) fn accept_navigation_response(
         return Ready(Prepared::Superseded);
     }
     let response = match response {
-        Ok(FetchNavigationResponse::Streaming(response)) => FetchNavigationResponse::Streaming(
+        Ok(NavigationHopResponse::Streaming(response)) => NavigationHopResponse::Streaming(
             navigation::append_prior_network_observations(response, prior_journal),
         ),
-        Ok(FetchNavigationResponse::Captured(response)) => FetchNavigationResponse::Captured(
+        Ok(NavigationHopResponse::Buffered(response)) => NavigationHopResponse::Buffered(
             navigation::append_prior_network_observations(response, prior_journal),
         ),
         Err(error) => return Ready(Prepared::Result(Err(error))),
     };
     let mut output = CommandOutputBuffer::default();
-    if let FetchNavigationResponse::Captured(captured) = &response {
-        let head = captured.response();
+    if let NavigationHopResponse::Buffered(captured) = &response {
+        let head = captured.fetch_result.response();
         if handle_auth
             && matches!(head.status, 401 | 407)
             && let Some(mut challenge) = extract_auth_challenge(&head.headers)
@@ -340,7 +288,7 @@ pub(crate) fn accept_navigation_response(
                     &mut challenge,
                 );
                 let request_cookie_report = head.request_cookie_report.clone();
-                let FetchNavigationResponse::Captured(response) = response else {
+                let NavigationHopResponse::Buffered(response) = response else {
                     unreachable!()
                 };
                 let event = navigation::register_navigation_auth_required_event(
@@ -348,7 +296,7 @@ pub(crate) fn accept_navigation_response(
                     &pending,
                     challenge,
                     request_cookie_report,
-                    response,
+                    response.fetch_result,
                     auth_sessions.into_iter(),
                 );
                 output.extend_background_events_after_messages([event]);
@@ -357,34 +305,38 @@ pub(crate) fn accept_navigation_response(
         }
     }
     let (mut head, journal) = match &response {
-        FetchNavigationResponse::Streaming(response) => {
-            (response.response().head(), response.observation_journal())
-        }
-        FetchNavigationResponse::Captured(response) => {
-            (response.response().head(), response.observation_journal())
-        }
+        NavigationHopResponse::Streaming(resource) => (
+            resource.fetch_result.response().head(),
+            resource.fetch_result.observation_journal(),
+        ),
+        NavigationHopResponse::Buffered(resource) => (
+            resource.fetch_result.response().head(),
+            resource.fetch_result.observation_journal(),
+        ),
     };
     if let Some(handlers) =
         navigation::navigation_response_handlers(conn, &pending, &head.final_url)
     {
         match response {
-            FetchNavigationResponse::Streaming(response) => {
+            NavigationHopResponse::Streaming(resource) => {
+                pending.reserved_service_worker_client = resource.reserved_service_worker_client;
                 navigation::pause_streaming_response_stage_navigation_into_buffer(
                     conn,
                     &mut output,
                     pending,
                     handlers,
-                    response,
+                    resource.fetch_result,
                     redirect_source,
                 )
             }
-            FetchNavigationResponse::Captured(response) => {
+            NavigationHopResponse::Buffered(resource) => {
+                pending.reserved_service_worker_client = resource.reserved_service_worker_client;
                 navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
                     conn,
                     &mut output,
                     pending,
                     handlers,
-                    response,
+                    resource.fetch_result,
                     Some(redirect_source),
                 )
             }
@@ -412,37 +364,35 @@ pub(crate) fn accept_navigation_response(
         false,
     );
     Ready(match response {
-        FetchNavigationResponse::Streaming(response) => Prepared::prepare_streaming(
+        NavigationHopResponse::Streaming(resource) => Prepared::prepare_streaming(
             conn,
             Some(&token),
             &pending.navigation,
-            response,
+            resource,
             progress,
             None,
             None,
-            pending.reserved_service_worker_client,
         ),
-        FetchNavigationResponse::Captured(response) => {
-            let (response, journal) = response.into_parts_with_observation_journal();
-            let (head, body) = response.into_body();
+        NavigationHopResponse::Buffered(resource) => {
+            let fetch_result = resource.fetch_result.map_response(|response| {
+                let (head, body) = response.into_body();
+                let body = body
+                    .try_into_materialized_bytes()
+                    .expect("captured request body");
+                (head, crate::conn::CapturedBody::from_bytes(body))
+            });
             Prepared::Captured(
                 conn.prepare_captured_navigation_response(
                     Some(&token),
                     &pending.navigation,
-                    head,
-                    crate::conn::CapturedBody::from_bytes(
-                        body.try_into_materialized_bytes()
-                            .expect("captured request body"),
-                    ),
-                    journal,
+                    NavigationMainResource {
+                        fetch_result,
+                        reserved_service_worker_client: resource.reserved_service_worker_client,
+                    },
                     progress,
                     None,
                 )
-                .map(|response| {
-                    Box::new(
-                        response.with_service_worker_client(pending.reserved_service_worker_client),
-                    )
-                }),
+                .map(Box::new),
             )
         }
     })
@@ -514,15 +464,14 @@ pub(super) fn prepare_fulfilled_navigation(
         .prepare_captured_navigation_response(
             pending.document_navigation_token.as_ref(),
             &pending.navigation,
-            head,
-            body,
-            journal,
+            NavigationMainResource {
+                fetch_result: NetworkFetchResult::with_observation_journal((head, body), journal),
+                reserved_service_worker_client: pending.reserved_service_worker_client,
+            },
             network::MainDocumentBodyProgressSource::default(),
             interception,
         )
-        .map(|response| {
-            Box::new(response.with_service_worker_client(pending.reserved_service_worker_client))
-        });
+        .map(Box::new);
     Ok(NavigationResponseHop::Ready(
         PreparedFetchNavigationResponse::Captured(response),
     ))

@@ -5,16 +5,13 @@ use super::*;
 /// A captured response's parser inputs and exact renderer reservation. Taking
 /// this value ends protocol state access; preparation owns all of its waits.
 pub(crate) struct PreparedCapturedNavigationResponse {
-    reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
     engine: NavigationEngine,
     page_reservation: Option<RendererDocumentPreparationTarget>,
     load_inputs: TargetNavigationLoadInputs,
     requested_url: Url,
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
-    head: ResponseHead,
-    body: CapturedBody,
-    network_observation_journal: NetworkObservationJournal,
+    resource: NavigationMainResource<(ResponseHead, CapturedBody)>,
     body_progress_source: MainDocumentBodyProgressSource,
 }
 
@@ -46,44 +43,38 @@ impl PreparedNavigationLoadError {
 }
 
 impl PreparedCapturedNavigationResponse {
-    pub(crate) fn with_service_worker_client(
-        mut self,
-        client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    ) -> Self {
-        self.reserved_service_worker_client = client;
-        self
-    }
-
     pub(crate) async fn run(mut self) -> Result<NavigationLoadOutcome> {
-        if super::super::downloads::response_headers_indicate_download(&self.head.headers) {
-            complete_auxiliary_download_response(&self.load_inputs, self.head.clone());
-            let body = self
-                .body
+        let ((head, body), network_observation_journal) = self
+            .resource
+            .fetch_result
+            .into_parts_with_observation_journal();
+        if super::super::downloads::response_headers_indicate_download(&head.headers) {
+            complete_auxiliary_download_response(&self.load_inputs, head.clone());
+            let body = body
                 .process_in_worker(|body| body.materialize_bytes())
                 .await
                 .context("failed to materialize captured download body")?;
             return Ok(NavigationLoadOutcome::download(
                 CdpConnection::build_download_from_raw_response(
-                    RawResponse::from_head_and_body(self.head, body),
-                    self.network_observation_journal,
+                    RawResponse::from_head_and_body(head, body),
+                    network_observation_journal,
                     &self.body_progress_source,
                 ),
             ));
         }
-        if response_status_has_no_content(self.head.status) {
+        if response_status_has_no_content(head.status) {
             return Ok(no_content_navigation_from_response(
-                self.head,
-                self.network_observation_journal,
+                head,
+                network_observation_journal,
                 &self.body_progress_source,
             ));
         }
-        if let Some(client) = self.reserved_service_worker_client.take() {
-            let body = self
-                .body
+        if let Some(client) = self.resource.reserved_service_worker_client {
+            let body = body
                 .process_in_worker(|body| body.materialize_bytes())
                 .await?;
             let response = moli_core::runtime::streaming_raw_response_from_raw_response(
-                RawResponse::from_head_and_body(self.head, body),
+                RawResponse::from_head_and_body(head, body),
             )?;
             return build_navigation_from_streaming_raw_response_with_engine_async(
                 &mut self.engine,
@@ -93,13 +84,17 @@ impl PreparedCapturedNavigationResponse {
                 self.requested_url,
                 self.request_method,
                 self.request_headers,
-                response,
-                self.network_observation_journal,
+                NavigationMainResource {
+                    fetch_result: NetworkFetchResult::with_observation_journal(
+                        response,
+                        network_observation_journal,
+                    ),
+                    reserved_service_worker_client: Some(client),
+                },
                 None,
                 None,
                 self.body_progress_source,
                 None,
-                Some(client),
                 CommittedDocumentResourceSource::Synthetic,
                 RendererReplyBoundary::Stage,
             )
@@ -113,10 +108,10 @@ impl PreparedCapturedNavigationResponse {
             self.requested_url,
             self.request_method,
             self.request_headers,
-            self.head,
-            self.body,
+            head,
+            body,
             self.body_progress_source,
-            self.network_observation_journal,
+            network_observation_journal,
             None,
             false,
             RendererReplyBoundary::Stage,
@@ -191,28 +186,24 @@ impl CdpConnection {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_captured_navigation_response(
         &mut self,
         token: Option<&DocumentNavigationToken>,
         navigation: &NavigationDispatchState,
-        mut head: ResponseHead,
-        body: CapturedBody,
-        network_observation_journal: NetworkObservationJournal,
+        mut resource: NavigationMainResource<(ResponseHead, CapturedBody)>,
         body_progress_source: MainDocumentBodyProgressSource,
         interception: Option<InterceptedResponseKind<'_>>,
     ) -> Result<PreparedCapturedNavigationResponse> {
+        let (head, _) = resource.fetch_result.response_mut();
         let load_inputs =
-            self.prepare_navigation_response_head(token, navigation, &mut head, interception)?;
+            self.prepare_navigation_response_head(token, navigation, head, interception)?;
         Ok(self.prepare_captured_navigation_response_with_load_inputs(
             &navigation.protocol_scope(),
             load_inputs,
             navigation.requested_url.clone(),
             navigation.request_method.clone(),
             navigation.request_headers.clone(),
-            head,
-            body,
-            network_observation_journal,
+            resource,
             body_progress_source,
         ))
     }
@@ -273,27 +264,23 @@ impl CdpConnection {
         requested_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        head: ResponseHead,
-        body: CapturedBody,
-        network_observation_journal: NetworkObservationJournal,
+        resource: NavigationMainResource<(ResponseHead, CapturedBody)>,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
+        let (head, _) = resource.fetch_result.response();
         let page_reservation =
             (!super::super::downloads::response_headers_indicate_download(&head.headers)
                 && !response_status_has_no_content(head.status))
             .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
-            reserved_service_worker_client: None,
             engine,
             page_reservation,
             load_inputs,
             requested_url,
             request_method,
             request_headers,
-            head,
-            body,
-            network_observation_journal,
+            resource,
             body_progress_source,
         }
     }

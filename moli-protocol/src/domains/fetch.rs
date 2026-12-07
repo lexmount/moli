@@ -48,8 +48,8 @@ pub(crate) use crate::conn::PendingFetchAuthNavigation;
 #[cfg(test)]
 pub(crate) use crate::conn::PendingFetchNavigation;
 pub(crate) use document_request::{
-    FetchNavigationResponse, NavigationResponseHop, PreparedFetchNavigationResponse,
-    accept_navigation_response, follow_response_redirect, prepare_navigation_redirect,
+    NavigationResponseHop, PreparedFetchNavigationResponse, accept_navigation_response,
+    follow_response_redirect, prepare_navigation_redirect,
 };
 #[cfg(test)]
 pub(crate) use helpers::encode_basic_auth;

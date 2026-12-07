@@ -1,7 +1,8 @@
 use anyhow::{Result, bail};
 use moli_fetch::{
     NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
-    RedirectInfo, RedirectSource, Request, Response, ResponseHead, StreamingRawResponse,
+    RedirectInfo, RedirectSource, Request, RequestRedirectHandling, Response, ResponseHead,
+    StreamingRawResponse,
 };
 use url::Url;
 
@@ -18,13 +19,36 @@ pub struct NavigationInterception {
     loader: NavigationResourceLoader,
     request: Request,
     navigation_url: Url,
-    manual_redirects: bool,
     opportunistic_https_upgrade: Option<Url>,
 }
 
-pub struct NavigationMainResource {
-    pub fetch_result: NetworkFetchResult<StreamingRawResponse>,
+#[derive(Debug)]
+pub struct NavigationMainResource<R = StreamingRawResponse> {
+    pub fetch_result: NetworkFetchResult<R>,
     pub reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
+}
+
+impl<R> NavigationMainResource<R> {
+    pub fn without_request_observation(response: R) -> Self {
+        Self {
+            fetch_result: NetworkFetchResult::without_request_observation(response),
+            reserved_service_worker_client: None,
+        }
+    }
+}
+
+pub enum NavigationMainResourceHop {
+    /// An HTTP or Service Worker response, or a terminal transport failure.
+    Response {
+        result: Result<Box<NavigationHopResponse>>,
+        source: RedirectSource,
+    },
+    InternalRedirect(Option<NetworkObservationJournal>),
+}
+
+pub enum NavigationHopResponse {
+    Streaming(NavigationMainResource),
+    Buffered(NavigationMainResource<RawResponse>),
 }
 
 struct CancelOnDrop(Option<NavigationResourceLoader>);
@@ -43,7 +67,6 @@ impl NavigationInterception {
             navigation_url: request.url.clone(),
             loader,
             request,
-            manual_redirects: false,
             opportunistic_https_upgrade: None,
         }
     }
@@ -61,8 +84,18 @@ impl NavigationInterception {
     }
 
     /// Return each HTTP redirect to the navigation owner for its next-hop decision.
-    pub fn set_manual_redirects(&mut self, enabled: bool) {
-        self.manual_redirects = enabled;
+    pub fn set_caller_follows_redirects(&mut self, enabled: bool) {
+        use RequestRedirectHandling::{Follow, FollowByCaller};
+        let handling = match (self.request.redirect_handling(), enabled) {
+            (Follow, true) => FollowByCaller,
+            (FollowByCaller, false) => Follow,
+            (handling, _) => handling,
+        };
+        self.request.set_redirect_handling(handling);
+    }
+
+    fn caller_follows_redirects(&self) -> bool {
+        self.request.redirect_handling() == RequestRedirectHandling::FollowByCaller
     }
 
     /// Overrides the current transport hop without changing the document's URL.
@@ -83,26 +116,15 @@ impl NavigationInterception {
     }
 
     pub fn navigation_url(&self, response: &ResponseHead) -> Url {
-        if !self.manual_redirects && response.redirected {
+        if self.request.transport_follows_redirects() && response.redirected {
             response.final_url.clone()
         } else {
             self.navigation_url.clone()
         }
     }
 
-    /// Commits the internal hop before the owner admits the HTTPS request.
-    pub fn follow_https_upgrade_if_needed(&mut self) -> Result<bool> {
-        let Some(redirect) = self.request.same_host_https_upgrade() else {
-            return Ok(false);
-        };
-        let original = redirect.from_url.clone();
-        self.follow_internal_redirect(redirect)?;
-        self.opportunistic_https_upgrade = Some(original);
-        Ok(true)
-    }
-
     /// Called only when the network hop failed without an accepted response.
-    pub fn follow_https_redirect_on_transport_failure(
+    fn follow_https_redirect_on_transport_failure(
         &mut self,
         error: &anyhow::Error,
     ) -> Result<bool> {
@@ -121,10 +143,6 @@ impl NavigationInterception {
         Ok(true)
     }
 
-    pub fn clear_https_upgrade_fallback(&mut self) {
-        self.opportunistic_https_upgrade = None;
-    }
-
     fn follow_internal_redirect(&mut self, redirect: RedirectInfo) -> Result<()> {
         let destination = redirect.to_url.clone();
         self.request.follow_redirect(redirect)?;
@@ -139,14 +157,7 @@ impl NavigationInterception {
                 .request_client()
                 .file_navigation_access(&self.request),
         )?;
-        Ok(if self.manual_redirects {
-            self.request
-                .clone()
-                .with_single_hop()
-                .with_caller_managed_https_upgrades()
-        } else {
-            self.request.clone()
-        })
+        Ok(self.request.clone())
     }
 
     async fn execute<T>(
@@ -185,50 +196,128 @@ impl NavigationInterception {
         .await
     }
 
+    /// Fetches the current admitted hop. The owner admits the next request
+    /// again if either this response or HTTPS recovery produces a redirect.
+    /// A Service Worker dispatch or redirect policy error ends this execution.
+    pub async fn execute_hop(
+        &mut self,
+        runtime: Option<&RendererBrowserContextRuntime>,
+        buffered: bool,
+    ) -> Result<NavigationMainResourceHop> {
+        use NavigationHopResponse::{Buffered, Streaming};
+        use NavigationMainResourceHop::{InternalRedirect, Response};
+
+        if self.caller_follows_redirects()
+            && let Some(redirect) = self.request.same_host_https_upgrade()
+        {
+            let original = redirect.from_url.clone();
+            self.follow_internal_redirect(redirect)?;
+            self.opportunistic_https_upgrade = Some(original);
+            return Ok(InternalRedirect(None));
+        }
+
+        let (reserved_service_worker_client, response) = if let Some(runtime) = runtime {
+            let fetched = runtime
+                .fetch_service_worker_main_resource_for_navigation(&self.request, &self.loader)
+                .await?;
+            (fetched.reserved_client, fetched.response)
+        } else {
+            (None, None)
+        };
+        if let Some(mut response) = response {
+            self.loader.note_service_worker_response_ready()?;
+            self.opportunistic_https_upgrade = None;
+            let source = response.redirect_source();
+            let response = StreamingRawResponse::from_materialized(
+                response.head(),
+                response.take_body_bytes(),
+            );
+            return Ok(Response {
+                result: Ok(Box::new(Streaming(NavigationMainResource {
+                    fetch_result: NetworkFetchResult::without_request_observation(response),
+                    reserved_service_worker_client,
+                }))),
+                source,
+            });
+        }
+
+        let fetched = if buffered {
+            self.fetch_buffered().await.map(|fetch_result| {
+                Buffered(NavigationMainResource {
+                    fetch_result,
+                    reserved_service_worker_client,
+                })
+            })
+        } else {
+            self.fetch_raw_stream().await.map(|fetch_result| {
+                Streaming(NavigationMainResource {
+                    fetch_result,
+                    reserved_service_worker_client,
+                })
+            })
+        };
+        // Only a failed network transfer can trigger HTTPS recovery.
+        match fetched {
+            Err(error)
+                if self.caller_follows_redirects()
+                    && self.follow_https_redirect_on_transport_failure(&error)? =>
+            {
+                Ok(InternalRedirect(
+                    error
+                        .downcast_ref::<NetworkFetchFailureContext>()
+                        .map(|failure| failure.observation_journal().clone()),
+                ))
+            }
+            result => {
+                self.opportunistic_https_upgrade = None;
+                Ok(Response {
+                    result: result.map(Box::new),
+                    source: RedirectSource::Network,
+                })
+            }
+        }
+    }
+
     /// Loads a top-level document when there is no protocol owner to admit each hop.
     pub async fn fetch_main_resource(
         mut self,
         runtime: &RendererBrowserContextRuntime,
     ) -> Result<NavigationMainResource> {
-        self.set_manual_redirects(matches!(self.request.url.scheme(), "http" | "https"));
+        self.set_caller_follows_redirects(matches!(self.request.url.scheme(), "http" | "https"));
         let mut observations = NetworkObservationJournal::default();
         loop {
-            self.follow_https_upgrade_if_needed()?;
-            let service_worker = runtime
-                .fetch_service_worker_main_resource_for_navigation(&self.request, &self.loader)
-                .await?;
-            let (fetched, source) = if let Some(mut response) = service_worker.response {
-                self.loader.note_service_worker_response_ready()?;
-                let source = response.redirect_source();
-                let response = StreamingRawResponse::from_materialized(
-                    response.head(),
-                    response.take_body_bytes(),
-                );
-                (
-                    NetworkFetchResult::without_request_observation(response),
-                    source,
-                )
-            } else {
-                let response = match self.fetch_main_resource_network_hop().await {
-                    Ok(response) => response,
-                    Err(mut error) => {
-                        if self.follow_https_redirect_on_transport_failure(&error)? {
-                            if let Some(failure) =
-                                error.downcast_ref::<NetworkFetchFailureContext>()
-                            {
-                                observations.append(failure.observation_journal().clone());
-                            }
-                            continue;
-                        }
-                        if let Some(failure) = error.downcast_mut::<NetworkFetchFailureContext>() {
-                            failure.prepend_observation_journal(observations);
-                        }
-                        return Err(error);
+            let buffered = self.request.auth_requires_buffered_transport();
+            let (result, source) = match self.execute_hop(Some(runtime), buffered).await {
+                Ok(NavigationMainResourceHop::Response { result, source }) => (result, source),
+                Ok(NavigationMainResourceHop::InternalRedirect(journal)) => {
+                    if let Some(journal) = journal {
+                        observations.append(journal);
                     }
-                };
-                (response, RedirectSource::Network)
+                    continue;
+                }
+                Err(error) => (Err(error), RedirectSource::Network),
             };
-            let (response, journal) = fetched.into_parts_with_observation_journal();
+            let resource = match result.map(|response| *response) {
+                Ok(NavigationHopResponse::Streaming(resource)) => resource,
+                Ok(NavigationHopResponse::Buffered(resource)) => {
+                    let (response, journal) =
+                        resource.fetch_result.into_parts_with_observation_journal();
+                    let response = StreamingRawResponse::from_materialized_raw_response(response)?;
+                    NavigationMainResource {
+                        fetch_result: NetworkFetchResult::with_observation_journal(
+                            response, journal,
+                        ),
+                        reserved_service_worker_client: resource.reserved_service_worker_client,
+                    }
+                }
+                Err(mut error) => {
+                    if let Some(failure) = error.downcast_mut::<NetworkFetchFailureContext>() {
+                        failure.prepend_observation_journal(observations);
+                    }
+                    return Err(error);
+                }
+            };
+            let (response, journal) = resource.fetch_result.into_parts_with_observation_journal();
             let extra_info = !response.from_cache
                 && journal.has_response_observation_for_redirect_hop(response.redirect_chain.len());
             observations.append(journal);
@@ -240,25 +329,9 @@ impl NavigationInterception {
             }
             return Ok(NavigationMainResource {
                 fetch_result: NetworkFetchResult::with_observation_journal(response, observations),
-                reserved_service_worker_client: service_worker.reserved_client,
+                reserved_service_worker_client: resource.reserved_service_worker_client,
             });
         }
-    }
-
-    async fn fetch_main_resource_network_hop(
-        &self,
-    ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
-        if !self.request.auth_requires_buffered_transport() {
-            return self.fetch_raw_stream().await;
-        }
-        let (response, observations) = self
-            .fetch_buffered()
-            .await?
-            .into_parts_with_observation_journal();
-        Ok(NetworkFetchResult::with_observation_journal(
-            StreamingRawResponse::from_materialized_raw_response(response)?,
-            observations,
-        ))
     }
 
     /// Prepares an owned transfer future while keeping redirect state with its owner.
@@ -320,7 +393,7 @@ impl NavigationInterception {
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<Option<RedirectInfo>> {
         self.request.observe_redirect_requests(&head.redirect_chain);
-        if !self.manual_redirects {
+        if !self.caller_follows_redirects() {
             return Ok(None);
         }
         Self::redirect_destination(head, self.request.redirect_count())?
@@ -362,7 +435,7 @@ impl NavigationInterception {
         redirect.response_extra_info = response_extra_info;
         self.request.follow_redirect(redirect.clone())?;
         self.loader.restart_after_response()?;
-        self.clear_https_upgrade_fallback();
+        self.opportunistic_https_upgrade = None;
         self.navigation_url = next_url;
         Ok(redirect)
     }
