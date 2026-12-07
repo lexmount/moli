@@ -2405,6 +2405,12 @@ pub(super) struct HtmlDetailsElementPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLDialogElement, enumerable)]
 pub(super) struct HtmlDialogElementPrototypeDeclaration {
     #[webapi(
+        accessor_property = "closedBy",
+        getter = dialog_closed_by_getter_function,
+        setter = dialog_closed_by_setter_function
+    )]
+    closed_by: (),
+    #[webapi(
         accessor_property,
         getter = dialog_open_getter_function,
         setter = dialog_open_setter_function

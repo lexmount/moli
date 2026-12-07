@@ -6,7 +6,7 @@ use crate::{
         RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
         RendererPageUserInteractionEventKind,
     },
-    util::v8_string,
+    util::{v8_string, v8str},
     webidl,
 };
 
@@ -14,6 +14,7 @@ use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
 };
 use super::popover::close_open_auto_popovers;
+use super::reflection::set_dom_string_attribute_property_on_object;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
     construct_simple_event, dispatch_public_event, html_element_getter_receiver,
@@ -290,6 +291,64 @@ fn dialog_is_modal(runtime: &PageScriptHost, handle: DomHandle) -> bool {
         .is_some_and(|element| element.dialog_modal())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogClosedBy {
+    Any,
+    CloseRequest,
+    None,
+}
+
+impl DialogClosedBy {
+    fn for_dialog(runtime: &PageScriptHost, handle: DomHandle) -> Self {
+        let value = runtime
+            .dom_host()
+            .get_attribute_ns(handle, None, "closedby");
+        match value.as_deref() {
+            Some(value) if value.eq_ignore_ascii_case("any") => Self::Any,
+            Some(value) if value.eq_ignore_ascii_case("closerequest") => Self::CloseRequest,
+            Some(value) if value.eq_ignore_ascii_case("none") => Self::None,
+            _ if dialog_is_modal(runtime, handle) => Self::CloseRequest,
+            _ => Self::None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::CloseRequest => "closerequest",
+            Self::None => "none",
+        }
+    }
+}
+
+pub(super) fn dialog_closed_by_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Ok((runtime_ptr, handle)) = dialog_runtime_and_handle_from_object(scope, args.this())
+    else {
+        return;
+    };
+    let closed_by = DialogClosedBy::for_dialog(unsafe { &*runtime_ptr }, handle);
+    rv.set(v8str(scope, closed_by.as_str()).into());
+}
+
+pub(super) fn dialog_closed_by_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    set_dom_string_attribute_property_on_object(
+        scope,
+        args.this(),
+        "closedby",
+        args.get(0),
+        "HTMLDialogElement",
+        "closedBy",
+    );
+}
+
 pub(super) fn details_open_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -538,10 +597,7 @@ impl DialogCloseRequest {
     }
 
     fn is_enabled(&self, runtime: &PageScriptHost) -> bool {
-        !runtime
-            .dom_host()
-            .get_attribute_ns(self.dialog, None, "closedby")
-            .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+        DialogClosedBy::for_dialog(runtime, self.dialog) != DialogClosedBy::None
     }
 }
 
