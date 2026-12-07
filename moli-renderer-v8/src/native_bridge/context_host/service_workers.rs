@@ -5,7 +5,7 @@ use super::{
 use crate::context_bootstrap::ServiceWorkerWindowObjects;
 use crate::frame_owner_model::FrameDocumentTaskOwner;
 use crate::pending_ledger::{PendingEntry, PendingLedger};
-use crate::runtime::ServiceWorkerControlState;
+use crate::runtime::{RendererReservedServiceWorkerClient, ServiceWorkerControlState};
 use crate::service_worker_request_ids::{
     ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerReadyRequestId,
     ServiceWorkerRegistrationRequestId, ServiceWorkerUnregisterRequestId,
@@ -1452,6 +1452,7 @@ impl PageScriptHost {
         &mut self,
         document_owner: crate::native_bridge::LightweightPopupDocumentOwner,
         document_url: Url,
+        reserved_client: Option<RendererReservedServiceWorkerClient>,
     ) -> Option<ServiceWorkerClientId> {
         if !self.lightweight_popup_document_owner_is_current(document_owner) {
             tracing::debug!(
@@ -1466,6 +1467,30 @@ impl PageScriptHost {
             .storage_context_for_lightweight_popup(popup_id)
             .map(|context| context.storage_key().serialized_storage_key())
             .unwrap_or_else(|| service_worker_first_party_storage_key(&document_url));
+        let owner = Some(WindowDocumentOwner::LightweightPopup(document_owner));
+        if let Some(client_id) = reserved_client.map(RendererReservedServiceWorkerClient::release)
+            && self
+                .browser_context_runtime
+                .update_service_worker_client_document_and_page_endpoint(
+                    client_id,
+                    document_url.clone(),
+                    storage_key.clone(),
+                    ServiceWorkerClientFrameType::TopLevel,
+                    owner,
+                    self.service_worker_task_sender(),
+                    None,
+                )
+        {
+            if let Some(previous_id) = self
+                .service_worker_popup_clients
+                .insert(popup_id, client_id)
+                && previous_id != client_id
+            {
+                self.browser_context_runtime
+                    .unregister_service_worker_client(previous_id);
+            }
+            return Some(client_id);
+        }
         if let Some(client_id) = self.service_worker_popup_clients.get(&popup_id).copied() {
             self.browser_context_runtime
                 .update_service_worker_client_document(
@@ -1473,7 +1498,7 @@ impl PageScriptHost {
                     document_url,
                     storage_key,
                     ServiceWorkerClientFrameType::TopLevel,
-                    Some(WindowDocumentOwner::LightweightPopup(document_owner)),
+                    owner,
                 );
             return Some(client_id);
         }
@@ -1481,7 +1506,7 @@ impl PageScriptHost {
             document_url,
             storage_key,
             ServiceWorkerClientFrameType::TopLevel,
-            Some(WindowDocumentOwner::LightweightPopup(document_owner)),
+            owner,
             self.service_worker_task_sender(),
             None,
         );
@@ -1866,7 +1891,7 @@ impl PageScriptHost {
             document_owner,
         };
         if self
-            .register_or_update_service_worker_popup_client(document_owner, document_url)
+            .register_or_update_service_worker_popup_client(document_owner, document_url, None)
             .is_none()
         {
             self.dispatch_service_worker_clients_open_window_popup_result(pending, Ok(None));

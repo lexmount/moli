@@ -981,6 +981,7 @@ impl PageScriptHost {
             let _ = self.register_or_update_service_worker_popup_client(
                 initial_document_owner,
                 initial_url.clone(),
+                None,
             );
         }
         if moli_url::is_about_blank(&initial_url)
@@ -2498,7 +2499,10 @@ impl PageScriptHost {
             };
             let completion = PopupDocumentLoadCompletion::new(
                 target,
-                Ok(PopupDocumentLoadOutcome::Loaded(Box::new(loaded))),
+                Ok(PopupDocumentLoadOutcome::Loaded {
+                    document: Box::new(loaded),
+                    reserved_service_worker_client: None,
+                }),
             );
             if self
                 .resource_completion_tx
@@ -2521,27 +2525,29 @@ impl PageScriptHost {
             use anyhow::Context as _;
 
             let result: Result<PopupDocumentLoadOutcome> = async {
-                let response = match response {
+                let (response, reserved_service_worker_client) = match response {
                     Some(receiver) => {
                         let response = receiver
                             .await
                             .context("auxiliary navigation was cancelled")??;
                         task_resource_loader.note_external_response_ready()?;
-                        response
+                        (response, None)
                     }
                     None => {
-                        crate::network::navigation::NavigationInterception::new(
+                        let resource = crate::network::navigation::NavigationInterception::new(
                             task_resource_loader.clone(),
                             request
                                 .with_request_origin(request_origin)
                                 .with_top_level_navigation_cookie_context(),
                         )
                         .fetch_main_resource(&browser_context_runtime)
-                        .await?
-                        .fetch_result
-                        .into_response()
-                        .into_materialized_raw_response()
-                        .await?
+                        .await?;
+                        let response = resource
+                            .fetch_result
+                            .into_response()
+                            .into_materialized_raw_response()
+                            .await?;
+                        (response, resource.reserved_service_worker_client)
                     }
                 };
                 let head = response.head();
@@ -2573,16 +2579,17 @@ impl PageScriptHost {
                     &head.headers,
                     &head.final_url,
                 );
-                Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
-                    LoadedChildDocument {
+                Ok(PopupDocumentLoadOutcome::Loaded {
+                    document: Box::new(LoadedChildDocument {
                         final_url: head.final_url,
                         policy_container,
                         content_type,
                         character_set: character_set.to_owned(),
                         markup,
                         document_network: None,
-                    },
-                )))
+                    }),
+                    reserved_service_worker_client,
+                })
             }
             .await;
             let _ =
@@ -2696,8 +2703,11 @@ impl PageScriptHost {
                 self.finish_service_worker_clients_open_window_popup(document_owner);
                 return PopupDocumentLoadApplication::Applied { body_activity };
             }
-            Ok(PopupDocumentLoadOutcome::Loaded(loaded)) => {
-                let mut loaded = *loaded;
+            Ok(PopupDocumentLoadOutcome::Loaded {
+                document,
+                reserved_service_worker_client,
+            }) => {
+                let mut loaded = *document;
                 let opener_sandbox = self
                     .lightweight_popup_record(popup_id)
                     .and_then(|record| record.opener_sandbox_policy);
@@ -2741,6 +2751,7 @@ impl PageScriptHost {
                     let _ = self.register_or_update_service_worker_popup_client(
                         document_owner,
                         final_url.clone(),
+                        reserved_service_worker_client,
                     );
                 } else {
                     self.unregister_service_worker_popup_client(popup_id);

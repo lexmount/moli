@@ -1220,16 +1220,17 @@ mod tests {
                     1,
                 ),
             ),
-            Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
-                LoadedChildDocument {
+            Ok(PopupDocumentLoadOutcome::Loaded {
+                document: Box::new(LoadedChildDocument {
                     final_url: Url::parse("https://example.test/popup").unwrap(),
                     policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                     content_type: Some("text/html".to_owned()),
                     character_set: "UTF-8".to_owned(),
                     document_network: None,
                     markup: "<!doctype html><main>popup</main>".to_owned(),
-                },
-            ))),
+                }),
+                reserved_service_worker_client: None,
+            }),
         )
     }
 
