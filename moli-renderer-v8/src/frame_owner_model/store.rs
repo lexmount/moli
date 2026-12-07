@@ -424,6 +424,41 @@ impl FrameOwnerStore {
         url: Url,
         base_url: Url,
     ) -> Option<MainDocumentOwnerTransition> {
+        let current = self.current_main_owner_snapshot()?;
+        let is_initial_empty = self
+            .documents
+            .get(&current.document_id)?
+            .creation_kind
+            .is_initial_empty();
+        self.replace_main_document_with_kind(
+            document_handle,
+            url,
+            base_url,
+            DocumentCreationKind::DocumentOpen { is_initial_empty },
+        )
+    }
+
+    pub(crate) fn replace_main_document_for_javascript_url(
+        &mut self,
+        document_handle: DomHandle,
+        url: Url,
+        base_url: Url,
+    ) -> Option<MainDocumentOwnerTransition> {
+        self.replace_main_document_with_kind(
+            document_handle,
+            url,
+            base_url,
+            DocumentCreationKind::JavascriptUrl,
+        )
+    }
+
+    fn replace_main_document_with_kind(
+        &mut self,
+        document_handle: DomHandle,
+        url: Url,
+        base_url: Url,
+        creation_kind: DocumentCreationKind,
+    ) -> Option<MainDocumentOwnerTransition> {
         let transition = self.prepare_main_document_owner_transition(
             DocumentInspectorBindingTransition::Preserved,
         )?;
@@ -432,13 +467,7 @@ impl FrameOwnerStore {
             document_handle,
             url,
             base_url,
-            DocumentCreationKind::DocumentOpen {
-                is_initial_empty: self
-                    .documents
-                    .get(&transition.retired_owner().document_id)?
-                    .creation_kind
-                    .is_initial_empty(),
-            },
+            creation_kind,
         )?;
         self.pending_main_document_owner_transitions
             .push_back(transition);
