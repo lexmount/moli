@@ -156,7 +156,7 @@ fn initialize<'s>(
     };
     let param = audio_param(scope, kind.default_value(), min, max);
     let value = f64::from(options.value as f32).clamp(min, max);
-    define_non_enumerable_number_property(scope, param, "value", value);
+    audio_param::set_value(scope, param, value as f32);
     set_private_value(scope, node, PARAM, param.into());
     graph::mark_unsupported_processor(scope, node);
     true

@@ -146,19 +146,8 @@ fn initialize<'s>(
     let frequency = audio_param(scope, 440.0, -nyquist, nyquist);
     let detune = detune_param(scope);
     // Keep the AudioParam's default metadata independent of its initial value.
-    define_non_enumerable_number_property(
-        scope,
-        frequency,
-        "value",
-        controls.frequency.clamp(-nyquist, nyquist),
-    );
-    let detune_limit = (1200.0_f32 * f32::MAX.log2()) as f64;
-    define_non_enumerable_number_property(
-        scope,
-        detune,
-        "value",
-        controls.detune.clamp(-detune_limit, detune_limit),
-    );
+    audio_param::set_value(scope, frequency, controls.frequency as f32);
+    audio_param::set_value(scope, detune, controls.detune as f32);
     set_private_value(scope, oscillator, FREQUENCY, frequency.into());
     set_private_value(scope, oscillator, DETUNE, detune.into());
     set_type(scope, oscillator, controls.kind);
@@ -327,4 +316,32 @@ pub fn needs_rendering_backend<'s>(
     web_api_interfaces::OscillatorNode::is_instance(scope, node)
         && get_private_value(scope, node, TYPE)
             .is_some_and(|value| value.to_rust_string_lossy(scope) == "custom")
+}
+
+pub(super) fn render_oscillator<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    start: f64,
+    stop: f64,
+    rate: f64,
+) -> dsp::Oscillator {
+    let kind = get_private_value(scope, node, TYPE)
+        .expect("Oscillator type")
+        .to_rust_string_lossy(scope);
+    let waveform = match kind.as_str() {
+        "square" => dsp::Waveform::Square,
+        "sawtooth" => dsp::Waveform::Sawtooth,
+        "triangle" => dsp::Waveform::Triangle,
+        _ => dsp::Waveform::Sine,
+    };
+    let frequency = web_audio_object_slot(scope, node, FREQUENCY).expect("Oscillator frequency");
+    let detune = web_audio_object_slot(scope, node, DETUNE).expect("Oscillator detune");
+    dsp::Oscillator::new(
+        waveform,
+        audio_param::render_value(scope, frequency, rate),
+        audio_param::render_value(scope, detune, rate),
+        start,
+        stop,
+        rate,
+    )
 }

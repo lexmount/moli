@@ -49,7 +49,6 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
 
     let context = args.this();
     let destination = audio_destination_node(scope, context);
-    let compressors = v8::Array::new(scope, 0);
     let modules = new_web_audio_map_object(scope);
     let module_list = v8::Array::new(scope, 0);
     let processors = new_web_audio_map_object(scope);
@@ -76,7 +75,6 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
         length,
         sample_rate,
         f64::from(options.number_of_channels),
-        compressors,
         "suspended",
         destination,
     )
@@ -90,7 +88,13 @@ pub(super) fn render_quantum_size_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let quantum = web_audio_number_slot(scope, args.this(), RENDER_QUANTUM_SIZE)
-        .unwrap_or(f64::from(DEFAULT_QUANTUM));
-    rv.set(v8::Number::new(scope, quantum).into());
+    rv.set_uint32(render_quantum(scope, args.this()) as u32);
+}
+
+pub(super) fn render_quantum<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> usize {
+    web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE).unwrap_or(f64::from(DEFAULT_QUANTUM))
+        as usize
 }

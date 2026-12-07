@@ -90,20 +90,14 @@ fn initialize<'s>(
     value: f32,
 ) -> bool {
     let gain = audio_param(scope, 1.0, f32::MIN as f64, f32::MAX as f64);
-    if gain.create_data_property(
-        scope,
-        v8str(scope, "value").into(),
-        v8::Number::new(scope, f64::from(value)).into(),
-    ) != Some(true)
-        || GainNodeObjectDeclaration::new(gain)
-            .initialize(scope, node)
-            .is_err()
+    audio_param::set_value(scope, gain, value);
+    if GainNodeObjectDeclaration::new(gain)
+        .initialize(scope, node)
+        .is_err()
     {
         return false;
     }
     graph::initialize_node(scope, node, context);
-    // The legacy oscillator signal is not a Gain processor. Preserve the
-    // explicit unsupported-rendering boundary until PCM processing exists.
     graph::mark_unsupported_processor(scope, node);
     true
 }

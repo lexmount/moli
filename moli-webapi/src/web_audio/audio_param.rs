@@ -2,15 +2,17 @@ use super::*;
 use crate::interfaces as web_api_interfaces;
 
 const DEFAULT_VALUE: &str = "__moliAudioParamDefaultValue";
+const VALUE: &str = "__moliAudioParamValue";
 const MIN_VALUE: &str = "__moliAudioParamMinValue";
 const MAX_VALUE: &str = "__moliAudioParamMaxValue";
+const SCHEDULE: &str = "__moliAudioParamSchedule";
 const AUTOMATION_RATE: &str = "__moliAudioParamAutomationRate";
 const FIXED_AUTOMATION_RATE: &str = "__moliAudioParamFixedAutomationRate";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::AudioParam)]
 struct AudioParamObjectDeclaration {
-    #[webapi(data_property)]
+    #[webapi(slot = VALUE)]
     value: f64,
     #[webapi(slot = DEFAULT_VALUE)]
     default_value: f64,
@@ -25,6 +27,8 @@ struct AudioParamObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioParam, enumerable)]
 struct AudioParamPrototypeDeclaration {
+    #[webapi(accessor_property, getter = value_getter, setter = value_setter)]
+    value: (),
     #[webapi(accessor_property, getter = default_value)]
     default_value: (),
     #[webapi(accessor_property, getter = min_value)]
@@ -70,6 +74,129 @@ pub fn initialize_rate<'s>(
     let fixed = v8::Boolean::new(scope, fixed);
     set_private_value(scope, param, AUTOMATION_RATE, rate.into());
     set_private_value(scope, param, FIXED_AUTOMATION_RATE, fixed.into());
+}
+
+pub(super) fn set_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    value: f32,
+) {
+    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
+    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
+    set_web_audio_number_slot(scope, param, VALUE, f64::from(value).clamp(min, max));
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.value")]
+struct ValueArgs {
+    #[webidl(required)]
+    value: f32,
+}
+
+fn value_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    read_metadata(scope, args, rv, VALUE);
+}
+
+fn value_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    if let Some(parsed) = webidl::parse_args::<ValueArgs>(scope, &args) {
+        set_value(scope, args.this(), parsed.value);
+    }
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.setValueAtTime")]
+struct SetValueAtTimeArgs {
+    #[webidl(required)]
+    value: f32,
+    #[webidl(required)]
+    start_time: f64,
+}
+
+fn audio_param_set_value_at_time_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<SetValueAtTimeArgs>(scope, &args) else {
+        return;
+    };
+    let param = args.this();
+    if web_audio_number_slot(scope, param, VALUE).is_none() {
+        throw_type_error(scope, "Illegal invocation: expected an AudioParam.");
+        return;
+    }
+    if parsed.start_time < 0.0 {
+        throw_range_error(scope, "AudioParam start time must not be negative.");
+        return;
+    }
+    if parsed.start_time == 0.0 {
+        set_value(scope, param, parsed.value);
+    } else {
+        let schedule = web_audio_array_slot(scope, param, SCHEDULE).unwrap_or_else(|| {
+            let schedule = v8::Array::new(scope, 0);
+            set_private_value(scope, param, SCHEDULE, schedule.into());
+            schedule
+        });
+        let event = v8::Array::new_with_elements(
+            scope,
+            &[
+                v8::Number::new(scope, parsed.start_time).into(),
+                v8::Number::new(scope, f64::from(parsed.value)).into(),
+            ],
+        );
+        let index = v8::Integer::new_from_unsigned(scope, schedule.length())
+            .to_string(scope)
+            .expect("native array index should stringify");
+        let _ = schedule.create_data_property(scope, index.into(), event.into());
+    }
+    rv.set(param.into());
+}
+
+pub(super) fn render_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    rate: f64,
+) -> dsp::Param {
+    let value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value") as f32;
+    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
+    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
+    let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
+        .is_some_and(|value| value.strict_equals(v8str(scope, "k-rate").into()));
+    let mut events = Vec::new();
+    if let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) {
+        for index in 0..schedule.length() {
+            let Some(event) = schedule
+                .get_index(scope, index)
+                .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+            else {
+                continue;
+            };
+            let time = event
+                .get_index(scope, 0)
+                .and_then(|value| value.number_value(scope))
+                .expect("AudioParam event time");
+            let value = event
+                .get_index(scope, 1)
+                .and_then(|value| value.number_value(scope))
+                .expect("AudioParam event value");
+            events.push((time, value.clamp(min, max) as f32));
+        }
+        // Stable ordering makes the last event win at each timestamp.
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let events = events
+        .into_iter()
+        .map(|(time, value)| (dsp::first_frame(time, rate), value))
+        .collect();
+    dsp::Param::new(value, events, k_rate)
 }
 
 fn automation_rate_getter<'s>(

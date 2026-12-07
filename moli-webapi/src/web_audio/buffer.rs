@@ -107,11 +107,7 @@ fn initialize_empty<'s>(
     options: Options,
 ) {
     let channels: Vec<_> = (0..options.number_of_channels)
-        .map(|_| {
-            let data = build_channel_data_view(scope, options.length as usize, false);
-            v8::Local::<v8::Float32Array>::try_from(data)
-                .expect("Channel data should be Float32Array")
-        })
+        .map(|_| channel_view(scope, vec![0; options.length as usize * size_of::<f32>()]))
         .collect();
     initialize(
         scope,
@@ -186,23 +182,40 @@ fn new_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object>
     buffer
 }
 
-pub fn rendered<'s>(
+pub(super) fn rendered<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: usize,
     sample_rate: f64,
-    channels: u32,
-    has_input: bool,
+    channels: Vec<Vec<u8>>,
 ) -> v8::Local<'s, v8::Object> {
-    let data: Vec<_> = (0..channels)
-        .map(|_| {
-            let data = build_channel_data_view(scope, length, has_input);
-            v8::Local::<v8::Float32Array>::try_from(data)
-                .expect("Channel data should be Float32Array")
-        })
+    let data: Vec<_> = channels
+        .into_iter()
+        .map(|bytes| channel_view(scope, bytes))
         .collect();
     let buffer = new_object(scope);
     initialize(scope, buffer, length as u32, sample_rate, &data);
     buffer
+}
+
+pub(super) fn sample_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    samples: Vec<f32>,
+) -> v8::Local<'s, v8::Float32Array> {
+    channel_view(
+        scope,
+        samples.into_iter().flat_map(f32::to_ne_bytes).collect(),
+    )
+}
+
+fn channel_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bytes: Vec<u8>,
+) -> v8::Local<'s, v8::Float32Array> {
+    let length = bytes.len() / size_of::<f32>();
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
+    v8::Float32Array::new(scope, buffer, 0, length)
+        .expect("Float32Array construction should succeed")
 }
 
 pub fn sample_rate<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::Object>) -> f64 {

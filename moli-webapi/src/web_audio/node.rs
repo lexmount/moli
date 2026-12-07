@@ -165,6 +165,32 @@ pub fn output_count<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8
     web_audio_number_slot(scope, node, OUTPUT_COUNT).unwrap_or(0.0) as u32
 }
 
+pub(super) fn render_channels<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    destination_count: Option<usize>,
+) -> dsp::Channels {
+    let count = destination_count.unwrap_or_else(|| {
+        web_audio_number_slot(scope, node, CHANNEL_COUNT).expect("Audio node channel count")
+            as usize
+    });
+    let mode = get_private_value(scope, node, CHANNEL_MODE)
+        .expect("Audio node channel mode")
+        .to_rust_string_lossy(scope);
+    let mode = match mode.as_str() {
+        "explicit" => dsp::ChannelMode::Explicit,
+        "clamped-max" => dsp::ChannelMode::ClampedMax,
+        _ => dsp::ChannelMode::Max,
+    };
+    let speakers = get_private_value(scope, node, INTERPRETATION)
+        .is_some_and(|value| value.strict_equals(v8str(scope, "speakers").into()));
+    dsp::Channels {
+        count,
+        mode,
+        speakers,
+    }
+}
+
 fn fixed_channel_count<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,

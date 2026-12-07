@@ -1,10 +1,7 @@
-//! Minimal connection/start bookkeeping for the existing audio backend.
-//!
-//! Reachability can establish silence without pretending to implement DSP. Keep
-//! connections in native slots, handle cycles, and snapshot input availability
-//! before completion callbacks can disconnect or reconnect nodes.
+//! Audio connections, source schedules, and the host adapter for offline DSP.
 
 use super::*;
+use std::collections::HashMap;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
@@ -17,7 +14,6 @@ const EDGE_OUTPUT: &str = "__moliAudioConnectionOutput";
 const EDGE_INPUT: &str = "__moliAudioConnectionInput";
 const START_TIME: &str = "__moliAudioSourceStartTime";
 const STOP_TIME: &str = "__moliAudioSourceStopTime";
-const RENDERED_INPUT: &str = "__moliAudioNodeRenderedInput";
 const UNSUPPORTED_PROCESSOR: &str = "__moliAudioNodeNeedsProcessingBackend";
 const UNSUPPORTED_GENERATOR: &str = "__moliAudioNodeNeedsGenerationBackend";
 
@@ -254,7 +250,7 @@ pub fn connect<'s>(
     set_web_audio_number_slot(scope, record, EDGE_INPUT, f64::from(input));
     add_edge(scope, source, OUTPUTS, record);
     add_edge(scope, destination, INPUTS, record);
-    if get_private_value(scope, destination, ANALYSER_FFT_SIZE_SLOT).is_some() {
+    if get_private_value(scope, destination, analyser::FFT_SIZE).is_some() {
         // Track candidates for offline automatic pull: analysers with input
         // can process even without an output connection.
         add_edge(scope, context, ANALYSERS, destination);
@@ -299,7 +295,7 @@ pub fn disconnect<'s>(scope: &mut v8::PinScope<'s, '_>, args: &v8::FunctionCallb
     for connection in selected {
         remove_edge(scope, source, OUTPUTS, connection.record);
         remove_edge(scope, connection.destination, INPUTS, connection.record);
-        if get_private_value(scope, connection.destination, ANALYSER_FFT_SIZE_SLOT).is_some()
+        if get_private_value(scope, connection.destination, analyser::FFT_SIZE).is_some()
             && objects(scope, connection.destination, INPUTS).is_empty()
         {
             remove_edge(scope, context, ANALYSERS, connection.destination);
@@ -408,98 +404,158 @@ pub fn stop_source<'s>(
     set_web_audio_number_slot(scope, node, STOP_TIME, when);
 }
 
-fn has_started_source<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    end_time: f64,
-) -> Option<bool> {
-    let mut pending = vec![node];
-    let mut has_input = false;
-    let mut visited = Vec::new();
-    while let Some(node) = pending.pop() {
-        if visited.contains(&node) {
-            continue;
-        }
-        visited.push(node);
-        if get_private_value(scope, node, UNSUPPORTED_GENERATOR)
-            .is_some_and(|value| value.boolean_value(scope))
-        {
-            throw_dom_exception(
-                scope,
-                "NotSupportedError",
-                9,
-                "Signal generation for this audio node is not implemented.",
-            );
-            return None;
-        }
-        let active = web_audio_number_slot(scope, node, START_TIME).is_some_and(|start| {
-            start < end_time
-                && web_audio_number_slot(scope, node, STOP_TIME).is_some_and(|stop| stop > start)
-        });
-        if active {
-            if source::needs_rendering_backend(scope, node) {
-                throw_dom_exception(
-                    scope,
-                    "NotSupportedError",
-                    9,
-                    "PCM rendering for this audio source is not implemented.",
-                );
-                return None;
-            }
-            // Only the pre-existing oscillator backend supplies its synthetic
-            // signal. A null-buffer source must continue to render silence.
-            has_input |= web_api_interfaces::OscillatorNode::is_instance(scope, node);
-        }
-        pending.extend(input_nodes(scope, node));
-    }
-    Some(has_input)
+pub struct OfflineRender<'s> {
+    pub buffer: v8::Local<'s, v8::Object>,
+    pub observations: v8::Local<'s, v8::Array>,
 }
 
-pub fn prepare_offline_render<'s>(
+pub fn render_offline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    end_time: f64,
-) -> Option<bool> {
-    let destination = web_audio_object_slot(scope, context, DESTINATION);
-    let mut pending: Vec<_> = objects(scope, context, ANALYSERS)
-        .into_iter()
-        .filter(|node| objects(scope, *node, OUTPUTS).is_empty())
-        .collect();
-    pending.extend(destination);
-    let mut visited = Vec::new();
-    let mut rendered_inputs = Vec::new();
-    while let Some(node) = pending.pop() {
-        if visited.contains(&node) {
-            continue;
+    quantum: usize,
+) -> Option<OfflineRender<'s>> {
+    let length = web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)? as usize;
+    let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)?;
+    let channels =
+        web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)? as usize;
+    let destination = web_audio_object_slot(scope, context, DESTINATION)?;
+    let mut objects_by_id = vec![destination];
+    let mut ids = HashMap::from([(destination, 0)]);
+    for analyser in objects(scope, context, ANALYSERS) {
+        // Analyser nodes can be pulled even without an output connection.
+        if objects(scope, analyser, OUTPUTS).is_empty() {
+            ids.insert(analyser, objects_by_id.len());
+            objects_by_id.push(analyser);
         }
-        visited.push(node);
-        pending.extend(input_nodes(scope, node));
-        let has_input = has_started_source(scope, node, end_time)?;
-        if has_input
-            && get_private_value(scope, node, UNSUPPORTED_PROCESSOR)
-                .is_some_and(|value| value.boolean_value(scope))
-        {
-            throw_dom_exception(
-                scope,
-                "NotSupportedError",
-                9,
-                "Signal processing for this audio node is not implemented.",
-            );
+    }
+    let mut graph = Vec::new();
+    while let Some(&node) = objects_by_id.get(graph.len()) {
+        let is_destination = node == destination;
+        let inputs = input_nodes(scope, node)
+            .into_iter()
+            .map(|input| {
+                *ids.entry(input).or_insert_with(|| {
+                    let id = objects_by_id.len();
+                    objects_by_id.push(input);
+                    id
+                })
+            })
+            .collect();
+        graph.push(dsp::Node {
+            inputs,
+            channels: node::render_channels(scope, node, is_destination.then_some(channels)),
+            processor: if is_destination {
+                dsp::Processor::Destination
+            } else {
+                processor(scope, node, length, rate)
+            },
+        });
+    }
+
+    let rendered = match dsp::render(graph, 0, length, rate, quantum) {
+        Ok(rendered) => rendered,
+        Err(error) => {
+            let message = match error {
+                dsp::RenderError::Unsupported => {
+                    "Offline PCM rendering for this audio graph is not implemented."
+                }
+                dsp::RenderError::Capacity => "The requested offline audio render is too large.",
+            };
+            throw_dom_exception(scope, "NotSupportedError", 9, message);
             return None;
         }
-        rendered_inputs.push((node, has_input));
-    }
-    // Reject unsupported processing before committing any render snapshot.
-    for (node, has_input) in rendered_inputs {
-        let flag = v8::Boolean::new(scope, has_input);
-        set_private_value(scope, node, RENDERED_INPUT, flag.into());
-    }
-    Some(destination.is_some_and(|node| rendered_with_input(scope, node)))
+    };
+
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let buffer = buffer::rendered(scope, length, rate, rendered.channels);
+    let observations: Vec<v8::Local<v8::Value>> = rendered
+        .observations
+        .into_iter()
+        .flat_map(|(id, observation)| {
+            let value = match observation {
+                dsp::Observation::Waveform(samples) => buffer::sample_view(scope, samples).into(),
+                dsp::Observation::Reduction(db) => v8::Number::new(scope, db).into(),
+            };
+            [objects_by_id[id].into(), value]
+        })
+        .collect();
+
+    Some(OfflineRender {
+        buffer,
+        observations: v8::Array::new_with_elements(scope, &observations),
+    })
 }
 
-pub fn rendered_with_input<'s>(
+fn processor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-) -> bool {
-    get_private_value(scope, node, RENDERED_INPUT).is_some_and(|value| value.boolean_value(scope))
+    length: usize,
+    rate: f64,
+) -> dsp::Processor {
+    if get_private_value(scope, node, UNSUPPORTED_GENERATOR)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        return dsp::Processor::Unsupported {
+            generates_signal: true,
+        };
+    }
+    if get_private_value(scope, node, UNSUPPORTED_PROCESSOR)
+        .is_some_and(|value| value.boolean_value(scope))
+    {
+        return dsp::Processor::Unsupported {
+            generates_signal: false,
+        };
+    }
+    if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
+        let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
+        if dsp::first_frame(start, rate) >= dsp::first_frame(stop, rate).min(length) {
+            return dsp::Processor::Silent;
+        }
+        if source::needs_rendering_backend(scope, node) {
+            return dsp::Processor::Unsupported {
+                generates_signal: true,
+            };
+        }
+        return if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
+            dsp::Processor::Oscillator(Box::new(oscillator::render_oscillator(
+                scope, node, start, stop, rate,
+            )))
+        } else {
+            dsp::Processor::Silent
+        };
+    }
+    if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
+        return dsp::Processor::Compressor(Box::new(compressor::render_compressor(
+            scope, node, rate,
+        )));
+    }
+    if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
+        return dsp::Processor::Analyser;
+    }
+    dsp::Processor::Unsupported {
+        generates_signal: false,
+    }
+}
+
+pub fn publish_offline_observations<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    observations: v8::Local<'s, v8::Array>,
+) {
+    for index in (0..observations.length()).step_by(2) {
+        let node = observations
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .expect("Offline observation node");
+        let value = observations
+            .get_index(scope, index + 1)
+            .expect("Offline observation value");
+        if let Ok(reduction) = v8::Local::<v8::Number>::try_from(value) {
+            compressor::publish_reduction(scope, node, reduction.value());
+        } else {
+            analyser::publish_waveform(scope, node, value);
+        }
+    }
 }
