@@ -60,6 +60,8 @@ const AUDIO_WORKLET_MODULE_SETTLED_SLOT: &str = "__moliAudioWorkletModuleSettled
 const AUDIO_WORKLET_CALLBACK_MODULE_SLOT: &str = "__moliAudioWorkletCallbackModule";
 const OFFLINE_AUDIO_COMPLETE_CONTEXT_SLOT: &str = "__moliOfflineAudioCompleteContext";
 const OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT: &str = "__moliOfflineAudioCompleteBuffer";
+const OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT: &str = "__moliOfflineAudioCompleteObservations";
+const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::AudioContext)]
@@ -158,8 +160,6 @@ struct OfflineAudioContextObjectDeclaration<'scope> {
     internal_sample_rate: f64,
     #[webapi(slot = OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)]
     channel_count: f64,
-    #[webapi(slot = OFFLINE_AUDIO_COMPRESSORS_SLOT)]
-    compressors: v8::Local<'scope, v8::Array>,
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
     #[webapi(data_property)]
@@ -175,6 +175,8 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
     context: v8::Local<'scope, v8::Object>,
     #[webapi(slot = OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT)]
     rendered_buffer: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT)]
+    observations: v8::Local<'scope, v8::Array>,
 }
 
 // Captured from the Chromium-on-Linux baseline we use for Zhihu probe parity.
@@ -1037,30 +1039,35 @@ fn offline_audio_context_start_rendering_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let context = args.this();
-    let length = web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)
-        .and_then(float_to_usize)
-        .unwrap_or(44_100);
-    let sample_rate =
-        web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT).unwrap_or(44_100.0);
-    let Some(has_input) =
-        graph::prepare_offline_render(scope, context, length as f64 / sample_rate)
-    else {
+    if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "Offline audio has already rendered.",
+        );
+        return;
+    }
+    let quantum = offline_context::render_quantum(scope, context);
+    let Some(rendered) = graph::render_offline(scope, context, quantum) else {
         return;
     };
-    let channels = web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)
-        .unwrap_or(1.0) as u32;
-    let rendered_buffer = {
-        let realm = context
-            .get_creation_context(scope)
-            .expect("Audio context should have a creation realm");
-        let scope = &mut v8::ContextScope::new(scope, realm);
-        build_audio_buffer(scope, length, sample_rate, channels, has_input)
-    };
+    let rendered_buffer = rendered.buffer;
+    set_private_value(
+        scope,
+        context,
+        OFFLINE_AUDIO_RENDERED_SLOT,
+        v8::Boolean::new(scope, true).into(),
+    );
     define_non_enumerable_string_property(scope, context, "state", "closed");
 
-    let payload = OfflineAudioCompletePayloadDeclaration::new(context, rendered_buffer)
-        .bind(scope)
-        .expect("OfflineAudio complete payload declaration should bind");
+    let payload = OfflineAudioCompletePayloadDeclaration::new(
+        context,
+        rendered_buffer,
+        rendered.observations,
+    )
+    .bind(scope)
+    .expect("OfflineAudio complete payload declaration should bind");
     if let Some(callback) = v8::Function::builder(offline_audio_context_complete_microtask_callback)
         .data(payload.into())
         .build(scope)
@@ -1094,12 +1101,15 @@ fn offline_audio_context_complete_microtask_callback<'s>(
     else {
         return;
     };
-    mark_context_compressors_rendered(scope, context);
-
     let Some(realm) = context.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(observations) =
+        web_audio_array_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT)
+    {
+        graph::publish_offline_observations(scope, observations);
+    }
     let Some(event) = events::audio::new_offline_audio_completion_event(scope, rendered_buffer)
     else {
         return;

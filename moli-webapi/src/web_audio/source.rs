@@ -262,7 +262,7 @@ fn source_param<'s>(
     fixed: bool,
 ) -> v8::Local<'s, v8::Object> {
     let param = audio_param(scope, default, -f64::from(f32::MAX), f64::from(f32::MAX));
-    define_non_enumerable_number_property(scope, param, "value", value);
+    audio_param::set_value(scope, param, value as f32);
     audio_param::initialize_rate(scope, param, rate, fixed);
     param
 }

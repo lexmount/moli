@@ -128,7 +128,7 @@ fn set_parameters<'s>(
         let param = get_private_value(scope, listener, name)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             .expect("AudioListener has native AudioParams");
-        define_non_enumerable_number_property(scope, param, "value", f64::from(*value));
+        audio_param::set_value(scope, param, *value);
     }
 }
 

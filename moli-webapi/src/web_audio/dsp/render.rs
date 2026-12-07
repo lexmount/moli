@@ -1,0 +1,343 @@
+use super::{Compressor, MAX_FFT_SIZE, Oscillator};
+
+const BLOCK: usize = 128;
+// Rendering runs on the context owner. Bound both retained PCM and the
+// amount of sample processing a single offline render can request.
+const MAX_PCM_BYTES: usize = 128 * 1024 * 1024;
+const MAX_SAMPLE_OPERATIONS: usize = 128 * 1024 * 1024;
+const SAMPLE_BYTES: usize = size_of::<f32>();
+
+#[derive(Clone, Copy)]
+pub(in crate::web_audio) enum ChannelMode {
+    Max,
+    ClampedMax,
+    Explicit,
+}
+
+pub(in crate::web_audio) struct Channels {
+    pub(in crate::web_audio) count: usize,
+    pub(in crate::web_audio) mode: ChannelMode,
+    pub(in crate::web_audio) speakers: bool,
+}
+
+pub(in crate::web_audio) enum Processor {
+    Silent,
+    Oscillator(Box<Oscillator>),
+    Compressor(Box<Compressor>),
+    Analyser,
+    Destination,
+    Unsupported { generates_signal: bool },
+}
+
+pub(in crate::web_audio) struct Node {
+    pub(in crate::web_audio) inputs: Vec<usize>,
+    pub(in crate::web_audio) channels: Channels,
+    pub(in crate::web_audio) processor: Processor,
+}
+
+pub(in crate::web_audio) enum Observation {
+    Waveform(Vec<f32>),
+    Reduction(f64),
+}
+
+pub(in crate::web_audio) enum RenderError {
+    Unsupported,
+    Capacity,
+}
+
+pub(in crate::web_audio) struct Rendered {
+    pub(in crate::web_audio) channels: Vec<Vec<u8>>,
+    pub(in crate::web_audio) observations: Vec<(usize, Observation)>,
+}
+
+pub(in crate::web_audio) fn render(
+    mut nodes: Vec<Node>,
+    destination: usize,
+    length: usize,
+    rate: f64,
+    quantum: usize,
+) -> Result<Rendered, RenderError> {
+    let (order, cyclic) = dependency_order(&nodes)?;
+    let output_samples = length.saturating_mul(nodes[destination].channels.count);
+    let (active, widths) = prepare(&nodes, &order, &cyclic, output_samples, length, rate)?;
+    let byte_length = length * SAMPLE_BYTES;
+    let mut channels = Vec::with_capacity(widths[destination]);
+    for _ in 0..widths[destination] {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(byte_length)
+            .map_err(|_| RenderError::Capacity)?;
+        bytes.resize(byte_length, 0);
+        channels.push(bytes);
+    }
+    let order: Vec<_> = order.into_iter().filter(|&id| active[id]).collect();
+    let mut buffers: Vec<Vec<[f32; BLOCK]>> = active
+        .iter()
+        .zip(&widths)
+        .map(|(&active, &width)| vec![[0.0; BLOCK]; if active { width } else { 0 }])
+        .collect();
+    let history_length = length.min(MAX_FFT_SIZE);
+    let history_start = length - history_length;
+    let mut history: Vec<_> = nodes
+        .iter()
+        .zip(&active)
+        .map(|(node, &active)| {
+            if active && matches!(node.processor, Processor::Analyser) {
+                vec![0.0; history_length]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+
+    let mut start = 0;
+    while start < length && !order.is_empty() {
+        let frames = BLOCK.min(length - start).min(quantum - start % quantum);
+        for &id in &order {
+            let node = &mut nodes[id];
+            for channel in &mut buffers[id] {
+                channel[..frames].fill(0.0);
+            }
+            for &input in &node.inputs {
+                if active[input] {
+                    let [source, target] = buffers
+                        .get_disjoint_mut([input, id])
+                        .expect("active nodes must form a directed acyclic graph");
+                    mix(source, target, frames, node.channels.speakers);
+                }
+            }
+            let buffer = &mut buffers[id];
+            match &mut node.processor {
+                Processor::Oscillator(oscillator) => {
+                    oscillator.render(start, &mut buffer[0][..frames], rate, quantum);
+                }
+                Processor::Compressor(compressor) => {
+                    compressor.render(start, frames, buffer, rate, quantum);
+                }
+                Processor::Analyser if start + frames > history_start => {
+                    let mut mono = [[0.0; BLOCK]];
+                    mix(buffer, &mut mono, frames, true);
+                    let first = history_start.max(start);
+                    history[id][first - history_start..start + frames - history_start]
+                        .copy_from_slice(&mono[0][first - start..frames]);
+                }
+                Processor::Destination => {
+                    for (output, samples) in channels.iter_mut().zip(buffer) {
+                        let (output, _) = output
+                            [start * SAMPLE_BYTES..(start + frames) * SAMPLE_BYTES]
+                            .as_chunks_mut::<SAMPLE_BYTES>();
+                        for (bytes, sample) in output.iter_mut().zip(samples) {
+                            *bytes = sample.to_ne_bytes();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        start += frames;
+    }
+
+    let observations = nodes
+        .into_iter()
+        .zip(history)
+        .enumerate()
+        .filter_map(|(id, (node, samples))| match node.processor {
+            Processor::Analyser if !samples.is_empty() => {
+                Some((id, Observation::Waveform(samples)))
+            }
+            Processor::Compressor(compressor) if active[id] => {
+                Some((id, Observation::Reduction(compressor.reduction())))
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(Rendered {
+        channels,
+        observations,
+    })
+}
+
+fn prepare(
+    nodes: &[Node],
+    order: &[usize],
+    cyclic: &[bool],
+    output_samples: usize,
+    length: usize,
+    rate: f64,
+) -> Result<(Vec<bool>, Vec<usize>), RenderError> {
+    let mut active = vec![false; nodes.len()];
+    let mut widths = vec![1; nodes.len()];
+    let mut storage_samples = output_samples;
+    let mut work_per_frame = 0usize;
+    for &id in order {
+        let node = &nodes[id];
+        // Cycles have no implemented delay node to break the feedback path.
+        if cyclic[id] {
+            continue;
+        }
+        let input_width = node
+            .inputs
+            .iter()
+            .map(|&input| widths[input])
+            .max()
+            .unwrap_or(1);
+        let channels = match node.channels.mode {
+            ChannelMode::Max => input_width,
+            ChannelMode::ClampedMax => input_width.min(node.channels.count),
+            ChannelMode::Explicit => node.channels.count,
+        };
+        widths[id] = channels;
+        let active_inputs = node.inputs.iter().filter(|&&input| active[input]).count();
+        active[id] = match node.processor {
+            Processor::Oscillator(_) => true,
+            Processor::Silent | Processor::Unsupported { .. } => false,
+            _ => active_inputs != 0,
+        };
+        if !active[id] {
+            continue;
+        }
+        storage_samples = storage_samples.saturating_add(channels * BLOCK);
+        let retained = match &node.processor {
+            Processor::Analyser => length.min(MAX_FFT_SIZE),
+            Processor::Compressor(_) => channels * Compressor::delay_frames(rate),
+            Processor::Oscillator(oscillator) => oscillator.max_table_samples(),
+            _ => 0,
+        };
+        storage_samples = storage_samples.saturating_add(retained);
+        work_per_frame = work_per_frame.saturating_add(channels.saturating_mul(1 + active_inputs));
+    }
+    if storage_samples > MAX_PCM_BYTES / size_of::<f32>()
+        || length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
+    {
+        return Err(RenderError::Capacity);
+    }
+    Ok((active, widths))
+}
+
+fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderError> {
+    // Two iterative DFS passes find strongly connected components without
+    // placing author-controlled graph depth on the Rust call stack.
+    let mut seen = vec![false; nodes.len()];
+    let mut order = Vec::with_capacity(nodes.len());
+    let mut stack = Vec::new();
+    for root in 0..nodes.len() {
+        if std::mem::replace(&mut seen[root], true) {
+            continue;
+        }
+        stack.push((root, nodes[root].inputs.iter()));
+        while let Some((id, inputs)) = stack.last_mut() {
+            if let Some(&next) = inputs.next() {
+                if !std::mem::replace(&mut seen[next], true) {
+                    stack.push((next, nodes[next].inputs.iter()));
+                }
+            } else {
+                order.push(*id);
+                stack.pop();
+            }
+        }
+    }
+    let mut outputs = vec![Vec::new(); nodes.len()];
+    let mut signals = Vec::new();
+    for (id, node) in nodes.iter().enumerate() {
+        for &input in &node.inputs {
+            outputs[input].push(id);
+        }
+        match node.processor {
+            Processor::Oscillator(_) => signals.push(id),
+            Processor::Unsupported {
+                generates_signal: true,
+            } => return Err(RenderError::Unsupported),
+            _ => {}
+        }
+    }
+    // Validate before muting feedback. In particular a cycle containing an
+    // unsupported delay could carry signal and must still reject rendering.
+    seen.fill(false);
+    while let Some(id) = signals.pop() {
+        if !std::mem::replace(&mut seen[id], true) {
+            if matches!(nodes[id].processor, Processor::Unsupported { .. }) {
+                return Err(RenderError::Unsupported);
+            }
+            signals.extend_from_slice(&outputs[id]);
+        }
+    }
+    seen.fill(false);
+    let mut cyclic = vec![false; nodes.len()];
+    let mut component = Vec::new();
+    for &root in order.iter().rev() {
+        if std::mem::replace(&mut seen[root], true) {
+            continue;
+        }
+        component.clear();
+        component.push(root);
+        let mut cursor = 0;
+        while let Some(&id) = component.get(cursor) {
+            component.extend(
+                outputs[id]
+                    .iter()
+                    .copied()
+                    .filter(|&next| !std::mem::replace(&mut seen[next], true)),
+            );
+            cursor += 1;
+        }
+        if component.len() > 1 || nodes[root].inputs.contains(&root) {
+            for &id in &component {
+                cyclic[id] = true;
+            }
+        }
+    }
+    Ok((order, cyclic))
+}
+
+type Block = [f32; BLOCK];
+
+fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
+    const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // (input channel, output channel, coefficient), per Web Audio speaker mixing.
+    let routes: &[(usize, usize, f32)] = match (speakers, source.len(), target.len()) {
+        (true, 1, 2 | 4) => &[(0, 0, 1.0), (0, 1, 1.0)],
+        (true, 1, 6) => &[(0, 2, 1.0)],
+        (true, 2, 1) => &[(0, 0, 0.5), (1, 0, 0.5)],
+        (true, 4, 1) => &[(0, 0, 0.25), (1, 0, 0.25), (2, 0, 0.25), (3, 0, 0.25)],
+        (true, 4, 2) => &[(0, 0, 0.5), (1, 1, 0.5), (2, 0, 0.5), (3, 1, 0.5)],
+        (true, 4, 6) => &[(0, 0, 1.0), (1, 1, 1.0), (2, 4, 1.0), (3, 5, 1.0)],
+        (true, 6, 1) => &[
+            (0, 0, HALF_POWER),
+            (1, 0, HALF_POWER),
+            (2, 0, 1.0),
+            (4, 0, 0.5),
+            (5, 0, 0.5),
+        ],
+        (true, 6, 2) => &[
+            (0, 0, 1.0),
+            (1, 1, 1.0),
+            (2, 0, HALF_POWER),
+            (2, 1, HALF_POWER),
+            (4, 0, HALF_POWER),
+            (5, 1, HALF_POWER),
+        ],
+        (true, 6, 4) => &[
+            (0, 0, 1.0),
+            (1, 1, 1.0),
+            (2, 0, HALF_POWER),
+            (2, 1, HALF_POWER),
+            (4, 2, 1.0),
+            (5, 3, 1.0),
+        ],
+        _ => {
+            for (input, output) in source.iter().zip(target) {
+                add(input, output, frames, 1.0);
+            }
+            return;
+        }
+    };
+    for &(input, output, gain) in routes {
+        add(&source[input], &mut target[output], frames, gain);
+    }
+}
+
+fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
+    for (output, &input) in target[..frames].iter_mut().zip(&source[..frames]) {
+        *output += gain * input;
+    }
+}

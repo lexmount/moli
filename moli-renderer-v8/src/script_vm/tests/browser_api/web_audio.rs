@@ -367,8 +367,8 @@ fn offline_audio_silence_depends_on_reachable_started_sources() {
     let mut vm = new_storage_test_vm("https://audio-graph-silence.test/");
     vm.exec(r#"
 globalThis.__audioSilenceResults = [];
-for (const mode of ['empty', 'unconnected', 'not-started', 'future', 'disconnected-source', 'disconnected-sink', 'cycle', 'connected', 'duplicate', 'selected-disconnect']) {
-  const ctx = new OfflineAudioContext(1, 100, 44100);
+for (const mode of ['empty', 'unconnected', 'not-started', 'future', 'disconnected-source', 'disconnected-sink', 'cycle', 'cycle-with-signal', 'connected', 'duplicate', 'selected-disconnect']) {
+  const ctx = new OfflineAudioContext(1, 1024, 44100);
   const osc = ctx.createOscillator(), comp = ctx.createDynamicsCompressor();
   if (mode !== 'empty' && mode !== 'unconnected') {
     osc.connect(comp);
@@ -378,6 +378,7 @@ for (const mode of ['empty', 'unconnected', 'not-started', 'future', 'disconnect
   if (mode === 'disconnected-source') osc.disconnect();
   if (mode === 'disconnected-sink') comp.disconnect(ctx.destination);
   if (mode === 'cycle') { osc.disconnect(); const a = ctx.createAnalyser(); comp.connect(a); a.connect(comp); }
+  if (mode === 'cycle-with-signal') { const a = ctx.createAnalyser(); comp.connect(a); a.connect(comp); osc.connect(ctx.destination); }
   if (mode === 'duplicate') { osc.connect(comp); osc.connect(comp); }
   if (mode === 'selected-disconnect') { const a = ctx.createAnalyser(); osc.connect(a); osc.disconnect(a); }
   ctx.startRendering().then(buffer => {
@@ -388,7 +389,147 @@ for (const mode of ['empty', 'unconnected', 'not-started', 'future', 'disconnect
     let result = vm.eval("JSON.stringify(__audioSilenceResults)").unwrap();
     assert_eq!(
         result,
-        r#"[["empty",false,false],["unconnected",false,false],["not-started",false,false],["future",false,false],["disconnected-source",false,false],["disconnected-sink",false,false],["cycle",false,false],["connected",true,true],["duplicate",true,true],["selected-disconnect",true,true]]"#
+        r#"[["empty",false,false],["unconnected",false,false],["not-started",false,false],["future",false,false],["disconnected-source",false,false],["disconnected-sink",false,false],["cycle",false,false],["cycle-with-signal",true,false],["connected",true,true],["duplicate",true,true],["selected-disconnect",true,true]]"#
+    );
+}
+
+#[test]
+fn offline_audio_fills_only_scheduled_destination_frames() {
+    let mut vm = new_storage_test_vm("https://audio-scheduled-frames.test/");
+    vm.exec(
+        r#"
+globalThis.audioSchedules = [];
+const rate = 8192;
+const frequency = 521;
+const cases = [
+  ['delayed', [[8]]],
+  ['stopped', [[0, 40]]],
+  ['fractional', [[2.25, 16.25]]],
+  ['multiple', [[10, 18], [0, 6], [4, 12], [32, 80]]],
+  ['no-frame', [[1.25, 1.5], [20, 20], [12, 8], [64]]],
+  ['analyser-only', [[0]]],
+];
+for (const [name, sources] of cases) {
+  const context = new OfflineAudioContext(2, 64, rate);
+  const analyserOnly = name === 'analyser-only';
+  const sink = analyserOnly ? context.createAnalyser() : context.destination;
+  const signalAt = frame => sources.reduce((sum, [start, stop = 64]) =>
+    frame >= start && frame < stop ? sum + Math.sin(2 * Math.PI * frequency * (frame - start) / rate) : sum, 0);
+  for (const [start, stop] of sources) {
+    const oscillator = context.createOscillator();
+    oscillator.frequency.value = frequency;
+    oscillator.connect(sink);
+    oscillator.start(start / rate);
+    if (stop !== undefined) oscillator.stop(stop / rate);
+  }
+  context.startRendering().then(buffer => {
+    let correct = [0, 1].every(channel => {
+      const samples = buffer.getChannelData(channel);
+      return samples.length === 64 && samples.every((sample, frame) =>
+        Math.abs(sample - (analyserOnly ? 0 : signalAt(frame))) < 1e-6
+      );
+    });
+    if (analyserOnly) {
+      sink.fftSize = 64;
+      const waveform = new Float32Array(64);
+      sink.getFloatTimeDomainData(waveform);
+      correct &&= waveform.every((sample, frame) => Math.abs(sample - signalAt(frame)) < 1e-6);
+    }
+    audioSchedules.push([name, correct]);
+  });
+}
+
+"#,
+        None,
+    )
+    .expect("offline audio schedules should render");
+    assert_eq!(
+        vm.eval("JSON.stringify(audioSchedules)").unwrap(),
+        r#"[["delayed",true],["stopped",true],["fractional",true],["multiple",true],["no-frame",true],["analyser-only",true]]"#
+    );
+}
+
+#[test]
+fn offline_audio_params_sample_future_events_at_their_automation_rate() {
+    let mut vm = new_storage_test_vm("https://offline-audio-automation.test/");
+    vm.exec(
+        r#"
+globalThis.audioAutomation = [];
+const rate = 8192;
+for (const [automationRate, start] of [['a-rate', 17], ['k-rate', 32]]) {
+  const context = new OfflineAudioContext({length: 63, sampleRate: rate, renderSizeHint: 16});
+  const oscillator = context.createOscillator();
+  const param = oscillator.frequency;
+  param.automationRate = automationRate;
+  param.value = 0;
+  param.setValueAtTime(256, 17 / rate);
+  param.setValueAtTime(512, 17 / rate);
+  const initialValue = param.value;
+  Object.defineProperty(param, 'value', { get() { throw Error('author getter'); } });
+  oscillator.connect(context.destination);
+  oscillator.start();
+  context.startRendering().then(buffer => {
+    const expected = frame => frame < start ? 0 : Math.sin((frame - start) * Math.PI / 8);
+    audioAutomation.push([initialValue, buffer.getChannelData(0).every((sample, frame) =>
+      Math.abs(sample - expected(frame)) < 1e-6)]);
+  });
+}
+"#,
+        None,
+    )
+    .expect("offline automation should use native snapshots");
+    assert_eq!(
+        vm.eval("JSON.stringify(audioAutomation)").unwrap(),
+        "[[0,true],[0,true]]"
+    );
+}
+
+#[test]
+fn offline_audio_analyser_reads_waveform_spectrum_and_byte_views() {
+    let mut vm = new_storage_test_vm("https://offline-audio-spectrum.test/");
+    vm.exec(
+        r#"
+const context = new OfflineAudioContext(1, 513, 8192);
+const oscillator = context.createOscillator(), analyser = context.createAnalyser();
+oscillator.frequency.value = 256;
+analyser.fftSize = 256;
+analyser.smoothingTimeConstant = 0;
+oscillator.connect(analyser).connect(context.destination);
+oscillator.start();
+context.startRendering().then(buffer => {
+  const waveform = new Float32Array(260).fill(42);
+  analyser.getFloatTimeDomainData(waveform.subarray(2));
+  const pcm = buffer.getChannelData(0);
+  const timeMatches = pcm.slice(-256).every((sample, i) => waveform[i + 2] === sample);
+  const bytes = new Uint8Array(256);
+  analyser.getByteTimeDomainData(bytes);
+  const timeBytesMatch = bytes.every((value, i) =>
+    value === Math.min(255, Math.max(0, Math.floor(128 * (1 + waveform[2 + i])))));
+  const bins = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(bins);
+  const peak = bins.reduce((peak, db, i) => db > bins[peak] ? i : peak, 0);
+  const byteBins = new Uint8Array(bins.length);
+  analyser.getByteFrequencyData(byteBins);
+  const frequencyBytesMatch = byteBins.every((value, i) =>
+    value === Math.min(255, Math.max(0, Math.floor(255 * (bins[i] + 100) / 70))));
+  analyser.fftSize = 1024;
+  const longer = new Float32Array(1024);
+  analyser.getFloatTimeDomainData(longer);
+  const historyMatches = longer.slice(0, 511).every(sample => sample === 0) &&
+    pcm.every((sample, i) => longer[511 + i] === sample);
+  const largerBins = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(largerBins);
+  const newPeak = largerBins.reduce((peak, db, i) => db > largerBins[peak] ? i : peak, 0);
+  globalThis.audioAnalysis = [timeMatches, timeBytesMatch, frequencyBytesMatch, historyMatches,
+    waveform[1], waveform[258], peak, newPeak];
+});
+"#,
+        None,
+    )
+    .expect("offline analyser should read rendered PCM");
+    assert_eq!(
+        vm.eval("JSON.stringify(audioAnalysis)").unwrap(),
+        "[true,true,true,true,42,42,8,32]"
     );
 }
 

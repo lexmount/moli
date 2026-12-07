@@ -2724,7 +2724,7 @@ fn zhihu_probe_media_devices_surface_exposes_promise_methods() {
     );
 }
 #[test]
-fn zhihu_probe_offline_audio_context_supports_fingerprintjs2_audio_flow() {
+fn offline_audio_context_renders_pcm_and_analyser_bins_from_the_same_graph() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
     vm.exec(
@@ -2735,18 +2735,16 @@ fn zhihu_probe_offline_audio_context_supports_fingerprintjs2_audio_flow() {
             globalThis.__audioProbe = { available: false };
             return;
           }
-          const ctx = new Ctor(1, 44100, 44100);
+          const ctx = new Ctor(1, 24000, 44100);
           const osc = ctx.createOscillator();
           osc.type = "triangle";
-          osc.frequency.setValueAtTime(10000, ctx.currentTime);
+          osc.frequency.setValueAtTime(44100 * 80 / 2048, ctx.currentTime);
           const comp = ctx.createDynamicsCompressor();
-          for (const [name, value] of [["threshold", -50], ["knee", 40], ["ratio", 12], ["reduction", -20], ["attack", 0], ["release", 0.25]]) {
-            if (comp[name] !== undefined && typeof comp[name].setValueAtTime === "function") {
-              comp[name].setValueAtTime(value, ctx.currentTime);
-            }
+          for (const [name, value] of [["threshold", -30], ["knee", 20], ["ratio", 8], ["attack", 0.005], ["release", 0.25]]) {
+            comp[name].setValueAtTime(value, ctx.currentTime);
           }
-          osc.connect(comp);
-          comp.connect(ctx.destination);
+          const analyser = ctx.createAnalyser();
+          osc.connect(comp).connect(analyser).connect(ctx.destination);
           osc.start(0);
           globalThis.__audioProbe = {
             available: true,
@@ -2754,7 +2752,8 @@ fn zhihu_probe_offline_audio_context_supports_fingerprintjs2_audio_flow() {
             webkitType: typeof window.webkitOfflineAudioContext,
             sharedCtor: window.OfflineAudioContext === window.webkitOfflineAudioContext,
             done: false,
-            sum: null,
+            nonzeroSamples: null,
+            frequencyBins: null,
             promiseTag: null,
             ctxCtor: ctx.constructor && ctx.constructor.name,
             oscCtor: osc.constructor && osc.constructor.name,
@@ -2770,7 +2769,11 @@ fn zhihu_probe_offline_audio_context_supports_fingerprintjs2_audio_flow() {
           ctx.oncomplete = (event) => {
             const data = event.renderedBuffer.getChannelData(0);
             globalThis.__audioProbe.done = true;
-            globalThis.__audioProbe.sum = data.slice(4500, 5000).reduce((acc, value) => acc + Math.abs(value), 0);
+            globalThis.__audioProbe.nonzeroSamples = data.reduce((count, sample) => count + (Math.abs(sample) > 1e-6), 0);
+            const bins = new Float32Array(analyser.frequencyBinCount);
+            analyser.getFloatFrequencyData(bins);
+            globalThis.__audioProbe.frequencyBins = bins.length;
+            globalThis.__audioProbe.peakBin = bins.reduce((peak, value, i) => value > bins[peak] ? i : peak, 0);
             globalThis.__audioProbe.bufferCtor = event.renderedBuffer.constructor && event.renderedBuffer.constructor.name;
             globalThis.__audioProbe.stateAfter = ctx.state;
           };
@@ -2800,17 +2803,13 @@ fn zhihu_probe_offline_audio_context_supports_fingerprintjs2_audio_flow() {
     assert_eq!(value["destinationCtor"], "AudioDestinationNode");
     assert_eq!(value["bufferCtor"], "AudioBuffer");
     assert_eq!(value["reductionType"], "number");
-    assert_eq!(value["length"], 44100);
+    assert_eq!(value["length"], 24000);
     assert_eq!(value["sampleRate"], 44100.0);
     assert_eq!(value["stateBefore"], "suspended");
     assert_eq!(value["stateAfter"], "closed");
-    let sum = value["sum"]
-        .as_f64()
-        .expect("offline audio sum should be numeric");
-    assert!(
-        (sum - 124.04347527516074).abs() < 0.001,
-        "unexpected offline audio fingerprint sum: {sum}"
-    );
+    assert!(value["nonzeroSamples"].as_u64().unwrap() > 23_000);
+    assert_eq!(value["frequencyBins"], 1024);
+    assert_eq!(value["peakBin"], 80);
 }
 
 #[test]
