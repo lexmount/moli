@@ -11,8 +11,8 @@ use crate::domains::{
 use moli_core::network::NavigationInterception;
 use moli_core::page::SubresourceAuthCredentials;
 use moli_fetch::{
-    InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RawResponse,
-    RedirectSource, ResponseHead, StreamingRawResponse,
+    InterceptedResponseKind, NetworkFetchFailureContext, NetworkFetchResult,
+    NetworkObservationJournal, RawResponse, RedirectSource, ResponseHead, StreamingRawResponse,
 };
 
 use super::{
@@ -151,85 +151,49 @@ impl PreparedInterceptedNavigationRequest {
             Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
         };
         loop {
-            let service_worker_response = if let Some(runtime) = &self.renderer_runtime {
-                match runtime
-                    .fetch_service_worker_main_resource_for_navigation(
-                        request.request(),
-                        request.resource_loader(),
-                    )
-                    .await
-                {
-                    Ok(fetch) => {
-                        self.pending.reserved_service_worker_client = fetch.reserved_client;
-                        fetch.response
-                    }
+            let upgraded = match request.follow_https_upgrade_if_needed() {
+                Ok(upgraded) => upgraded,
+                Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
+            };
+            let accepted = if upgraded {
+                Self::prepare_https_redirect(driver, self.pending, request, None)
+            } else {
+                let (response, redirect_source) = match self.fetch_hop(&request).await {
+                    Ok(response) => response,
                     Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
-                }
-            } else {
-                None
-            };
-            let redirect_source = service_worker_response
-                .as_ref()
-                .map_or(RedirectSource::Network, |response| {
-                    response.redirect_source()
-                });
-            let response = if self.buffered && service_worker_response.is_none() {
-                request
-                    .fetch_buffered()
-                    .await
-                    .with_context(|| format!("failed to fetch page `{}`", request.request().url))
-                    .map(FetchNavigationResponse::Captured)
-            } else {
-                let response = if let Some(response) = service_worker_response {
-                    request
-                        .resource_loader()
-                        .note_service_worker_response_ready()
-                        .and_then(|()| {
-                            moli_core::runtime::streaming_raw_response_from_navigation_response(
-                                response,
-                            )
-                        })
-                        .map(NetworkFetchResult::without_request_observation)
-                } else {
-                    request.fetch_raw_stream().await
                 };
-                match response
-                    .with_context(|| format!("failed to fetch page `{}`", request.request().url))
-                {
-                    Ok(response)
-                        if moli_web_mime::response_headers_indicate_attachment_download(
-                            &response.response().headers,
-                        ) || (self.handle_auth
-                            && matches!(response.response().status, 401 | 407)
-                            && extract_auth_challenge(&response.response().headers).is_some()) =>
-                    {
-                        let (response, journal) = response.into_parts_with_observation_journal();
-                        response
-                            .into_materialized_raw_response()
-                            .await
-                            .map(|response| {
-                                FetchNavigationResponse::Captured(
-                                    NetworkFetchResult::with_observation_journal(response, journal),
-                                )
-                            })
-                            .map_err(|error| error.context("failed to read page body from stream"))
+                let retry = if let Err(error) = &response {
+                    match request.follow_https_redirect_on_transport_failure(error) {
+                        Ok(retry) => retry,
+                        Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
                     }
-                    response => response.map(FetchNavigationResponse::Streaming),
+                } else {
+                    request.clear_https_upgrade_fallback();
+                    false
+                };
+                if retry {
+                    let observations = response
+                        .as_ref()
+                        .err()
+                        .and_then(|error| error.downcast_ref::<NetworkFetchFailureContext>())
+                        .map(NetworkFetchFailureContext::observation_journal);
+                    Self::prepare_https_redirect(driver, self.pending, request, observations)
+                } else {
+                    self.pending.interception = Some(request);
+                    let pending = self.pending;
+                    let handle_auth = self.handle_auth;
+                    let prior_journal = self.prior_journal.take();
+                    driver.with_state(move |state| {
+                        state.accept_fetch_navigation_response(
+                            pending,
+                            response,
+                            handle_auth,
+                            prior_journal,
+                            redirect_source,
+                        )
+                    })
                 }
             };
-            self.pending.interception = Some(request);
-            let pending = self.pending;
-            let handle_auth = self.handle_auth;
-            let prior_journal = self.prior_journal.take();
-            let accepted = driver.with_state(move |state| {
-                state.accept_fetch_navigation_response(
-                    pending,
-                    response,
-                    handle_auth,
-                    prior_journal,
-                    redirect_source,
-                )
-            });
             match accepted {
                 Ok(NavigationResponseHop::Follow(next)) => {
                     self.pending = *next;
@@ -243,6 +207,86 @@ impl PreparedInterceptedNavigationRequest {
                 Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
             }
         }
+    }
+
+    fn prepare_https_redirect(
+        driver: &mut ProtocolWorkflowDriver,
+        mut pending: PendingFetchNavigation,
+        request: NavigationInterception,
+        observations: Option<&NetworkObservationJournal>,
+    ) -> Result<NavigationResponseHop> {
+        pending.interception = Some(request);
+        pending.reserved_service_worker_client = None;
+        driver
+            .with_state(move |state| state.prepare_fetch_navigation_redirect(pending, observations))
+    }
+
+    async fn fetch_hop(
+        &mut self,
+        request: &NavigationInterception,
+    ) -> Result<(Result<FetchNavigationResponse>, RedirectSource)> {
+        let service_worker_response = if let Some(runtime) = &self.renderer_runtime {
+            let fetch = runtime
+                .fetch_service_worker_main_resource_for_navigation(
+                    request.request(),
+                    request.resource_loader(),
+                )
+                .await?;
+            self.pending.reserved_service_worker_client = fetch.reserved_client;
+            fetch.response
+        } else {
+            None
+        };
+        let redirect_source = service_worker_response
+            .as_ref()
+            .map_or(RedirectSource::Network, |response| {
+                response.redirect_source()
+            });
+        let response = if self.buffered && service_worker_response.is_none() {
+            request
+                .fetch_buffered()
+                .await
+                .with_context(|| format!("failed to fetch page `{}`", request.request().url))
+                .map(FetchNavigationResponse::Captured)
+        } else {
+            let response = if let Some(response) = service_worker_response {
+                request
+                    .resource_loader()
+                    .note_service_worker_response_ready()
+                    .and_then(|()| {
+                        moli_core::runtime::streaming_raw_response_from_navigation_response(
+                            response,
+                        )
+                    })
+                    .map(NetworkFetchResult::without_request_observation)
+            } else {
+                request.fetch_raw_stream().await
+            };
+            match response
+                .with_context(|| format!("failed to fetch page `{}`", request.request().url))
+            {
+                Ok(response)
+                    if moli_web_mime::response_headers_indicate_attachment_download(
+                        &response.response().headers,
+                    ) || (self.handle_auth
+                        && matches!(response.response().status, 401 | 407)
+                        && extract_auth_challenge(&response.response().headers).is_some()) =>
+                {
+                    let (response, journal) = response.into_parts_with_observation_journal();
+                    response
+                        .into_materialized_raw_response()
+                        .await
+                        .map(|response| {
+                            FetchNavigationResponse::Captured(
+                                NetworkFetchResult::with_observation_journal(response, journal),
+                            )
+                        })
+                        .map_err(|error| error.context("failed to read page body from stream"))
+                }
+                response => response.map(FetchNavigationResponse::Streaming),
+            }
+        };
+        Ok((response, redirect_source))
     }
 }
 

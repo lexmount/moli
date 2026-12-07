@@ -579,6 +579,11 @@ impl NetworkFetchFailureContext {
         &self.observation_journal
     }
 
+    pub fn prepend_observation_journal(&mut self, mut prior: NetworkObservationJournal) {
+        prior.append(std::mem::take(&mut self.observation_journal));
+        self.observation_journal = prior;
+    }
+
     pub fn network_error_text(&self) -> &'static str {
         self.network_error_text
     }

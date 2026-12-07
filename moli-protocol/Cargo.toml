@@ -68,6 +68,8 @@ moli-cookie-jar = { path = "../moli-cookie-jar", features = ["test-support"] }
 moli-image = { path = "../moli-image" }
 moli-storage-service = { path = "../moli-storage-service" }
 moli-v8-init = { path = "../moli-v8-init" }
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 
 [build-dependencies]
 toml = { version = "1.1", default-features = false, features = ["parse", "std"] }

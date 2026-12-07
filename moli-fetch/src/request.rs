@@ -84,6 +84,7 @@ pub struct Request {
     pub request_mode: RequestMode,
     use_cors_preflight: bool,
     redirect_handling: RequestRedirectHandling,
+    caller_manages_https_upgrades: bool,
     pub credentials_mode: RequestCredentialsMode,
     pub(crate) redirect_chain: Vec<RedirectInfo>,
     network_partition_key: Option<String>,
@@ -657,6 +658,7 @@ impl Request {
             request_mode: RequestMode::Navigate,
             use_cors_preflight: false,
             redirect_handling: RequestRedirectHandling::Follow,
+            caller_manages_https_upgrades: false,
             credentials_mode: RequestCredentialsMode::Include,
             redirect_chain: Vec::new(),
             network_partition_key: None,
@@ -699,6 +701,7 @@ impl Request {
             request_mode: RequestMode::Navigate,
             use_cors_preflight: false,
             redirect_handling: RequestRedirectHandling::Follow,
+            caller_manages_https_upgrades: false,
             credentials_mode: RequestCredentialsMode::Include,
             redirect_chain: Vec::new(),
             network_partition_key: None,
@@ -774,6 +777,7 @@ impl Request {
             request_mode: RequestMode::Cors,
             use_cors_preflight: false,
             redirect_handling: RequestRedirectHandling::Follow,
+            caller_manages_https_upgrades: false,
             credentials_mode: RequestCredentialsMode::Include,
             redirect_chain: Vec::new(),
             network_partition_key: None,
@@ -1124,6 +1128,16 @@ impl Request {
         self
     }
 
+    /// Let the navigation owner admit HTTPS upgrade hops before transport.
+    pub fn with_caller_managed_https_upgrades(mut self) -> Self {
+        self.caller_manages_https_upgrades = true;
+        self
+    }
+
+    pub(crate) fn caller_manages_https_upgrades(&self) -> bool {
+        self.caller_manages_https_upgrades
+    }
+
     /// Sets the browser's redirect policy and its default transport handling.
     /// `Follow` enables runtime following, including after `with_single_hop()`.
     /// Caller-owned redirect loops must apply [`Self::with_single_hop`] last.
@@ -1472,7 +1486,9 @@ impl Request {
     fn commit_followed_redirect(&mut self, redirect: RedirectInfo) {
         // Cookie origin adaptation must not become a new referrer source,
         // including when this hop selected no referrer at all.
-        self.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
+        if redirect.source != crate::RedirectSource::Internal {
+            self.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
+        }
         self.apply_redirect_status(redirect.status);
         self.cookie_context = advance_cookie_request_context(
             self.network_cookie_context(),

@@ -2571,7 +2571,7 @@ impl CdpConnection {
         validate_navigation_network_request(&load_inputs, method, raw_url, &request_headers)?;
         let requested_url = Url::parse(raw_url)
             .with_context(|| format!("failed to parse request url `{raw_url}`"))?;
-        let response = self
+        let main_resource = self
             .fetch_navigation_streaming_raw_response_with_load_inputs_async(
                 &load_inputs,
                 method,
@@ -2587,7 +2587,7 @@ impl CdpConnection {
             requested_url,
             method.to_owned(),
             request_headers,
-            response,
+            main_resource,
             None,
             None,
             body_progress_source,
@@ -3176,6 +3176,7 @@ impl CdpConnection {
             auth,
         )
         .await
+        .map(|resource| resource.fetch_result)
     }
 
     pub(crate) fn prepare_navigation_request(
@@ -3226,7 +3227,7 @@ impl CdpConnection {
         body: Option<bytes::Bytes>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
-    ) -> Result<NetworkFetchResult<StreamingRawResponse>> {
+    ) -> Result<moli_core::network::NavigationMainResource> {
         let request = build_navigation_network_request(
             load_inputs,
             method,
@@ -3244,8 +3245,17 @@ impl CdpConnection {
             request.url.clone(),
             moli_core::network::RendererResourceTaskRunner::from_current_tokio()?,
         );
+        let runtime = if let Some(context_id) = &load_inputs.browser_context_id {
+            self.browser_context_by_id(context_id)
+                .context("navigation browser context unavailable")?
+                .renderer_runtime()
+        } else {
+            self.standalone_navigation_engine
+                .ensure()
+                .browser_context_runtime()
+        };
         moli_core::network::NavigationInterception::new(navigation, request)
-            .fetch_raw_stream()
+            .fetch_main_resource(&runtime)
             .await
             .with_context(|| format!("failed to fetch page `{raw_url}`"))
     }
@@ -3381,13 +3391,13 @@ impl CdpConnection {
         requested_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        response: NetworkFetchResult<StreamingRawResponse>,
+        resource: moli_core::network::NavigationMainResource,
         response_code: Option<u16>,
         response_headers_override: Option<Vec<(String, Vec<u8>)>>,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<NavigationLoadOutcome> {
         let (response, network_observation_journal) =
-            response.into_parts_with_observation_journal();
+            resource.fetch_result.into_parts_with_observation_journal();
         if load_inputs.browser_context_id.is_none() {
             let page_reservation = self
                 .standalone_navigation_engine
@@ -3406,7 +3416,7 @@ impl CdpConnection {
                 response_headers_override,
                 body_progress_source,
                 None,
-                None,
+                resource.reserved_service_worker_client,
                 CommittedDocumentResourceSource::Synthetic,
                 RendererReplyBoundary::Stage,
             )
@@ -3428,7 +3438,7 @@ impl CdpConnection {
             response_headers_override,
             body_progress_source,
             None,
-            None,
+            resource.reserved_service_worker_client,
             CommittedDocumentResourceSource::Synthetic,
             RendererReplyBoundary::Stage,
         )

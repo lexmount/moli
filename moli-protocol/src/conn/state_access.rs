@@ -371,6 +371,14 @@ impl ProtocolWorkflowState<'_> {
             redirect_source,
         )
     }
+
+    pub(crate) fn prepare_fetch_navigation_redirect(
+        self,
+        pending: super::PendingFetchNavigation,
+        observations: Option<&moli_fetch::NetworkObservationJournal>,
+    ) -> crate::domains::fetch::NavigationResponseHop {
+        crate::domains::fetch::prepare_navigation_redirect(self.connection, pending, observations)
+    }
 }
 
 impl CdpConnection {

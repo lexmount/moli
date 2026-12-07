@@ -50,7 +50,11 @@ impl LivePageEntry {
         wakes: mpsc::UnboundedSender<RendererOwnerWake>,
     ) {
         let cancel = FetchCancelHandle::new();
-        let fetch = request.fetch(self.page_vm().request_client.clone(), cancel.clone());
+        let fetch = request.fetch(
+            self.page_vm().request_client.clone(),
+            self.page_vm().runtime_hooks.browser_context_runtime.clone(),
+            cancel.clone(),
+        );
         let handoff = request.handoff();
         let (mut reply, response) = oneshot::channel();
         self.background_location_navigation = Some(Box::new(BackgroundLocationNavigation {

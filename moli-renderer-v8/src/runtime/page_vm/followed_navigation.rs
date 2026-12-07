@@ -10,7 +10,7 @@ use crate::local_executor::{JsLocalExecutor, is_on_named_owner_execution_lane_fo
 use crate::native_bridge::{PendingLocationNavigation, PendingLocationNavigationKind};
 use crate::network::{
     ResourceRequestClient,
-    navigation::{DocumentFetchContextSeed, NavigationResourceLoader},
+    navigation::{DocumentFetchContextSeed, NavigationInterception, NavigationResourceLoader},
 };
 use crate::runtime::page::PageVmNavigationResponse;
 use crate::runtime::phase_one::{
@@ -23,6 +23,7 @@ use crate::runtime::{
     PageVmPendingPhaseOneNavigation, PendingDocumentLifecycleTurn, RendererBrowserContextRuntime,
     RendererCapturedDocumentEnvironment, RendererLifecycleStartReason, RendererNavigationInitiator,
     RendererPendingDownloadActivation, RendererPendingDownloadResponse,
+    RendererReservedServiceWorkerClient,
 };
 
 use super::{PageVm, PageVmEnvConfig, PageVmRuntimeHooks};
@@ -34,6 +35,7 @@ pub(in crate::runtime) enum LoadedFollowedLocationNavigation {
         requested_url: Url,
         response: Box<StreamingRawResponse>,
         file_seed: Option<Box<DocumentFetchContextSeed>>,
+        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
         document_referrer: String,
     },
     ExternalDocument {
@@ -92,6 +94,7 @@ impl LoadedFollowedLocationNavigation {
 
 pub(super) async fn load_followed_location_navigation(
     loader: &ResourceRequestClient,
+    runtime: &RendererBrowserContextRuntime,
     initiator_url: Option<Url>,
     url: Url,
     request_method: String,
@@ -158,8 +161,8 @@ pub(super) async fn load_followed_location_navigation(
     let file_navigation = (url.scheme() == "file").then(|| {
         NavigationResourceLoader::new(loader.clone(), url.clone(), loader.resource_task_runner())
     });
-    let mut response = match &file_navigation {
-        Some(navigation) => navigation.fetch_raw_stream(request).await?,
+    let (mut response, reserved_service_worker_client) = match &file_navigation {
+        Some(navigation) => (navigation.fetch_raw_stream(request).await?, None),
         None => {
             // The navigation request carries its own cookie context. The
             // current Document may still be an opaque initial about:blank.
@@ -168,9 +171,19 @@ pub(super) async fn load_followed_location_navigation(
                     loader.browser_resource_runtime(),
                     loader.page_network_policy(),
                 );
-            navigation_client
-                .fetch_raw_stream_with_cancel(request, cancel)
-                .await?
+            let navigation = NavigationResourceLoader::new_with_cancel_handle(
+                navigation_client,
+                url.clone(),
+                loader.resource_task_runner(),
+                cancel,
+            );
+            let resource = NavigationInterception::new(navigation, request)
+                .fetch_main_resource(runtime)
+                .await?;
+            (
+                resource.fetch_result.into_response(),
+                resource.reserved_service_worker_client,
+            )
         }
     };
     if matches!(response.status, 204 | 205) {
@@ -232,6 +245,7 @@ pub(super) async fn load_followed_location_navigation(
         requested_url: url,
         response: Box::new(response),
         file_seed,
+        reserved_service_worker_client,
         document_referrer,
     })
 }
@@ -682,6 +696,7 @@ impl PageVmFollowedNavigationRequest {
     pub(in crate::runtime) fn fetch(
         &self,
         loader: ResourceRequestClient,
+        runtime: RendererBrowserContextRuntime,
         cancel: FetchCancelHandle,
     ) -> impl Future<Output = Result<LoadedFollowedLocationNavigation>> + use<> {
         let initiator_url = (!self.pending.from_address_bar).then(|| self.initiator_url.clone());
@@ -695,6 +710,7 @@ impl PageVmFollowedNavigationRequest {
         async move {
             load_followed_location_navigation(
                 &loader,
+                &runtime,
                 initiator_url,
                 url,
                 method,
@@ -957,7 +973,11 @@ impl PageVm {
         if pending.kind() == PendingLocationNavigationKind::Document {
             let request = self.prepare_followed_document_navigation(pending, stage)?;
             let loaded = request
-                .fetch(self.request_client.clone(), FetchCancelHandle::new())
+                .fetch(
+                    self.request_client.clone(),
+                    self.runtime_hooks.browser_context_runtime.clone(),
+                    FetchCancelHandle::new(),
+                )
                 .await;
             return self.finish_followed_document_navigation(request, loaded);
         }
@@ -1050,7 +1070,7 @@ impl PageVm {
     pub(in crate::runtime) fn finish_followed_document_navigation(
         &mut self,
         request: PageVmFollowedNavigationRequest,
-        loaded: Result<LoadedFollowedLocationNavigation>,
+        mut loaded: Result<LoadedFollowedLocationNavigation>,
     ) -> Result<PageVmDocumentCommitPreparation> {
         let PageVmFollowedNavigationRequest {
             pending,
@@ -1058,9 +1078,22 @@ impl PageVm {
             stage,
             ..
         } = request;
-        let reserved_service_worker_client_id = pending
-            .reserved_service_worker_client
-            .map(|reserved| reserved.release());
+        let fetched_service_worker_client = match &mut loaded {
+            Ok(LoadedFollowedLocationNavigation::StreamingDocument {
+                reserved_service_worker_client,
+                ..
+            }) => reserved_service_worker_client.take(),
+            _ => None,
+        };
+        // A FetchEvent's resultingClientId belongs to the accepted document.
+        // A reservation made when the navigation was requested may name an earlier hop.
+        let reserved_service_worker_client_id = fetched_service_worker_client
+            .map(|reserved| reserved.release())
+            .or_else(|| {
+                pending
+                    .reserved_service_worker_client
+                    .map(|reserved| reserved.release())
+            });
         let service_worker_client_navigate = pending.service_worker_client_navigate;
         let web_mcp_invocation = pending.web_mcp_invocation;
         let loaded = match loaded {
@@ -1108,7 +1141,6 @@ impl PageVm {
             loaded @ (LoadedFollowedLocationNavigation::StreamingDocument { .. }
             | LoadedFollowedLocationNavigation::ExternalDocument { .. }) => loaded,
         };
-
         Ok(PageVmDocumentCommitPreparation::Prepared(Box::new(
             PageVmPreparedFollowedNavigationCommit {
                 initiator_url,
@@ -1764,6 +1796,7 @@ mod tests {
         update_history_entry_after_redirect,
     };
     use crate::network::ResourceRequestClient;
+    use crate::runtime::RendererBrowserContextRuntime;
     use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, outgoing_request_headers};
     use url::Url;
 
@@ -1907,10 +1940,12 @@ mod tests {
     #[tokio::test]
     async fn local_navigation_fetch_preserves_the_request_method() {
         let loader = ResourceRequestClient::new(&Default::default()).unwrap();
+        let runtime = RendererBrowserContextRuntime::new();
         let initiator = Url::parse("https://navigation.test/form").unwrap();
         for method in ["HEAD", "POST"] {
             let result = load_followed_location_navigation(
                 &loader,
+                &runtime.handle(),
                 Some(initiator.clone()),
                 Url::parse("blob:https://navigation.test/unregistered").unwrap(),
                 method.to_owned(),
@@ -1932,6 +1967,7 @@ mod tests {
         }
         let data = load_followed_location_navigation(
             &loader,
+            &runtime.handle(),
             Some(initiator),
             Url::parse("data:text/html,<p>payload</p>").unwrap(),
             "POST".to_owned(),
