@@ -492,23 +492,29 @@ impl ParserDomMutationConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
         node_id: DomHandle,
         text: String,
     ) -> DomMutationEffects {
-        let host = self.host.dom_host_mut();
-        let Some(previous) = host.node(node_id).and_then(Node::as_text) else {
-            return DomMutationEffects::default();
-        };
+        let prefix_len = text.len();
         let mut merged = text;
-        merged.push_str(previous.data());
-        host.set_text_content_effects(node_id, &merged)
+        let effects = {
+            let host = self.host.dom_host_mut();
+            let Some(previous) = host.node(node_id).and_then(Node::as_text) else {
+                return DomMutationEffects::default();
+            };
+            merged.push_str(previous.data());
+            host.set_text_content_effects(node_id, &merged)
+        };
+        self.host
+            .merge_parser_text_utf16_override(node_id, &merged[..prefix_len], true, &effects);
+        effects
     }
 
     fn append_text_to_text_node(&mut self, node_id: DomHandle, text: String) -> DomMutationEffects {
-        let host = self.host.dom_host_mut();
-        let Some(previous) = host.node(node_id).and_then(Node::as_text) else {
-            return DomMutationEffects::default();
-        };
-        let mut merged = previous.data().to_owned();
-        merged.push_str(&text);
-        host.set_text_content_effects(node_id, &merged)
+        let effects = self
+            .host
+            .dom_host_mut()
+            .append_text_to_text_node_effects(node_id, &text);
+        self.host
+            .merge_parser_text_utf16_override(node_id, &text, false, &effects);
+        effects
     }
 
     fn push_parse_error(&mut self, error: String) {

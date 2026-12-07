@@ -366,13 +366,13 @@ impl DocumentRuntime {
     pub(crate) fn prepend_text_to_text_node_in_live_dom_host(
         &mut self,
         node_id: DomHandle,
-        text: String,
+        text: &str,
     ) -> DomMutationEffects {
         let host = self.dom_host_mut_for_active_parser_step();
         let Some(previous) = host.node(node_id).and_then(Node::as_text) else {
             return DomMutationEffects::default();
         };
-        let mut merged = text;
+        let mut merged = text.to_owned();
         merged.push_str(previous.data());
         host.set_text_content_effects(node_id, &merged)
     }
@@ -380,10 +380,10 @@ impl DocumentRuntime {
     pub(crate) fn append_text_to_text_node_in_live_dom_host(
         &mut self,
         node_id: DomHandle,
-        text: String,
+        text: &str,
     ) -> DomMutationEffects {
         self.dom_host_mut_for_active_parser_step()
-            .append_text_to_text_node_effects(node_id, &text)
+            .append_text_to_text_node_effects(node_id, text)
     }
 
     pub(crate) fn push_parse_error_in_live_dom_host(&mut self, error: String) {

@@ -592,3 +592,31 @@ fn document_fragment_script_start_revalidates_after_an_earlier_script_mutates_th
 
     assert_eq!(result, "first");
 }
+
+#[test]
+fn document_write_preserves_utf16_when_parser_merges_text() {
+    let mut vm = new_storage_html_test_vm("https://parser-text-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentDocument;
+  const merge = doc => {
+    doc.open();
+    doc.write('<!doctype html><body><p id="probe">first');
+    const paragraph = doc.getElementById('probe');
+    const text = paragraph.firstChild;
+    text.data = '\ud800';
+    doc.write('second');
+    doc.write('🙂');
+    doc.close();
+    return [paragraph.childNodes.length, paragraph.firstChild === text,
+      text.data === '\ud800second🙂', text.length];
+  };
+  return JSON.stringify([merge(child), merge(document)]);
+})()
+"#,
+        )
+        .expect("parser text merges should preserve the original UTF-16 values");
+    assert_eq!(result, "[[1,true,true,9],[1,true,true,9]]");
+}
