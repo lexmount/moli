@@ -16,11 +16,27 @@ pub enum LayoutUpdateScope {
     Subtree,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LayoutInputChange {
-    Native,
-    InlineStyle,
+/// A direct layout change, ordered by the work it requires at its target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LayoutTargetChange {
     Scroll,
+    Node,
+    Subtree,
+}
+
+impl LayoutTargetChange {
+    fn update_scope(self) -> LayoutUpdateScope {
+        match self {
+            Self::Scroll | Self::Node => LayoutUpdateScope::Node,
+            Self::Subtree => LayoutUpdateScope::Subtree,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LayoutInputChange {
+    Native(LayoutTargetChange),
+    InlineStyle(LayoutTargetChange),
 }
 
 /// Inputs changed since the last successful publication of this working world.
@@ -28,7 +44,7 @@ pub(super) enum LayoutInputChange {
 pub(super) struct TrackedLayoutChanges {
     document: DomHandle,
     root: DomHandle,
-    targets: IndexMap<DomHandle, bool>,
+    targets: IndexMap<DomHandle, LayoutTargetChange>,
     has_native_changes: bool,
     svg_id_changes: Option<HashSet<(DomHandle, Arc<str>)>>,
     updates: HashMap<DomHandle, LayoutUpdateScope>,
@@ -132,8 +148,11 @@ impl DomHost {
         }
     }
 
-    /// Each target is paired with whether only its scroll offset changed.
-    pub fn tracked_layout_targets(&self, document: DomHandle) -> Option<Vec<(DomHandle, bool)>> {
+    /// Direct changes since publication, including their subtree scope.
+    pub fn tracked_layout_targets(
+        &self,
+        document: DomHandle,
+    ) -> Option<Vec<(DomHandle, LayoutTargetChange)>> {
         self.tracked_layout_changes
             .borrow()
             .as_ref()
@@ -142,7 +161,7 @@ impl DomHost {
                 tracked
                     .targets
                     .iter()
-                    .map(|(&node, &scroll)| (node, scroll))
+                    .map(|(&node, &change)| (node, change))
                     .collect()
             })
     }
@@ -218,39 +237,35 @@ impl DomHost {
     }
 
     pub fn note_tracked_scroll_target(&self, target: DomHandle) {
-        self.note_tracked_target(target, LayoutUpdateScope::Node, LayoutInputChange::Scroll);
+        self.note_tracked_target(
+            target,
+            LayoutInputChange::Native(LayoutTargetChange::Scroll),
+        );
     }
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
         self.note_tracked_target(
             target,
-            LayoutUpdateScope::Subtree,
-            LayoutInputChange::InlineStyle,
+            LayoutInputChange::InlineStyle(LayoutTargetChange::Subtree),
         );
     }
 
     pub fn note_tracked_resource_target(&self, target: DomHandle) {
-        self.note_tracked_target(target, LayoutUpdateScope::Node, LayoutInputChange::Native);
+        self.note_tracked_target(target, LayoutInputChange::Native(LayoutTargetChange::Node));
     }
 
     pub(super) fn note_tracked_layout_subtree(&self, target: DomHandle) {
         self.note_tracked_target(
             target,
-            LayoutUpdateScope::Subtree,
-            LayoutInputChange::Native,
+            LayoutInputChange::Native(LayoutTargetChange::Subtree),
         );
     }
 
-    fn note_tracked_target(
-        &self,
-        target: DomHandle,
-        scope: LayoutUpdateScope,
-        change: LayoutInputChange,
-    ) {
+    fn note_tracked_target(&self, target: DomHandle, change: LayoutInputChange) {
         if self.tracked_layout_changes.borrow().is_some()
             && let Some(document) = self.layout_document_for_mutation_target(target)
         {
-            self.record_tracked_layout_target(document, target, scope, change);
+            self.record_tracked_layout_target(document, target, change);
         }
     }
 
@@ -258,7 +273,6 @@ impl DomHost {
         &self,
         document: DomHandle,
         target: DomHandle,
-        scope: LayoutUpdateScope,
         change: LayoutInputChange,
     ) {
         let mut tracking = self.tracked_layout_changes.borrow_mut();
@@ -266,13 +280,16 @@ impl DomHost {
             .as_mut()
             .filter(|tracked| tracked.document == document)
         {
-            let scroll_only = change == LayoutInputChange::Scroll;
-            tracked
-                .targets
-                .entry(target)
-                .and_modify(|previous_scroll_only| *previous_scroll_only &= scroll_only)
-                .or_insert(scroll_only);
-            tracked.has_native_changes |= change != LayoutInputChange::InlineStyle;
+            let target_change = match change {
+                LayoutInputChange::Native(change) => {
+                    tracked.has_native_changes = true;
+                    change
+                }
+                LayoutInputChange::InlineStyle(change) => change,
+            };
+            let strongest = tracked.targets.entry(target).or_insert(target_change);
+            *strongest = (*strongest).max(target_change);
+            let scope = strongest.update_scope();
             if tracked.targets.len() > MAX_TRACKED_LAYOUT_TARGETS
                 || tracked.mark_path(self, target, scope).is_none()
             {
@@ -304,7 +321,18 @@ mod tests {
 
         host.track_layout_changes(Some(document));
         host.note_tracked_scroll_target(text);
+        host.note_tracked_scroll_target(wrapper);
         assert!(host.append_child(new_parent, wrapper));
+        host.note_tracked_resource_target(wrapper);
+        let targets = host
+            .tracked_layout_targets(document)
+            .unwrap()
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(targets[&old_parent], LayoutTargetChange::Node);
+        assert_eq!(targets[&new_parent], LayoutTargetChange::Node);
+        assert_eq!(targets[&wrapper], LayoutTargetChange::Subtree);
+        assert_eq!(targets[&text], LayoutTargetChange::Scroll);
         host.merge_layout_style_updates(document, [(new_parent, LayoutUpdateScope::Subtree)]);
         {
             let updates = host.tracked_layout_updates(document, root).unwrap();

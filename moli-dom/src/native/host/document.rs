@@ -251,9 +251,9 @@ impl DomHost {
         inline_style: bool,
     ) {
         let change = if inline_style {
-            LayoutInputChange::InlineStyle
+            LayoutInputChange::InlineStyle(LayoutTargetChange::Node)
         } else {
-            LayoutInputChange::Native
+            LayoutInputChange::Native(LayoutTargetChange::Node)
         };
         self.record_mutation_with_layout_input(scope, layout_targets, change);
     }
@@ -263,7 +263,7 @@ impl DomHost {
         self.record_mutation_with_layout_input(
             MutationScope::LocalState,
             [target],
-            LayoutInputChange::Scroll,
+            LayoutInputChange::Native(LayoutTargetChange::Scroll),
         );
     }
 
@@ -280,12 +280,7 @@ impl DomHost {
                 self.document_layout_versions
                     .borrow_mut()
                     .insert(document, revision);
-                self.record_tracked_layout_target(
-                    document,
-                    handle,
-                    LayoutUpdateScope::Node,
-                    change,
-                );
+                self.record_tracked_layout_target(document, handle, change);
             }
         }
         if matches!(scope, MutationScope::QueryState) {

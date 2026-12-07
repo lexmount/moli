@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
 };
 
-use moli_dom::native::LayoutUpdateScope;
+use moli_dom::native::{LayoutTargetChange, LayoutUpdateScope};
 #[cfg(feature = "devtools")]
 use moli_layout::{
     FrozenLayoutTree, LayoutRect, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld,
@@ -657,12 +657,10 @@ impl PageScriptHost {
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?
             .into_iter()
-            .map(|(target, scroll_only)| {
-                if scroll_only {
-                    LayoutSourceChange::Scroll(target)
-                } else {
-                    LayoutSourceChange::Node(target)
-                }
+            .map(|(target, change)| match change {
+                LayoutTargetChange::Scroll => LayoutSourceChange::Scroll(target),
+                LayoutTargetChange::Node => LayoutSourceChange::Node(target),
+                LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
             })
             .collect();
         host.merge_layout_style_updates(
