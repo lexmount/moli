@@ -530,7 +530,7 @@ fn ax_labelled_by_handles(
             .collect();
     }
     document
-        .internals_labelled_by_handles(owner)
+        .internals_element_reference_handles(owner, "aria-labelledby")
         .unwrap_or_default()
 }
 

@@ -12,7 +12,6 @@ use crate::{
         get_private_object, get_private_value, set_private_value, string_from_utf16_units_lossy,
         throw_type_error, v8_string, v8_value_to_dom_string_u16, v8str,
     },
-    web_api_interfaces, webidl,
     webidl_iterator::{
         SetlikeWebIdlIteratorKind, SetlikeWebIdlIteratorMethod, call_setlike_webidl_for_each,
         new_setlike_webidl_iterator,
@@ -36,9 +35,7 @@ use super::super::form_associated_form_owner;
 use super::super::forms::{dispatch_invalid_event, form_control_is_effectively_disabled};
 use super::super::reflection::property_dom_string_utf16_value;
 use super::super::{
-    AriaElementReferenceValue, aria_cached_frozen_element_array, aria_element_reference_array_values,
-    aria_element_reference_handle_for_owner, aria_element_reference_is_singular,
-    aria_element_reference_result, clear_aria_element_reference_array_cache,
+    AriaElementReferenceValue, aria_element_reference_is_singular, aria_element_reference_result,
 };
 
 const ELEMENT_INTERNALS_SLOT: &str = "__moliElementInternals";
@@ -137,9 +134,9 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_col_index: (),
     #[webapi(
         accessor_property = "ariaColIndexText",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaColIndexText")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-colindextext")
     )]
     aria_col_index_text: (),
     #[webapi(
@@ -158,9 +155,9 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_current: (),
     #[webapi(
         accessor_property = "ariaDescription",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaDescription")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-description")
     )]
     aria_description: (),
     #[webapi(
@@ -319,9 +316,9 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_row_index: (),
     #[webapi(
         accessor_property = "ariaRowIndexText",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRowIndexText")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-rowindextext")
     )]
     aria_row_index_text: (),
     #[webapi(
@@ -424,8 +421,9 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_flow_to_elements: (),
     #[webapi(
         accessor_property = "ariaLabelledByElements",
-        getter = element_internals_labelled_by_getter,
-        setter = element_internals_labelled_by_setter
+        getter = element_internals_reference_getter,
+        setter = element_internals_reference_setter,
+        data = v8str(scope, "aria-labelledby")
     )]
     aria_labelled_by_elements: (),
     #[webapi(
@@ -968,31 +966,6 @@ fn custom_state_set_for_each_callback<'s>(
     }
 }
 
-fn element_internals_value_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    data: v8::Local<'s, v8::Value>,
-) -> Option<String> {
-    Some(format!(
-        "__moliElementInternalsValue:{}",
-        data.to_string(scope)?.to_rust_string_lossy(scope)
-    ))
-}
-
-fn element_internals_value_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(slot) = element_internals_value_slot(scope, args.data()) else {
-        rv.set_null();
-        return;
-    };
-    match get_private_value(scope, args.this(), &slot) {
-        Some(value) => rv.set(value),
-        None => rv.set_null(),
-    }
-}
-
 fn element_internals_content_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1037,21 +1010,13 @@ fn element_internals_content_attribute_setter<'s>(
     rv.set_undefined();
 }
 
-fn internals_reference_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    internals: v8::Local<'s, v8::Object>,
-) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let target = internals_target(scope, internals)?;
-    node_runtime_and_handle_from_object_or_detached(scope, target).ok()
-}
-
 fn element_internals_reference_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let attribute = args.data().to_rust_string_lossy(scope);
-    let Some((runtime, owner)) = internals_reference_target(scope, args.this()) else {
+    let Some((runtime, owner)) = internals_target_handle(scope, args.this()) else {
         rv.set_null();
         return;
     };
@@ -1087,69 +1052,8 @@ fn element_internals_reference_setter<'s>(
             )
             .map(|sequence| sequence.0)
         };
-        match converted {
-            Ok(references) => Some(references),
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return;
-            }
-        }
-    };
-    if let Some((runtime, owner)) = internals_reference_target(scope, args.this()) {
-        let handles = references.map(|references| {
-            references
-                .into_iter()
-                .filter_map(|reference| {
-                    aria_element_reference_handle_for_owner(scope, runtime, reference)
-                })
-                .collect()
-        });
-        unsafe { &mut *runtime }
-            .dom_host_mut()
-            .set_internals_element_references(owner, &attribute, handles);
-    }
-    rv.set_undefined();
-}
-
-fn element_internals_labelled_by_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some((runtime_ptr, owner)) = internals_target_handle(scope, args.this()) else {
-        rv.set_null();
-        return;
-    };
-    let Some(handles) = unsafe { &*runtime_ptr }
-        .dom_host()
-        .internals_labelled_by_handles(owner)
-    else {
-        clear_aria_element_reference_array_cache(scope, args.this(), "aria-labelledby");
-        rv.set_null();
-        return;
-    };
-    let Some(values) = aria_element_reference_array_values(scope, runtime_ptr, handles) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(aria_cached_frozen_element_array(scope, args.this(), "aria-labelledby", &values).into());
-}
-
-fn element_internals_labelled_by_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let value = args.get(0);
-    let references = if value.is_null_or_undefined() {
-        None
-    } else {
-        let sequence = match webidl::convert::<webidl::Sequence<AriaElementReferenceValue<'s>>>(
-            scope,
-            value,
-            webidl::Context::argument("ElementInternals.ariaLabelledByElements", 1),
-        ) {
-            Ok(sequence) => sequence,
+        let sequence = match converted {
+            Ok(references) => references,
             Err(error) => {
                 webidl::throw_error(scope, &error);
                 return;
@@ -1157,7 +1061,6 @@ fn element_internals_labelled_by_setter<'s>(
         };
         Some(
             sequence
-                .0
                 .into_iter()
                 .filter_map(|reference| {
                     let (runtime, handle) =
@@ -1173,7 +1076,7 @@ fn element_internals_labelled_by_setter<'s>(
     if let Some((runtime, owner)) = internals_target_handle(scope, args.this()) {
         unsafe { &mut *runtime }
             .dom_host_mut()
-            .set_internals_labelled_by(owner, references);
+            .set_internals_element_references(owner, &attribute, references);
     }
     rv.set_undefined();
 }

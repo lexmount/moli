@@ -39,14 +39,14 @@ struct ElementRareDataPayload {
 #[derive(Debug, Clone, Default)]
 struct ElementAssociations {
     reference: Option<ElementReference>,
-    internals_labelled_by: Option<Box<[ElementReference]>>,
+    internals_reference_attributes: ThinVec<(LocalName, Box<[ElementReference]>)>,
     internals_content_attributes: ThinVec<(LocalName, DomStringValue)>,
 }
 
 impl ElementAssociations {
     fn is_empty(&self) -> bool {
         self.reference.is_none()
-            && self.internals_labelled_by.is_none()
+            && self.internals_reference_attributes.is_empty()
             && self.internals_content_attributes.is_empty()
     }
 }
@@ -80,25 +80,44 @@ impl ElementRareData {
             .get_or_insert_with(ElementReference::new)
     }
 
-    pub(super) fn internals_labelled_by(&self) -> Option<&[ElementReference]> {
+    pub(super) fn internals_element_references(&self, name: &str) -> Option<&[ElementReference]> {
         self.payload
             .as_deref()?
             .associations
             .as_deref()?
-            .internals_labelled_by
-            .as_deref()
+            .internals_reference_attributes
+            .iter()
+            .find_map(|(attribute, references)| {
+                (AsRef::<str>::as_ref(attribute) == name).then_some(references.as_ref())
+            })
     }
 
-    pub(super) fn set_internals_labelled_by(&mut self, references: Option<Vec<ElementReference>>) {
+    pub(super) fn set_internals_element_references(
+        &mut self,
+        name: &str,
+        references: Option<Vec<ElementReference>>,
+    ) {
         if let Some(references) = references {
-            self.payload_mut()
+            let attributes = &mut self
+                .payload_mut()
                 .associations
                 .get_or_insert_with(Box::default)
-                .internals_labelled_by = Some(references.into_boxed_slice());
+                .internals_reference_attributes;
+            let references = references.into_boxed_slice();
+            if let Some((_, current)) = attributes
+                .iter_mut()
+                .find(|(attribute, _)| AsRef::<str>::as_ref(attribute) == name)
+            {
+                *current = references;
+            } else {
+                attributes.push((LocalName::from(name), references));
+            }
         } else if let Some(payload) = self.payload.as_deref_mut()
             && let Some(associations) = payload.associations.as_deref_mut()
         {
-            associations.internals_labelled_by = None;
+            associations
+                .internals_reference_attributes
+                .retain(|(attribute, _)| AsRef::<str>::as_ref(attribute) != name);
             if associations.is_empty() {
                 payload.associations = None;
             }
