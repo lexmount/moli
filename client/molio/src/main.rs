@@ -16,6 +16,7 @@ use std::{future, path::PathBuf, rc::Rc};
 use gpui::{
     App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
 };
+use tokio::sync::oneshot;
 
 use crate::{browser::BrowserWindow, host::BrowserHost};
 
@@ -52,7 +53,8 @@ fn main() -> anyhow::Result<()> {
             _ => anyhow::bail!("unexpected argument {argument}"),
         }
     }
-    let (host, host_events) = BrowserHost::start(profile, max_fps)?;
+    let (quit_on_signal, quit_requested) = oneshot::channel();
+    let (host, host_events) = BrowserHost::start(profile, max_fps, Some(quit_on_signal))?;
     let host = Rc::new(host);
     gpui_platform::application().run(move |cx: &mut App| {
         browser::bind_keys(cx);
@@ -60,6 +62,12 @@ fn main() -> anyhow::Result<()> {
         cx.on_app_quit(move |_| {
             quitting_host.shutdown();
             future::ready(())
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            if quit_requested.await.is_ok() {
+                cx.update(|cx| cx.quit());
+            }
         })
         .detach();
         cx.on_window_closed(|cx, _| {

@@ -1849,7 +1849,7 @@ pub(super) fn start_session_owner_navigation_from_renderer(
         None,
         url,
     );
-    let start = if browser_navigation_kind == moli_fetch::BrowserNavigationRequestKind::Navigate
+    let start = if browser_navigation_kind != moli_fetch::BrowserNavigationRequestKind::Reload
         && request_method.eq_ignore_ascii_case("GET")
         && session_owner_navigation_is_same_document_fragment(conn, owner, url)
     {
@@ -1895,6 +1895,9 @@ pub(super) fn start_session_owner_navigation_from_renderer(
             match browser_navigation_kind {
                 moli_fetch::BrowserNavigationRequestKind::Navigate => {
                     NavigationRequestLoadPolicy::DocumentInitiated
+                }
+                moli_fetch::BrowserNavigationRequestKind::AddressBar => {
+                    NavigationRequestLoadPolicy::BrowserInitiated
                 }
                 moli_fetch::BrowserNavigationRequestKind::Reload => {
                     NavigationRequestLoadPolicy::DocumentInitiatedReload

@@ -595,7 +595,11 @@ fn build_followed_location_navigation_request(
         let request = request
             .with_top_level_navigation_cookie_context()
             .with_browser_navigation_kind(browser_navigation_kind);
-        if let Some(initiator) = initiator {
+        if browser_navigation_kind == BrowserNavigationRequestKind::AddressBar {
+            request
+                .with_request_origin(moli_url::WebOrigin::Opaque)
+                .without_inferred_referrer()
+        } else if let Some(initiator) = initiator {
             initiator
                 .authorize_file_navigation(request)
                 .with_initiator_url(initiator.url())

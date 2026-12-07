@@ -525,12 +525,7 @@ impl NetworkCookieRequestContext {
         original: &Url,
         current: &Url,
     ) -> Self {
-        let metadata = redirect_types_for_request(
-            original,
-            current,
-            self.initiator_url.as_ref(),
-            &self.browser_context,
-        );
+        let metadata = redirect_types_for_request(original, current, &self);
         self.history.context =
             SiteHistoryTrack::from_snapshot(metadata.context, self.method, self.site.context);
         self.history.schemeful_context = SiteHistoryTrack::from_snapshot(
@@ -829,8 +824,7 @@ fn redirect_type_for_track(
 fn redirect_types_for_request(
     original_request_url: &Url,
     current_request_url: &Url,
-    initiator_url: Option<&Url>,
-    browser_context: &NetworkBrowserSiteContext,
+    context: &NetworkCookieRequestContext,
 ) -> NetworkSiteContextMetadata {
     if original_request_url == current_request_url {
         return NetworkSiteContextMetadata::new(
@@ -841,7 +835,17 @@ fn redirect_types_for_request(
         );
     }
 
-    let Some(site_basis_url) = browser_context.site_basis_url().or(initiator_url) else {
+    let initiator_url = context.initiator_url.as_ref();
+    let Some(site_basis_url) = context
+        .browser_context
+        .site_basis_url()
+        .or(initiator_url)
+        .or_else(|| {
+            context
+                .is_top_level_navigation()
+                .then_some(original_request_url)
+        })
+    else {
         return NetworkSiteContextMetadata::new(
             NetworkSiteContextTrackMetadata::none()
                 .with_redirect_type(NetworkSameSiteRedirectType::Unset),
@@ -937,21 +941,32 @@ fn merge_redirect_type(
 
 /// Advances a redirect using the new hop's method while preserving site/chain limits.
 pub fn advance_cookie_request_context(
-    mut previous_context: NetworkCookieRequestContext,
+    mut context: NetworkCookieRequestContext,
     original_request_url: &Url,
     current_request_url: &Url,
     current_request_method: &str,
 ) -> NetworkCookieRequestContext {
-    previous_context.set_request_method(current_request_method);
-    let previous_site = previous_context.site;
-    previous_context.history.site_is_limit = true;
-    let mut context = previous_context.recompute_site_context_for_request(current_request_url);
-    let redirect_types = redirect_types_for_request(
-        original_request_url,
-        current_request_url,
-        context.initiator_url.as_ref(),
-        &context.browser_context,
-    );
+    context.set_request_method(current_request_method);
+    let previous_site = context.site;
+    context.history.site_is_limit = true;
+    let site = if context.is_top_level_navigation()
+        && context.initiator_url.is_none()
+        && context.browser_context.site_basis_url().is_none()
+    {
+        // A browser-initiated navigation uses the first URL to check whether
+        // its redirects stay same-site. Its Cookie partition still follows
+        // the current top-level URL.
+        approximate_site_context(
+            current_request_url,
+            original_request_url,
+            context.request_type,
+        )
+    } else {
+        context.site_context_for_request(current_request_url)
+    };
+    context.replace_site(site);
+    let redirect_types =
+        redirect_types_for_request(original_request_url, current_request_url, &context);
     context.history.context.advance(
         previous_site.context,
         context.site.context,
@@ -1234,6 +1249,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn browser_initiated_redirects_keep_lax_after_leaving_the_original_site() {
+        use NetworkSameSiteContext::{SameSiteLax, SameSiteStrict};
+
+        let original = parse("https://a.example.test/start");
+        let same_site = parse("https://b.example.test/next");
+        let cross_site = parse("https://other.test/redirect");
+        let initial = NetworkCookieRequestContext::top_level_navigation("GET");
+        let advanced = advance_cookie_request_context(initial, &original, &same_site, "GET");
+        assert_eq!(
+            advanced.site_context(),
+            NetworkSiteContext::new(SameSiteStrict, SameSiteStrict)
+        );
+
+        let advanced = advance_cookie_request_context(advanced, &original, &cross_site, "GET");
+        let lax = NetworkSiteContext::new(SameSiteLax, SameSiteLax);
+        assert_eq!(advanced.site_context(), lax);
+        assert_eq!(
+            cookie_partition_key_for_url(&advanced.browser_context, &cross_site),
+            StoredCookiePartitionKey::site("https://other.test".to_owned(), false)
+        );
+
+        let returned = advance_cookie_request_context(advanced, &original, &same_site, "GET");
+        assert_eq!(returned.site_context(), lax);
+        assert_eq!(
+            returned
+                .site_context_metadata()
+                .schemeful_context
+                .redirect_type,
+            NetworkSameSiteRedirectType::CrossSiteRedirect
+        );
     }
 
     #[test]

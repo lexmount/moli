@@ -141,17 +141,19 @@ impl BrowserHost {
     pub fn start(
         profile: Option<PathBuf>,
         max_fps: Option<u32>,
+        quit_on_signal: Option<oneshot::Sender<()>>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let directory = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
             .unwrap_or_else(|| std::env::temp_dir().join("molio-downloads"));
-        Self::start_with_download_directory(profile, directory, max_fps)
+        Self::start_with_download_directory(profile, directory, max_fps, quit_on_signal)
     }
 
     fn start_with_download_directory(
         profile: Option<PathBuf>,
         directory: PathBuf,
         max_fps: Option<u32>,
+        quit_on_signal: Option<oneshot::Sender<()>>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
         let (events, event_rx) = mpsc::unbounded_channel();
@@ -173,6 +175,16 @@ impl BrowserHost {
                 };
                 let tabs = LocalSet::new();
                 tabs.block_on(&runtime, async move {
+                    if let Some(quit_on_signal) = quit_on_signal {
+                        tokio::task::spawn_local(async move {
+                            match wait_for_quit_signal().await {
+                                Ok(()) => {
+                                    let _ = quit_on_signal.send(());
+                                }
+                                Err(error) => eprintln!("Could not listen for quit signals: {error}"),
+                            }
+                        });
+                    }
                     let mut resources =
                         OptionalResourceFetchMask::IMAGE | OptionalResourceFetchMask::FONT;
                     if cfg!(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64")) {
@@ -310,6 +322,23 @@ impl BrowserHost {
 impl Drop for BrowserHost {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+async fn wait_for_quit_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await
     }
 }
 
@@ -767,8 +796,12 @@ mod tests {
     #[tokio::test]
     async fn large_data_download_keeps_cross_tab_download_delivery_available() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let (host, _events) =
-            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
         let mut entries = host.downloads.entries.clone();
         let data_tab = host.open_tab()?;
         navigate(
@@ -808,8 +841,12 @@ mod tests {
     #[tokio::test]
     async fn http_downloads_use_the_effective_link_referrer_policy() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let (host, _events) =
-            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
         let mut entries = host.downloads.entries.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
@@ -868,8 +905,12 @@ mod tests {
     #[tokio::test]
     async fn background_navigation_download_works_without_a_viewport_subscription() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let (host, _events) =
-            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
         let mut tab = host.open_tab()?;
         let mut entries = host.downloads.entries.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -927,8 +968,12 @@ mod tests {
     #[tokio::test]
     async fn background_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let (host, _events) =
-            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
         let mut tab = host.open_tab()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
@@ -1035,8 +1080,12 @@ mod tests {
     #[tokio::test]
     async fn attachment_download_survives_tab_close_and_blob_does_not_overwrite_it() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let (host, _events) =
-            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
         let tab = host.open_tab()?;
         let mut entries = host.downloads.entries.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1113,8 +1162,12 @@ mod tests {
     #[tokio::test]
     async fn canceling_a_download_removes_the_partial_file() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let (host, _events) =
-            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let (host, _events) = BrowserHost::start_with_download_directory(
+            None,
+            directory.path().to_owned(),
+            None,
+            None,
+        )?;
         let (_tab, entry, server) = start_stalled_download(&host).await?;
         let mut entries = host.downloads.entries.clone();
         host.downloads.send(DownloadCommand::Cancel(entry.id));
@@ -1140,6 +1193,7 @@ mod tests {
             Some(profile.clone()),
             directory.clone(),
             None,
+            None,
         )?;
         let finished_tab = host.open_tab()?;
         let mut entries = host.downloads.entries.clone();
@@ -1163,7 +1217,7 @@ mod tests {
         assert_eq!(fs::read(directory.join("done.txt"))?, b"done");
         assert_eq!(fs::read_dir(&directory)?.count(), 1);
         let (restored, _restored_events) =
-            BrowserHost::start_with_download_directory(Some(profile), directory, None)?;
+            BrowserHost::start_with_download_directory(Some(profile), directory, None, None)?;
         let mut entries = restored.downloads.entries.clone();
         let canceled = download_matching(&mut entries, |entry| entry.name == "slow.dat").await?;
         assert!(matches!(canceled.state, DownloadState::Canceled));
@@ -1299,7 +1353,7 @@ mod tests {
 
     #[tokio::test]
     async fn tabs_keep_their_documents_and_present_bgra_at_the_requested_scale() -> Result<()> {
-        let (host, _events) = BrowserHost::start(None, None)?;
+        let (host, _events) = BrowserHost::start(None, None, None)?;
         let (mut red, mut blue) = (host.open_tab()?, host.open_tab()?);
         red.commands
             .send(TabCommand::Navigate(Some(
@@ -1335,7 +1389,7 @@ mod tests {
 
     #[tokio::test]
     async fn script_closes_auxiliary_window_through_browser_host_without_protocol() -> Result<()> {
-        let (host, mut events) = BrowserHost::start(None, None)?;
+        let (host, mut events) = BrowserHost::start(None, None, None)?;
         let mut tab = host.open_tab()?;
         let page = concat!(
             "data:text/html,<title>Auxiliary close</title>",
@@ -1365,7 +1419,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewport_resize_uses_the_pointer_position_for_its_revision() -> Result<()> {
-        let (host, _events) = BrowserHost::start(None, None)?;
+        let (host, _events) = BrowserHost::start(None, None, None)?;
         let mut tab = host.open_tab()?;
         let html = concat!(
             "data:text/html,<title>Cursor</title><style>",
@@ -1445,7 +1499,7 @@ mod tests {
                 }
             }
         });
-        let (host, _events) = BrowserHost::start(None, None)?;
+        let (host, _events) = BrowserHost::start(None, None, None)?;
         let tab = host.open_tab()?;
         navigate(&tab, &url)?;
         let result = wait_for_navigation(&tab, &url, "48").await;
@@ -1502,7 +1556,7 @@ mod tests {
             }
         });
 
-        let (host, _events) = BrowserHost::start(None, None)?;
+        let (host, _events) = BrowserHost::start(None, None, None)?;
         let mut tab = host.open_tab()?;
 
         for (path, title, pixel) in [
@@ -1594,7 +1648,7 @@ mod tests {
 
     #[tokio::test]
     async fn blank_target_click_adopts_a_separate_tab() -> Result<()> {
-        let (host, mut events) = BrowserHost::start(None, None)?;
+        let (host, mut events) = BrowserHost::start(None, None, None)?;
         let mut opener = host.open_tab()?;
         opener.commands.send(TabCommand::Navigate(Some(
             "data:text/html,<title>Videos</title><style>html{background:red}body{margin:0}a{display:block;width:36px;height:24px}</style><a target=_blank href='about:blank%23video'>Video</a>".into(),
@@ -1645,7 +1699,7 @@ mod tests {
     #[tokio::test]
     async fn popup_adoption_keeps_the_fragment_set_by_the_opening_script() -> Result<()> {
         let (base, _requests) = popup_fixture().await?;
-        let (host, mut events) = BrowserHost::start(None, None)?;
+        let (host, mut events) = BrowserHost::start(None, None, None)?;
         let mut opener = host.open_tab()?;
         opener
             .commands
@@ -1863,7 +1917,7 @@ mod tests {
     #[tokio::test]
     async fn popup_navigations_preserve_source_and_initial_window() -> Result<()> {
         let (base, mut requests) = popup_fixture().await?;
-        let (host, mut events) = BrowserHost::start(None, None)?;
+        let (host, mut events) = BrowserHost::start(None, None, None)?;
         let source = format!("{base}/source");
         let mut opener = host.open_tab()?;
         opener
@@ -1920,7 +1974,7 @@ mod tests {
     #[tokio::test]
     async fn reused_popup_applies_navigation_event_cancellation_and_interception() -> Result<()> {
         let (base, mut requests) = popup_fixture().await?;
-        let (host, mut events) = BrowserHost::start(None, None)?;
+        let (host, mut events) = BrowserHost::start(None, None, None)?;
         let source = format!("{base}/event-source");
         let mut opener = host.open_tab()?;
         opener
@@ -1978,10 +2032,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn first_address_bar_navigation_sends_restored_session_cookies() -> Result<()> {
+        let (base, mut requests) = popup_fixture().await?;
+        let profile = tempfile::tempdir()?;
+        let profile_path = profile.path().to_path_buf();
+        let (host, _) = BrowserHost::start(Some(profile_path.clone()), None, None)?;
+        let mut tab = host.open_tab()?;
+        navigate(&tab, format!("{base}/background-source"))?;
+        show_tab(&mut tab, "Cookies ready", 1, [0, 0, 255, 255]).await?;
+        host.shutdown();
+
+        let saved = moli_core::runtime::storage_partition::StoragePartitionState::open(Some(
+            &profile_path,
+        ))?;
+        let cookies = saved.cookies()?;
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.name == "lax" && cookie.value == "fixture")
+        );
+        drop(saved);
+        let (reopened, _) = BrowserHost::start(Some(profile_path), None, None)?;
+        let tab = reopened.open_tab()?;
+        navigate(&tab, format!("{base}/source"))?;
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(request) = requests.recv().await {
+                if request.path == "/source" {
+                    return Some(request);
+                }
+            }
+            None
+        })
+        .await?
+        .context("reopened profile did not request the page")?;
+        let cookie = request
+            .cookie
+            .context("navigation did not send any Cookie")?;
+        assert!(cookie.split("; ").any(|pair| pair == "lax=fixture"));
+        assert!(cookie.split("; ").any(|pair| pair == "strict=fixture"));
+        assert_eq!(request.referrer, None);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn background_popup_updates_metadata_through_redirect_and_script() -> Result<()> {
         let (base, mut requests) = popup_fixture().await?;
         let profile = tempfile::tempdir()?;
-        let (host, mut events) = BrowserHost::start(Some(profile.path().to_path_buf()), None)?;
+        let (host, mut events) =
+            BrowserHost::start(Some(profile.path().to_path_buf()), None, None)?;
         let mut opener = host.open_tab()?;
         opener
             .commands
