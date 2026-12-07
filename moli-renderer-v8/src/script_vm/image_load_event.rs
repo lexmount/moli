@@ -2,6 +2,7 @@ use anyhow::{Result, anyhow};
 
 use super::ScriptVm;
 use crate::{
+    native_bridge::ImageDecodeRequestId,
     page_task_queue::{
         PageImageLoadEventTargetEffect, RendererPageImageLoadEventKind,
         RendererPageImageLoadEventOwner, RendererPageImageLoadEventTaskId,
@@ -10,6 +11,15 @@ use crate::{
 };
 
 impl ScriptVm {
+    pub(crate) fn apply_retired_image_decode_rejection(
+        &mut self,
+        id: ImageDecodeRequestId,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }.reject_retired_image_decode_request(scope, id))
+        })
+    }
+
     pub(crate) fn apply_svg_use_event(
         &mut self,
         task: crate::page_task_queue::RendererPageSvgUseEvent,

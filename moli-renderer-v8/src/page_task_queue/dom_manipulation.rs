@@ -3,7 +3,7 @@ use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
-    native_bridge::WindowExecutionContextIdentity,
+    native_bridge::{ImageDecodeRequestId, WindowExecutionContextIdentity},
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::PageOwnerTurnOutcome,
 };
@@ -71,6 +71,7 @@ pub(crate) enum RendererPageDomManipulationOwner {
     ElementToggle(RendererPageElementToggleEventOwner),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackOwner),
     ImageLoadEvent(RendererPageImageLoadEventOwner),
+    ImageDecodeRejection(RendererDocumentToken),
     SvgUseEvent(RendererPageSvgUseEvent),
     PopupLoadEvent(RendererPagePopupLoadEventOwner),
     ConnectedStyleEvent(RendererPageStylesheetTaskOwner),
@@ -90,6 +91,10 @@ pub(crate) enum RendererPageDomManipulationTask {
     ElementToggle(RendererPageElementToggleEventTask),
     FileEntryFileCallback(RendererPageFileEntryFileCallbackTask),
     ImageLoadEvent(RendererPageImageLoadEventTask),
+    ImageDecodeRejection {
+        root_document: RendererDocumentToken,
+        id: ImageDecodeRequestId,
+    },
     SvgUseEvent(RendererPageSvgUseEvent),
     PopupLoadEvent(RendererPagePopupLoadEventTask),
     ConnectedStyleEvent(RendererPageConnectedStyleEventTask),
@@ -122,6 +127,9 @@ impl RendererPageDomManipulationTask {
             }
             Self::ImageLoadEvent(task) => {
                 RendererPageDomManipulationOwner::ImageLoadEvent(task.owner())
+            }
+            Self::ImageDecodeRejection { root_document, .. } => {
+                RendererPageDomManipulationOwner::ImageDecodeRejection(*root_document)
             }
             Self::SvgUseEvent(task) => RendererPageDomManipulationOwner::SvgUseEvent(*task),
             Self::PopupLoadEvent(task) => {
@@ -195,6 +203,7 @@ pub(crate) enum PageDomManipulationTurnAction {
     ElementToggle(super::PageElementToggleEventTurnAction),
     FileEntryFileCallback(super::PageFileEntryFileCallbackTurnAction),
     ImageLoadEvent(super::PageImageLoadEventTurnAction),
+    ImageDecodeRejection { rejected: bool },
     SvgUseEvent { dispatched: bool },
     PopupLoadEvent(super::PagePopupLoadEventTurnAction),
     ConnectedStyleEvent(PageConnectedStyleEventTurnAction),
@@ -271,6 +280,17 @@ impl RendererPageDomManipulationSender {
                     sequence,
                 },
             ))
+    }
+
+    pub(crate) fn send_image_decode_rejection(
+        &self,
+        id: ImageDecodeRequestId,
+    ) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::ImageDecodeRejection {
+                root_document: self.root_document,
+                id,
+            })
     }
 
     pub(crate) fn send_promise_rejection(

@@ -524,6 +524,7 @@ impl PageScriptHost {
             ),
             next_image_decode_id: 1,
             pending_image_decode_requests: HashMap::new(),
+            retired_image_decode_requests: HashMap::new(),
             resource_timing_buffers: SharedResourceTimingBufferRegistry::new(),
             pending_font_face_loads: HashMap::new(),
             next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId::first(),
@@ -811,6 +812,7 @@ impl PageScriptHost {
                 .retired_execution_context_count(),
             rebound_runtime_binding_context_count = runtime_binding_transition
                 .rebound_execution_context_count(),
+            queued_image_decode_rejection_count = image_decode_retirement.queued_count(),
             rejected_image_decode_count = image_decode_retirement.rejected_count(),
             dropped_image_decode_context_count = image_decode_retirement.dropped_context_count(),
             "applied main document replacement owner transaction"

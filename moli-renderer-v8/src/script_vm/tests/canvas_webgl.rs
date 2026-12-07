@@ -4041,8 +4041,11 @@ async fn html_image_decode_rejects_old_document_request_on_document_open() {
             .is_empty(),
         "document replacement must actively retire the old element-owned decode request"
     );
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+        .await
+        .expect("retired decode rejection task should run");
     assert_eq!(
-        vm.eval("globalThis.__lmImageDecodeReplacement")
+        vm.eval_without_microtask_checkpoint_for_test("globalThis.__lmImageDecodeReplacement")
             .expect("decode replacement result should evaluate"),
         "rejected:EncodingError:true"
     );
@@ -4058,7 +4061,11 @@ async fn html_image_decode_rejects_old_document_request_on_document_open() {
 
 #[tokio::test]
 async fn html_image_decode_keeps_child_element_owner_separate_from_parent_relevant_realm() {
-    let mut vm = new_storage_test_vm("https://image-decode-cross-realm.test/page.html");
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://image-decode-cross-realm.test/page.html",
+        &loader,
+    );
 
     vm.eval(
         r#"
@@ -4071,7 +4078,9 @@ async fn html_image_decode_keeps_child_element_owner_separate_from_parent_releva
 "#,
     )
     .expect("child frame should be created");
-    vm.drain_pending_child_frame_work_for_test();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+        .await
+        .expect("initial child document should be ready");
 
     let (child_handle, child_owner) = {
         let host = vm._context_host.borrow();
@@ -4134,8 +4143,9 @@ document.getElementById("decode-owner-frame").srcdoc = "<body><p>replacement</p>
 "#,
     )
     .expect("child replacement should enqueue");
-    run_realm_prerequisite_then_expected_child_frame_semantic_turn_for_test(
+    run_page_realm_prerequisite_then_expected_child_frame_semantic_turn(
         &mut vm,
+        &loader,
         ChildFrameSemanticTurnKind::NavigationCommit,
         "child replacement must retire the old image decode owner",
     )
@@ -4156,8 +4166,23 @@ document.getElementById("decode-owner-frame").srcdoc = "<body><p>replacement</p>
         "true|pending",
         "owner retirement must not run user Promise reactions inline in the navigation turn"
     );
-    vm.eval("void 0")
-        .expect("a later owner turn should run the rejection reaction");
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ImageLoadEvent,
+            &loader,
+        )
+        .await
+        .expect("stale child image event should retire"),
+        "the previously queued image event must retire before the decode rejection"
+    );
+    assert_eq!(
+        vm.eval("globalThis.__lmCrossRealmDecode.outcome").unwrap(),
+        "pending",
+        "the stale image event must not settle the decode"
+    );
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+        .await
+        .expect("the ready page tasks should deliver the decode rejection");
     assert_eq!(
         vm.eval("globalThis.__lmCrossRealmDecode.outcome")
             .expect("cross-realm decode rejection should evaluate"),
@@ -4165,11 +4190,6 @@ document.getElementById("decode-owner-frame").srcdoc = "<body><p>replacement</p>
         "retirement must reject in the still-live parent relevant realm"
     );
 
-    assert!(
-        vm.apply_next_image_load_event_body_for_test()
-            .expect("stale child image body should retire"),
-        "child replacement should leave one stale image body"
-    );
     assert_ne!(
         vm._context_host
             .borrow()

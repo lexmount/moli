@@ -1594,6 +1594,52 @@ fn image_decode_bindings_validate_receivers_and_promise_realms() {
 }
 
 #[test]
+fn image_decode_rejects_pending_request_when_its_frame_is_removed() {
+    let mut vm = image_decode_receiver_test_vm();
+    vm.eval(
+        r#"
+        (() => {
+          const owner = __imageDecodeReceiverOtherWindow;
+          const image = owner.document.createElement('img');
+          const DOMException = owner.DOMException;
+          image.src = '/images/green.png?removed-decode-owner';
+          globalThis.__removedFrameDecode = 'pending';
+          image.decode().then(
+            () => __removedFrameDecode = 'fulfilled',
+            error => __removedFrameDecode = `${error.name}:${error instanceof DOMException}`
+          );
+        })();
+        "#,
+    )
+    .expect("decode should start in the child document");
+
+    assert_eq!(vm.eval("__removedFrameDecode").unwrap(), "pending");
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .pending_image_decode_request_owners_for_test()
+            .len(),
+        1,
+    );
+    assert_eq!(
+        vm.eval("document.getElementById('decode-receiver-frame').remove(); __removedFrameDecode")
+            .unwrap(),
+        "pending",
+    );
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("__removedFrameDecode")
+            .unwrap(),
+        "EncodingError:true",
+    );
+    assert!(
+        vm._context_host
+            .borrow()
+            .pending_image_decode_request_owners_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
 fn image_decode_registered_native_proxies_preserve_target_realms() {
     let mut vm = image_decode_receiver_test_vm();
     vm.eval(

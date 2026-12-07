@@ -145,6 +145,7 @@ impl PageScriptHost {
 
     pub(crate) fn retire_all_window_execution_context_resources_for_teardown(&mut self) {
         self.local_storage_areas.clear();
+        self.retired_image_decode_requests.clear();
         let owners = self
             .window_execution_contexts
             .keys()

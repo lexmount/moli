@@ -179,24 +179,46 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         owner: FrameDocumentTaskOwner,
     ) -> ImageDecodeRetirementOutcome {
-        let ids = self
+        let mut ids = self
             .pending_image_decode_requests
             .iter()
             .filter_map(|(id, request)| (request.element_owner == owner).then_some(*id))
             .collect::<Vec<_>>();
+        ids.sort_unstable_by_key(|id| id.get());
         let mut outcome = ImageDecodeRetirementOutcome::default();
         for id in ids {
             let request = self
                 .pending_image_decode_requests
                 .remove(&id)
                 .expect("collected image decode request must remain registered");
-            if self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject) {
+            if self
+                .page_dom_manipulation_sender()
+                .is_some_and(|sender| sender.send_image_decode_rejection(id).is_ok())
+            {
+                self.retired_image_decode_requests.insert(id, request);
+                outcome.queued_count += 1;
+            } else if self.settle_image_decode_request(
+                scope,
+                request,
+                ImageDecodeCompletion::Reject,
+            ) {
                 outcome.rejected_count += 1;
             } else {
                 outcome.dropped_context_count += 1;
             }
         }
         outcome
+    }
+
+    pub(crate) fn reject_retired_image_decode_request(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: ImageDecodeRequestId,
+    ) -> bool {
+        let Some(request) = self.retired_image_decode_requests.remove(&id) else {
+            return false;
+        };
+        self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject)
     }
 
     pub(crate) fn retire_image_decode_requests_for_context_token(
@@ -268,6 +290,7 @@ impl PageScriptHost {
             .document_task_owner_is_current(request.element_owner)
             && self.dom_host().owner_document_handle(request.element)
                 == Some(request.owner_document_handle)
+            && self.document_is_fully_active(request.owner_document_handle)
     }
 
     fn settle_image_decode_request(
@@ -278,7 +301,9 @@ impl PageScriptHost {
     ) -> bool {
         let relevant_owner = request.relevant_context.owner();
         let dispatch_scope = request.relevant_context.dispatch_scope();
-        if !self.window_execution_context_owner_is_current(relevant_owner, dispatch_scope) {
+        let context_is_current =
+            self.window_execution_context_owner_is_current(relevant_owner, dispatch_scope);
+        if !context_is_current && completion == ImageDecodeCompletion::Resolve {
             tracing::debug!(
                 request = request.id.get(),
                 image = request.element.index(),
@@ -300,7 +325,10 @@ impl PageScriptHost {
             );
             return false;
         }
-        let previous_dispatch_scope = dispatch_scope.enter(scope);
+        // A retained Promise can still be observed by a live realm after its
+        // iframe is removed. Reject it in its own realm without entering the
+        // retired window's task dispatch scope.
+        let previous_dispatch_scope = context_is_current.then(|| dispatch_scope.enter(scope));
         let resolver = v8::Local::new(scope, &request.resolver);
         let settled = match completion {
             ImageDecodeCompletion::Resolve => {
@@ -315,10 +343,12 @@ impl PageScriptHost {
                 resolver.reject(scope, exception) == Some(true)
             }
         };
-        if settled {
-            dispatch_scope.defer_restore(scope, previous_dispatch_scope);
-        } else {
-            dispatch_scope.restore(scope, previous_dispatch_scope);
+        if let Some(previous_dispatch_scope) = previous_dispatch_scope {
+            if settled {
+                dispatch_scope.defer_restore(scope, previous_dispatch_scope);
+            } else {
+                dispatch_scope.restore(scope, previous_dispatch_scope);
+            }
         }
         tracing::debug!(
             request = request.id.get(),
