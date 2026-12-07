@@ -43,6 +43,37 @@ fn popover_is_open(runtime: &PageScriptHost, handle: DomHandle) -> bool {
         .is_some_and(|element| element.popover_open() && runtime.dom_host().is_connected(handle))
 }
 
+fn close_watcher_document(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
+    let active = popover_is_open(runtime, handle)
+        && element_attribute(runtime, handle, "popover")
+            .is_some_and(|value| matches!(canonical_popover_state(&value), "auto" | "hint"));
+    active
+        .then(|| runtime.dom_host().owner_document_handle(handle))
+        .flatten()
+}
+
+impl PageScriptHost {
+    pub(crate) fn sync_popover_close_watcher(&mut self, handle: DomHandle) {
+        if let Some(document) = close_watcher_document(self, handle) {
+            self.register_popover_close_watcher(document, handle);
+        } else {
+            self.remove_popover_close_watcher(handle);
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn close_popover_from_close_watcher(
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        document: DomHandle,
+        handle: DomHandle,
+    ) {
+        if close_watcher_document(unsafe { &*runtime_ptr }, handle) == Some(document) {
+            let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None);
+        }
+    }
+}
+
 fn ensure_popover_supported(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &PageScriptHost,
@@ -168,6 +199,7 @@ fn set_popover_open_state(
     let runtime = unsafe { &mut *runtime_ptr };
     let effects = runtime.dom_host_mut().set_popover_open(handle, open);
     if effects.did_change() {
+        runtime.sync_popover_close_watcher(handle);
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
         runtime.note_element_state_style_activity_with_old_state(
             handle,

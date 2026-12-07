@@ -5,6 +5,8 @@ mod bridge;
 mod child_window_surface;
 mod collections;
 mod context_host;
+#[cfg(feature = "devtools")]
+pub(crate) use context_host::RegisteredCloseWatcher;
 pub(crate) use context_host::{SvgUseLoad, WindowTaskLedger};
 mod current_input;
 #[cfg(feature = "devtools")]
