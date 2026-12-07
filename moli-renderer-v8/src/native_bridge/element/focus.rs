@@ -331,7 +331,10 @@ fn delegated_focus_target(runtime: &PageScriptHost, handle: DomHandle) -> Option
     first_delegates_focus_target(runtime, root)
 }
 
-fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
+fn first_autofocus_candidate(
+    runtime: &PageScriptHost,
+    require_focusable: bool,
+) -> Option<DomHandle> {
     let mut stack = runtime
         .dom_host()
         .child_handles(runtime.document_handle())
@@ -344,7 +347,9 @@ fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
             stack.extend(children);
             continue;
         };
-        if element.has_attribute("autofocus") && is_focusable(runtime, handle) {
+        if element.has_attribute("autofocus")
+            && (!require_focusable || is_focusable(runtime, handle))
+        {
             return Some(handle);
         }
         let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
@@ -358,9 +363,9 @@ fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
 /// admitting to the rendering-update task source.
 ///
 /// The selected rendering task checks whether the Document still has author
-/// focus. Script can blur that element between admission and execution.
+/// focus and whether the candidate is focusable. Both can change before execution.
 pub(crate) fn post_parse_autofocus_is_pending(runtime: &PageScriptHost) -> bool {
-    first_autofocus_candidate(runtime).is_some()
+    first_autofocus_candidate(runtime, false).is_some()
 }
 
 pub(crate) fn process_post_parse_autofocus(
@@ -371,7 +376,7 @@ pub(crate) fn process_post_parse_autofocus(
     if runtime.active_element_handle().is_some() {
         return false;
     }
-    let Some(candidate) = first_autofocus_candidate(runtime) else {
+    let Some(candidate) = first_autofocus_candidate(runtime, true) else {
         return false;
     };
     if let Some(target) = delegated_focus_target(runtime, candidate) {
