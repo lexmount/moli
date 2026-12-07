@@ -114,7 +114,7 @@ impl PageScriptHost {
         handle: DomHandle,
     ) {
         if popover_is_open_in_document(unsafe { &*runtime_ptr }, document, handle) {
-            hide_popover(scope, runtime_ptr, handle, None, HidePopover::DIRECT);
+            let _ = hide_popover(scope, runtime_ptr, handle, None, HidePopover::DIRECT);
         }
     }
 }
@@ -123,21 +123,49 @@ impl PageScriptHost {
 struct HidePopover {
     restore_focus: bool,
     fire_events: bool,
+    allow_missing_attribute: bool,
 }
 
 impl HidePopover {
     const DIRECT: Self = Self {
         restore_focus: true,
         fire_events: true,
+        allow_missing_attribute: false,
     };
     const DISMISS: Self = Self {
         restore_focus: false,
         fire_events: true,
+        allow_missing_attribute: false,
     };
     const SILENT: Self = Self {
         restore_focus: false,
         fire_events: false,
+        allow_missing_attribute: false,
     };
+}
+
+enum PopoverValidityError {
+    MissingAttribute,
+    InvalidState,
+}
+
+impl PopoverValidityError {
+    fn throw(self, scope: &mut v8::PinScope<'_, '_>) {
+        match self {
+            Self::MissingAttribute => throw_dom_exception(
+                scope,
+                "NotSupportedError",
+                9,
+                "Popover methods require a popover attribute.",
+            ),
+            Self::InvalidState => throw_dom_exception(
+                scope,
+                "InvalidStateError",
+                11,
+                "A showing popover must belong to its original document and cannot be modal.",
+            ),
+        }
+    }
 }
 
 fn popover_stack_kind(runtime: &PageScriptHost, handle: DomHandle) -> Option<PopoverStack> {
@@ -149,11 +177,14 @@ fn popover_stack_kind(runtime: &PageScriptHost, handle: DomHandle) -> Option<Pop
 }
 
 pub(super) fn popover_is_open(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    popover_is_showing(runtime, handle) && runtime.dom_host().is_connected(handle)
+}
+
+fn popover_is_showing(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     runtime
         .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.popover_open() && runtime.dom_host().is_connected(handle))
+        .element(handle)
+        .is_some_and(|element| element.popover_open())
 }
 
 fn ensure_popover_supported(
@@ -164,12 +195,7 @@ fn ensure_popover_supported(
     if has_reflected_attribute(runtime, handle, "popover") {
         return true;
     }
-    throw_dom_exception(
-        scope,
-        "NotSupportedError",
-        9,
-        "Popover methods require a popover attribute.",
-    );
+    PopoverValidityError::MissingAttribute.throw(scope);
     false
 }
 
@@ -248,8 +274,10 @@ fn set_popover_open_state(
 ) -> bool {
     if open {
         show_popover(scope, runtime_ptr, handle, source, throw_exceptions);
-    } else {
-        hide_popover(scope, runtime_ptr, handle, source, HidePopover::DIRECT);
+    } else if let Err(error) = hide_popover(scope, runtime_ptr, handle, source, HidePopover::DIRECT)
+        && throw_exceptions
+    {
+        error.throw(scope);
     }
     popover_is_open(unsafe { &*runtime_ptr }, handle)
 }
@@ -400,43 +428,91 @@ fn hide_popover(
     handle: DomHandle,
     source: Option<DomHandle>,
     mut options: HidePopover,
-) {
+) -> Result<(), PopoverValidityError> {
     let runtime = unsafe { &mut *runtime_ptr };
-    if !popover_is_open(runtime, handle) {
-        return;
+    if !can_hide_popover(runtime, handle, None, options)? {
+        return Ok(());
     }
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
-        return;
+        return Ok(());
     };
     let state = runtime.document_popovers.entry(document).or_default();
     options.fire_events &= !state.hiding.contains(&handle);
     state.hiding.push(handle);
-    hide_dependent_popovers(scope, runtime_ptr, document, handle, options);
-    if popover_is_open_in_document(unsafe { &*runtime_ptr }, document, handle) {
-        if options.fire_events {
-            dispatch_popover_beforetoggle(scope, runtime_ptr, handle, false, source);
-        }
-        let runtime = unsafe { &mut *runtime_ptr };
-        if popover_is_open_in_document(runtime, document, handle)
-            && update_popover_visibility(runtime, handle, false)
-        {
-            runtime.remove_popover_from_stack(document, handle);
-            if options.fire_events {
-                queue_popover_toggle(scope, runtime_ptr, handle, false, source);
-            }
-            if options.restore_focus {
-                restore_popover_focus_if_needed(scope, runtime_ptr, handle);
-            } else {
-                unsafe { &mut *runtime_ptr }.take_popover_focus_restore_target(handle);
-            }
-        }
-    }
+    let result = hide_popover_steps(scope, runtime_ptr, document, handle, source, options);
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(state) = runtime.document_popovers.get_mut(&document) {
         let hidden = state.hiding.pop();
         debug_assert_eq!(hidden, Some(handle));
     }
     discard_idle_popover_state(runtime, document);
+    result
+}
+
+fn can_hide_popover(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    expected_document: Option<DomHandle>,
+    options: HidePopover,
+) -> Result<bool, PopoverValidityError> {
+    if !options.allow_missing_attribute && !has_reflected_attribute(runtime, handle, "popover") {
+        return Err(PopoverValidityError::MissingAttribute);
+    }
+    let Some(element) = runtime
+        .dom_host()
+        .element(handle)
+        .filter(|element| element.popover_open())
+    else {
+        return Ok(false);
+    };
+    let document_changed = expected_document
+        .is_some_and(|document| runtime.dom_host().owner_document_handle(handle) != Some(document));
+    if document_changed || element.dialog_modal() {
+        return Err(PopoverValidityError::InvalidState);
+    }
+    Ok(true)
+}
+
+fn hide_popover_steps(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    handle: DomHandle,
+    source: Option<DomHandle>,
+    options: HidePopover,
+) -> Result<(), PopoverValidityError> {
+    hide_dependent_popovers(
+        scope,
+        runtime_ptr,
+        document,
+        handle,
+        HidePopover {
+            allow_missing_attribute: false,
+            ..options
+        },
+    );
+    if !can_hide_popover(unsafe { &*runtime_ptr }, handle, Some(document), options)? {
+        return Ok(());
+    }
+    if options.fire_events {
+        dispatch_popover_beforetoggle(scope, runtime_ptr, handle, false, source);
+        if !can_hide_popover(unsafe { &*runtime_ptr }, handle, Some(document), options)? {
+            return Ok(());
+        }
+    }
+    let runtime = unsafe { &mut *runtime_ptr };
+    if update_popover_visibility(runtime, handle, false) {
+        runtime.remove_popover_from_stack(document, handle);
+        if options.fire_events {
+            queue_popover_toggle(scope, runtime_ptr, handle, false, source);
+        }
+        if options.restore_focus {
+            restore_popover_focus_if_needed(scope, runtime_ptr, handle);
+        } else {
+            unsafe { &mut *runtime_ptr }.take_popover_focus_restore_target(handle);
+        }
+    }
+    Ok(())
 }
 
 fn popover_is_open_in_document(
@@ -616,7 +692,16 @@ pub(crate) fn handle_popover_attribute_change(
         } else {
             HidePopover::DIRECT
         };
-        hide_popover(scope, runtime_ptr, handle, None, options);
+        let _ = hide_popover(
+            scope,
+            runtime_ptr,
+            handle,
+            None,
+            HidePopover {
+                allow_missing_attribute: new_type.is_none(),
+                ..options
+            },
+        );
     } else {
         remove_popover_stack_entry(scope, runtime_ptr, handle);
     }
@@ -778,18 +863,24 @@ fn hide_popover_stack_until(
         return;
     }
     let (remaining, dismissed) = current.split_at(keep);
+    let mut hide_entry = |handle, options| {
+        if unsafe { &*runtime_ptr }
+            .dom_host()
+            .owner_document_handle(handle)
+            == Some(document)
+        {
+            let _ = hide_popover(scope, runtime_ptr, handle, None, options);
+        }
+    };
     for &handle in dismissed.iter().rev() {
-        hide_popover(scope, runtime_ptr, handle, None, options);
+        hide_entry(handle, options);
     }
     // Event handlers can mutate the tree during dismissal. Reconcile against the
     // original prefix without firing a second round of author callbacks.
     for handle in stack_snapshot(unsafe { &*runtime_ptr }).into_iter().rev() {
         if !remaining.contains(&handle) {
-            hide_popover(
-                scope,
-                runtime_ptr,
+            hide_entry(
                 handle,
-                None,
                 HidePopover {
                     fire_events: false,
                     ..options
@@ -1063,20 +1154,7 @@ pub(in crate::native_bridge) fn node_hide_popover_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    if !ensure_popover_supported(scope, runtime, handle) {
-        rv.set_undefined();
-        return;
-    }
-    if !popover_is_open(runtime, handle) {
-        rv.set_undefined();
-        return;
-    }
-    if !ensure_popover_connected(scope, runtime, handle) {
-        rv.set_undefined();
-        return;
-    }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None, false);
+    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None, true);
     rv.set_undefined();
 }
 
@@ -1095,13 +1173,15 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
+    let showing = popover_is_showing(runtime, handle);
+    let next = force.unwrap_or(!showing);
+    let hiding = showing && !next;
     if !ensure_popover_supported(scope, runtime, handle)
-        || !ensure_popover_connected(scope, runtime, handle)
+        || (!hiding && !ensure_popover_connected(scope, runtime, handle))
     {
         rv.set_bool(false);
         return;
     }
-    let next = force.unwrap_or_else(|| !popover_is_open(unsafe { &*runtime_ptr }, handle));
     let opened = set_popover_open_state(scope, runtime_ptr, handle, next, source, true);
     rv.set_bool(opened);
 }

@@ -1442,3 +1442,60 @@ fn popover_show_rejects_owner_document_changes_during_toggle_steps() {
         r#"{"showRejected":true,"showStayedClosed":true,"hideThrew":false,"hideClosed":true,"dismissRejected":true,"dismissStayedClosed":true}"#
     );
 }
+
+#[test]
+fn popover_hide_rechecks_the_document_after_beforetoggle() {
+    let mut vm = new_storage_test_vm("https://popover-hide-document.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const bodyFor = doc => {
+                const root = doc.documentElement || doc.appendChild(doc.createElement("html"));
+                return doc.body || root.appendChild(doc.createElement("body"));
+              };
+              const body = bodyFor(document);
+              const frame = body.appendChild(document.createElement("iframe"));
+              const destination = bodyFor(frame.contentDocument);
+              const outcomes = [];
+              for (const [nested, toggle] of [[false, false], [true, false], [false, true]]) {
+                const popover = body.appendChild(document.createElement("div"));
+                popover.popover = "auto";
+                popover.showPopover();
+                const child = nested ? popover.appendChild(document.createElement("div")) : null;
+                if (child) {
+                  child.popover = "auto";
+                  child.showPopover();
+                }
+                (child || popover).addEventListener("beforetoggle", () => {
+                  destination.appendChild(popover);
+                  popover.showPopover();
+                }, { once: true });
+                let errorName = null;
+                try {
+                  if (toggle) popover.togglePopover(false);
+                  else popover.hidePopover();
+                } catch (error) {
+                  errorName = error.name;
+                }
+                outcomes.push([
+                  errorName,
+                  popover.ownerDocument === frame.contentDocument,
+                  popover.matches(":popover-open"),
+                  child?.matches(":popover-open") ?? false
+                ]);
+                popover.hidePopover();
+                outcomes.push(popover.matches(":popover-open"));
+                popover.remove();
+              }
+              return JSON.stringify(outcomes);
+            })()
+            "#,
+        )
+        .expect("popover hide in the original document should evaluate");
+
+    assert_eq!(
+        result,
+        r#"[["InvalidStateError",true,true,false],false,["InvalidStateError",true,true,false],false,["InvalidStateError",true,true,false],false]"#
+    );
+}
