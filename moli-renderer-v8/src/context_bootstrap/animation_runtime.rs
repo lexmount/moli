@@ -80,6 +80,11 @@ pub(super) fn install_animation_template_bindings<'s>(
                 scope, prototype,
             );
         }
+        "KeyframeEffect" => {
+            element_registry::KeyframeEffectTargetDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         _ => {}
     }
 }
