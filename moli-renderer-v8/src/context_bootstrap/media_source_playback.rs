@@ -90,8 +90,8 @@ struct BufferObject<'s> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::SourceBufferList, require_prototype)]
 struct ListObject<'s> {
-    #[webapi(slot = MEDIA_SOURCE)]
-    source: v8::Local<'s, v8::Object>,
+    #[webapi(slot = BUFFERS)]
+    buffers: v8::Local<'s, v8::Array>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -360,11 +360,7 @@ fn add_source_buffer<'s>(
         },
     );
     set_private_value(scope, buffer, TRACKS, track_code.into());
-    let buffers = source_buffers(scope, source).unwrap_or_else(|| {
-        let buffers = v8::Array::new(scope, 0);
-        set_private_value(scope, source, BUFFERS, buffers.into());
-        buffers
-    });
+    let buffers = ensure_source_buffers(scope, source);
     buffers.set_index(scope, buffers.length(), buffer.into());
     rv.set(buffer.into());
 }
@@ -378,7 +374,7 @@ fn end_of_stream<'s>(
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
-    if source_buffers(scope, source).is_some_and(|buffers| {
+    if buffer_values(scope, source).is_some_and(|buffers| {
         (0..buffers.length()).any(|index| {
             buffer_at(scope, buffers, index).is_some_and(|buffer| flag(scope, buffer, UPDATING))
         })
@@ -417,7 +413,8 @@ fn lists<'s>(
     let Some(list) = template.new_instance(scope) else {
         return;
     };
-    if ListObject::new(source).bind_into(scope, list).is_err() {
+    let buffers = ensure_source_buffers(scope, source);
+    if ListObject::new(buffers).bind_into(scope, list).is_err() {
         return;
     }
     initialize_simple_event_target(scope, list);
@@ -425,11 +422,22 @@ fn lists<'s>(
     rv.set(list.into());
 }
 
-fn source_buffers<'s>(
+fn ensure_source_buffers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Array> {
+    buffer_values(scope, source).unwrap_or_else(|| {
+        let buffers = v8::Array::new(scope, 0);
+        set_private_value(scope, source, BUFFERS, buffers.into());
+        buffers
+    })
+}
+
+fn buffer_values<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    get_private_object(scope, source, BUFFERS)?.try_into().ok()
+    get_private_object(scope, holder, BUFFERS)?.try_into().ok()
 }
 
 fn buffer_at<'s>(
@@ -441,21 +449,13 @@ fn buffer_at<'s>(
     value.try_into().ok()
 }
 
-fn list_buffers<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    let source = get_private_object(scope, list, MEDIA_SOURCE)?;
-    source_buffers(scope, source)
-}
-
 fn list_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let list = target(scope, args.this());
-    rv.set_uint32(list_buffers(scope, list).map_or(0, |buffers| buffers.length()));
+    rv.set_uint32(buffer_values(scope, list).map_or(0, |buffers| buffers.length()));
 }
 
 fn index<'s>(
@@ -464,7 +464,7 @@ fn index<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    if let Some(buffers) = list_buffers(scope, args.holder())
+    if let Some(buffers) = buffer_values(scope, args.holder())
         && let Some(buffer) = buffer_at(scope, buffers, index)
     {
         rv.set(buffer.into());
@@ -480,7 +480,7 @@ fn query_index<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    if list_buffers(scope, args.holder()).is_some_and(|buffers| index < buffers.length()) {
+    if buffer_values(scope, args.holder()).is_some_and(|buffers| index < buffers.length()) {
         rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
         v8::Intercepted::kYes
     } else {
@@ -502,7 +502,7 @@ fn buffer_attachment<'s>(
     buffer: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle, v8::Local<'s, v8::Object>)> {
     let source = get_private_object(scope, buffer, MEDIA_SOURCE)?;
-    if let Some(buffers) = source_buffers(scope, source)
+    if let Some(buffers) = buffer_values(scope, source)
         && (0..buffers.length()).any(|index| buffer_at(scope, buffers, index) == Some(buffer))
         && let Some((host, media)) = source_attachment(scope, source)
     {
