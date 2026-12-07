@@ -4,7 +4,7 @@ use super::existing_upgrade::{
 };
 use super::reactions::{CustomElementReaction, enqueue_custom_element_reaction};
 use super::traversal::{collect_shadow_including_subtree_handles, shadow_including_child_handles};
-use super::upgrade_eligibility::can_upgrade_handle;
+use super::upgrade_eligibility::upgrade_definition_for_handle;
 use super::{CustomElementRegistryAssociation, CustomElementRegistryKey};
 use super::{
     dispatch_form_association_callback_if_needed, dispatch_form_disabled_callback_if_needed,
@@ -39,14 +39,8 @@ pub(crate) fn upgrade_subtree_if_defined_for_registry(
     for handle in handles {
         if unsafe { &*host_ptr }.effective_custom_element_registry_association(handle)
             == target_association
-            && can_upgrade_handle(host_ptr, handle)
         {
-            enqueue_custom_element_reaction(
-                scope,
-                host_ptr,
-                handle,
-                CustomElementReaction::Upgrade,
-            );
+            enqueue_upgrade_reaction_if_defined(scope, host_ptr, handle);
         }
     }
     true
@@ -57,10 +51,15 @@ pub(crate) fn enqueue_upgrade_reaction_if_defined(
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    if !can_upgrade_handle(host_ptr, handle) {
+    let Some(definition) = upgrade_definition_for_handle(host_ptr, handle) else {
         return false;
-    }
-    enqueue_custom_element_reaction(scope, host_ptr, handle, CustomElementReaction::Upgrade);
+    };
+    enqueue_custom_element_reaction(
+        scope,
+        host_ptr,
+        handle,
+        CustomElementReaction::Upgrade(definition),
+    );
     true
 }
 
@@ -72,13 +71,20 @@ pub(crate) fn enqueue_fragment_upgrade_reactions(
     let mut handles: Vec<_> = unsafe { &*host_ptr }
         .dom_host()
         .shadow_including_subtree(fragment)
-        .filter(|&handle| can_upgrade_handle(host_ptr, handle))
+        .filter_map(|handle| {
+            upgrade_definition_for_handle(host_ptr, handle).map(|definition| (handle, definition))
+        })
         .collect();
     // Foster parenting can move a later parser-created element ahead of
     // earlier ones in the tree. Native node indices retain creation order.
-    handles.sort_unstable_by_key(|handle| handle.index());
-    for handle in handles {
-        enqueue_custom_element_reaction(scope, host_ptr, handle, CustomElementReaction::Upgrade);
+    handles.sort_unstable_by_key(|(handle, _)| handle.index());
+    for (handle, definition) in handles {
+        enqueue_custom_element_reaction(
+            scope,
+            host_ptr,
+            handle,
+            CustomElementReaction::Upgrade(definition),
+        );
     }
 }
 

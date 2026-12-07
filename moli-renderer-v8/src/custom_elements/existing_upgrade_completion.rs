@@ -4,6 +4,7 @@ use super::PendingInitialAttribute;
 use super::element_state::set_dom_custom_element_state;
 use super::reactions::{CustomElementReaction, enqueue_custom_element_reaction};
 use super::registry_roots::is_shadow_including_rooted_in_document;
+use super::upgrade_eligibility::UpgradeDefinition;
 use crate::{
     document_runtime::DomHandle,
     dom::native::{CustomElementState, Node},
@@ -58,14 +59,12 @@ pub(super) fn enqueue_existing_upgrade_callbacks(
 pub(super) fn observed_attributes_with_current_values(
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    definition_name: &str,
+    definition: &UpgradeDefinition,
 ) -> Vec<PendingInitialAttribute> {
-    let Some(observed_attributes) = unsafe { &*host_ptr }
-        .custom_elements_for_node_handle(handle)
-        .and_then(|store| store.observed_attributes_for_definition(definition_name))
-    else {
+    let observed_attributes = &definition.definition.observed_attributes;
+    if observed_attributes.is_empty() {
         return Vec::new();
-    };
+    }
     let Some(element) = unsafe { &*host_ptr }
         .dom_host()
         .node(handle)

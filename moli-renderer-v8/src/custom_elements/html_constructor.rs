@@ -5,7 +5,8 @@ use super::element_state::{
 use super::html_constructor_prototype::{
     receiver_prototype_chain_contains_constructor_prototype, set_wrapper_html_constructor_prototype,
 };
-use super::{CustomElementRegistryKey, CustomElementRegistryKind};
+use super::{CustomElementRegistryAssociation, CustomElementRegistryKey};
+use crate::context_bootstrap::child_browsing_context_handle_for_current_realm_scope;
 use crate::dom::{native::CustomElementState, native::html_element_interface_name};
 
 use super::super::{
@@ -14,28 +15,41 @@ use super::super::{
     util::{receiver_uses_new_target_realm_object_fallback, v8_string},
 };
 
+pub(crate) enum HtmlConstructorTarget {
+    Pending,
+    NewElement(RegisteredHtmlConstructor),
+}
+
+pub(crate) struct RegisteredHtmlConstructor {
+    registry_key: CustomElementRegistryKey,
+    owner_document: DomHandle,
+    realm_registry_key: CustomElementRegistryKey,
+    name: String,
+    extends_local_name: Option<String>,
+}
+
 pub(crate) fn create_element_from_registered_constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
     constructor: v8::Local<'s, v8::Function>,
     active_constructor_name: &str,
     receiver: v8::Local<'s, v8::Object>,
+    definition: RegisteredHtmlConstructor,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if is_active_builtin_constructor(scope, active_constructor_name, constructor) {
-        return None;
-    }
-    let (registry_key, definition_name, extends_local_name) =
-        unsafe { &*host_ptr }.custom_element_definition_for_constructor(scope, constructor)?;
-    if registered_constructor_interface(extends_local_name.as_deref()) != active_constructor_name {
-        return None;
-    }
+    let RegisteredHtmlConstructor {
+        registry_key,
+        owner_document,
+        realm_registry_key,
+        name: definition_name,
+        extends_local_name,
+    } = definition;
     let receiver_uses_object_fallback =
         receiver_uses_new_target_realm_object_fallback(scope, receiver, constructor.into());
     let receiver_inherits_active_interface =
         receiver_prototype_chain_contains_constructor_prototype(
             scope,
             host_ptr,
-            registry_key,
+            realm_registry_key,
             receiver,
             active_constructor_name,
         );
@@ -53,8 +67,13 @@ pub(crate) fn create_element_from_registered_constructor<'s>(
     let local_name = extends_local_name
         .clone()
         .unwrap_or_else(|| definition_name.clone());
-    let owner_document = owner_document_for_registered_constructor(host_ptr, registry_key)?;
     let handle = create_element_with_owner_document(host_ptr, owner_document, &local_name)?;
+    if registry_key != realm_registry_key {
+        unsafe { &mut *host_ptr }.set_custom_element_registry_association(
+            handle,
+            CustomElementRegistryAssociation::Registry(registry_key),
+        );
+    }
     if definition_name != local_name {
         set_dom_custom_element_is_name(host_ptr, handle, &definition_name);
     }
@@ -75,46 +94,70 @@ pub(crate) fn create_element_from_registered_constructor<'s>(
     Some(wrapper)
 }
 
-pub(crate) fn html_constructor_new_target_passes_early_sanity(
+pub(crate) fn html_constructor_target(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
     constructor: v8::Local<'_, v8::Function>,
     active_constructor_name: &str,
-) -> bool {
-    if let Some(html_interface) =
-        (unsafe { &*host_ptr }).pending_custom_element_constructor_interface(scope, constructor)
+) -> Option<HtmlConstructorTarget> {
+    let host = unsafe { &*host_ptr };
+    let pending = host.pending_custom_element_html_constructor(scope, constructor);
+    if pending.is_none()
+        && is_active_builtin_constructor(scope, active_constructor_name, constructor)
     {
-        return html_interface == active_constructor_name;
+        return None;
     }
-    if is_active_builtin_constructor(scope, active_constructor_name, constructor) {
-        return false;
+    let active_registry = pending.and_then(|pending| match pending.active_registry {
+        CustomElementRegistryAssociation::Registry(key) => Some(key),
+        CustomElementRegistryAssociation::Null => None,
+    });
+    if let (Some(pending), Some(active_registry)) = (pending, active_registry)
+        && active_registry == pending.definition_registry
+    {
+        return (pending.interface == active_constructor_name)
+            .then_some(HtmlConstructorTarget::Pending);
     }
-    let Some((registry_key, _definition_name, extends_local_name)) =
-        (unsafe { &*host_ptr }).custom_element_definition_for_constructor(scope, constructor)
-    else {
-        return false;
-    };
-    if registry_key.is_scoped() {
-        // Scoped registry constructors are only valid while consuming a pending
-        // construction-stack wrapper. They must not synthesize a standalone
-        // element through the global direct-construction fallback.
-        return false;
-    }
-    registered_constructor_interface(extends_local_name.as_deref()) == active_constructor_name
-}
 
-fn owner_document_for_registered_constructor(
-    host_ptr: *mut PageScriptHost,
-    registry_key: CustomElementRegistryKey,
-) -> Option<DomHandle> {
-    match registry_key.kind() {
-        CustomElementRegistryKind::Global | CustomElementRegistryKind::Scoped(_) => {
-            Some(unsafe { &*host_ptr }.dom_host().document_handle())
-        }
-        CustomElementRegistryKind::Child(handle) => {
-            unsafe { &*host_ptr }.child_browsing_context_document_handle(handle)
-        }
+    // Without an active registry, HTML constructors look in their own Window's
+    // document. A pending upgrade can still use that definition after adoption
+    // into a document whose registry is null.
+    let owner_document = match child_browsing_context_handle_for_current_realm_scope(scope) {
+        Some(child_handle) => host.child_browsing_context_document_handle(child_handle)?,
+        None => host.dom_host().document_handle(),
+    };
+    let CustomElementRegistryAssociation::Registry(realm_registry_key) =
+        host.effective_custom_element_registry_association(owner_document)
+    else {
+        return None;
+    };
+    let registry_key = active_registry.unwrap_or(realm_registry_key);
+    if let Some(pending) = pending
+        && registry_key == pending.definition_registry
+    {
+        return (pending.interface == active_constructor_name)
+            .then_some(HtmlConstructorTarget::Pending);
     }
+
+    // An adopted element can select a different definition for the same
+    // constructor. Its own construction stack does not contain this element.
+    let (name, extends_local_name) = match host.custom_elements_for_registry_key(registry_key) {
+        Some(store) => store.definition_for_constructor(scope, constructor)?,
+        None => host
+            .custom_element_registry_bindings
+            .as_ref()?
+            .data(registry_key)?
+            .definition_for_constructor(scope, constructor)?,
+    };
+    (registered_constructor_interface(extends_local_name.as_deref()) == active_constructor_name)
+        .then_some(HtmlConstructorTarget::NewElement(
+            RegisteredHtmlConstructor {
+                registry_key,
+                owner_document,
+                realm_registry_key,
+                name,
+                extends_local_name,
+            },
+        ))
 }
 
 fn is_active_builtin_constructor(

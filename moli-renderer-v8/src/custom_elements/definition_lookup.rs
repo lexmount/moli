@@ -16,16 +16,6 @@ impl CustomElementStore {
             .is_some_and(|definition| definition.extends_local_name.is_none())
     }
 
-    pub(super) fn has_definition(&self, name: &str) -> bool {
-        self.registry.definitions.borrow().contains_key(name)
-    }
-
-    pub(super) fn observed_attributes_for_definition(&self, name: &str) -> Option<Rc<[String]>> {
-        self.registry
-            .definition(name)
-            .map(|definition| definition.observed_attributes.clone())
-    }
-
     pub(super) fn observes_attribute_for_handle(
         &self,
         host_ptr: *mut PageScriptHost,
