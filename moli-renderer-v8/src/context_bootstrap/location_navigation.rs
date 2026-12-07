@@ -800,6 +800,7 @@ fn navigate_location_object_with_options<'s>(
             cancel_pending_precommit_history_traversal(scope, navigation);
             cancel_active_intercepted_same_document_navigation(scope, navigation);
             cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
+            let state = destination_state.unwrap_or_else(|| v8::undefined(scope).into());
             dispatch_navigation_navigate_event_with_outcome(
                 scope,
                 navigation,
@@ -813,7 +814,7 @@ fn navigate_location_object_with_options<'s>(
                 true,
                 user_initiated,
                 None,
-                destination_state,
+                Some(state),
                 None,
                 event_source_element,
             )
@@ -874,7 +875,7 @@ fn navigate_location_object_with_options<'s>(
                     .as_deref()
                     .unwrap_or(resolved.as_str()),
                 redirected_kind,
-                None,
+                destination_state,
                 None,
                 None,
                 None,
