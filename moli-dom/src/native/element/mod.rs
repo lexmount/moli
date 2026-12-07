@@ -224,21 +224,6 @@ impl Element {
         self.prefix.as_ref().map(AsRef::as_ref)
     }
 
-    pub(super) fn internals_element_references(&self, name: &str) -> Option<&[NativeNodeId]> {
-        self.control_state().internals_element_references(name)
-    }
-
-    pub(super) fn set_internals_element_references(
-        &mut self,
-        name: &str,
-        references: Option<Vec<NativeNodeId>>,
-    ) {
-        if references.is_some() || self.internals_element_references(name).is_some() {
-            self.control_state_mut()
-                .set_internals_element_references(name, references);
-        }
-    }
-
     pub fn explicit_element_references(&self, attribute: &str) -> Option<&[NativeNodeId]> {
         self.control_state().explicit_element_references(attribute)
     }
@@ -251,15 +236,20 @@ impl Element {
         self.rare_data.ensure_reference()
     }
 
-    pub(super) fn internals_labelled_by(&self) -> Option<&[super::ElementReference]> {
-        self.rare_data.internals_labelled_by()
+    pub(super) fn internals_element_references(
+        &self,
+        name: &str,
+    ) -> Option<&[super::ElementReference]> {
+        self.rare_data.internals_element_references(name)
     }
 
-    pub(super) fn set_internals_labelled_by(
+    pub(super) fn set_internals_element_references(
         &mut self,
+        name: &str,
         references: Option<Vec<super::ElementReference>>,
     ) {
-        self.rare_data.set_internals_labelled_by(references);
+        self.rare_data
+            .set_internals_element_references(name, references);
     }
 
     pub fn internals_content_attribute(&self, name: &str) -> Option<&DomStringValue> {
@@ -271,10 +261,12 @@ impl Element {
     }
 
     pub(crate) fn effective_aria_attribute(&self, name: &str) -> Option<&str> {
-        self.attribute_ns("", name).or_else(|| {
-            self.internals_content_attribute(name)
-                .map(DomStringValue::as_str_lossy)
-        })
+        self.attribute_ns("", name)
+            .or_else(|| {
+                self.internals_content_attribute(name)
+                    .map(DomStringValue::as_str_lossy)
+            })
+            .or_else(|| self.internals_element_references(name).map(|_| ""))
     }
 
     pub fn set_explicit_element_references(

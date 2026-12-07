@@ -137,7 +137,6 @@ impl ScriptElementState {
 #[derive(Debug, Clone, Default)]
 struct ExplicitElementReferenceState {
     references_by_attribute: HashMap<String, Vec<NativeNodeId>>,
-    internals_references_by_attribute: HashMap<String, Vec<NativeNodeId>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -266,42 +265,7 @@ impl ElementControlState {
             return;
         };
         references.references_by_attribute.remove(attribute);
-        self.release_empty_element_references();
-    }
-
-    pub(super) fn internals_element_references(&self, name: &str) -> Option<&[NativeNodeId]> {
-        self.explicit_element_references
-            .as_deref()?
-            .internals_references_by_attribute
-            .get(name)
-            .map(Vec::as_slice)
-    }
-
-    pub(super) fn set_internals_element_references(
-        &mut self,
-        name: &str,
-        value: Option<Vec<NativeNodeId>>,
-    ) {
-        if let Some(value) = value {
-            self.explicit_element_references
-                .get_or_insert_with(Default::default)
-                .internals_references_by_attribute
-                .insert(name.to_owned(), value);
-        } else if let Some(references) = self.explicit_element_references.as_mut() {
-            references.internals_references_by_attribute.remove(name);
-            self.release_empty_element_references();
-        }
-    }
-
-    fn release_empty_element_references(&mut self) {
-        if self
-            .explicit_element_references
-            .as_deref()
-            .is_some_and(|references| {
-                references.references_by_attribute.is_empty()
-                    && references.internals_references_by_attribute.is_empty()
-            })
-        {
+        if references.references_by_attribute.is_empty() {
             self.explicit_element_references = None;
         }
     }

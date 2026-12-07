@@ -2865,14 +2865,6 @@ impl DomHost {
         None
     }
 
-    pub(super) fn shadow_including_root_handle(&self, handle: DomHandle) -> Option<DomHandle> {
-        let mut root = self.root_node_handle(handle)?;
-        while self.is_shadow_root(root) {
-            root = self.root_node_handle(self.shadow_root_host(root)?)?;
-        }
-        Some(root)
-    }
-
     pub fn root_node_handle(&self, handle: DomHandle) -> Option<DomHandle> {
         self.node(handle)?;
         let mut current = handle;
@@ -2885,6 +2877,14 @@ impl DomHost {
             };
             current = parent;
         }
+    }
+
+    pub(super) fn shadow_including_root_handle(&self, handle: DomHandle) -> Option<DomHandle> {
+        let mut root = self.root_node_handle(handle)?;
+        while self.is_shadow_root(root) {
+            root = self.root_node_handle(self.shadow_root_host(root)?)?;
+        }
+        Some(root)
     }
 
     fn ensure_shadow_slot_name_index(&self, shadow_root: DomHandle) -> bool {
