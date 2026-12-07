@@ -281,6 +281,118 @@ async fn page_vm_child_parser_blocking_classic_waits_for_preceding_stylesheet() 
 }
 
 #[tokio::test]
+async fn page_vm_child_parser_removing_last_head_stylesheet_unblocks_script() {
+    child_parser_removes_pending_stylesheet(false).await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_removing_body_stylesheet_resumes_tokenizer() {
+    child_parser_removes_pending_stylesheet(true).await;
+}
+
+async fn child_parser_removes_pending_stylesheet(in_body: bool) {
+    run_page_vm_async_test(async move {
+        use tokio::sync::oneshot;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (request_seen, request) = oneshot::channel();
+        let (release, response) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let head = read_http_request_head(&mut stream).await.unwrap();
+            assert!(head.starts_with("GET /held.css "));
+            request_seen.send(()).unwrap();
+            if response.await.is_err() {
+                return;
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let url = Url::parse(&format!("http://{address}/page")).unwrap();
+        let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
+        let local_executor = page_vm.local_executor.clone();
+
+        local_executor
+            .run(async move {
+                let mut page_vm = page_vm;
+                let entry = if in_body {
+                    "<body>"
+                } else {
+                    r#"<head><link id="other" rel="stylesheet" href="/held.css">"#
+                };
+                page_vm.vm_mut().eval(&format!(
+                    r#"
+globalThis.ranChildScript = false;
+globalThis.testFrame = document.createElement('iframe');
+testFrame.srcdoc = `{entry}
+  <link id="held" rel="stylesheet" href="/held.css">
+  <script>parent.ranChildScript = true;<\/script>
+  <p id="tail">tail</p>`;
+(document.body || document.documentElement).append(testFrame);
+"#
+                ))?;
+                run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                    &mut page_vm,
+                    ChildFrameSemanticTurnKind::NavigationCommit,
+                    "child with pending stylesheet",
+                )
+                .await;
+                run_expected_child_realm_materialization_for_wait(&mut page_vm, "child stylesheet")
+                    .await;
+                tokio::time::timeout(Duration::from_secs(10), request)
+                    .await
+                    .expect("the child must request the stylesheet")
+                    .unwrap();
+                assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
+                assert_eq!(
+                    page_vm.vm_mut().eval("!!testFrame.contentDocument.getElementById('tail')")?,
+                    "false"
+                );
+
+                if !in_body {
+                    page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('other').remove()")?;
+                    assert_eq!(
+                        page_vm.run_next_child_frame_task_source_for_semantic_test().await,
+                        None,
+                        "a second link sharing the request must still block the script"
+                    );
+                }
+                page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('held').remove()")?;
+                assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
+                if in_body {
+                    run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                        &mut page_vm,
+                        ChildFrameSemanticTurnKind::DocumentLifecycle,
+                        "resume the body parser after removing the link",
+                    )
+                    .await;
+                }
+                run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                    &mut page_vm,
+                    ChildFrameSemanticTurnKind::DocumentScriptReady,
+                    "run the parser-blocking script before the CSS response",
+                )
+                .await;
+                assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "true");
+                assert_eq!(
+                    page_vm.vm_mut().eval("!!testFrame.contentDocument.getElementById('tail')")?,
+                    "true"
+                );
+                release.send(()).unwrap();
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn page_vm_child_parser_blocking_classic_waits_for_screen_print_stylesheet() {
     child_parser_stylesheet_media(r#"media="screen,print""#, false, true).await;
 }

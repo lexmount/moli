@@ -152,15 +152,21 @@ impl FrameDocumentStylesheetStore {
 
     /// Revoke this processing's install and script-blocking authority without
     /// discarding the shared resource or the token its completion must settle.
-    pub(crate) fn invalidate_owner(&mut self, node_id: NodeId) {
-        for entries in self.documents.values_mut() {
+    pub(crate) fn invalidate_owner(&mut self, node_id: NodeId) -> Vec<FrameDocumentOwner> {
+        let mut affected_documents = Vec::new();
+        for (&document, entries) in &mut self.documents {
+            let mut removed_blocker = false;
             for entry in entries.values_mut() {
-                entry.node_ids.remove(&node_id);
+                removed_blocker |= entry.node_ids.remove(&node_id) == Some(true);
                 entry
                     .import_roots
                     .retain(|root| root.owner.index() != node_id.index());
             }
+            if removed_blocker {
+                affected_documents.push(document);
+            }
         }
+        affected_documents
     }
 
     pub(crate) fn remove_document(&mut self, owner: FrameDocumentOwner) -> usize {
@@ -319,7 +325,7 @@ mod tests {
             FrameDocumentStylesheetAdmission::Joined
         ));
         assert!(store.has_pending(owner));
-        store.invalidate_owner(blocking.node_id());
+        assert_eq!(store.invalidate_owner(blocking.node_id()), vec![owner]);
         assert!(
             !store.has_pending(owner),
             "only current subscribers can block scripts"

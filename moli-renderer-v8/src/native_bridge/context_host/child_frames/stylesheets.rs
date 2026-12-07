@@ -3,7 +3,7 @@ use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
     document_runtime::DomHandle,
     document_script_scheduler::FrameDocumentStylesheetAdmission,
-    frame_owner_model::{DocumentLoadDelayTokenId, FrameDocumentTaskOwner},
+    frame_owner_model::{DocumentLoadDelayTokenId, FrameDocumentOwner, FrameDocumentTaskOwner},
     native_bridge::{OwnerDispatchScope, WindowExecutionContextOwner},
     stylesheet_blocking::{
         DocumentBlockingStylesheetSignature, DocumentOwnedStylesheetDiscoveryInput,
@@ -310,23 +310,12 @@ impl PageScriptHost {
             "installed child stylesheet and bound its load-blocking subresources"
         );
 
-        let document_owner = completion.owner.document_owner();
-        if self
-            .child_document_parsers
-            .is_suspended_on_parser_created_stylesheet(document_owner)
-            && !self.frame_document_stylesheets.has_pending(document_owner)
-        {
-            let resume = self.resume_live_child_document_parser_after_blocker(
-                scope,
-                completion.child_handle,
-                document_owner,
-            );
-            if resume.parser_was_resumed() {
-                if let Some(work) = resume.into_scheduler_work() {
-                    self.push_child_document_script_ready_input(work);
-                }
-                return;
-            }
+        if self.resume_child_parser_after_stylesheet_release(
+            scope,
+            completion.child_handle,
+            completion.owner.document_owner(),
+        ) {
+            return;
         }
 
         if self.queue_current_child_parser_blocking_script_if_ready(completion.child_handle) {
@@ -360,6 +349,33 @@ impl PageScriptHost {
             successful,
             "child parser stylesheet terminal applied without an immediately runnable script head"
         );
+    }
+
+    pub(in crate::native_bridge::context_host) fn child_parser_stylesheet_pause_is_ready(
+        &self,
+        owner: FrameDocumentOwner,
+    ) -> bool {
+        self.child_document_parsers
+            .is_suspended_on_parser_created_stylesheet(owner)
+            && !self.frame_document_stylesheets.has_pending(owner)
+    }
+
+    pub(in crate::native_bridge::context_host) fn resume_child_parser_after_stylesheet_release(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child_handle: DomHandle,
+        owner: FrameDocumentOwner,
+    ) -> bool {
+        if !self.child_parser_stylesheet_pause_is_ready(owner) {
+            return false;
+        }
+        let resume =
+            self.resume_live_child_document_parser_after_blocker(scope, child_handle, owner);
+        let resumed = resume.parser_was_resumed();
+        if let Some(work) = resume.into_scheduler_work() {
+            self.push_child_document_script_ready_input(work);
+        }
+        resumed
     }
 
     // Install only for this in-flight request's remaining subscribers.

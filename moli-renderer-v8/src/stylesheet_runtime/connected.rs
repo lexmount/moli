@@ -866,12 +866,12 @@ impl DocumentRuntime {
     ) -> ConnectedStyleLoadPrimeResult {
         let mut result = ConnectedStyleLoadPrimeResult::default();
         if !self.dom_host.is_connected(handle) {
-            self.settle_connected_style_load_admission(
+            self.discard_stale_connected_style_load(
+                handle,
                 host_ptr,
                 event_admission,
                 "style owner disconnected before processing",
             );
-            self.invalidate_stylesheet_owner_operations(handle);
             return result;
         }
         if self
@@ -882,12 +882,12 @@ impl DocumentRuntime {
                 element.is_html_element("link") && !link_rel_starts_resource_load(element)
             })
         {
-            self.settle_connected_style_load_admission(
+            self.discard_stale_connected_style_load(
+                handle,
                 host_ptr,
                 event_admission,
                 "link no longer has a supported resource destination",
             );
-            self.invalidate_stylesheet_owner_operations(handle);
             return result;
         }
         if let Some(admission) = event_admission {
@@ -899,12 +899,12 @@ impl DocumentRuntime {
                     | (false, ConnectedStyleLoadEventAdmission::LoadDelaying(_))
             );
             if !admission_matches_current_processing {
-                self.settle_connected_style_load_admission(
+                self.discard_stale_connected_style_load(
+                    handle,
                     host_ptr,
                     Some(admission),
                     "connected style owner changed after lifecycle commit",
                 );
-                self.invalidate_stylesheet_owner_operations(handle);
                 tracing::debug!(
                     ?handle,
                     expects_non_blocking_identity,
@@ -1676,6 +1676,24 @@ impl DocumentRuntime {
         self.stylesheet_lifecycle.fetches.invalidate_node(node_id);
         self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
         canceled_bindings
+    }
+
+    fn discard_stale_connected_style_load(
+        &mut self,
+        owner: DomHandle,
+        host_ptr: *mut PageScriptHost,
+        admission: Option<ConnectedStyleLoadEventAdmission>,
+        reason: &'static str,
+    ) {
+        let mut bindings = self.invalidate_style_related_state(owner);
+        if let Some(binding) = Self::load_event_binding_for_connected_admission(admission)
+            && !bindings.contains(&binding)
+        {
+            bindings.push(binding);
+        }
+        for binding in bindings {
+            self.settle_connected_style_load_binding(host_ptr, Some(binding), reason);
+        }
     }
 
     pub(crate) fn has_pending_ready_connected_style_loads(&mut self) -> bool {
@@ -4283,6 +4301,46 @@ mod tests {
             ready.successful(),
             "a style-affecting mutation must start a new load-event request sequence"
         );
+    }
+
+    #[tokio::test]
+    async fn stale_connected_stylesheet_admissions_revoke_parser_blockers() {
+        for replacement_rel in [None, Some("alternate"), Some("preload")] {
+            let (document, inputs) = parse_document_with_stylesheet_inputs(
+                Url::parse("https://example.test/page").unwrap(),
+                "<!doctype html><link rel=stylesheet as=style href='data:text/css,body{}'>",
+            );
+            let link = first_link_handle(&document);
+            let loader = ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+            let mut runtime = DocumentRuntime::new_networked(&document, &loader);
+            assert!(
+                runtime
+                    .note_discovered_document_owned_stylesheet_inputs(inputs.iter())
+                    .is_empty()
+            );
+            assert!(!runtime.parser_blocking_stylesheet_release_is_ready());
+
+            // Bypass the normal mutation commit to exercise the stale admission guards.
+            if let Some(rel) = replacement_rel {
+                assert!(runtime.dom_host_mut().set_attribute(link, "rel", rel));
+            } else {
+                let parent = runtime.dom_host().parent_node(link).unwrap();
+                assert!(runtime.dom_host_mut().remove_child(parent, link));
+            }
+            runtime.prime_connected_style_load_handle(
+                link,
+                None,
+                std::ptr::null_mut(),
+                Some(ConnectedStyleLoadEventAdmission::LoadDelaying(
+                    MainDocumentStyleLoadEventBinding::unowned_for_document_runtime_test(link),
+                )),
+            );
+
+            assert!(
+                runtime.parser_blocking_stylesheet_release_is_ready(),
+                "stale admission for rel {replacement_rel:?} kept the parser blocked"
+            );
+        }
     }
 
     #[tokio::test]

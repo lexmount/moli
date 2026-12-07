@@ -604,6 +604,10 @@ impl FrameDocumentDomContentLoadedLifecycleAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameDocumentLifecycleAction {
+    ResumeParserAfterStylesheet {
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    },
     Interactive(FrameDocumentInteractiveLifecycleAction),
     DomContentLoaded(FrameDocumentDomContentLoadedLifecycleAction),
     Complete(FrameDocumentCompleteLifecycleAction),
@@ -627,6 +631,7 @@ pub(crate) enum FrameDocumentLifecycleTaskEffect {
 impl FrameDocumentLifecycleAction {
     pub(crate) fn child_handle(self) -> DomHandle {
         match self {
+            Self::ResumeParserAfterStylesheet { child_handle, .. } => child_handle,
             Self::Interactive(action) => action.child_handle(),
             Self::DomContentLoaded(action) => action.child_handle(),
             Self::Complete(action) => action.child_handle(),
@@ -635,6 +640,7 @@ impl FrameDocumentLifecycleAction {
 
     pub(crate) fn owner(self) -> FrameDocumentTaskOwner {
         match self {
+            Self::ResumeParserAfterStylesheet { owner, .. } => owner,
             Self::Interactive(action) => action.owner(),
             Self::DomContentLoaded(action) => action.owner(),
             Self::Complete(action) => action.owner(),

@@ -1881,6 +1881,16 @@ impl FrameOwnerStore {
         Some(self.current_child_owner(child_handle)?.task_owner())
     }
 
+    pub(crate) fn current_child_document_task_target(
+        &self,
+        owner: FrameDocumentOwner,
+    ) -> Option<(DomHandle, FrameDocumentTaskOwner)> {
+        let window = self.local_windows.get(&owner.local_window_id)?;
+        let child_handle = self.frames.get(&window.frame_id)?.owner_element_handle?;
+        let task_owner = self.current_child_document_task_owner(child_handle)?;
+        (task_owner.document_owner() == owner).then_some((child_handle, task_owner))
+    }
+
     pub(crate) fn current_child_document_creation_kind(
         &self,
         child_handle: DomHandle,
@@ -2066,6 +2076,7 @@ impl FrameOwnerStore {
             return false;
         };
         match action {
+            FrameDocumentLifecycleAction::ResumeParserAfterStylesheet { .. } => true,
             FrameDocumentLifecycleAction::Interactive(action) => {
                 lifecycle.interactive_transition_is_pending(action.delay_token())
             }
