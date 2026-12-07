@@ -946,3 +946,38 @@ events, settled})"#,
         }
     }
 }
+
+#[tokio::test]
+async fn window_stop_completes_readiness_without_loading_the_stopped_frame() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://stop-child-document.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.stoppedFrameResult = 'pending';
+const frame = document.createElement('iframe');
+frame.srcdoc = `<p id="kept">kept</p><script>
+    const states = [document.readyState];
+    document.addEventListener('readystatechange', () => states.push(document.readyState));
+    addEventListener('load', () => states.push('load'));
+    stop();
+    states.push('after:' + document.readyState);
+    setTimeout(() => {
+        parent.stoppedFrameResult = JSON.stringify([states, !!document.getElementById('unparsed')]);
+    }, 0);
+</scr` + 'ipt><p id="unparsed">unparsed</p>';
+document.body.append(frame);
+"#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "stoppedFrameResult",
+        r#"[["loading","complete","after:complete"],false]"#,
+        "an aborted frame parser should settle the existing Document",
+    )
+    .await;
+}

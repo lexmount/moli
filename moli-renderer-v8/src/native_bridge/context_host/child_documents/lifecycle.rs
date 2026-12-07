@@ -461,6 +461,54 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn stop_current_child_document_loading<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) {
+        let Some(ready_state_changed) = self
+            .frame_owner_store
+            .stop_current_child_document_loading(child_handle, owner)
+        else {
+            return;
+        };
+        self.cancel_child_browsing_context_attribute_navigation(child_handle);
+        self.cancel_child_document_script_work_for_owner(child_handle, owner);
+        self.frame_document_stylesheets
+            .remove_document(owner.document_owner());
+        self.cancel_stylesheet_subresource_fetches_for_document_owner(owner);
+
+        self.note_lightweight_popup_child_frame_load_finished(child_handle);
+        if let Some(completion) = self
+            .frame_owner_store
+            .cancel_child_frame_parent_document_load(child_handle)
+        {
+            self.reconcile_parent_lifecycle_after_descendant_completion(completion);
+        }
+        if ready_state_changed
+            && self
+                .frame_owner_store
+                .child_document_task_owner_is_current(child_handle, owner)
+        {
+            if let Some(document) =
+                self.existing_child_browsing_context_document_wrapper(scope, child_handle)
+            {
+                dispatch_child_document_readiness_event(
+                    scope,
+                    document,
+                    DocumentReadyState::Complete,
+                );
+            } else if let Some(document) = self.child_browsing_context_document_handle(child_handle)
+            {
+                self.set_dom_document_ready_state_for_handle(
+                    document,
+                    DocumentReadyState::Complete,
+                );
+            }
+        }
+    }
+
     pub(in crate::native_bridge::context_host) fn settle_child_navigation_load(
         &mut self,
         child_handle: DomHandle,
