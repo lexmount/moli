@@ -296,6 +296,11 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
         true
     }
 
+    /// Let a connected link use an already-ready data response at admission.
+    fn should_poll_data_url_on_admission(&self) -> bool {
+        false
+    }
+
     fn spawn_stylesheet_task(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>);
 
     fn fetch_stylesheet_resource(
