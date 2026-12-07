@@ -342,6 +342,7 @@ impl PageScriptHost {
         Some(pending.handoff)
     }
 
+    #[cfg(feature = "molio")]
     pub(crate) fn pending_location_navigation_can_load_in_background(&self) -> bool {
         matches!(
             self.pending_top_level_navigation.as_ref(),

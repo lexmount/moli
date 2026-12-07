@@ -663,6 +663,7 @@ pub(in crate::runtime) struct PageVmFollowedNavigationRequest {
 }
 
 impl PageVmFollowedNavigationRequest {
+    #[cfg(feature = "molio")]
     pub(in crate::runtime) fn handoff(
         &self,
     ) -> crate::page_task_queue::RendererTopLevelNavigationHandoff {
@@ -1002,6 +1003,7 @@ impl PageVm {
         outcome.map(|outcome| PageVmDocumentCommitPreparation::Uncommitted(Box::new(outcome)))
     }
 
+    #[cfg(feature = "molio")]
     pub(in crate::runtime) fn prepare_background_followed_document_navigation(
         &mut self,
         stage: PageVmInitStage,

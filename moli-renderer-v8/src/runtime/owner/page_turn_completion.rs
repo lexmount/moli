@@ -135,8 +135,9 @@ impl RendererOwnerHandle {
             }
             | RenderRuntimeTurn::WaitLivePageSubresourceResponse { .. }
             | RenderRuntimeTurn::WaitLivePageChildFrameLifecycle { .. }
-            | RenderRuntimeTurn::CompleteBackgroundLocationNavigation { .. }
             | RenderRuntimeTurn::ClaimLivePageTopLevelNavigationHandoff { .. } => {}
+            #[cfg(feature = "molio")]
+            RenderRuntimeTurn::CompleteBackgroundLocationNavigation { .. } => {}
             RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
                 completion,

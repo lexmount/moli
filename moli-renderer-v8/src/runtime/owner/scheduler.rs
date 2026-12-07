@@ -423,6 +423,7 @@ impl RendererOwnerHandle {
                     command_admission_output_predecessor: None,
                 });
             }
+            #[cfg(feature = "molio")]
             RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff } => {
                 pending_turns.push_back(RenderRuntimePendingTurn {
                     reply_tx: None,

@@ -474,6 +474,7 @@ impl ScriptVm {
             .take_pending_location_navigation_of_kind(kind)
     }
 
+    #[cfg(feature = "molio")]
     pub(crate) fn take_background_document_location_navigation(
         &mut self,
     ) -> Option<crate::native_bridge::PendingLocationNavigation> {
