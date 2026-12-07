@@ -22,7 +22,7 @@ struct OptionsCollectionPrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = options_collection_length_getter,
+        getter = collection_length_getter,
         setter = options_collection_length_setter
     )]
     length: (),
@@ -64,7 +64,7 @@ struct HtmlCollectionPrototypeMembersDeclaration {
     #[webapi(
         accessor_property,
         enumerable,
-        getter = html_collection_length_getter
+        getter = collection_length_getter
     )]
     length: (),
 
@@ -94,7 +94,7 @@ struct HtmlCollectionPrototypeMembersDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::NodeList)]
 struct NodeListPrototypeMembersDeclaration {
-    #[webapi(accessor_property, enumerable, getter = node_list_length_getter)]
+    #[webapi(accessor_property, enumerable, getter = collection_length_getter)]
     length: (),
 
     #[webapi(method, length = 1, enumerable, callback = node_list_item_callback)]
@@ -551,48 +551,12 @@ pub(crate) fn install_collection_template_bindings<'s>(
     }
 }
 
-fn node_list_length_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    collection_length_getter_for(scope, args, rv, is_node_list_kind);
-}
-
-fn html_collection_length_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    collection_length_getter_for(scope, args, rv, is_html_collection_kind);
-}
-
-fn options_collection_length_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    collection_length_getter_for(scope, args, rv, |kind| {
-        kind == CollectionKind::OptionsCollection
-    });
-}
-
-fn collection_length_getter_for<'s>(
+fn collection_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
-    accepts: impl FnOnce(CollectionKind) -> bool,
 ) {
-    let receiver = args.this();
-    let Some(kind) = collection_kind_from_object(scope, receiver) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if !accepts(kind) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    let Some(length) = native_collection_length(scope, receiver) else {
+    let Some(length) = native_collection_length(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
