@@ -691,6 +691,8 @@ impl DomHost {
             clone_element.set_cryptographic_nonce(element.cryptographic_nonce().map(str::to_owned));
         let _ = clone_element
             .set_custom_element_is_name(element.custom_element_is_name().map(str::to_owned));
+        clone_element
+            .set_keep_custom_element_registry_null(element.keeps_custom_element_registry_null());
         let _ = clone_element.mark_undefined_custom_element_candidate_from_identity();
         let input_value = element.input_value();
         let _ = if element.input_value_user_edited() {
