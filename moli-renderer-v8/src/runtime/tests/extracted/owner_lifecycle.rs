@@ -1601,6 +1601,51 @@ async fn owner_scheduler_dispatches_production_shared_worker_error_without_obser
         .expect("SharedWorker owner-liveness page should close");
 }
 #[tokio::test(flavor = "multi_thread")]
+async fn owner_scheduler_starts_shared_worker_during_service_worker_wakes() {
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/worker-admission").unwrap(),
+        "<!doctype html><body>SharedWorker admission</body>",
+    )
+    .await;
+    let service_worker_runtime = runtime.browser_context_runtime().service_worker_runtime();
+    let (entered, release) = runtime.install_owner_command_dispatch_gate_for_testing();
+    let first_message = page
+        .enqueue_async_command(RendererPageCommand::EvaluateExpression {
+            expression: r#"new Promise(resolve => {
+  const source = "self.onconnect = event => event.ports[0].postMessage('ready');";
+  globalThis.sharedWorker = new SharedWorker('data:text/javascript,' + encodeURIComponent(source));
+  globalThis.sharedWorker.port.onmessage = event => resolve(event.data);
+  globalThis.sharedWorker.port.start();
+})"#
+            .to_owned(),
+            await_promise: true,
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("the SharedWorker setup command must reach the owner");
+
+    // The setup command queues the already-loaded data script and parks for
+    // its first message. The page has no recurring work in this test.
+    let stop_service_worker_wakes = service_worker_runtime.keep_service_lane_ready_for_test();
+    release.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), first_message.wait()).await;
+    drop(stop_service_worker_wakes);
+
+    let (reply, _) = result
+        .expect("SharedWorker must start and send a message during Service Worker wakes")
+        .unwrap()
+        .into_reply_and_state();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!("ready")));
+    page.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owner_scheduler_settles_production_webcrypto_without_observation_command() {
     let runtime = JsRuntime::initialize();
     let loader =

@@ -171,8 +171,18 @@ impl RendererOwnerHandle {
                 if !pending_turns.has_owner_maintenance_turn() {
                     self.enqueue_one_due_owner_maintenance_turn(&mut pending_turns);
                 }
-                // Service Worker completions can start or finish a Page's
-                // network requests even while the Page keeps posting tasks.
+                // Admit both worker lanes at each owner boundary. A ready
+                // drain can enter the FIFO even while Page tasks or the other
+                // worker lane keep producing work.
+                if !pending_turns.has_shared_worker_service_lane_turn() {
+                    match shared_worker_wake_rx.try_recv() {
+                        Ok(wake) => {
+                            self.handle_shared_worker_runtime_wake(wake, &mut pending_turns)
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => {}
+                        Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    }
+                }
                 if !pending_turns.has_service_worker_service_lane_turn() {
                     match service_worker_wake_rx.try_recv() {
                         Ok(wake) => {
@@ -494,18 +504,6 @@ impl RendererOwnerHandle {
                         &mut pending_turns,
                     );
                     continue;
-                }
-
-                // SharedWorker service-lane completions can make a page-visible
-                // command result ready. Do not let sustained CDP polling starve
-                // this owner-level wake behind the command queue.
-                match shared_worker_wake_rx.try_recv() {
-                    Ok(wake) => {
-                        self.handle_shared_worker_runtime_wake(wake, &mut pending_turns);
-                        continue;
-                    }
-                    Err(mpsc::error::TryRecvError::Empty) => {}
-                    Err(mpsc::error::TryRecvError::Disconnected) => break,
                 }
 
                 match rx.try_recv() {
