@@ -78,6 +78,11 @@ pub(crate) enum RendererOwnerWake {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
     },
+    /// The response head for a background navigation is ready to commit.
+    BackgroundLocationNavigationReady {
+        token: RendererPageToken,
+        handoff: RendererTopLevelNavigationHandoff,
+    },
     /// The stable Page view either committed or rejected one exact
     /// replacement PageVm identity. This wake only re-admits commands parked
     /// on that identity; ordinary Page activity cannot satisfy the condition.
@@ -144,6 +149,7 @@ impl RendererOwnerWake {
             | Self::PostResponseDocumentLifecycle { token, .. }
             | Self::CommittedDocumentParserUnblocked { token, .. }
             | Self::TopLevelNavigationHandoff { token, .. }
+            | Self::BackgroundLocationNavigationReady { token, .. }
             | Self::ReplacementDocumentViewSettled { token, .. } => token.page_id(),
         }
     }
@@ -168,6 +174,9 @@ impl RendererOwnerWake {
             Self::TopLevelNavigationHandoff { .. } => panic!(
                 "a top-level navigation handoff is an execution handoff, not a Page source wake"
             ),
+            Self::BackgroundLocationNavigationReady { .. } => {
+                panic!("a background navigation response is an owner continuation wake")
+            }
             Self::ReplacementDocumentViewSettled { .. } => panic!(
                 "a replacement Document settlement is a command admission fact, not a Page source wake"
             ),

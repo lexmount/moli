@@ -105,6 +105,7 @@ mod navigation_dispatch_tests {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow,
+            background_location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
             vm: None,

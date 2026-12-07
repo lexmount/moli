@@ -474,6 +474,19 @@ impl ScriptVm {
             .take_pending_location_navigation_of_kind(kind)
     }
 
+    pub(crate) fn take_background_document_location_navigation(
+        &mut self,
+    ) -> Option<crate::native_bridge::PendingLocationNavigation> {
+        if !self
+            ._context_host
+            .borrow()
+            .pending_location_navigation_can_load_in_background()
+        {
+            return None;
+        }
+        self.take_pending_document_location_navigation()
+    }
+
     pub(crate) fn take_pending_document_location_navigation(
         &mut self,
     ) -> Option<crate::native_bridge::PendingLocationNavigation> {

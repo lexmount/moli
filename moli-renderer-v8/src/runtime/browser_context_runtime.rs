@@ -209,6 +209,7 @@ struct RendererBrowserContextRuntimeInner {
     shared_worker_pause_on_start_for_devtools: Arc<AtomicBool>,
     javascript_dialog_handler_enabled: AtomicBool,
     auxiliary_navigation_owner: OnceLock<AuxiliaryNavigationOwner>,
+    interactive_viewport_navigation: AtomicBool,
     default_viewport_surface: Mutex<Option<moli_page_types::ViewportSurface>>,
     renderer_output_transport_tx: RendererOutputTransportSenderSlot,
 }
@@ -499,6 +500,7 @@ impl RendererBrowserContextRuntime {
                 shared_worker_pause_on_start_for_devtools: Arc::new(AtomicBool::new(false)),
                 javascript_dialog_handler_enabled: AtomicBool::new(false),
                 auxiliary_navigation_owner: OnceLock::new(),
+                interactive_viewport_navigation: AtomicBool::new(false),
                 default_viewport_surface: Mutex::new(None),
                 renderer_output_transport_tx,
             }),
@@ -563,6 +565,20 @@ impl RendererBrowserContextRuntime {
     #[cfg(feature = "molio")]
     pub fn enable_viewport_auxiliary_pages(&self) {
         self.set_auxiliary_navigation_owner(AuxiliaryNavigationOwner::Renderer);
+    }
+
+    /// Keep an interactive viewport available while a page-initiated request is pending.
+    #[cfg(feature = "molio")]
+    pub fn enable_interactive_viewport_navigation(&self) {
+        self.inner
+            .interactive_viewport_navigation
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub(in crate::runtime) fn uses_interactive_viewport_navigation(&self) -> bool {
+        self.inner
+            .interactive_viewport_navigation
+            .load(Ordering::Relaxed)
     }
 
     fn set_auxiliary_navigation_owner(&self, owner: AuxiliaryNavigationOwner) {

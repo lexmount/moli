@@ -205,10 +205,13 @@ impl RendererOwnerHandle {
         command: RendererPageCommand,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
-        let entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
             Ok(entry) => entry,
             Err(error) => return Err(error).into(),
         };
+        if matches!(command, RendererPageCommand::StopDocumentLifecycle) {
+            entry.cancel_background_location_navigation();
+        }
         if live_page_command_requires_materialized_child_realms(&command)
             && entry
                 .page_vm()
@@ -1072,10 +1075,97 @@ impl RendererOwnerHandle {
                 )
                 .await;
         }
+        if matches!(completion, LivePagePendingNavigationCompletion::Background)
+            && entry
+                .page_vm()
+                .runtime_hooks
+                .browser_context_runtime
+                .uses_interactive_viewport_navigation()
+        {
+            let (mut source, request) = run_entry_on_bound_owner_local_store_local_task(
+                self.state.local_executor.clone(),
+                entry,
+                move |entry| {
+                    Box::pin(async move {
+                        entry
+                            .page_vm_mut()
+                            .prepare_background_followed_document_navigation(stage)
+                    })
+                },
+            )
+            .await;
+            match request {
+                Ok(Some(request)) => {
+                    // Keep the source Page resident while the transport waits for headers.
+                    source.load_background_location_navigation(
+                        token,
+                        request,
+                        follow_count,
+                        self.state.page_wake_tx.clone(),
+                    );
+                    self.restore_live_page_entry(token, source);
+                    return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+                }
+                Ok(None) => entry = source,
+                Err(error) => {
+                    return self
+                        .finish_live_page_navigation_failure(
+                            token,
+                            source,
+                            retire_page_on_failure,
+                            LivePageNavigationFailureDisposition::ReturnToInitiator(error),
+                        )
+                        .await;
+                }
+            }
+        }
+        self.advance_followed_location_navigation(
+            token,
+            entry,
+            FollowedLocationNavigation::Pending(stage),
+            follow_count,
+            completion,
+        )
+        .await
+    }
+
+    pub(super) async fn complete_background_location_navigation_turn(
+        &self,
+        token: RendererPageToken,
+        handoff: RendererTopLevelNavigationHandoff,
+    ) -> RenderRuntimeDispatchOutcome {
+        let Ok(mut entry) = take_entry_for_command_on_bound_owner_local_store(token) else {
+            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        };
+        let Some((follow, follow_count)) =
+            entry.take_background_location_navigation_response(handoff)
+        else {
+            self.restore_live_page_entry(token, entry);
+            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        };
+        self.advance_followed_location_navigation(
+            token,
+            entry,
+            follow,
+            follow_count,
+            LivePagePendingNavigationCompletion::Background,
+        )
+        .await
+    }
+
+    async fn advance_followed_location_navigation(
+        &self,
+        token: RendererPageToken,
+        entry: LivePageEntry,
+        follow: FollowedLocationNavigation,
+        follow_count: usize,
+        completion: LivePagePendingNavigationCompletion,
+    ) -> RenderRuntimeDispatchOutcome {
+        let retire_page_on_failure = completion.retires_page_on_navigation_failure();
         let advance = follow_pending_location_navigation_one_turn_on_entry_via_local_task(
             self.state.local_executor.clone(),
             entry,
-            stage,
+            follow,
         )
         .await;
         let (entry, follow_result) = match advance {

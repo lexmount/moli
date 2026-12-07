@@ -342,6 +342,16 @@ impl PageScriptHost {
         Some(pending.handoff)
     }
 
+    pub(crate) fn pending_location_navigation_can_load_in_background(&self) -> bool {
+        matches!(
+            self.pending_top_level_navigation.as_ref(),
+            Some(PendingTopLevelNavigation::Location(pending))
+                if matches!(pending.url.scheme(), "http" | "https")
+                    && pending.service_worker_client_navigate.is_none()
+                    && pending.web_mcp_invocation.is_none()
+        )
+    }
+
     pub(crate) fn take_pending_location_navigation(&mut self) -> Option<PendingLocationNavigation> {
         if !self.has_pending_location_navigation() {
             return None;
