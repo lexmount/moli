@@ -191,7 +191,7 @@ pub(crate) struct InlineEdgeContribution {
 /// `vertical-align` instead of composing all ancestors onto each glyph run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InlineStructuralBox {
-    pub(crate) box_id: LayoutBoxId,
+    order: usize,
     pub(crate) parent: LayoutBoxId,
     pub(crate) vertical_align: InlineVerticalAlign,
     pub(crate) strut: Option<InlineStrutMetrics>,
@@ -241,7 +241,7 @@ pub(crate) struct InlineFormattingContext {
     pub(crate) style_parents: Vec<LayoutBoxId>,
     /// Brush changes made after the current numeric layout was accepted.
     pub(crate) repaint_brushes: Option<Box<[(usize, TextBrush)]>>,
-    pub(crate) structural_boxes: Vec<InlineStructuralBox>,
+    pub(crate) structural_boxes: HashMap<LayoutBoxId, InlineStructuralBox>,
     pub(crate) line_placements: Vec<InlineLinePlacement>,
     pub(crate) fragments: InlineFragments,
 }
@@ -549,7 +549,7 @@ impl InlineFormattingContext {
             && self
                 .structural_boxes
                 .iter()
-                .all(|state| contains(state.box_id) && contains(state.parent))
+                .all(|(&box_id, state)| contains(box_id) && contains(state.parent))
             && self
                 .fragments
                 .boxes
@@ -630,9 +630,7 @@ impl InlineFormattingContext {
     }
 
     fn structural_box(&self, id: LayoutBoxId) -> Option<&InlineStructuralBox> {
-        self.structural_boxes
-            .iter()
-            .find(|state| state.box_id == id)
+        self.structural_boxes.get(&id)
     }
 }
 
@@ -876,7 +874,7 @@ pub(crate) fn build_inline_fragments(
             let run = cluster.run();
             let run_metrics = run.font_metrics();
             let range = cluster.text_range();
-            let style_index = usize::from(cluster.style_index());
+            let style_index = cluster.style_index() as usize;
             let vertical_offset = placement.map_or(0.0, |placement| {
                 placement.glyph_offset(run.index(), style_index)
             });
@@ -1017,13 +1015,9 @@ pub(crate) fn build_inline_fragments(
     if box_fragments.len() > 1 {
         // Structural boxes were collected in opening-tag order. In
         // particular an outer inline paints its background before its children.
-        let order: HashMap<_, _> = context
-            .structural_boxes
-            .iter()
-            .enumerate()
-            .map(|(index, state)| (state.box_id, index))
-            .collect();
-        box_fragments.sort_unstable_by_key(|((box_id, line), _)| (order[box_id], *line));
+        box_fragments.sort_unstable_by_key(|((box_id, line), _)| {
+            (context.structural_boxes[box_id].order, *line)
+        });
     }
     fragments.boxes = box_fragments
         .into_iter()
@@ -1415,7 +1409,7 @@ fn resolve_inline_lines(
                     let style_index = glyph_run
                         .glyphs()
                         .next()
-                        .map(|_| usize::from(glyph_run.style_index()));
+                        .map(|_| glyph_run.style_index() as usize);
                     let structural_parent =
                         style_index.map_or(context.root_style, |index| context.style_parent(index));
                     let primary_strut = style_index
@@ -1520,7 +1514,7 @@ fn resolve_inline_lines(
         // resolved after that box's content rather than for the whole line.
         let line_break =
             if context.uses_quirks_line_height && line.break_reason() == BreakReason::Explicit {
-                line_break_metrics(context, layout, &line)
+                line_break_metrics(context, &line)
             } else {
                 None
             };
@@ -1923,17 +1917,13 @@ struct InlineStaticPositionFragment {
 
 fn line_break_metrics(
     context: &InlineFormattingContext,
-    layout: &Layout<TextBrush>,
     line: &parley::Line<'_, TextBrush>,
 ) -> Option<(LayoutBoxId, InlineVerticalBounds)> {
     line.runs().find_map(|run| {
         let cluster = run
             .clusters()
             .find(|cluster| cluster.is_hard_line_break())?;
-        let style_index = layout
-            .styles()
-            .iter()
-            .position(|style| std::ptr::eq(style, cluster.style()))?;
+        let style_index = cluster.style_index() as usize;
         let structural_parent = context.style_parent(style_index);
         let primary_strut =
             context.font_metrics[style_index].map(|metrics| inline_strut_metrics(metrics, true));
@@ -2106,18 +2096,21 @@ fn build_line_inline_box_states(
         mark_structural_path(context, box_id, &mut present);
     }
 
-    context
-        .structural_boxes
-        .iter()
-        .filter(|state| present.contains(&state.box_id))
-        .map(|state| LineInlineBoxState {
-            box_id: state.box_id,
+    let mut present = present
+        .into_iter()
+        .filter_map(|id| Some((id, context.structural_box(id)?)))
+        .collect::<Vec<_>>();
+    present.sort_unstable_by_key(|(_, state)| state.order);
+    present
+        .into_iter()
+        .map(|(box_id, state)| LineInlineBoxState {
+            box_id,
             parent_box: state.parent,
             parent: None,
-            depth: structural_box_depth(context, state.box_id),
+            depth: structural_box_depth(context, box_id),
             vertical_align: state.vertical_align,
             strut: state.strut,
-            has_strut_content: strut_boxes.contains(&state.box_id),
+            has_strut_content: strut_boxes.contains(&box_id),
             line_contribution: None,
             alignment: InlineBoxAlignment {
                 anchor: LineVerticalAnchor::Root,
@@ -2561,31 +2554,39 @@ struct InlineBuildInput {
     root_style: LayoutBoxId,
 }
 
-fn intern_resolved_inline_style(
-    styles: &mut Vec<TextStyle<'static, 'static, TextBrush>>,
-    style_parents: &mut Vec<LayoutBoxId>,
-    style_samples: &mut Vec<Option<char>>,
-    style: TextStyle<'static, 'static, TextBrush>,
-    structural_parent: LayoutBoxId,
-    sample: Option<char>,
-) -> usize {
-    let style_slot = styles
-        .iter()
-        .enumerate()
-        .position(|(index, candidate)| {
-            *candidate == style && style_parents[index] == structural_parent
-        })
-        .unwrap_or_else(|| {
-            let index = styles.len();
-            styles.push(style);
-            style_parents.push(structural_parent);
-            style_samples.push(None);
-            index
-        });
-    if style_samples[style_slot].is_none() {
-        style_samples[style_slot] = sample;
+#[derive(Default)]
+struct InlineStyleTable {
+    styles: Vec<TextStyle<'static, 'static, TextBrush>>,
+    parents: Vec<LayoutBoxId>,
+    samples: Vec<Option<char>>,
+    slots_by_parent: HashMap<LayoutBoxId, Vec<usize>>,
+}
+
+impl InlineStyleTable {
+    fn intern(
+        &mut self,
+        style: TextStyle<'static, 'static, TextBrush>,
+        parent: LayoutBoxId,
+        sample: Option<char>,
+    ) -> usize {
+        let slots = self.slots_by_parent.entry(parent).or_default();
+        let slot = slots
+            .iter()
+            .copied()
+            .find(|&slot| self.styles[slot] == style)
+            .unwrap_or_else(|| {
+                let slot = self.styles.len();
+                slots.push(slot);
+                self.styles.push(style);
+                self.parents.push(parent);
+                self.samples.push(None);
+                slot
+            });
+        if self.samples[slot].is_none() {
+            self.samples[slot] = sample;
+        }
+        slot
     }
-    style_slot
 }
 
 fn append_resolved_inline_run(
@@ -2656,9 +2657,7 @@ impl InlineBuildInput {
         let mut root_text_style = world.boxes[self.root_style].style.parley_text_style();
         parley.resolve_font_families(&mut root_text_style, None);
         let quantize = true;
-        let mut styles = Vec::new();
-        let mut style_parents = Vec::new();
-        let mut style_samples = Vec::new();
+        let mut style_table = InlineStyleTable::default();
         let mut resolved_runs = Vec::<(Range<usize>, usize)>::new();
         // Source mapping and selection still use individual character offsets.
         // Style conversion only needs a contiguous run with the same style,
@@ -2688,14 +2687,7 @@ impl InlineBuildInput {
                     .then(|| self.text[output_range.clone()].chars().next())
                     .flatten();
                 parley.resolve_font_families(&mut base_style, None);
-                let style_slot = intern_resolved_inline_style(
-                    &mut styles,
-                    &mut style_parents,
-                    &mut style_samples,
-                    base_style,
-                    structural_parent,
-                    sample,
-                );
+                let style_slot = style_table.intern(base_style, structural_parent, sample);
                 append_resolved_inline_run(&mut resolved_runs, output_range, style_slot);
                 continue;
             }
@@ -2704,10 +2696,7 @@ impl InlineBuildInput {
                 let end = start + character.len_utf8();
                 let mut style = base_style.clone();
                 parley.resolve_font_families(&mut style, Some(character));
-                let style_slot = intern_resolved_inline_style(
-                    &mut styles,
-                    &mut style_parents,
-                    &mut style_samples,
+                let style_slot = style_table.intern(
                     style,
                     structural_parent,
                     (!unit.is_control()).then_some(character),
@@ -2715,6 +2704,7 @@ impl InlineBuildInput {
                 append_resolved_inline_run(&mut resolved_runs, start..end, style_slot);
             }
         }
+        drop(style_table.slots_by_parent);
         let mut builder = parley.layout_context.style_run_builder(
             &mut parley.font_context,
             &self.text,
@@ -2727,7 +2717,8 @@ impl InlineBuildInput {
             (_, InlineDirection::Ltr) => parley::BaseDirection::Ltr,
             (_, InlineDirection::Rtl) => parley::BaseDirection::Rtl,
         });
-        let style_indices = styles
+        let style_indices = style_table
+            .styles
             .iter()
             .map(|style| builder.push_style(style.clone()))
             .collect::<Vec<_>>();
@@ -2755,31 +2746,31 @@ impl InlineBuildInput {
             );
         }
         let layout = builder.build(&self.text);
-        let font_metrics = styles
+        let font_metrics = style_table
+            .styles
             .iter()
-            .zip(style_samples)
+            .zip(style_table.samples)
             .map(|(style, sample)| parley.inline_font_metrics(style, sample))
             .collect();
         let parent_strut = measure_inline_strut(parley, root_text_style.clone(), quantize);
-        let mut structural_boxes = Vec::new();
+        let mut structural_boxes = HashMap::new();
         for (_, object, _) in &self.objects {
-            if object.role != InlineObjectRole::StartEdge
-                || structural_boxes
-                    .iter()
-                    .any(|state: &InlineStructuralBox| state.box_id == object.box_id)
-            {
+            if object.role != InlineObjectRole::StartEdge {
                 continue;
             }
-            let mut style = world.boxes[object.box_id].style.parley_text_style();
-            parley.resolve_font_families(&mut style, None);
-            structural_boxes.push(InlineStructuralBox {
-                box_id: object.box_id,
-                parent: object.ancestors.last().copied().unwrap_or(self.root_style),
-                vertical_align: object.vertical_align,
-                strut: measure_inline_strut(parley, style, quantize),
-                include_used_font_metrics: world.boxes[object.box_id]
-                    .style
-                    .includes_used_font_metrics(),
+            let order = structural_boxes.len();
+            structural_boxes.entry(object.box_id).or_insert_with(|| {
+                let mut style = world.boxes[object.box_id].style.parley_text_style();
+                parley.resolve_font_families(&mut style, None);
+                InlineStructuralBox {
+                    order,
+                    parent: object.ancestors.last().copied().unwrap_or(self.root_style),
+                    vertical_align: object.vertical_align,
+                    strut: measure_inline_strut(parley, style, quantize),
+                    include_used_font_metrics: world.boxes[object.box_id]
+                        .style
+                        .includes_used_font_metrics(),
+                }
             });
         }
         let line_clamp = self
@@ -2816,7 +2807,7 @@ impl InlineBuildInput {
             root_includes_used_font_metrics: world.boxes[self.root_style]
                 .style
                 .includes_used_font_metrics(),
-            style_parents,
+            style_parents: style_table.parents,
             repaint_brushes: None,
             structural_boxes,
             line_placements: Vec::new(),
@@ -4118,7 +4109,7 @@ mod tests {
             root_includes_used_font_metrics: false,
             style_parents: vec![root],
             repaint_brushes: None,
-            structural_boxes: Vec::new(),
+            structural_boxes: Default::default(),
             line_placements: Vec::new(),
             fragments: InlineFragments::default(),
         };
@@ -4236,7 +4227,7 @@ mod tests {
                     root_includes_used_font_metrics: false,
                     style_parents: Vec::new(),
                     repaint_brushes: None,
-                    structural_boxes: Vec::new(),
+                    structural_boxes: Default::default(),
                     line_placements: Vec::new(),
                     fragments: InlineFragments::default(),
                 };

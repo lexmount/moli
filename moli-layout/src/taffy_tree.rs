@@ -3490,7 +3490,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         root_includes_used_font_metrics: false,
         style_parents: Vec::new(),
         repaint_brushes: None,
-        structural_boxes: Vec::new(),
+        structural_boxes: Default::default(),
         line_placements: Vec::new(),
         fragments: InlineFragments::default(),
     }
