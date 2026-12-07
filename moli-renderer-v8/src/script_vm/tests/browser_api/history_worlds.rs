@@ -1615,3 +1615,29 @@ fn history_native_fragment_navigation_preserves_structured_navigation_state() {
     .unwrap();
     assert_eq!(vm.eval("String(history.state.value === 5n && navigation.currentEntry.getState().get('value') === 9n && retained.getState().get('value') === 9n)").unwrap(), "true");
 }
+
+#[test]
+fn fragment_navigation_snapshots_state_before_navigate_callbacks() {
+    let mut vm = new_storage_test_vm("https://fragment-state.test/base");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+          navigation.updateCurrentEntry({state: new Map([["value", 9n]])});
+          const previous = navigation.currentEntry;
+          let destination;
+          navigation.addEventListener("navigate", event => {
+            const state = event.destination.getState();
+            destination = String(state?.get("value"));
+            state?.set("value", 20n);
+            navigation.updateCurrentEntry({state: new Map([["value", 11n]])});
+          }, {once: true});
+          location.hash = "#next";
+          return [destination, navigation.currentEntry.getState()?.get("value"),
+            previous.getState().get("value")].join("|");
+        })()
+    "##,
+        )
+        .expect("fragment state should be observable before and after navigation");
+    assert_eq!(result, "9|9|11");
+}

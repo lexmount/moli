@@ -10,7 +10,9 @@ use super::navigation_entry::history_state_value;
 use super::navigation_entry::{
     history_index, navigation_current_entry, navigation_current_entry_index,
 };
-use super::navigation_entry_state::clone_navigation_entry_state;
+use super::navigation_entry_state::{
+    clone_navigation_entry_state, navigation_entry_serialized_state,
+};
 use super::navigation_events::{
     NavigationDispatchOutcome, cancel_active_navigation_event,
     dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data,
@@ -41,6 +43,7 @@ use super::navigation_window::{
 };
 use super::*;
 use crate::native_bridge::{LocationNavigationSource, NavigationHistoryEntrySeed};
+use crate::structured_clone::deserialize_history_state;
 use crate::util::context_host_ptr_for_navigation_owner;
 use moli_page_types::{NavigationHistoryMutation, cross_document_navigation_seed};
 
@@ -548,6 +551,13 @@ fn navigate_location_object_with_options<'s>(
             LocationNavigationKind::Replace => "replace",
             LocationNavigationKind::Reload => "reload",
         };
+        // A navigate listener can mutate the previous entry before the commit.
+        let fragment_state = navigation
+            .and_then(|_| navigation_current_entry(scope, owner))
+            .and_then(|entry| navigation_entry_serialized_state(scope, entry));
+        let destination_state = fragment_state
+            .as_ref()
+            .and_then(|state| deserialize_history_state(scope, state));
         let mut navigate_outcome = navigation.map(|navigation| {
             let _ = cancel_active_navigation_event(scope, navigation);
             cancel_active_intercepted_same_document_navigation(scope, navigation);
@@ -565,7 +575,7 @@ fn navigate_location_object_with_options<'s>(
                 true,
                 user_initiated,
                 None,
-                None,
+                destination_state,
                 None,
                 source_element,
             )
@@ -641,6 +651,7 @@ fn navigate_location_object_with_options<'s>(
                 owner,
                 resolved.as_str(),
                 effective_kind,
+                fragment_state,
             );
         }
         if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
@@ -1234,11 +1245,14 @@ fn commit_intercepted_location_navigation<'s>(
     if let Some(location) = window_location_for_holder(scope, owner) {
         sync_location_object(scope, location, &effective_href);
     }
+    let navigation_state = navigation_current_entry(scope, owner)
+        .and_then(|entry| navigation_entry_serialized_state(scope, entry));
     update_navigation_current_entry_for_same_document(
         scope,
         owner,
         &effective_href,
         effective_kind,
+        navigation_state,
     );
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
         && let Ok(url) = url::Url::parse(&effective_href)

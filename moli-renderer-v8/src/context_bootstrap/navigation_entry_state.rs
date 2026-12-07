@@ -1,16 +1,24 @@
 use super::history_runtime::native;
 use super::*;
 use crate::structured_clone::{deserialize_history_state, serialize_history_state};
+use moli_history::SerializedScriptValue;
 
 pub(super) fn navigation_entry_state_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     entry: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let state = native::entry(scope, entry)?
+    let state = navigation_entry_serialized_state(scope, entry)?;
+    deserialize_history_state(scope, &state)
+}
+
+pub(super) fn navigation_entry_serialized_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    entry: v8::Local<'s, v8::Object>,
+) -> Option<SerializedScriptValue> {
+    native::entry(scope, entry)?
         .borrow()
         .navigation_state
-        .clone()?;
-    deserialize_history_state(scope, &state)
+        .clone()
 }
 
 pub(super) fn history_entry_state_snapshot<'s>(
@@ -42,6 +50,7 @@ pub(super) fn copy_entry_serialized_states<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     from: v8::Local<'s, v8::Object>,
     to: v8::Local<'s, v8::Object>,
+    navigation_state: Option<SerializedScriptValue>,
 ) {
     let Some(from) = native::entry(scope, from) else {
         return;
@@ -49,10 +58,7 @@ pub(super) fn copy_entry_serialized_states<'s>(
     let Some(to) = native::entry(scope, to) else {
         return;
     };
-    let (history_state, navigation_state) = {
-        let from = from.borrow();
-        (from.history_state.clone(), from.navigation_state.clone())
-    };
+    let history_state = from.borrow().history_state.clone();
     let mut to = to.borrow_mut();
     to.history_state = history_state;
     to.navigation_state = navigation_state;
