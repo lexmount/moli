@@ -130,6 +130,33 @@ fn element_get_animations_sorts_script_animations_by_creation() {
 }
 
 #[test]
+fn element_get_animations_can_include_its_ordinary_descendants() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-subtree-animation-query.test/",
+        "<!doctype html><body><div id='parent'><div id='child'></div></div><div id='sibling'></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const parent = document.getElementById('parent');
+            const childAnimation = document.getElementById('child').animate([], 10_000);
+            const parentAnimation = parent.animate([], 10_000);
+            document.getElementById('sibling').animate([], 10_000);
+            const local = parent.getAnimations();
+            const subtree = parent.getAnimations({subtree: true});
+            JSON.stringify([
+                local.length === 1 && local[0] === parentAnimation,
+                subtree.length === 2,
+                subtree[0] === childAnimation && subtree[1] === parentAnimation,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true]",
+    );
+}
+
+#[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-registry.test/",
