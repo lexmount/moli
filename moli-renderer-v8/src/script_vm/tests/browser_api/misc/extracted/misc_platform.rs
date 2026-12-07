@@ -252,6 +252,66 @@ fn moving_open_popover_between_documents_clears_internal_open_state() {
 
     assert_eq!(result, "true|false|true");
 }
+
+#[test]
+fn retired_document_popovers_keep_opening_state_until_hide_or_adoption() {
+    let mut vm = new_storage_test_vm("https://retired-popover-state.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const bodyFor = doc => {
+                const root = doc.documentElement || doc.appendChild(doc.createElement("html"));
+                return doc.body || root.appendChild(doc.createElement("body"));
+              };
+              const body = bodyFor(document);
+              const openInFrame = () => {
+                const frame = body.appendChild(document.createElement("iframe"));
+                const frameBody = bodyFor(frame.contentDocument);
+                const parent = frameBody.appendChild(frame.contentDocument.createElement("div"));
+                parent.popover = "auto";
+                parent.showPopover();
+                const child = parent.appendChild(frame.contentDocument.createElement("div"));
+                child.popover = "hint";
+                child.showPopover();
+                frame.remove();
+                return { parent, child };
+              };
+              const outcome = callback => {
+                try { return callback() ?? "ok"; }
+                catch (error) { return error.name; }
+              };
+
+              const { parent, child } = openInFrame();
+              const alreadyShowing = outcome(() => child.showPopover());
+              const closed = outcome(() => parent.togglePopover());
+              const childClosed = outcome(() => child.togglePopover());
+
+              const adopted = openInFrame();
+              body.appendChild(adopted.parent);
+              const openAfterAdoption = [adopted.parent, adopted.child]
+                .map(element => element.matches(":popover-open"));
+              adopted.parent.showPopover();
+
+              const movedThroughFragment = openInFrame();
+              const fragment = movedThroughFragment.parent.ownerDocument.createDocumentFragment();
+              fragment.appendChild(movedThroughFragment.parent);
+              body.appendChild(fragment);
+              const openAfterFragment = [movedThroughFragment.parent, movedThroughFragment.child]
+                .map(element => element.matches(":popover-open"));
+              return JSON.stringify([alreadyShowing, closed, childClosed, openAfterAdoption,
+                adopted.parent.matches(":popover-open"), openAfterFragment]);
+            })()
+            "#,
+        )
+        .expect("retired popover stack should close and adopt");
+
+    assert_eq!(
+        result,
+        r#"["ok",false,"InvalidStateError",[false,false],true,[false,false]]"#
+    );
+}
+
 #[test]
 fn popover_stack_orders_dismissal_and_rejects_reentrant_showing() {
     let mut vm = new_storage_test_vm("https://popover-stack.test/");
