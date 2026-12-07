@@ -42,14 +42,13 @@ pub(super) fn request<'s>(
     // Even a discarded Window must perform required-argument conversion.
     // Preserve the exact Window across conversion. Its associated Document is
     // resolved afterward, so document.open cannot change the receiver.
-    let Some(parsed) = webidl::parse_args::<WindowRequestAnimationFrameArgs>(scope, &args) else {
+    let Some(callback) = parse_window_animation_frame_callback(scope, &args) else {
         return;
     };
     let Some(receiver) = receiver else {
         return;
     };
-    match unsafe { &*host_ptr }.register_realtime_animation_frame(scope, receiver, parsed.callback)
-    {
+    match unsafe { &*host_ptr }.register_realtime_animation_frame(scope, receiver, callback) {
         Ok(handle) => rv.set_uint32(handle),
         Err(message) => crate::util::throw_range_error(scope, message),
     }
@@ -67,10 +66,10 @@ pub(super) fn cancel<'s>(
             return;
         }
     };
-    let Some(parsed) = webidl::parse_args::<WindowCancelAnimationFrameArgs>(scope, &args) else {
+    let Some(handle) = parse_window_animation_frame_handle(scope, &args) else {
         return;
     };
     if let Some(receiver) = receiver {
-        unsafe { &*host_ptr }.cancel_realtime_animation_frame(receiver, parsed.handle);
+        unsafe { &*host_ptr }.cancel_realtime_animation_frame(receiver, handle);
     }
 }

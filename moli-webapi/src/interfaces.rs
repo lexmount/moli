@@ -438,6 +438,7 @@ interfaces! {
 
 
     MediaList;
+    StyleMedia;
     MediaQueryList: EventTarget;
     MediaQueryListEvent: Event;
 
