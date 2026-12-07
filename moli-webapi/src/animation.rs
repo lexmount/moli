@@ -191,8 +191,16 @@ fn animation_id_setter_callback<'s>(
             return;
         }
     };
-    if let Some(id) = v8_string(scope, &id) {
-        set_private_value(scope, args.this(), ANIMATION_ID_SLOT, id.into());
+    set_animation_id(scope, args.this(), &id);
+}
+
+pub fn set_animation_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    id: &str,
+) {
+    if let Some(id) = v8_string(scope, id) {
+        set_private_value(scope, animation, ANIMATION_ID_SLOT, id.into());
     }
 }
 

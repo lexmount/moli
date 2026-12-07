@@ -246,13 +246,25 @@ fn element_animate_callback<'s>(
         };
         effect.into()
     };
-    let timeline_option = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
+    let (id, timeline_option) = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
+        let id = match webidl::optional_member::<webidl::DomString>(
+            scope,
+            options,
+            "id",
+            webidl::Context::member("KeyframeAnimationOptions", "id"),
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        };
         let Some(timeline) = options.get(scope, v8str(scope, "timeline").into()) else {
             return;
         };
-        timeline
+        (id, timeline)
     } else {
-        v8::undefined(scope).into()
+        (None, v8::undefined(scope).into())
     };
     let timeline = if timeline_option.is_undefined() {
         timeline::element_timeline(scope, target).map_or_else(|| v8::null(scope).into(), Into::into)
@@ -263,6 +275,9 @@ fn element_animate_callback<'s>(
         rv.set_undefined();
         return;
     };
+    if let Some(id) = id {
+        moli_webapi::animation::set_animation_id(scope, animation, &id.0);
+    }
     if !keyframes.is_null_or_undefined() || !options.is_null_or_undefined() {
         animation_play(scope, animation);
     }
