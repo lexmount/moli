@@ -1,16 +1,12 @@
 use std::sync::Arc;
 
+use super::upgrade_eligibility::UpgradeDefinition;
 use crate::document_runtime::DomHandle;
 use moli_dom::native::DomStringValue;
 
-#[derive(Debug, PartialEq, Eq)]
 pub(super) enum CustomElementReaction {
-    /// Existing-element upgrade reaction used by HTML fragment insertion.
-    ///
-    /// The fragment parser creates ordinary elements first; insertion enqueues
-    /// upgrade reactions and only invokes constructors when the surrounding
-    /// custom-element reaction queue flushes.
-    Upgrade,
+    /// The definition selected before earlier reactions can move the element.
+    Upgrade(UpgradeDefinition),
     Connected,
     Disconnected,
     ConnectedMove,

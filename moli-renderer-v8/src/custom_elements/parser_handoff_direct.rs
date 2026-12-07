@@ -64,15 +64,18 @@ pub(super) fn construct_parser_created_custom_element_direct(
         return Some(handle);
     };
 
-    let construction_owner = unsafe { &*host_ptr }.custom_element_registry_owner_id();
+    let id = super::construction::CustomElementConstructionId {
+        owner: unsafe { &*host_ptr }.custom_element_registry_owner_id(),
+        handle,
+    };
     unsafe { &mut *host_ptr }
         .custom_elements_mut_for_registry_key(registry_key)
         .begin_create_element_construction(
             scope,
-            construction_owner,
+            id,
             constructor,
             wrapper,
-            handle,
+            registry_key,
             &definition_name,
         );
 

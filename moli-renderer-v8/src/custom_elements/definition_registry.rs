@@ -120,8 +120,17 @@ impl CustomElementStore {
         scope: &mut v8::PinScope<'_, '_>,
         constructor: v8::Local<'_, v8::Function>,
     ) -> Option<(String, Option<String>)> {
-        self.registry
-            .definitions
+        self.registry.definition_for_constructor(scope, constructor)
+    }
+}
+
+impl CustomElementRegistryData {
+    pub(super) fn definition_for_constructor(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        constructor: v8::Local<'_, v8::Function>,
+    ) -> Option<(String, Option<String>)> {
+        self.definitions
             .borrow()
             .iter()
             .find(|(_, definition)| {
@@ -137,9 +146,7 @@ impl CustomElementStore {
                 )
             })
     }
-}
 
-impl CustomElementRegistryData {
     pub(super) fn definition(&self, name: &str) -> Option<Rc<CustomElementDefinition>> {
         self.definitions.borrow().get(name).cloned()
     }
