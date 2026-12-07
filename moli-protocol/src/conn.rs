@@ -4309,6 +4309,5 @@ pub struct PermissionOverride {
 mod tests;
 
 pub(crate) use state::{
-    TargetFetchAuthRequiredSession, TargetFetchResponseStageSession,
-    TargetFetchSubresourceInterceptionSnapshot,
+    TargetFetchAuthRequiredSession, TargetFetchSubresourceInterceptionSnapshot,
 };

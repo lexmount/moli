@@ -7,7 +7,7 @@ use crate::conn::{
     BackgroundProtocolEvent, CapturedBody, CdpConnection, DocumentBodySource, FetchAuthChallenge,
     FetchResponseHandler, NavigationDispatchState, PausedDocumentTransfer, PendingFetchNavigation,
     PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
-    TargetFetchAuthRequiredSession, TargetFetchResponseStageSession, decode_data_url_response,
+    TargetFetchAuthRequiredSession, decode_data_url_response,
 };
 use crate::domains::{command_output::CommandOutputBuffer, network};
 use moli_cookie_jar::StoredCookieQueryReport;
@@ -20,7 +20,7 @@ use url::Url;
 use super::helpers::{
     navigation_response_stage_request_paused_event, pending_fetch_auth_navigation_required_event,
 };
-use super::response_interception::{next_response_handler, response_stage_handlers};
+use super::response_interception::response_stage_handlers;
 
 pub(super) fn has_requested_navigation_response_pause(
     conn: &CdpConnection,
@@ -32,11 +32,11 @@ pub(super) fn has_requested_navigation_response_pause(
     .is_some_and(|snapshot| {
         pending.response_stage_decisions.iter().any(|decision| {
             decision.intercept_response
-                && super::response_interception::registered_response_handler(
-                    &snapshot,
-                    &decision.handler.registration,
-                )
-                .is_some()
+                && decision
+                    .handler
+                    .registration
+                    .clone()
+                    .retain_active(&snapshot)
         })
     })
 }
@@ -66,14 +66,13 @@ pub(super) fn navigation_response_handlers(
         .then(|| pending.fetch_request_id.clone());
     let handlers = response_stage_handlers(
         conn,
-        owner,
         &snapshot,
         &pending.response_stage_decisions,
         configured,
         |conn, handler| {
             // A request-stage fulfill can leave the decisions empty even though
             // its ID was already exposed to the request handler.
-            if handler.session_id == pending.interception_session_id
+            if handler.session_id() == pending.interception_session_id.as_deref()
                 && let Some(id) = unassigned_id.take()
             {
                 return Some(id);
@@ -87,25 +86,24 @@ pub(super) fn navigation_response_handlers(
 pub(super) fn next_navigation_response_handler(
     conn: &mut CdpConnection,
     transfer: &mut PausedDocumentTransfer,
-) -> Option<TargetFetchResponseStageSession> {
-    let owner = &transfer.navigation().protocol_scope();
-    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
-    let (handler, request_id) = next_response_handler(&snapshot, transfer.response_handlers_mut())?;
-    transfer.set_response_handler(request_id, &handler);
-    Some(handler)
+) -> Option<FetchResponseHandler> {
+    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(
+        &transfer.navigation().protocol_scope(),
+    )?;
+    transfer.response_chain.next_handler(&snapshot)
 }
 
 pub(super) fn register_navigation_response_pause(
     conn: &mut CdpConnection,
-    transfer: PausedDocumentTransfer,
-    handler: TargetFetchResponseStageSession,
+    mut transfer: PausedDocumentTransfer,
+    handler: FetchResponseHandler,
 ) -> Option<BackgroundProtocolEvent> {
     let head = transfer.response_head_for_pause();
-    let request_id = transfer.fetch_request_id().to_owned();
+    let request_id = handler.request_id.clone();
     let navigation = transfer.navigation();
     let owner = navigation.protocol_scope();
     let event = navigation_response_stage_request_paused_event(
-        handler,
+        &handler.registration,
         &request_id,
         navigation,
         &head.final_url,
@@ -113,6 +111,7 @@ pub(super) fn register_navigation_response_pause(
         head.status,
         &head.headers,
     );
+    transfer.set_response_handler(handler);
     conn.register_pending_fetch_response_transfer_for_owner(&owner, request_id, transfer)
         .then_some(event)
 }

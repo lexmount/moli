@@ -1138,7 +1138,7 @@ async fn response_body_stream_taken_requires_replacement_before_bidi_response_ha
     assert_eq!(
         response_pause_sessions
             .iter()
-            .map(|session| session.session_id.as_deref())
+            .map(|registration| registration.session_id())
             .collect::<Vec<_>>(),
         vec![Some("SID-1"), Some("BIDI-SID")]
     );

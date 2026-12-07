@@ -1668,13 +1668,13 @@ async fn cdp_fetch_then_bidi_network_intercept_response_stage_chain_completes() 
     assert_eq!(
         response_pause_sessions
             .iter()
-            .map(|session| session.session_id.as_deref())
+            .map(|registration| registration.session_id())
             .collect::<Vec<_>>(),
         vec![Some("SID-1"), Some("BIDI-SID")]
     );
     assert_eq!(
         response_pause_sessions[1]
-            .blocked_intercepts
+            .blocked_intercepts()
             .iter()
             .map(|intercept| intercept.as_str())
             .collect::<Vec<_>>(),
@@ -1749,11 +1749,11 @@ async fn cdp_fetch_then_bidi_network_intercept_response_stage_chain_completes() 
             )
         })
         .expect("CDP response-stage pending request");
-    assert_eq!(pending_cdp_pause.response_handlers.len(), 1);
+    assert_eq!(pending_cdp_pause.response_chain.remaining.len(), 1);
     let crate::conn::FetchResponseStageRegistration::NetworkOrBidi {
         session_id,
         intercepts,
-    } = &pending_cdp_pause.response_handlers[0].registration
+    } = &pending_cdp_pause.response_chain.remaining[0].registration
     else {
         panic!("expected a BiDi response handler");
     };

@@ -501,7 +501,12 @@ fn target_fetch_owner_appends_network_intercept_after_fetch_response_stage_sessi
             &api_url,
         )
         .into_iter()
-        .map(|session| (session.session_id, session.owner_kind))
+        .map(|registration| {
+            (
+                registration.session_id().map(str::to_owned),
+                registration.owner_kind(),
+            )
+        })
         .collect::<Vec<_>>();
 
     assert_eq!(

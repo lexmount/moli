@@ -882,7 +882,7 @@ fn start_devtools_fulfill_intercepted_request_command(
                         cache_state: Default::default(),
                     },
                 );
-                response.response_handlers = handlers;
+                response.response_chain.remaining = handlers;
                 response
                     .replace_response(
                         response_code,
@@ -971,7 +971,7 @@ fn start_devtools_fulfill_intercepted_request_command(
         conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
         if decoded_body.is_none()
-            && let Some(error) = if transfer.response_body_taken_as_stream() {
+            && let Some(error) = if transfer.response_chain.body_taken_as_stream {
                 Some(CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR)
             } else {
                 transfer
@@ -1356,35 +1356,31 @@ fn start_devtools_continue_intercepted_response_command(
             }
         };
     }
-    if let Some(pending) = take_pending_subresource_response_request_for_action_session(
+    if let Some(mut pending) = take_pending_subresource_response_request_for_action_session(
         conn,
         owner,
         action_session_id,
         &request_id,
     ) {
-        if pending.response_body_taken_as_stream {
-            conn.register_pending_subresource_fetch_response_request_for_owner(
-                owner, request_id, pending,
-            );
-            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                -32602,
-                CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR,
-            ));
-        }
-        if command.auth_credentials.is_none()
+        let error = if pending.response_chain.body_taken_as_stream {
+            Some(CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR)
+        } else if command.auth_credentials.is_none()
             && (response_code.is_some()
                 || response_headers.is_some()
                 || command.response_phrase.is_some())
             && (response_code.is_none() || response_headers.is_none())
-            && super::subresource::has_next_subresource_response_handler(conn, owner, &pending)
         {
+            super::subresource::prune_subresource_response_handlers(conn, owner, &mut pending);
+            (!pending.response_chain.remaining.is_empty())
+                .then_some(CONTINUE_RESPONSE_PARTIAL_OVERRIDE_ERROR)
+        } else {
+            None
+        };
+        if let Some(error) = error {
             conn.register_pending_subresource_fetch_response_request_for_owner(
                 owner, request_id, pending,
             );
-            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                -32602,
-                CONTINUE_RESPONSE_PARTIAL_OVERRIDE_ERROR,
-            ));
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(-32602, error));
         }
         return start_subresource_response_action(
             conn,
@@ -1446,7 +1442,7 @@ fn start_subresource_response_action(
     response_code: Option<u16>,
     response_headers: Option<Vec<(String, Vec<u8>)>>,
 ) -> FetchCommandTaskStep {
-    if !pending.response_handlers.is_empty()
+    if !pending.response_chain.remaining.is_empty()
         && let Some(event) = super::subresource::next_subresource_response_pause_event(
             conn,
             owner,
@@ -1854,7 +1850,7 @@ mod protocol_neutral_tests {
         let page_owner = conn
             .target_page_residence_identity_for_session(Some("SID-primary"))
             .expect("test target should expose a Page residence identity");
-        let pending = PendingSubresourceFetchResponseRequest {
+        let mut pending = PendingSubresourceFetchResponseRequest {
             residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
             owner_session_id: Some("SID-primary".to_owned()),
             action_session_id: Some("SID-primary".to_owned()),
@@ -1873,19 +1869,20 @@ mod protocol_neutral_tests {
             request_cookie_report: None,
             response_status: 200,
             response_headers: vec![("content-type".to_owned(), b"application/json".to_vec())],
-            response_head_overridden: false,
-            response_body_taken_as_stream: false,
             response_body: CapturedBody::from_bytes(br#"{"ok":true}"#.to_vec()),
-            response_handlers: [FetchResponseHandler {
+            response_chain: Default::default(),
+            replacement: None,
+        };
+        pending
+            .response_chain
+            .remaining
+            .push_back(FetchResponseHandler {
                 registration: FetchResponseStageRegistration::Fetch {
                     session_id: Some("SID-attached".to_owned()),
                     lifetime: registration_owner.lifetime(),
                 },
                 request_id: "FETCH-response-aux".to_owned(),
-            }]
-            .into(),
-            replacement: None,
-        };
+            });
         assert!(
             conn.register_pending_subresource_fetch_response_request_for_session_owner(
                 Some("SID-primary"),

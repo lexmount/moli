@@ -253,7 +253,9 @@ pub(super) fn continue_navigation_response(
     {
         return Ok(untracked_navigation_output(state, Vec::new()));
     }
-    transfer.override_response_head(response_code, response_headers);
+    transfer
+        .response_chain
+        .override_head(response_code, response_headers);
     if transfer.original_response_failure().is_none()
         && let Some(handler) =
             super::navigation::next_navigation_response_handler(conn, &mut transfer)

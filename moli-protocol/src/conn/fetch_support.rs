@@ -220,6 +220,38 @@ impl FetchResponseStageRegistration {
             }
         }
     }
+
+    pub(crate) fn owner_kind(&self) -> PendingSubresourceFetchOwnerKind {
+        match self {
+            Self::Fetch { .. } => PendingSubresourceFetchOwnerKind::Fetch,
+            Self::NetworkOrBidi { .. } => PendingSubresourceFetchOwnerKind::NetworkOrBidi,
+        }
+    }
+
+    pub(crate) fn blocked_intercepts(&self) -> &[DevToolsNetworkInterceptId] {
+        match self {
+            Self::Fetch { .. } => &[],
+            Self::NetworkOrBidi { intercepts, .. } => intercepts,
+        }
+    }
+
+    pub(crate) fn retain_active(
+        &mut self,
+        snapshot: &super::TargetFetchSubresourceInterceptionSnapshot,
+    ) -> bool {
+        match self {
+            Self::Fetch { lifetime, .. } => lifetime.is_active(),
+            Self::NetworkOrBidi {
+                session_id,
+                intercepts,
+            } => {
+                intercepts.retain(|id| {
+                    snapshot.network_intercept_is_registered(id, session_id.as_deref())
+                });
+                !intercepts.is_empty()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +264,50 @@ pub(crate) struct FetchResponseHandler {
 pub(crate) struct FetchResponseDecision {
     pub(crate) handler: FetchResponseHandler,
     pub(crate) intercept_response: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FetchResponseChain {
+    pub(crate) remaining: VecDeque<FetchResponseHandler>,
+    pub(crate) status: Option<u16>,
+    pub(crate) headers: Option<Vec<(String, Vec<u8>)>>,
+    // Reading the stream to EOF does not restore permission to continue the original body.
+    pub(crate) body_taken_as_stream: bool,
+}
+
+impl FetchResponseChain {
+    pub(crate) fn retain_active(
+        &mut self,
+        snapshot: &super::TargetFetchSubresourceInterceptionSnapshot,
+    ) {
+        self.remaining
+            .retain_mut(|handler| handler.registration.retain_active(snapshot));
+    }
+
+    pub(crate) fn next_handler(
+        &mut self,
+        snapshot: &super::TargetFetchSubresourceInterceptionSnapshot,
+    ) -> Option<FetchResponseHandler> {
+        self.retain_active(snapshot);
+        self.remaining.pop_front()
+    }
+
+    pub(crate) fn override_head(
+        &mut self,
+        status: Option<u16>,
+        headers: Option<Vec<(String, Vec<u8>)>>,
+    ) {
+        self.status = status.or(self.status);
+        if headers.is_some() {
+            self.headers = headers;
+        }
+    }
+
+    fn reset_response(&mut self) {
+        self.status = None;
+        self.headers = None;
+        self.body_taken_as_stream = false;
+    }
 }
 
 #[derive(Debug)]
@@ -380,12 +456,8 @@ pub struct PausedDocumentTransfer {
     navigation: NavigationDispatchState,
     interception_session_id: Option<String>,
     interception_owner_kind: PendingSubresourceFetchOwnerKind,
-    remaining_response_handlers: VecDeque<FetchResponseHandler>,
-    response_code_override: Option<u16>,
-    response_headers_override: Option<Vec<(String, Vec<u8>)>>,
+    pub(crate) response_chain: FetchResponseChain,
     fulfilled: bool,
-    // IO.read can restore a captured body after EOF, but the original body remains taken.
-    response_body_taken_as_stream: bool,
     state: PausedDocumentTransferState,
 }
 
@@ -656,7 +728,8 @@ impl PausedDocumentTransfers {
         if self
             .transfers
             .get(request_id)?
-            .response_body_taken_as_stream
+            .response_chain
+            .body_taken_as_stream
         {
             return None;
         }
@@ -872,36 +945,15 @@ impl PausedDocumentTransfer {
         remaining: VecDeque<FetchResponseHandler>,
         fulfilled: bool,
     ) -> Self {
-        self.remaining_response_handlers = remaining;
+        self.response_chain.remaining = remaining;
         self.fulfilled = fulfilled;
         self
     }
 
-    pub(crate) fn response_handlers_mut(&mut self) -> &mut VecDeque<FetchResponseHandler> {
-        &mut self.remaining_response_handlers
-    }
-
-    pub(crate) fn set_response_handler(
-        &mut self,
-        request_id: String,
-        handler: &super::TargetFetchResponseStageSession,
-    ) {
-        self.fetch_request_id = request_id;
-        self.interception_session_id.clone_from(&handler.session_id);
-        self.interception_owner_kind = handler.owner_kind;
-    }
-
-    pub(crate) fn override_response_head(
-        &mut self,
-        response_code: Option<u16>,
-        response_headers: Option<Vec<(String, Vec<u8>)>>,
-    ) {
-        if response_code.is_some() {
-            self.response_code_override = response_code;
-        }
-        if response_headers.is_some() {
-            self.response_headers_override = response_headers;
-        }
+    pub(crate) fn set_response_handler(&mut self, handler: FetchResponseHandler) {
+        self.fetch_request_id = handler.request_id;
+        self.interception_session_id = handler.registration.session_id().map(str::to_owned);
+        self.interception_owner_kind = handler.registration.owner_kind();
     }
 
     pub(crate) fn response_head_for_pause(&self) -> ResponseHead {
@@ -910,11 +962,11 @@ impl PausedDocumentTransfer {
             unreachable!("response pause requires an available body");
         };
         let mut head = body.response_head();
-        if let Some(status) = self.response_code_override {
+        if let Some(status) = self.response_chain.status {
             head.status = status;
             head.status_text = None;
         }
-        if let Some(headers) = &self.response_headers_override {
+        if let Some(headers) = &self.response_chain.headers {
             head.headers.clone_from(headers);
         }
         head
@@ -926,7 +978,7 @@ impl PausedDocumentTransfer {
     }
 
     fn release_handler_during_body_read(&mut self) -> bool {
-        if self.response_body_taken_as_stream || self.document_navigation_token.is_none() {
+        if self.response_chain.body_taken_as_stream || self.document_navigation_token.is_none() {
             return false;
         }
         let PausedDocumentTransferState::Reading(read) = &mut self.state else {
@@ -982,12 +1034,8 @@ impl PausedDocumentTransfer {
         )
     }
 
-    pub(crate) fn response_body_taken_as_stream(&self) -> bool {
-        self.response_body_taken_as_stream
-    }
-
     pub(crate) fn can_resume_original_response(&self) -> bool {
-        !self.response_body_taken_as_stream
+        !self.response_chain.body_taken_as_stream
             && matches!(
                 self.state,
                 PausedDocumentTransferState::Available(PausedDocumentBody::Pending(_))
@@ -1061,18 +1109,19 @@ impl PausedDocumentTransfer {
                         network_observation_journal,
                     ),
                     body_progress_source,
-                    self.response_code_override,
-                    self.response_headers_override,
+                    self.response_chain.status,
+                    self.response_chain.headers,
                     self.reserved_service_worker_client,
                 );
             }
         };
-        if let Some(status) = self.response_code_override {
+        if let Some(status) = self.response_chain.status {
             head.status = status;
             head.status_text = None;
         }
         let previous_headers = self
-            .response_headers_override
+            .response_chain
+            .headers
             .map(|headers| std::mem::replace(&mut head.headers, headers));
         let interception = if self.fulfilled {
             Some(InterceptedResponseKind::Fulfill)
@@ -1131,9 +1180,7 @@ impl PausedDocumentTransfer {
         };
         self.state =
             PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(body)));
-        self.response_body_taken_as_stream = false;
-        self.response_code_override = None;
-        self.response_headers_override = None;
+        self.response_chain.reset_response();
         self.fulfilled = true;
         Ok(())
     }
@@ -1160,11 +1207,8 @@ impl PausedDocumentTransfer {
             navigation,
             interception_session_id,
             interception_owner_kind,
-            remaining_response_handlers: Default::default(),
-            response_code_override: None,
-            response_headers_override: None,
+            response_chain: FetchResponseChain::default(),
             fulfilled: false,
-            response_body_taken_as_stream: false,
             state: PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(
                 body,
             ))),
@@ -1237,7 +1281,7 @@ impl PausedDocumentTransfer {
             }
         };
         self.state = PausedDocumentTransferState::Available(body);
-        self.response_body_taken_as_stream = true;
+        self.response_chain.body_taken_as_stream = true;
         Ok(PendingFetchResponseOpenedBodyStream {
             handle,
             buffered_body,
@@ -1963,11 +2007,9 @@ pub struct PendingSubresourceFetchResponseRequest {
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub response_status: u16,
     pub response_headers: Vec<(String, Vec<u8>)>,
-    pub response_head_overridden: bool,
-    pub response_body_taken_as_stream: bool,
     /// Exact paused response body for `Fetch.getResponseBody` and IO streams.
     pub response_body: CapturedBody,
-    pub(crate) response_handlers: VecDeque<FetchResponseHandler>,
+    pub(crate) response_chain: FetchResponseChain,
     pub(crate) replacement: Option<SubresourceResponseReplacement>,
 }
 
@@ -1984,16 +2026,6 @@ pub(crate) struct FulfilledSubresourceRequest {
 }
 
 impl PendingSubresourceFetchResponseRequest {
-    pub fn apply_response_head_override(
-        &mut self,
-        response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
-    ) {
-        self.response_status = response_status;
-        self.response_headers = response_headers;
-        self.response_head_overridden = true;
-    }
-
     pub(crate) fn replace_response(
         &mut self,
         status: u16,
@@ -2001,13 +2033,14 @@ impl PendingSubresourceFetchResponseRequest {
         body: Vec<u8>,
     ) -> &mut SubresourceResponseReplacement {
         let body = bytes::Bytes::from(body);
-        self.apply_response_head_override(status, headers);
+        self.response_status = status;
+        self.response_headers = headers;
+        self.response_chain.reset_response();
         self.response_body = CapturedBody::from_bytes(body.clone());
         let request = self
             .replacement
             .take()
             .and_then(|replacement| replacement.request);
-        self.response_body_taken_as_stream = false;
         self.replacement
             .insert(SubresourceResponseReplacement { body, request })
     }

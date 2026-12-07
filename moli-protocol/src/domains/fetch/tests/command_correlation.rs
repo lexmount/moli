@@ -124,10 +124,8 @@ fn pending_response(
         request_cookie_report: None,
         response_status: 200,
         response_headers: Vec::new(),
-        response_head_overridden: false,
-        response_body_taken_as_stream: false,
         response_body: CapturedBody::from_bytes(Vec::new()),
-        response_handlers: Default::default(),
+        response_chain: Default::default(),
         replacement: None,
     }
 }
