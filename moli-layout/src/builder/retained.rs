@@ -59,7 +59,10 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
             | LayoutBoxKind::LineBreak
             | LayoutBoxKind::Text
     ) && layout_box.element_semantics.as_ref().is_none_or(|element| {
+        // Image fallback children are generated from resource and attribute
+        // state and must be rebuilt with the image box.
         element.namespace == LayoutNamespace::Html
+            && !element.is_html_element("img")
             && element.replaced.is_none()
             && matches!(
                 element.category,

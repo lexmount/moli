@@ -43,6 +43,7 @@ pub(super) fn same_grid_tracks(old: &ComputedValues, new: &ComputedValues) -> bo
 #[derive(Clone, Default, PartialEq)]
 struct BoxOverrides {
     size: Option<Size<Dimension>>,
+    box_sizing: Option<BoxSizing>,
     min_size: Option<Size<LengthPercentageAuto>>,
     max_size: Option<Size<LengthPercentageAuto>>,
     padding: Option<Rect<LengthPercentage>>,
@@ -136,6 +137,11 @@ impl BoxAdjustments {
 
     pub(super) fn set_table(&mut self, is_table: bool) {
         self.set(Self::TABLE, is_table);
+    }
+
+    pub(super) fn clear_replaced(&mut self) {
+        self.set(Self::REPLACED, false);
+        self.set(Self::COMPRESSIBLE_REPLACED, false);
     }
 
     pub(super) fn mark_replaced(&mut self, is_form_control: bool) {
@@ -331,11 +337,14 @@ impl NumericStyle {
         self.overrides_mut().size = Some(size);
     }
 
+    pub(super) fn set_box_sizing(&mut self, box_sizing: BoxSizing) {
+        self.overrides_mut().box_sizing = Some(box_sizing);
+    }
+
     pub(crate) fn set_min_size(&mut self, min_size: Size<LengthPercentageAuto>) {
         self.overrides_mut().min_size = Some(min_size);
     }
 
-    #[cfg(test)]
     pub(crate) fn set_max_size(&mut self, max_size: Size<LengthPercentageAuto>) {
         self.overrides_mut().max_size = Some(max_size);
     }
@@ -599,7 +608,9 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn box_sizing(&self) -> BoxSizing {
-        self.css_or(CoreStyle::box_sizing, |style| style.box_sizing)
+        self.overrides
+            .and_then(|overrides| overrides.box_sizing)
+            .unwrap_or_else(|| self.css_or(CoreStyle::box_sizing, |style| style.box_sizing))
     }
 
     fn direction(&self) -> Direction {

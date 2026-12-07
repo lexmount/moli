@@ -1346,7 +1346,7 @@ fn realtime_retained_layout_rebuilds_complex_branches_without_losing_sibling_cac
         "<section id=stable><div id=edited></div><div id=neighbor></div></section>",
         "<section id=grid><div id=gridItem></div><div></div></section>",
         "<table id=tableBox><tr><td id=cell>Table</td></tr></table>",
-        "<img id=picture width=20 height=16 alt=Image><input id=field value='old value'>",
+        "<img id=picture width=20 height=16 src=data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7 alt=Image><input id=field value='old value'>",
         "<div id=anchor><div id=positioned>Positioned</div></div>",
         "<div id=contents><div id=contentsChild>Flattened</div></div>",
     ));

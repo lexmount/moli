@@ -999,6 +999,7 @@ fn layout_metric_invalidation_uses_applicable_presentation_hints() {
     const SVG: &str = "http://www.w3.org/2000/svg";
     let mut host = test_host();
     let div = host.create_element("div");
+    let image = host.create_element("img");
     let table = host.create_element("table");
     let textarea = host.create_element("textarea");
     let link = host.create_element("link");
@@ -1010,6 +1011,9 @@ fn layout_metric_invalidation_uses_applicable_presentation_hints() {
         (div, "style", true),
         (div, "fill", false),
         (div, "cellpadding", false),
+        (div, "title", false),
+        (image, "alt", true),
+        (image, "title", true),
         (table, "cellpadding", true),
         (textarea, "cols", true),
         (textarea, "rows", true),

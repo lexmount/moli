@@ -298,41 +298,32 @@ fn apply_image_subresource_terminal(
         .pending_image_load_event(image_handle)
         .filter(|pending| pending.id() == sequence)
         .map(|pending| pending.resource_timing_initiator_type());
-    let (accepted, followup) = match &terminal {
+    let response = match &terminal {
         ImageSubresourceTerminal::Response {
             response,
             encoded,
             readable,
-        } => {
-            let descriptor =
-                crate::network_host::image_response_descriptor_from_parkable(response, encoded)
-                    .map(|descriptor| {
-                        descriptor.with_canvas_readback(request_url, response, *readable)
-                    });
-            let completion = context_host
-                .borrow_mut()
-                .complete_pending_image_load_network_response_if_matches(
-                    image_handle,
-                    sequence,
-                    internal_id,
-                    descriptor,
+        } => crate::network_host::image_response_descriptor_from_parkable(response, encoded).map(
+            |descriptor| {
+                (
+                    descriptor.with_canvas_readback(request_url, response, *readable),
                     (*encoded).clone(),
-                );
-            (completion.accepted(), completion.followup())
-        }
-        ImageSubresourceTerminal::Failure => {
-            let followup = context_host
-                .borrow_mut()
-                .complete_pending_image_load_network_request_if_matches(
-                    image_handle,
-                    sequence,
-                    internal_id,
-                    false,
-                );
-            (followup.is_some(), followup)
-        }
+                )
+            },
+        ),
+        ImageSubresourceTerminal::Failure => None,
     };
-    if accepted && let Some(initiator_type) = initiator_type {
+    let completion = context_host
+        .borrow_mut()
+        .complete_pending_image_load_network_result_if_matches(
+            image_handle,
+            sequence,
+            internal_id,
+            response,
+        );
+    if completion.accepted()
+        && let Some(initiator_type) = initiator_type
+    {
         crate::context_bootstrap::record_resource_performance_entry(
             scope,
             terminal.resource_performance_entry(request_url, initiator_type),
@@ -343,7 +334,7 @@ fn apply_image_subresource_terminal(
         host_ptr,
         image_handle,
         sequence,
-        followup,
+        completion.followup(),
     );
 }
 

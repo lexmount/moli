@@ -177,6 +177,7 @@ pub enum LayoutAnonymousReason {
     FormControlContent,
     ListboxContent,
     OptgroupLabel,
+    ImageFallbackContent,
 }
 
 impl LayoutAnonymousReason {
@@ -193,6 +194,7 @@ impl LayoutAnonymousReason {
             Self::FormControlContent => "form-control-content",
             Self::ListboxContent => "listbox-content",
             Self::OptgroupLabel => "optgroup-label",
+            Self::ImageFallbackContent => "image-fallback-content",
         }
     }
 }

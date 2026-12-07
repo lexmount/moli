@@ -151,29 +151,30 @@ impl super::PendingImageLoadEvent {
 }
 
 impl super::PageScriptHost {
-    /// Replaced-element sizing consumes the accepted intrinsic dimensions,
-    /// independently of DOM mutations and decoded paint content. Compare at
-    /// the native commit boundary, before any load/decode callback can run.
-    fn with_image_intrinsic_input_change<T>(
+    /// Intrinsic dimensions and availability can change at resource commit
+    /// without a DOM mutation. Publish both to realtime layout before callbacks.
+    fn with_image_layout_input_change<T>(
         &mut self,
         element: DomHandle,
         update: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let before = self
-            .layout_policy()
-            .is_realtime()
-            .then(|| self.image_resources.intrinsic_dimensions(element));
-        let svg_image = before.is_some()
+        let realtime = self.layout_policy().is_realtime();
+        let svg_image = realtime
             && self
                 .dom_host()
                 .element(element)
                 .is_some_and(|element| element.is_svg_element("image"));
-        let ready = svg_image.then(|| self.image_resources.ready_for_layout(element));
+        let inputs = |host: &Self| {
+            (
+                host.image_resources.intrinsic_dimensions(element),
+                host.image_resource_is_potentially_available(element),
+                svg_image.then(|| host.image_resources.ready_for_layout(element)),
+            )
+        };
+        let before = realtime.then(|| inputs(self));
         let result = update(self);
         if let Some(before) = before
-            && (before != self.image_resources.intrinsic_dimensions(element)
-                || ready
-                    .is_some_and(|ready| ready != self.image_resources.ready_for_layout(element)))
+            && before != inputs(self)
             && let Some(document) = self.dom_host().owner_document_handle(element)
         {
             self.note_realtime_element_layout_input_change(document, element);
@@ -202,7 +203,7 @@ impl super::PageScriptHost {
         element: DomHandle,
         pending: super::PendingImageLoadEvent,
     ) {
-        self.with_image_intrinsic_input_change(element, |host| {
+        self.with_image_layout_input_change(element, |host| {
             let Some(request_key) =
                 crate::native_bridge::element::image_selected_request_key(host, element)
             else {
@@ -220,7 +221,7 @@ impl super::PageScriptHost {
     }
 
     pub(crate) fn retire_image_resource_for_element(&mut self, element: DomHandle) -> bool {
-        self.with_image_intrinsic_input_change(element, |host| {
+        self.with_image_layout_input_change(element, |host| {
             host.image_resources.retire_element(element)
         })
     }
@@ -411,6 +412,16 @@ impl super::PageScriptHost {
             .canvas_image_pixels(element, origin, size)
     }
 
+    pub(crate) fn image_resource_is_potentially_available(&self, element: DomHandle) -> bool {
+        self.image_resources
+            .potential_availability(element)
+            .unwrap_or_else(|| {
+                // The parser and deferred image loader may have selected a
+                // source before installing its resource slot.
+                crate::native_bridge::element::image_selected_request_key(self, element).is_some()
+            })
+    }
+
     pub(crate) fn has_ready_image_request(&self, request_key: &ImageRequestKey) -> bool {
         self.image_resources.has_ready_request(request_key)
     }
@@ -433,63 +444,57 @@ impl super::PageScriptHost {
         descriptor: Option<ImageResponseDescriptor>,
         encoded: ParkableImage,
     ) -> ImageResponseCompletion {
-        self.complete_pending_image_response_if_matches(
+        self.complete_pending_image_result_if_matches(
             element,
             sequence,
             None,
             super::PendingImageLoadTerminalSource::Local,
-            descriptor,
-            encoded,
+            descriptor.map(|descriptor| (descriptor, encoded)),
         )
     }
 
-    pub(crate) fn complete_pending_image_load_network_response_if_matches(
+    pub(crate) fn complete_pending_image_load_network_result_if_matches(
         &mut self,
         element: DomHandle,
         sequence: super::ImageLoadEventId,
         internal_id: u64,
-        descriptor: Option<ImageResponseDescriptor>,
-        encoded: ParkableImage,
+        response: Option<(ImageResponseDescriptor, ParkableImage)>,
     ) -> ImageResponseCompletion {
-        self.complete_pending_image_response_if_matches(
+        self.complete_pending_image_result_if_matches(
             element,
             sequence,
             Some(internal_id),
             super::PendingImageLoadTerminalSource::Network,
-            descriptor,
-            encoded,
+            response,
         )
     }
 
-    fn complete_pending_image_response_if_matches(
+    fn complete_pending_image_result_if_matches(
         &mut self,
         element: DomHandle,
         sequence: super::ImageLoadEventId,
         internal_id: Option<u64>,
         source: super::PendingImageLoadTerminalSource,
-        descriptor: Option<ImageResponseDescriptor>,
-        encoded: ParkableImage,
+        response: Option<(ImageResponseDescriptor, ParkableImage)>,
     ) -> ImageResponseCompletion {
-        self.with_image_intrinsic_input_change(element, |host| {
-            host.apply_pending_image_response_if_matches(
+        self.with_image_layout_input_change(element, |host| {
+            host.apply_pending_image_result_if_matches(
                 element,
                 sequence,
                 internal_id,
                 source,
-                descriptor,
-                encoded,
+                response,
             )
         })
     }
 
-    fn apply_pending_image_response_if_matches(
+    fn apply_pending_image_result_if_matches(
         &mut self,
         element: DomHandle,
         sequence: super::ImageLoadEventId,
         internal_id: Option<u64>,
         source: super::PendingImageLoadTerminalSource,
-        descriptor: Option<ImageResponseDescriptor>,
-        encoded: ParkableImage,
+        response: Option<(ImageResponseDescriptor, ParkableImage)>,
     ) -> ImageResponseCompletion {
         let Some(pending) = self.pending_image_load_event(element) else {
             return ImageResponseCompletion::Ignored;
@@ -503,13 +508,21 @@ impl super::PageScriptHost {
                 image = element.index(),
                 sequence = sequence.get(),
                 ?internal_id,
-                "ignored stale image response before decode admission"
+                "ignored stale image load result before decode admission"
             );
             return ImageResponseCompletion::Ignored;
         }
-        let Some(descriptor) = descriptor else {
-            if let Some(identity) = self.image_resources.identity(element).cloned() {
-                let _ = self.image_resources.fail(&identity);
+        let identity = self.image_resources.identity(element).cloned();
+        if identity.as_ref().is_some_and(|identity| {
+            identity.sequence != sequence
+                || identity.document_handle != pending.owner_document_handle()
+                || identity.document_owner != pending.document_task_owner()
+        }) {
+            return ImageResponseCompletion::Ignored;
+        }
+        let Some((identity, (descriptor, encoded))) = identity.as_ref().zip(response) else {
+            if let Some(identity) = &identity {
+                let _ = self.image_resources.fail(identity);
             }
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
@@ -519,22 +532,6 @@ impl super::PageScriptHost {
                 followup: super::image_loads::pending_image_load_terminal_followup(pending),
             };
         };
-        let Some(identity) = self.image_resources.identity(element).cloned() else {
-            let Some(pending) = self.pending_image_load_event_mut(element) else {
-                return ImageResponseCompletion::Ignored;
-            };
-            pending.network_state = super::PendingImageLoadNetworkState::Failed(source);
-            return ImageResponseCompletion::Accepted {
-                followup: super::image_loads::pending_image_load_terminal_followup(pending),
-            };
-        };
-        if identity.sequence != sequence
-            || identity.document_handle != pending.owner_document_handle()
-            || identity.document_owner != pending.document_task_owner()
-        {
-            return ImageResponseCompletion::Ignored;
-        }
-
         let loader =
             self.document_resource_loader_for_dispatch_scope(pending.target().dispatch_scope());
         let decode_enabled = self.layout_policy().uses_real_layout()
@@ -543,7 +540,7 @@ impl super::PageScriptHost {
                     .request_client()
                     .optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Image)
             });
-        if decode_enabled && self.image_resources.complete_shared_ready(&identity) {
+        if decode_enabled && self.image_resources.complete_shared_ready(identity) {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
@@ -555,7 +552,7 @@ impl super::PageScriptHost {
         if decode_enabled {
             if !self
                 .image_resources
-                .mark_decode_queued(&identity, descriptor.clone())
+                .mark_decode_queued(identity, descriptor.clone())
             {
                 return ImageResponseCompletion::Ignored;
             }
@@ -592,7 +589,7 @@ impl super::PageScriptHost {
                 error = ?submission.expect_err("checked failed image decode submission"),
                 "image decode queue rejected the resource"
             );
-            let _ = self.image_resources.fail(&identity);
+            let _ = self.image_resources.fail(identity);
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
@@ -602,10 +599,7 @@ impl super::PageScriptHost {
             };
         }
 
-        if !self
-            .image_resources
-            .complete_metadata(&identity, descriptor)
-        {
+        if !self.image_resources.complete_metadata(identity, descriptor) {
             return ImageResponseCompletion::Ignored;
         }
         let Some(pending) = self.pending_image_load_event_mut(element) else {
@@ -651,7 +645,7 @@ impl super::PageScriptHost {
         target: super::WindowDocumentTaskTarget,
         kind: RendererPageImageLoadEventKind,
     ) -> bool {
-        self.with_image_intrinsic_input_change(task_id.element(), |host| {
+        self.with_image_layout_input_change(task_id.element(), |host| {
             host.apply_image_decode_completion_if_current(task_id, target, kind)
         })
     }
