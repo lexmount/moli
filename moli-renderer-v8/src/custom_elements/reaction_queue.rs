@@ -104,15 +104,15 @@ mod tests {
         assert!(!reactions.enqueue_reaction(handle(2), CustomElementReaction::Disconnected));
 
         assert_eq!(reactions.next_backup_element(), Some(handle(1)));
-        assert_eq!(
+        assert!(matches!(
             reactions.next_reaction(handle(1)),
             Some(CustomElementReaction::Connected)
-        );
+        ));
         assert_eq!(reactions.next_backup_element(), Some(handle(2)));
-        assert_eq!(
+        assert!(matches!(
             reactions.next_reaction(handle(2)),
             Some(CustomElementReaction::Disconnected)
-        );
+        ));
         assert_eq!(reactions.next_backup_element(), None);
 
         reactions.finish_backup_queue_flush();
@@ -129,10 +129,10 @@ mod tests {
 
         assert!(!reactions.enqueue_reaction(handle(2), CustomElementReaction::Disconnected));
         assert_eq!(reactions.next_backup_element(), Some(handle(2)));
-        assert_eq!(
+        assert!(matches!(
             reactions.next_reaction(handle(2)),
             Some(CustomElementReaction::Disconnected)
-        );
+        ));
     }
 
     #[test]

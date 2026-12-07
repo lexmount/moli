@@ -893,6 +893,67 @@ fn custom_element_registry_associations_survive_tree_mutations_and_adoption() {
 }
 
 #[test]
+fn queued_custom_element_upgrade_uses_definition_selected_before_adoption() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const iframe = document.body.appendChild(document.createElement("iframe"));
+              const detached = document.implementation.createHTMLDocument();
+              const errors = [];
+              window.addEventListener("error", event => {
+                errors.push(event.error instanceof TypeError);
+                event.preventDefault();
+              });
+
+              function adoptWhileQueued(name, destination, registry) {
+                const element = document.createElement(name);
+                element.setAttribute("data-value", "original");
+                const moverName = `${name}-mover`;
+                const mover = document.createElement(moverName);
+                const events = [];
+                class Candidate extends HTMLElement {
+                  static observedAttributes = ["data-value"];
+                  constructor() {
+                    events.push("before super");
+                    super();
+                    events.push("after super");
+                  }
+                  attributeChangedCallback(name, oldValue, newValue) {
+                    events.push(`${name}:${oldValue}:${newValue}`);
+                  }
+                }
+                customElements.define(moverName, class extends HTMLElement {
+                  connectedCallback() { destination.append(element); }
+                });
+                customElements.define(name, Candidate);
+                const fragment = document.createDocumentFragment();
+                fragment.append(mover, element);
+                document.body.append(fragment);
+                return [element.matches(":defined"), element instanceof Candidate,
+                        element.ownerDocument === destination.ownerDocument,
+                        element.customElementRegistry === registry, events];
+              }
+
+              const globalTarget = adoptWhileQueued(
+                "x-adopt-global", iframe.contentDocument.body, iframe.contentWindow.customElements
+              );
+              const nullTarget = adoptWhileQueued("x-adopt-null", detached.body, null);
+              return JSON.stringify({globalTarget, nullTarget, errors});
+            })()
+            "#,
+        )
+        .expect("queued upgrade after adoption should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"globalTarget":[false,false,true,true,["before super"]],"nullTarget":[true,true,true,true,["before super","after super","data-value:null:original"]],"errors":[true]}"#
+    );
+}
+
+#[test]
 fn document_import_node_options_and_registry_fallback() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

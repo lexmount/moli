@@ -1,7 +1,12 @@
 use super::super::document_runtime::DomHandle;
-use super::PendingCustomElementConstruction;
+use super::construction::CustomElementConstructionId;
 use super::definition::CustomElementStore;
 use super::html_constructor::registered_constructor_interface;
+use super::upgrade_eligibility::UpgradeDefinition;
+use super::{
+    CustomElementRegistryAssociation, CustomElementRegistryKey, PendingCustomElementConstruction,
+    PendingHtmlConstructor,
+};
 
 impl CustomElementStore {
     /// Returns true when there is nothing for the upgrade / lifecycle pipeline
@@ -13,49 +18,54 @@ impl CustomElementStore {
         self.registry.definitions.borrow().is_empty() && self.upgraded_handles.is_empty()
     }
 
-    pub(crate) fn begin_construction(
+    pub(super) fn begin_construction(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        owner: crate::native_bridge::NativeDomHostId,
+        id: CustomElementConstructionId,
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
-        handle: DomHandle,
-        definition_name: &str,
+        definition: &UpgradeDefinition,
+        active_registry: CustomElementRegistryAssociation,
     ) {
-        let html_interface = registered_constructor_interface(
-            self.definition_extends_local_name(definition_name)
-                .as_deref(),
-        );
+        let html_constructor = PendingHtmlConstructor {
+            interface: registered_constructor_interface(
+                definition.definition.extends_local_name.as_deref(),
+            ),
+            definition_registry: definition.registry_key,
+            active_registry,
+        };
         self.construction_stack.begin_existing_element_upgrade(
             scope,
-            owner,
-            html_interface,
+            id,
+            html_constructor,
             constructor,
             wrapper,
-            handle,
         );
     }
 
-    pub(crate) fn begin_create_element_construction(
+    pub(super) fn begin_create_element_construction(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        owner: crate::native_bridge::NativeDomHostId,
+        id: CustomElementConstructionId,
         constructor: v8::Local<'_, v8::Function>,
         wrapper: v8::Local<'_, v8::Object>,
-        handle: DomHandle,
+        registry_key: CustomElementRegistryKey,
         definition_name: &str,
     ) {
-        let html_interface = registered_constructor_interface(
-            self.definition_extends_local_name(definition_name)
-                .as_deref(),
-        );
+        let html_constructor = PendingHtmlConstructor {
+            interface: registered_constructor_interface(
+                self.definition_extends_local_name(definition_name)
+                    .as_deref(),
+            ),
+            definition_registry: registry_key,
+            active_registry: CustomElementRegistryAssociation::Registry(registry_key),
+        };
         self.construction_stack.begin_synchronous_create_element(
             scope,
-            owner,
-            html_interface,
+            id,
+            html_constructor,
             constructor,
             wrapper,
-            handle,
         );
     }
 
@@ -77,13 +87,13 @@ impl CustomElementStore {
             .take_pending_wrapper_for(scope, new_target)
     }
 
-    pub(crate) fn pending_constructor_interface(
+    pub(crate) fn pending_html_constructor(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> Option<&'static str> {
+    ) -> Option<PendingHtmlConstructor> {
         self.construction_stack
-            .pending_constructor_interface(scope, new_target)
+            .pending_html_constructor(scope, new_target)
     }
 
     pub(crate) fn upgraded_handles(&self) -> impl Iterator<Item = DomHandle> + '_ {

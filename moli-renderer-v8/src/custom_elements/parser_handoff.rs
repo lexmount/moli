@@ -148,10 +148,15 @@ fn construct_parser_created_customized_builtin_existing_element(
     token_attributes: &moli_dom::native::ParserAttributes,
     definition_match: ParserCustomElementDefinitionMatch,
 ) -> Option<DomHandle> {
-    let constructor = unsafe { &*host_ptr }
-        .custom_elements_for_registry_key(definition_match.registry_key)
-        .and_then(|store| store.definition_constructor(scope, &definition_match.definition_name));
-    let Some(constructor) = constructor else {
+    let Some(definition) = super::upgrade_eligibility::UpgradeDefinition::for_registry(
+        unsafe { &*host_ptr },
+        definition_match.registry_key,
+        definition_match.definition_name,
+    ) else {
+        append_parser_custom_element_token_attributes(scope, host_ptr, handle, token_attributes);
+        return Some(handle);
+    };
+    let Some(constructor) = definition.definition.constructor.to_local(scope) else {
         append_parser_custom_element_token_attributes(scope, host_ptr, handle, token_attributes);
         return Some(handle);
     };
@@ -168,7 +173,7 @@ fn construct_parser_created_customized_builtin_existing_element(
             handle,
             wrapper,
             constructor,
-            &definition_match.definition_name,
+            &definition,
             FailedExistingConstructionPrototype::PreserveCurrent,
         );
         append_parser_custom_element_token_attributes(scope, host_ptr, handle, token_attributes);

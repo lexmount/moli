@@ -23,8 +23,8 @@ pub(super) fn invoke_custom_element_reactions_for_handle(
             break;
         };
         match reaction {
-            CustomElementReaction::Upgrade => {
-                invoke_upgrade_reaction(scope, host_ptr, handle);
+            CustomElementReaction::Upgrade(definition) => {
+                invoke_upgrade_reaction(scope, host_ptr, handle, &definition);
             }
             CustomElementReaction::Connected => {
                 call_lifecycle_callback(scope, host_ptr, handle, "connectedCallback");

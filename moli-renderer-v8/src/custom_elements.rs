@@ -8,7 +8,7 @@ mod construction_fallback;
 mod construction_invocation;
 mod construction_result;
 mod construction_runtime;
-pub(crate) use construction::PendingCustomElementConstruction;
+pub(crate) use construction::{PendingCustomElementConstruction, PendingHtmlConstructor};
 mod definition;
 mod definition_builder;
 mod definition_callback_lookup;
@@ -46,9 +46,7 @@ pub(crate) use element_state::{
     is_form_associated_custom_element_handle, preserves_custom_element_identity,
 };
 mod existing_upgrade;
-pub(crate) use existing_upgrade::{
-    upgrade_element_with_wrapper_if_defined, upgrade_handle_if_defined,
-};
+pub(crate) use existing_upgrade::upgrade_element_with_wrapper_if_defined;
 mod existing_upgrade_candidate;
 use existing_upgrade_candidate::custom_element_wrapper_for_existing_upgrade;
 mod existing_upgrade_completion;
@@ -73,7 +71,7 @@ pub(crate) use form_lifecycle_scans::{
 };
 mod html_constructor;
 pub(crate) use html_constructor::{
-    create_element_from_registered_constructor, html_constructor_new_target_passes_early_sanity,
+    HtmlConstructorTarget, create_element_from_registered_constructor, html_constructor_target,
 };
 mod html_constructor_prototype;
 mod lifecycle;
