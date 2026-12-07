@@ -1300,21 +1300,23 @@ fn replaced_constructed_stylesheet_loses_adopted_owner_tracking() {
   const oldSheet = new CSSStyleSheet();
   oldSheet.replaceSync('#target { color: rgb(1, 2, 3); }');
   document.adoptedStyleSheets = [oldSheet];
-  const oldArray = document.adoptedStyleSheets;
+  const sheets = document.adoptedStyleSheets;
   const before = getComputedStyle(target).color;
 
   document.adoptedStyleSheets = [];
   const afterReplace = getComputedStyle(target).color;
-  oldArray.push(oldSheet);
-  const afterOldArrayMutation = getComputedStyle(target).color;
+  const sameArray = sheets === document.adoptedStyleSheets;
 
   document.__moliAdoptedStyleSheets = [oldSheet];
   oldSheet.replaceSync('#target { color: rgb(7, 8, 9); }');
+  const afterUnadoptedMutation = getComputedStyle(target).color;
+  sheets.push(oldSheet);
 
   return [
     before,
     afterReplace,
-    afterOldArrayMutation,
+    sameArray,
+    afterUnadoptedMutation,
     getComputedStyle(target).color
   ].join('|');
 })()
@@ -1324,7 +1326,7 @@ fn replaced_constructed_stylesheet_loses_adopted_owner_tracking() {
 
     assert_eq!(
         result,
-        "rgb(1, 2, 3)|rgb(0, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 0)"
+        "rgb(1, 2, 3)|rgb(0, 0, 0)|true|rgb(0, 0, 0)|rgb(7, 8, 9)"
     );
 }
 #[test]

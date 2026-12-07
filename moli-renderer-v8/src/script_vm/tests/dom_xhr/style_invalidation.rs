@@ -1581,35 +1581,32 @@ fn adopted_stylesheets_array_mutations_validate_and_resync() {
   const color = () => getComputedStyle(target).backgroundColor;
 
   const initial = color();
+  const sheets = document.adoptedStyleSheets;
   document.adoptedStyleSheets = [sheet1];
-  const assigned = [document.adoptedStyleSheets.length, color()].join(',');
+  const assigned = [sheets === document.adoptedStyleSheets, sheets.length, color()].join(',');
   const intrinsicArray = Array;
   const intrinsicPush = intrinsicArray.prototype.push;
-  intrinsicArray.prototype.push = () => {
-    throw new Error('adoptedStyleSheets must use captured Array.prototype.push');
-  };
+  const replacementPush = () => { throw new Error('author replacement'); };
+  intrinsicArray.prototype.push = replacementPush;
   globalThis.Array = null;
-  document.adoptedStyleSheets.push(sheet2);
-  const pushed = [document.adoptedStyleSheets.length, color()].join(',');
-  document.adoptedStyleSheets.reverse();
-  const reversed = [document.adoptedStyleSheets.length, color()].join(',');
-  document.adoptedStyleSheets.splice(1, 1);
-  const spliced = [document.adoptedStyleSheets.length, color()].join(',');
-  const nonConstructed = probe(() => document.adoptedStyleSheets.push(style.sheet));
-  const nonSheet = probe(() => document.adoptedStyleSheets.push('foo'));
+  const inherited = sheets.push === replacementPush && !Object.hasOwn(sheets, 'push');
+  intrinsicPush.call(sheets, sheet2);
+  const pushed = [sheets.length, color()].join(',');
+  sheets.reverse();
+  const reversed = [sheets.length, color()].join(',');
+  sheets.splice(1, 1);
+  const spliced = [sheets.length, color()].join(',');
+  const nonConstructed = probe(() => intrinsicPush.call(sheets, style.sheet));
+  const nonSheet = probe(() => intrinsicPush.call(sheets, 'foo'));
+  const noHoles = !Reflect.set(sheets, 2, sheet1) && sheets.length === 1;
+  sheets[0] = sheet1;
+  const indexed = color();
+  sheets.length = 0;
+  const truncated = [sheets.length, color()].join(',');
   globalThis.Array = intrinsicArray;
   intrinsicArray.prototype.push = intrinsicPush;
-  return [
-    initial,
-    assigned,
-    pushed,
-    reversed,
-    spliced,
-    nonConstructed,
-    nonSheet,
-    document.adoptedStyleSheets.length,
-    color()
-  ].join('|');
+  return [initial, assigned, inherited, pushed, reversed, spliced,
+          nonConstructed, nonSheet, noHoles, indexed, truncated].join('|');
 })()
 "#,
         )
@@ -1619,11 +1616,11 @@ fn adopted_stylesheets_array_mutations_validate_and_resync() {
         result,
         concat!(
             "rgb(255, 0, 0)|",
-            "1,rgb(0, 255, 0)|",
+            "true,1,rgb(0, 255, 0)|true|",
             "2,rgb(0, 0, 255)|",
             "2,rgb(0, 255, 0)|",
             "1,rgb(0, 0, 255)|",
-            "NotAllowedError|TypeError|1|rgb(0, 0, 255)"
+            "NotAllowedError|TypeError|true|rgb(0, 255, 0)|0,rgb(255, 0, 0)"
         )
     );
 }
