@@ -5,6 +5,8 @@ use moli_layout::{
     PaintRect, PaintShape, PaintSnapshot, PaintTransform2D, PaintViewport,
 };
 
+use crate::MAX_TRANSIENT_RASTER_BYTES;
+
 fn shadow(rect: PaintRect, blur_radius: f32) -> PaintBoxShadow {
     PaintBoxShadow {
         rect,
@@ -22,18 +24,15 @@ fn record_shadow(
     shadow: &PaintBoxShadow,
     scale: f64,
     output: Option<Rect>,
-    image_bytes: &mut usize,
-) -> Scene {
+    resources: &mut RasterPaintResources,
+) -> Result<Scene, PaintError> {
     let mut scene = Scene::new();
-    let mut resources = RasterPaintResources::new(0);
-    resources.shadow_image_bytes = *image_bytes;
     let output = output.unwrap_or_else(|| {
         let geometry = ShadowGeometry::new(shadow, scale).unwrap();
         geometry.to_device.transform_rect_bbox(geometry.bounds())
     });
-    paint_box_shadow(&mut scene, shadow, scale, output, &mut resources).unwrap();
-    *image_bytes = resources.shadow_image_bytes;
-    scene
+    paint_box_shadow(&mut scene, shadow, scale, output, resources)?;
+    Ok(scene)
 }
 
 #[test]
@@ -46,8 +45,7 @@ fn box_shadow_reuses_mask_across_sizes_colors_and_offsets() {
     second.offset.y += 14.0;
     second.color = PaintColor::new(0.83, 0.25, 0.1, 0.75);
     for shadow in [&first, &second] {
-        let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-        record_shadow(shadow, 2.0, None, &mut budget);
+        record_shadow(shadow, 2.0, None, &mut RasterPaintResources::new(0)).unwrap();
     }
     SHADOWS.with_borrow(|cache| {
         assert_eq!(cache.entries.len(), 1);
@@ -167,7 +165,7 @@ fn cached_box_shadow_matches_chromium_software_coverage() {
 
 #[cfg(feature = "molio")]
 #[test]
-fn box_shadow_image_budget_does_not_change_full_or_band_pixels() {
+fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
     use super::super::{
         RasterPaintResources, render_snapshot, render_snapshot_band,
         render_snapshot_with_resources, validated_snapshot_layout,
@@ -183,27 +181,23 @@ fn box_shadow_image_budget_does_not_change_full_or_band_pixels() {
     let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
     let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-    resources.shadow_image_bytes = 0;
+    resources.remaining_bytes = 1024 * 1024;
     render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources).unwrap();
     let mut full = vec![0; layout.byte_len];
     render_snapshot(&snapshot, layout, &mut full).unwrap();
-    let changed = full
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(limited.as_chunks::<4>().0)
-        .filter(|(before, after)| before != after)
-        .count();
-    assert_eq!(
-        changed, 0,
-        "{changed} pixels changed with the image budget exhausted"
+    assert!(
+        full == limited,
+        "a smaller budget changed the shadow pixels"
     );
 
     let row_bytes = layout.width as usize * 4;
-    for (rows, limit) in [(16..100, 0), (304..352, MAX_RASTER_SHADOW_IMAGE_BYTES)] {
+    for (rows, limit) in [
+        (16..100, 1024 * 1024),
+        (304..352, MAX_TRANSIENT_RASTER_BYTES - layout.byte_len),
+    ] {
         limited[rows.start as usize * row_bytes..rows.end as usize * row_bytes].fill(0x55);
         let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-        resources.shadow_image_bytes = limit;
+        resources.remaining_bytes = limit;
         render_snapshot_band(&snapshot, layout, &mut limited, rows, &mut resources).unwrap();
     }
     assert!(full == limited, "a band repaint changed the shadow pixels");
@@ -214,32 +208,45 @@ fn offscreen_box_shadow_does_not_warm_the_cache() {
     let shadow = shadow(PaintRect::new(250.0, -800.0, 1800.0, 1800.0), 50.0);
     let output = Rect::new(0.0, 0.0, 100.0, 100.0);
     assert!(ShadowGeometry::new(&shadow, 1.0).is_some());
-    let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-    let scene = record_shadow(&shadow, 1.0, Some(output), &mut budget);
+    let mut resources = RasterPaintResources::new(MAX_TRANSIENT_RASTER_BYTES);
+    let scene = record_shadow(&shadow, 1.0, Some(output), &mut resources).unwrap();
     assert!(scene.commands.is_empty());
-    assert_eq!(budget, MAX_RASTER_SHADOW_IMAGE_BYTES);
+    assert_eq!(resources.remaining_bytes, 0);
     SHADOWS.with_borrow(|cache| assert!(cache.entries.is_empty()));
 }
 
 #[test]
 fn box_shadow_charges_only_patches_in_the_output_band() {
     let shadow = shadow(PaintRect::new(40.0, 80.0, 512.0, 512.0), 12.0);
-    let mut full_budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-    record_shadow(&shadow, 1.0, None, &mut full_budget);
-
-    let mut band_budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
     let band = Rect::new(0.0, 320.0, 100.0, 340.0);
-    record_shadow(&shadow, 1.0, Some(band), &mut band_budget);
-    assert!(band_budget > full_budget);
-    assert!(band_budget < MAX_RASTER_SHADOW_IMAGE_BYTES);
-    let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES - band_budget - 1;
-    let before = budget;
-    let scene = record_shadow(&shadow, 1.0, Some(band), &mut budget);
-    assert!(scene.commands.iter().any(|command| matches!(command,
-        RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Solid(_)))));
-    assert!(scene.commands.iter().all(|command| !matches!(command,
-        RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Image(_)))));
-    assert_eq!(budget, before);
+    let mut resources = RasterPaintResources::new(MAX_TRANSIENT_RASTER_BYTES);
+    assert!(matches!(
+        record_shadow(&shadow, 1.0, Some(band), &mut resources),
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
+    SHADOWS.with_borrow(|cache| assert!(cache.entries.is_empty()));
+
+    let mut full = RasterPaintResources::new(0);
+    record_shadow(&shadow, 1.0, None, &mut full).unwrap();
+    let mut partial = RasterPaintResources::new(0);
+    record_shadow(&shadow, 1.0, Some(band), &mut partial).unwrap();
+    assert!(partial.remaining_bytes > full.remaining_bytes);
+    let band_bytes = MAX_TRANSIENT_RASTER_BYTES - partial.remaining_bytes;
+    assert!(band_bytes > 0);
+
+    resources.remaining_bytes = band_bytes - 1;
+    let mut scene = Scene::new();
+    assert!(matches!(
+        paint_box_shadow(&mut scene, &shadow, 1.0, band, &mut resources),
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
+    assert_eq!(resources.remaining_bytes, band_bytes - 1);
+    assert!(
+        scene
+            .commands
+            .iter()
+            .all(|command| !matches!(command, RenderCommand::Fill(_)))
+    );
 }
 
 #[test]
@@ -276,7 +283,7 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
     let (layout, _) = super::super::validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
     let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-    resources.shadow_image_bytes = 0;
+    resources.remaining_bytes = 1024 * 1024;
     super::super::render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources)
         .unwrap();
     super::super::unpremultiply::<false>(&mut limited);
@@ -287,7 +294,7 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
 }
 
 #[test]
-fn embedded_svg_tile_uses_the_current_shadow_budget() {
+fn embedded_svg_tile_uses_the_parent_raster_budget() {
     use moli_layout::svg::{SvgEmbeddedContent, SvgSceneInput, SvgSceneNode};
     use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
@@ -335,7 +342,6 @@ fn embedded_svg_tile_uses_the_current_shadow_budget() {
         transform: PaintTransform2D::IDENTITY,
     })));
     let mut resources = RasterPaintResources::new(0);
-    resources.shadow_image_bytes = 0;
     let before = resources.remaining_bytes;
     let mut scene = Scene::new();
     super::super::paint_snapshot_contents(
@@ -347,16 +353,20 @@ fn embedded_svg_tile_uses_the_current_shadow_budget() {
     .unwrap();
     assert!(
         resources.remaining_bytes < before,
-        "embedded shadow paths use the parent budget"
+        "embedded shadow images use the parent budget"
     );
-    assert!(scene.commands.iter().all(|command| !matches!(
-        command,
-        RenderCommand::BoxShadow(_)
-            | RenderCommand::Fill(anyrender::recording::FillCommand {
-                brush: Paint::Image(_),
-                ..
-            })
-    )));
+    assert!(scene.commands.iter().any(|command| matches!(command,
+        RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Image(_)))));
+    resources.remaining_bytes = 0;
+    assert!(matches!(
+        super::super::paint_snapshot_contents(
+            &mut Scene::new(),
+            &snapshot,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            &mut resources,
+        ),
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
 }
 
 #[test]
@@ -474,13 +484,19 @@ fn general_shadow_tiles_only_an_oversized_visible_region() {
             matches!(command, RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Image(_)))
         }).count()
     };
-    let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
+    let mut resources = RasterPaintResources::new(0);
     let visible = Rect::new(0.0, 0.0, 160.0, 120.0);
     assert_eq!(
-        image_count(record_shadow(&shadow, 1.0, Some(visible), &mut budget)),
+        image_count(record_shadow(&shadow, 1.0, Some(visible), &mut resources).unwrap()),
         1
     );
-    assert!(image_count(record_shadow(&shadow, 1.0, None, &mut budget)) > 1);
+    assert!(image_count(record_shadow(&shadow, 1.0, None, &mut resources).unwrap()) > 1);
+
+    resources.remaining_bytes = 4 * visible.area() as usize;
+    assert!(matches!(
+        record_shadow(&shadow, 1.0, Some(visible), &mut resources),
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
 }
 
 #[test]
@@ -489,8 +505,8 @@ fn zero_blur_shadow_draws_a_path_without_allocating_an_image() {
     shadow.spread_radius = 6.0;
     for inset in [false, true] {
         shadow.inset = inset;
-        let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-        let scene = record_shadow(&shadow, 1.0, None, &mut budget);
+        let mut resources = RasterPaintResources::new(MAX_TRANSIENT_RASTER_BYTES);
+        let scene = record_shadow(&shadow, 1.0, None, &mut resources).unwrap();
         assert!(scene.commands.iter().any(|command| matches!(command,
             RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Solid(_)))));
         assert!(scene.commands.iter().all(|command| !matches!(command,

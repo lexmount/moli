@@ -29,7 +29,7 @@ pub(super) fn paint(
     let region = required_region(geometry, bounds);
     let work = geometry.mask.raster_bounds(region);
     if work.width().max(work.height()) <= f64::from(u16::MAX)
-        && scratch_bytes(work) <= MAX_MASK_SCRATCH_BYTES
+        && MaskScratch::required_bytes(work.area() as usize) <= MAX_MASK_SCRATCH_BYTES
     {
         paint_region(scene, geometry, tint, bounds, region, resources, scratch)
     } else {
@@ -77,11 +77,6 @@ fn required_region(geometry: &ShadowGeometry, output: Rect) -> Rect {
         .intersect(geometry.bounds().expand().inflate(gutter, gutter))
 }
 
-fn scratch_bytes(work: Rect) -> usize {
-    // RGBA coverage, alpha, blur intermediate, and cropped coverage.
-    (work.area() as usize).saturating_mul(7)
-}
-
 fn paint_region(
     scene: &mut impl PaintScene,
     geometry: &ShadowGeometry,
@@ -103,7 +98,9 @@ fn paint_region(
         });
     }
     let image_bytes = (region.area() as usize).saturating_mul(4);
-    resources.check_budget(scratch_bytes(work).saturating_add(image_bytes))?;
+    resources.check_budget(
+        MaskScratch::required_bytes(work.area() as usize).saturating_add(image_bytes),
+    )?;
     let mask = rasterize_mask_region(geometry.mask, region, scratch);
     if mask.pixels.iter().all(|&coverage| coverage == 0) {
         return Ok(());
