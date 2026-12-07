@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     dom::native::{Attribute, DomHost, DomStringValue, Element, NativeNodeId, NodeType},
-    native_bridge::NativeNodeReference,
+    native_bridge::{NativeNodeReference, PageScriptHost},
     web_api_interfaces, webidl,
 };
 
@@ -44,7 +44,9 @@ pub(super) fn xml_serializer_serialize_to_string_callback<'s>(
         NativeNodeReference::Tree { node, .. } => {
             // SAFETY: native identity resolves the node's owning context host;
             // serialization invokes no author JavaScript and retains no host.
-            serialize_native_handle_utf16(unsafe { &*node.runtime_ptr }.dom_host(), node.handle)
+            let runtime = unsafe { &*node.runtime_ptr };
+            serialize_native_handle_with_mode(runtime.dom_host(), node.handle, false, Some(runtime))
+                .expect("permissive XML serialization does not validate well-formedness")
         }
         NativeNodeReference::Attr(attr) => {
             let mut markup = XmlMarkup::default();
@@ -113,30 +115,32 @@ impl NamespaceContext {
 
 /// One UTF-16 output buffer for both XML web surfaces and UTF-8 body consumers.
 /// Escaping changes only XML delimiters; all other code units remain intact.
-struct XmlMarkup {
+struct XmlMarkup<'a> {
     units: Vec<u16>,
     next_generated_prefix: usize,
     require_well_formed: bool,
+    registry_host: Option<&'a PageScriptHost>,
 }
 
-impl Default for XmlMarkup {
+impl Default for XmlMarkup<'_> {
     fn default() -> Self {
         Self {
             units: Vec::new(),
             next_generated_prefix: 1,
             require_well_formed: false,
+            registry_host: None,
         }
     }
 }
 
-impl fmt::Write for XmlMarkup {
+impl fmt::Write for XmlMarkup<'_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         self.push_str(value);
         Ok(())
     }
 }
 
-impl XmlMarkup {
+impl XmlMarkup<'_> {
     fn ensure_xml_chars(&self, value: &DomStringValue) -> Result<(), XmlSerializationError> {
         if !self.require_well_formed {
             return Ok(());
@@ -273,24 +277,27 @@ fn is_xml_pubid_char(unit: u16) -> bool {
 }
 
 pub(crate) fn serialize_native_handle_utf16(dom_host: &DomHost, handle: NativeNodeId) -> Vec<u16> {
-    serialize_native_handle_with_mode(dom_host, handle, false)
+    serialize_native_handle_with_mode(dom_host, handle, false, None)
         .expect("permissive XML serialization does not validate well-formedness")
 }
 
 pub(crate) fn serialize_native_handle_well_formed(
     dom_host: &DomHost,
     handle: NativeNodeId,
+    registry_host: Option<&PageScriptHost>,
 ) -> Result<Vec<u16>, XmlSerializationError> {
-    serialize_native_handle_with_mode(dom_host, handle, true)
+    serialize_native_handle_with_mode(dom_host, handle, true, registry_host)
 }
 
 fn serialize_native_handle_with_mode(
     dom_host: &DomHost,
     handle: NativeNodeId,
     require_well_formed: bool,
+    registry_host: Option<&PageScriptHost>,
 ) -> Result<Vec<u16>, XmlSerializationError> {
     let mut markup = XmlMarkup {
         require_well_formed,
+        registry_host,
         ..XmlMarkup::default()
     };
     serialize_native_node(dom_host, handle, &NamespaceContext::default(), &mut markup)?;
@@ -304,9 +311,10 @@ pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) 
 }
 
 pub(crate) fn serialize_native_inner_html(
-    dom_host: &DomHost,
+    runtime: &PageScriptHost,
     handle: NativeNodeId,
 ) -> Result<Option<Vec<u16>>, XmlSerializationError> {
+    let dom_host = runtime.dom_host();
     let Some(node) = dom_host.node(handle) else {
         return Ok(None);
     };
@@ -316,6 +324,7 @@ pub(crate) fn serialize_native_inner_html(
         .unwrap_or(handle);
     let mut markup = XmlMarkup {
         require_well_formed: true,
+        registry_host: Some(runtime),
         ..XmlMarkup::default()
     };
     serialize_native_children(
@@ -331,7 +340,7 @@ fn serialize_native_node(
     dom_host: &DomHost,
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
-    markup: &mut XmlMarkup,
+    markup: &mut XmlMarkup<'_>,
 ) -> Result<(), XmlSerializationError> {
     let Some(node) = dom_host.node(handle) else {
         return Ok(());
@@ -435,7 +444,7 @@ fn serialize_native_children(
     dom_host: &DomHost,
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
-    markup: &mut XmlMarkup,
+    markup: &mut XmlMarkup<'_>,
 ) -> Result<(), XmlSerializationError> {
     for child in dom_host.child_handles(handle) {
         serialize_native_node(dom_host, child, namespace_context, markup)?;
@@ -447,7 +456,7 @@ fn serialize_native_element(
     dom_host: &DomHost,
     handle: NativeNodeId,
     parent_namespace_context: &NamespaceContext,
-    markup: &mut XmlMarkup,
+    markup: &mut XmlMarkup<'_>,
 ) -> Result<(), XmlSerializationError> {
     let Some(element) = dom_host.node(handle).and_then(|node| node.as_element()) else {
         return Ok(());
@@ -525,6 +534,12 @@ fn serialize_native_element(
     if let Some((prefix, namespace)) = declaration {
         markup.namespace_declaration(prefix.as_deref(), namespace)?;
     }
+    if markup
+        .registry_host
+        .is_some_and(|host| host.should_serialize_element_registry_attribute(handle))
+    {
+        markup.push_str(" customelementregistry=\"\"");
+    }
     serialize_native_attributes(
         element,
         &mut namespace_context,
@@ -598,7 +613,7 @@ fn serialize_native_attributes(
     local_prefixes: &HashMap<String, DomStringValue>,
     occupied_prefixes: &mut HashSet<String>,
     ignore_namespace_definition_attribute: bool,
-    markup: &mut XmlMarkup,
+    markup: &mut XmlMarkup<'_>,
 ) -> Result<(), XmlSerializationError> {
     let mut local_names = HashSet::new();
     for attribute in element.attributes() {
@@ -727,7 +742,7 @@ mod tests {
             let pi = host.create_processing_instruction("target", value.clone());
             for node in [text, comment, pi] {
                 let original = serialize_native_handle_utf16(&host, node);
-                let checked = serialize_native_handle_well_formed(&host, node);
+                let checked = serialize_native_handle_well_formed(&host, node, None);
                 assert_eq!(checked.is_ok(), valid, "{units:x?}");
                 if valid {
                     assert_eq!(checked.unwrap(), original);
@@ -736,7 +751,7 @@ mod tests {
             }
             let cdata = host.create_cdata_section(value);
             assert_eq!(
-                serialize_native_handle_well_formed(&host, cdata).unwrap(),
+                serialize_native_handle_well_formed(&host, cdata, None).unwrap(),
                 serialize_native_handle_utf16(&host, cdata),
             );
         }
@@ -745,17 +760,19 @@ mod tests {
         let low = host.create_text_node(DomStringValue::from_utf16(&[0xde00]));
         assert!(host.append_child(root, high));
         assert!(host.append_child(root, low));
-        assert!(serialize_native_handle_well_formed(&host, root).is_err());
+        assert!(serialize_native_handle_well_formed(&host, root, None).is_err());
         assert_eq!(serialize_native_handle(&host, root), "<root>😀</root>");
 
         let document = host.document_handle();
-        assert!(serialize_native_handle_well_formed(&host, document).is_err());
+        assert!(serialize_native_handle_well_formed(&host, document, None).is_err());
         assert!(host.append_child(document, root));
         assert!(host.set_text_content(high, "valid"));
         assert!(host.set_text_content(low, ""));
         assert_eq!(
-            String::from_utf16(&serialize_native_handle_well_formed(&host, document).unwrap())
-                .unwrap(),
+            String::from_utf16(
+                &serialize_native_handle_well_formed(&host, document, None).unwrap()
+            )
+            .unwrap(),
             "<root>valid</root>",
         );
     }
@@ -768,7 +785,7 @@ mod tests {
         for value in ["", "urn:ignored", "urn:\u{fffd}"] {
             let root = host.create_element_with_parts(None, None, "root");
             assert!(host.set_attribute(root, "xmlns", value));
-            assert!(serialize_native_handle_well_formed(&host, root).is_err());
+            assert!(serialize_native_handle_well_formed(&host, root, None).is_err());
             assert_eq!(
                 serialize_native_handle(&host, root),
                 format!("<root xmlns=\"{value}\"/>")
@@ -789,7 +806,7 @@ mod tests {
         ] {
             let root = host.create_element_with_parts(None, None, name);
             assert_eq!(
-                serialize_native_handle_well_formed(&host, root).is_ok(),
+                serialize_native_handle_well_formed(&host, root, None).is_ok(),
                 valid,
                 "{name:?}"
             );
@@ -807,7 +824,7 @@ mod tests {
         ] {
             let doctype = host.create_document_type("root", public, system);
             let original = serialize_native_handle_utf16(&host, doctype);
-            let checked = serialize_native_handle_well_formed(&host, doctype);
+            let checked = serialize_native_handle_well_formed(&host, doctype, None);
             assert_eq!(
                 checked.is_ok(),
                 valid,
@@ -960,7 +977,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            serialize_native_handle_well_formed(&host, root).unwrap(),
+            serialize_native_handle_well_formed(&host, root, None).unwrap(),
             serialize_native_handle_utf16(&host, root),
         );
     }
@@ -1022,7 +1039,7 @@ mod tests {
             serialize_native_handle(&host, root),
             "<p:root xmlns:p=\"urn:element\" xmlns=\"urn:ordinary\"><child/></p:root>",
         );
-        assert!(serialize_native_handle_well_formed(&host, root).is_err());
+        assert!(serialize_native_handle_well_formed(&host, root, None).is_err());
 
         // A real default declaration sets the context for a null-namespace
         // child, which therefore needs a generated namespace reset.
@@ -1041,7 +1058,7 @@ mod tests {
             "<p:root xmlns:p=\"urn:element\" xmlns=\"urn:declared\"><child xmlns=\"\"/></p:root>",
         );
         assert_eq!(
-            serialize_native_handle_well_formed(&host, declared).unwrap(),
+            serialize_native_handle_well_formed(&host, declared, None).unwrap(),
             serialize_native_handle_utf16(&host, declared),
         );
     }
@@ -1062,7 +1079,7 @@ mod tests {
             expected.extend_from_slice(&units);
             expected.extend("\"/>".encode_utf16());
             assert_eq!(serialize_native_handle_utf16(&host, root), expected);
-            assert!(serialize_native_handle_well_formed(&host, root).is_err());
+            assert!(serialize_native_handle_well_formed(&host, root, None).is_err());
         }
     }
 
