@@ -731,6 +731,15 @@ fn webgl_renderer_initialization_uses_native_resource_handles() {
 }
 
 #[test]
+fn webgl_renderer_methods_apply_webidl_argument_conversion() {
+    let mut vm = new_storage_test_vm("https://webgl-arguments.test/");
+    let result = vm
+        .eval(include_str!("../../../tests/fixtures/webgl-arguments.js"))
+        .expect("WebGL compatibility methods should enforce the WebIDL boundary");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webgl_shader_pipeline_cleanup_and_uniform_methods_are_available() {
     let mut vm = new_storage_test_vm("https://webgl-shader-pipeline.test/");
 

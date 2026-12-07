@@ -6,6 +6,9 @@ use moli_v8_util::{
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
+
+mod texture_upload;
+
 const WEBGL_SUPPORTED_EXTENSIONS: &[&str] = &[
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
@@ -171,8 +174,8 @@ struct WebGlDepthRangeArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "WebGLRenderingContext.getProgramParameter")]
 struct WebGlGetProgramParameterArgs<'s> {
-    #[webidl(required, nullable, interface = web_api_interfaces::WebGLProgram)]
-    program: Option<v8::Local<'s, v8::Object>>,
+    #[webidl(required, interface = web_api_interfaces::WebGLProgram)]
+    _program: v8::Local<'s, v8::Object>,
     #[webidl(required)]
     pname: u32,
 }
@@ -180,8 +183,8 @@ struct WebGlGetProgramParameterArgs<'s> {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "WebGLRenderingContext.getActiveAttrib")]
 struct WebGlGetActiveAttribArgs<'s> {
-    #[webidl(required, nullable, interface = web_api_interfaces::WebGLProgram)]
-    _program: Option<v8::Local<'s, v8::Object>>,
+    #[webidl(required, interface = web_api_interfaces::WebGLProgram)]
+    _program: v8::Local<'s, v8::Object>,
     #[webidl(required)]
     _index: u32,
 }
@@ -189,10 +192,106 @@ struct WebGlGetActiveAttribArgs<'s> {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "WebGLRenderingContext.getActiveUniform")]
 struct WebGlGetActiveUniformArgs<'s> {
-    #[webidl(required, nullable, interface = web_api_interfaces::WebGLProgram)]
-    _program: Option<v8::Local<'s, v8::Object>>,
+    #[webidl(required, interface = web_api_interfaces::WebGLProgram)]
+    _program: v8::Local<'s, v8::Object>,
     #[webidl(required)]
     _index: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.bindTexture")]
+struct WebGlBindTextureArgs<'s> {
+    #[webidl(required)]
+    _target: u32,
+    #[webidl(required, nullable, interface = web_api_interfaces::WebGLTexture)]
+    _texture: Option<v8::Local<'s, v8::Object>>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.texParameteri")]
+struct WebGlTexParameteriArgs {
+    #[webidl(required)]
+    _target: u32,
+    #[webidl(required)]
+    _pname: u32,
+    #[webidl(required)]
+    _param: i32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.clearDepth")]
+struct WebGlClearDepthArgs {
+    #[webidl(required, converter = "unrestricted_float")]
+    _depth: f32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.clearStencil")]
+struct WebGlClearStencilArgs {
+    #[webidl(required)]
+    _s: i32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.frontFace")]
+struct WebGlFrontFaceArgs {
+    #[webidl(required)]
+    _mode: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.cullFace")]
+struct WebGlCullFaceArgs {
+    #[webidl(required)]
+    _mode: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.depthMask")]
+struct WebGlDepthMaskArgs {
+    #[webidl(required)]
+    _flag: bool,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.stencilMask")]
+struct WebGlStencilMaskArgs {
+    #[webidl(required)]
+    _mask: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.disable")]
+struct WebGlDisableArgs {
+    #[webidl(required)]
+    _cap: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.drawElements")]
+struct WebGlDrawElementsArgs {
+    #[webidl(required)]
+    _mode: u32,
+    #[webidl(required)]
+    _count: i32,
+    #[webidl(required)]
+    _type: u32,
+    #[webidl(required, converter = "long_long")]
+    _offset: i64,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGL2RenderingContext.bindVertexArray")]
+struct WebGlBindVertexArrayArgs<'s> {
+    #[webidl(required, nullable, interface = web_api_interfaces::WebGLVertexArrayObject)]
+    _vertex_array: Option<v8::Local<'s, v8::Object>>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGL2RenderingContext.deleteVertexArray")]
+struct WebGlDeleteVertexArrayArgs<'s> {
+    #[webidl(required, nullable, interface = web_api_interfaces::WebGLVertexArrayObject)]
+    _vertex_array: Option<v8::Local<'s, v8::Object>>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -805,15 +904,6 @@ fn webgl_create_vertex_array_callback(
     rv.set(value.into());
 }
 
-fn webgl_delete_buffer_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    // The compatibility layer returns buffer handles without allocating GPU resources.
-    webidl::parse_args::<WebGlDeleteBufferArgs>(scope, &args);
-}
-
 pub fn webgl_create_framebuffer_callback(
     scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
@@ -929,11 +1019,6 @@ fn webgl_get_program_parameter_callback<'s>(
     let Some(parsed) = webidl::parse_args::<WebGlGetProgramParameterArgs>(scope, &args) else {
         return;
     };
-    if parsed.program.is_none() {
-        set_webgl_error(scope, args.this(), WEBGL_INVALID_VALUE);
-        rv.set_null();
-        return;
-    }
     match parsed.pname {
         0x8B82 | 0x8B83 => rv.set_bool(true), // LINK_STATUS / VALIDATE_STATUS
         0x8B80 => rv.set_bool(false),         // DELETE_STATUS
@@ -947,23 +1032,12 @@ fn webgl_get_program_parameter_callback<'s>(
     }
 }
 
-fn webgl_get_active_attrib_callback<'s>(
+fn webgl_get_active_info<'s, T: webidl::WebIdlArguments<'s>>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if webidl::parse_args::<WebGlGetActiveAttribArgs>(scope, &args).is_some() {
-        set_webgl_error(scope, args.this(), WEBGL_INVALID_VALUE);
-        rv.set_null();
-    }
-}
-
-fn webgl_get_active_uniform_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if webidl::parse_args::<WebGlGetActiveUniformArgs>(scope, &args).is_some() {
+    if webidl::parse_args::<T>(scope, &args).is_some() {
         set_webgl_error(scope, args.this(), WEBGL_INVALID_VALUE);
         rv.set_null();
     }
@@ -1053,12 +1127,11 @@ fn webgl_depth_range_callback<'s>(
         set_webgl_error(scope, args.this(), WEBGL_INVALID_OPERATION);
         return;
     }
-    set_webgl_array_state(
-        scope,
-        args.this(),
-        WEBGL_DEPTH_RANGE_SLOT,
-        [parsed.near.clamp(0.0, 1.0), parsed.far.clamp(0.0, 1.0)],
-    );
+    // ANGLE clamps each endpoint after comparing the original arguments,
+    // with NaN falling through to the lower bound.
+    let values =
+        [parsed.near, parsed.far].map(|value| if value > 0.0 { value.min(1.0) } else { 0.0 });
+    set_webgl_array_state(scope, args.this(), WEBGL_DEPTH_RANGE_SLOT, values);
 }
 
 pub fn webgl_viewport_callback<'s>(
@@ -1191,22 +1264,14 @@ pub fn webgl_noop_callback(
 ) {
 }
 
-// These bindings perform WebIDL conversion so author scripts can run against
-// the compatibility context, which does not execute a shader pipeline.
-fn webgl_uniform3f_callback<'s>(
+// The compatibility backend still performs the WebIDL boundary conversions
+// for operations that have no GPU work to run.
+fn webgl_validate_args<'s, T: webidl::WebIdlArguments<'s>>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    webidl::parse_args::<WebGlUniform3fArgs>(scope, &args);
-}
-
-fn webgl_uniform4f_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    webidl::parse_args::<WebGlUniform4fArgs>(scope, &args);
+    webidl::parse_args::<T>(scope, &args);
 }
 
 pub fn webgl_get_context_attributes_callback(
@@ -1543,34 +1608,34 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "createTexture", length = 0, callback = webgl_create_texture_callback)]
     create_texture: (),
 
-    #[webapi(method = "bindTexture", length = 2, callback = webgl_noop_callback)]
+    #[webapi(method = "bindTexture", length = 2, callback = webgl_validate_args::<WebGlBindTextureArgs<'_>>)]
     bind_texture: (),
 
-    #[webapi(method = "texParameteri", length = 3, callback = webgl_noop_callback)]
+    #[webapi(method = "texParameteri", length = 3, callback = webgl_validate_args::<WebGlTexParameteriArgs>)]
     tex_parameteri: (),
 
-    #[webapi(method = "texImage2D", length = 6, callback = webgl_noop_callback)]
+    #[webapi(method = "texImage2D", length = 6, callback = texture_upload::tex_image_2d)]
     tex_image_2d: (),
 
-    #[webapi(method = "clearDepth", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "clearDepth", length = 1, callback = webgl_validate_args::<WebGlClearDepthArgs>)]
     clear_depth: (),
 
-    #[webapi(method = "clearStencil", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "clearStencil", length = 1, callback = webgl_validate_args::<WebGlClearStencilArgs>)]
     clear_stencil: (),
 
-    #[webapi(method = "frontFace", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "frontFace", length = 1, callback = webgl_validate_args::<WebGlFrontFaceArgs>)]
     front_face: (),
 
-    #[webapi(method = "cullFace", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "cullFace", length = 1, callback = webgl_validate_args::<WebGlCullFaceArgs>)]
     cull_face: (),
 
-    #[webapi(method = "depthMask", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "depthMask", length = 1, callback = webgl_validate_args::<WebGlDepthMaskArgs>)]
     depth_mask: (),
 
-    #[webapi(method = "stencilMask", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "stencilMask", length = 1, callback = webgl_validate_args::<WebGlStencilMaskArgs>)]
     stencil_mask: (),
 
-    #[webapi(method = "disable", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "disable", length = 1, callback = webgl_validate_args::<WebGlDisableArgs>)]
     disable: (),
 
     #[webapi(method = "enable", length = 1, callback = webgl_noop_callback)]
@@ -1585,7 +1650,7 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "createBuffer", length = 0, callback = webgl_create_buffer_callback)]
     create_buffer: (),
 
-    #[webapi(method = "deleteBuffer", length = 1, callback = webgl_delete_buffer_callback)]
+    #[webapi(method = "deleteBuffer", length = 1, callback = webgl_validate_args::<WebGlDeleteBufferArgs<'_>>)]
     delete_buffer: (),
 
     #[webapi(method = "bindBuffer", length = 2, callback = webgl_noop_callback)]
@@ -1652,10 +1717,10 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "uniform2f", length = 3, callback = webgl_noop_callback)]
     uniform2f: (),
 
-    #[webapi(method = "uniform3f", length = 4, callback = webgl_uniform3f_callback)]
+    #[webapi(method = "uniform3f", length = 4, callback = webgl_validate_args::<WebGlUniform3fArgs<'_>>)]
     uniform3f: (),
 
-    #[webapi(method = "uniform4f", length = 5, callback = webgl_uniform4f_callback)]
+    #[webapi(method = "uniform4f", length = 5, callback = webgl_validate_args::<WebGlUniform4fArgs<'_>>)]
     uniform4f: (),
 
     #[webapi(method = "uniform1f", length = 2, callback = webgl_noop_callback)]
@@ -1667,7 +1732,7 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     #[webapi(method = "drawArrays", length = 3, callback = webgl_noop_callback)]
     draw_arrays: (),
 
-    #[webapi(method = "drawElements", length = 4, callback = webgl_noop_callback)]
+    #[webapi(method = "drawElements", length = 4, callback = webgl_validate_args::<WebGlDrawElementsArgs>)]
     draw_elements: (),
 
     #[webapi(method = "getError", length = 0, callback = webgl_get_error_callback)]
@@ -1683,10 +1748,10 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
     )]
     get_program_parameter: (),
 
-    #[webapi(method = "getActiveAttrib", length = 2, callback = webgl_get_active_attrib_callback)]
+    #[webapi(method = "getActiveAttrib", length = 2, callback = webgl_get_active_info::<WebGlGetActiveAttribArgs<'_>>)]
     get_active_attrib: (),
 
-    #[webapi(method = "getActiveUniform", length = 2, callback = webgl_get_active_uniform_callback)]
+    #[webapi(method = "getActiveUniform", length = 2, callback = webgl_get_active_info::<WebGlGetActiveUniformArgs<'_>>)]
     get_active_uniform: (),
 
     #[webapi(
@@ -1783,16 +1848,16 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
 struct WebGl2RenderingContextTemplateDeclaration {
-    #[webapi(method = "texImage3D", length = 10, callback = webgl_noop_callback)]
+    #[webapi(method = "texImage3D", length = 10, callback = texture_upload::tex_image_3d)]
     tex_image_3d: (),
 
     #[webapi(method = "createVertexArray", length = 0, callback = webgl_create_vertex_array_callback)]
     create_vertex_array: (),
 
-    #[webapi(method = "bindVertexArray", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "bindVertexArray", length = 1, callback = webgl_validate_args::<WebGlBindVertexArrayArgs<'_>>)]
     bind_vertex_array: (),
 
-    #[webapi(method = "deleteVertexArray", length = 1, callback = webgl_noop_callback)]
+    #[webapi(method = "deleteVertexArray", length = 1, callback = webgl_validate_args::<WebGlDeleteVertexArrayArgs<'_>>)]
     delete_vertex_array: (),
 
     #[webapi(
