@@ -43,13 +43,13 @@ use moli_protocol_webdriver_classic::{
     classic_rect_from_geometry, classic_shadow_root_reference, classic_text_value,
     clear_element_command, create_initial_target_command, current_url_command,
     delete_session_response, describe_node_command, describe_node_reference_command,
-    element_center_from_geometry, element_click_command, element_click_input_commands,
-    element_geometry_prepare_commands, element_screenshot_command,
-    element_send_keys_input_commands, element_send_keys_prepare_text_control_command,
-    element_send_keys_text, execute_async_command, execute_sync_command, find_element_command,
-    find_element_command_with_root, get_element_attributes_reference_command,
-    get_element_computed_label_command, get_element_computed_role_command,
-    get_element_css_value_command, get_element_displayed_command, get_element_enabled_command,
+    element_center_from_geometry, element_click_command, element_geometry_prepare_commands,
+    element_screenshot_command, element_scroll_into_view_command, element_send_keys_input_commands,
+    element_send_keys_prepare_target_command, element_send_keys_text, execute_async_command,
+    execute_sync_command, find_element_command, find_element_command_with_root,
+    get_element_attributes_reference_command, get_element_computed_label_command,
+    get_element_computed_role_command, get_element_css_value_command,
+    get_element_displayed_command, get_element_enabled_command,
     get_element_property_reference_command, get_element_rect_reference_command,
     get_element_rendered_text_command, get_element_text_reference_command, history_traversal_entry,
     layout_metrics_command, matched_capabilities_from_new_session_params, navigate_command,
@@ -4332,11 +4332,21 @@ pub(super) async fn webdriver_classic_send_keys_to_element(
             Err(error) => return classic_error_into_response(error),
         }
     }
-    let geometry = match webdriver_classic_element_geometry(&binding, &context, &element_id).await {
-        Ok(geometry) => geometry,
+    let node = match resolve_classic_element_dom_reference(&binding, &element_id).await {
+        Ok(node) => node,
         Err(error) => return classic_error_into_response(error),
     };
-    let send_keys_preflight = match webdriver_classic_prepare_text_control_for_send_keys(
+    let scroll = element_scroll_into_view_command(&context, node.reference);
+    if let Err(error) = webdriver_classic_expect_empty_result(
+        binding
+            .runtime
+            .execute_on_page(scroll, node.page_residence)
+            .await,
+        "element send keys scroll returned an unexpected result",
+    ) {
+        return classic_error_into_response(error);
+    }
+    let send_keys_preflight = match webdriver_classic_prepare_target_for_send_keys(
         &binding,
         &context,
         &element_id,
@@ -4349,26 +4359,6 @@ pub(super) async fn webdriver_classic_send_keys_to_element(
     };
     if matches!(send_keys_preflight, ClassicSendKeysPreflight::ValueSet) {
         return classic_success_into_response(Value::Null);
-    }
-    if matches!(
-        send_keys_preflight,
-        ClassicSendKeysPreflight::NotTextControl
-    ) {
-        let input_context = classic_top_level_context(&binding);
-        let point = match element_center_from_geometry(&geometry) {
-            Ok(point) => point,
-            Err(error) => return classic_error_into_response(error),
-        };
-        let commands = element_click_input_commands(&input_context, point);
-        if let Err(error) = webdriver_classic_execute_empty_commands(
-            &binding,
-            commands,
-            "element send keys focus returned an unexpected result",
-        )
-        .await
-        {
-            return classic_error_into_response(error);
-        }
     }
     if let Err(error) = webdriver_classic_execute_empty_commands(
         &binding,
@@ -4384,12 +4374,11 @@ pub(super) async fn webdriver_classic_send_keys_to_element(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClassicSendKeysPreflight {
-    TextControl,
+    DispatchKeys,
     ValueSet,
-    NotTextControl,
 }
 
-async fn webdriver_classic_prepare_text_control_for_send_keys(
+async fn webdriver_classic_prepare_target_for_send_keys(
     binding: &ClassicSessionBinding,
     context: &ClassicDevToolsCommandContext,
     element_id: &str,
@@ -4404,7 +4393,7 @@ async fn webdriver_classic_prepare_text_control_for_send_keys(
     )
     .await?;
     let command =
-        element_send_keys_prepare_text_control_command(context, object_id.object_id.clone(), text);
+        element_send_keys_prepare_target_command(context, object_id.object_id.clone(), text);
     let result = binding
         .runtime
         .execute_on_page(command, object_id.page_residence.clone())
@@ -4419,9 +4408,8 @@ async fn webdriver_classic_prepare_text_control_for_send_keys(
     match result {
         Ok(AutomationResult::Script(result)) => match *result {
             DevToolsScriptResult::Value(value) => match value.value.as_str() {
-                Some("text-control") => Ok(ClassicSendKeysPreflight::TextControl),
+                Some("dispatch-keys") => Ok(ClassicSendKeysPreflight::DispatchKeys),
                 Some("value-set") => Ok(ClassicSendKeysPreflight::ValueSet),
-                Some("not-text-control") => Ok(ClassicSendKeysPreflight::NotTextControl),
                 _ => Err(ClassicError::new(
                     ClassicErrorCode::UnknownError,
                     "element send keys preflight returned an unexpected value",

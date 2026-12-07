@@ -802,16 +802,23 @@ fn element_click_call_function(
     }
 }
 
+pub fn element_scroll_into_view_command(
+    context: &ClassicDevToolsCommandContext,
+    reference: DevToolsDomNodeReference,
+) -> AutomationCommand {
+    AutomationCommand::ScrollIntoViewIfNeeded(DevToolsScrollIntoViewIfNeededCommand {
+        context: context.command_context(),
+        reference: Some(reference),
+        rect: None,
+    })
+}
+
 pub fn element_geometry_prepare_commands(
     context: &ClassicDevToolsCommandContext,
     reference: DevToolsDomNodeReference,
 ) -> Vec<AutomationCommand> {
     vec![
-        AutomationCommand::ScrollIntoViewIfNeeded(DevToolsScrollIntoViewIfNeededCommand {
-            context: context.command_context(),
-            reference: Some(reference.clone()),
-            rect: None,
-        }),
+        element_scroll_into_view_command(context, reference.clone()),
         AutomationCommand::DomGeometry(DevToolsDomGeometryCommand {
             context: context.command_context(),
             reference,
