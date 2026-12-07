@@ -1652,18 +1652,45 @@ fn history_restored_sparse_entries_keep_world_identity_and_refresh_reused_ids() 
 
 #[test]
 fn history_native_fragment_navigation_preserves_structured_navigation_state() {
-    let mut vm = new_storage_test_vm("https://example.com/base");
-    vm.eval(
-        r##"
-        history.replaceState({value: 5n}, '');
-        navigation.updateCurrentEntry({state: new Map([['value', 9n]])});
-        globalThis.retained = navigation.currentEntry;
-        location.hash = '#next';
-        'changed'
-    "##,
-    )
-    .unwrap();
-    assert_eq!(vm.eval("String(history.state === null && navigation.currentEntry.getState().get('value') === 9n && retained.getState().get('value') === 9n)").unwrap(), "true");
+    for precommit in [false, true] {
+        let mut vm = new_storage_test_vm("https://example.com/base");
+        vm.eval(
+            r##"
+            globalThis.navigateFragment = precommit => {
+                history.replaceState({value: 5n}, '');
+                navigation.updateCurrentEntry({state: new Map([['value', 9n]])});
+                globalThis.retained = navigation.currentEntry;
+                navigation.addEventListener('navigate', event => {
+                    const state = event.destination.getState();
+                    globalThis.destinationValue = state?.get('value');
+                    state?.set('value', 20n);
+                    const updatePreviousEntry = () => {
+                        navigation.updateCurrentEntry({state: new Map([['value', 11n]])});
+                    };
+                    if (precommit) {
+                        event.intercept({precommitHandler: updatePreviousEntry});
+                    } else {
+                        updatePreviousEntry();
+                    }
+                }, {once: true});
+                location.hash = '#next';
+            };
+            "##,
+        )
+        .unwrap();
+        vm.eval(&format!("navigateFragment({precommit})")).unwrap();
+        assert_eq!(
+            vm.eval(
+                r##"String(location.hash === '#next' && history.state === null
+                    && destinationValue === 9n
+                    && navigation.currentEntry.getState().get('value') === 9n
+                    && retained.getState().get('value') === 11n)"##,
+            )
+            .unwrap(),
+            "true",
+            "fragment navigation with precommit={precommit}",
+        );
+    }
 }
 
 #[test]
