@@ -1335,6 +1335,15 @@ fn start_devtools_continue_intercepted_response_command(
     if let Some(transfer) =
         conn.take_available_fetch_response_transfer_for_owner(owner, action_session_id, &request_id)
     {
+        // A buffered response can outlive the navigation that owns the pause.
+        if transfer.navigation_token().is_some_and(|token| {
+            !conn.accepts_pending_document_navigation(&transfer.navigation().target_owner, token)
+        }) {
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                -32000,
+                "RequestNotFound",
+            ));
+        }
         let _ = &command.response_phrase;
         return match super::document_navigation::continue_navigation_response(
             conn,
