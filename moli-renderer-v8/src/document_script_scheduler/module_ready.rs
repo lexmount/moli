@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use moli_module_script_tree as module_tree;
 
@@ -552,8 +552,6 @@ struct DocumentParserModulePendingScript<T> {
     state: ParserPendingModuleScriptState<T>,
     is_async: bool,
     retained_by_parser_order: bool,
-    blocking_stylesheet_signatures:
-        HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
 }
 
 impl<T> DocumentParserModulePendingScript<T> {
@@ -563,7 +561,6 @@ impl<T> DocumentParserModulePendingScript<T> {
             state: ParserPendingModuleScriptState::new(),
             is_async: script.mode == crate::types::ScriptMode::Async,
             retained_by_parser_order: false,
-            blocking_stylesheet_signatures: HashSet::new(),
         }
     }
 }
@@ -594,9 +591,6 @@ impl<Target, ParserModuleGraphFailure> ParserModuleScriptRunner<Target, ParserMo
     pub(super) fn accept_parser_ordered(
         &mut self,
         script: &PreparedScript,
-        blocking_stylesheet_signatures: HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
     ) -> Option<ParserPendingScriptKey> {
         let expected_key = ParserPendingScriptKey::from_script(script);
         let key = self.register(script);
@@ -605,7 +599,6 @@ impl<Target, ParserModuleGraphFailure> ParserModuleScriptRunner<Target, ParserMo
         }
         let pending_script = self.pending.get_mut(&key)?;
         pending_script.retained_by_parser_order = true;
-        pending_script.blocking_stylesheet_signatures = blocking_stylesheet_signatures;
         tracing::debug!(
             parser_position = key.parser_position(),
             script_node_id = ?key.script_node_id(),
@@ -675,13 +668,6 @@ impl<Target, ParserModuleGraphFailure> ParserModuleScriptRunner<Target, ParserMo
             return Some(Vec::new());
         }
         Some(self.take_ready_terminals(key))
-    }
-
-    pub(super) fn blocking_stylesheet_signatures(
-        &self,
-        key: ParserPendingScriptKey,
-    ) -> Option<&HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>> {
-        Some(&self.pending.get(&key)?.blocking_stylesheet_signatures)
     }
 
     pub(super) fn is_retained_by_parser_order(&self, key: ParserPendingScriptKey) -> bool {

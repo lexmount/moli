@@ -725,6 +725,7 @@ impl DocumentRuntime {
         plan.clear_shadow_root_adopted_style_sheets(scope, host_ptr);
         let runtime = unsafe { &mut *host_ptr };
         runtime.apply_stylesheet_owner_changes(stylesheet_owner_changes);
+        runtime.reconcile_child_parser_stylesheet_owner_changes(scope, stylesheet_owner_changes);
         runtime.migrate_inline_style_metadata_in_subtree(handle);
         runtime.note_style_subtree_context_change(handle);
     }

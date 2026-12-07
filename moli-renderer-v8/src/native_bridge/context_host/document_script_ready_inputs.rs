@@ -3,7 +3,8 @@ use crate::{
     document_script_scheduler::{
         DocumentScriptReadyActionDispatchRoute, DocumentScriptReadyDispatchOwnerMismatch,
         FrameDocumentClassicScriptSchedulerWork, FrameDocumentReadyActionRoute,
-        FrameDocumentScriptSchedulerStore,
+        FrameDocumentScriptReadyWork, FrameDocumentScriptSchedulerStore,
+        FrameParserDeferredScriptKind,
     },
     frame_owner_model::{
         FrameDocumentOwner, FrameDocumentRealmBoundScriptWork, FrameDocumentScriptReadyTaskWork,
@@ -18,6 +19,7 @@ use crate::{
 struct PendingChildDocumentScriptReadyTask {
     target: RendererPageChildDocumentScriptReadyTarget,
     work: FrameDocumentScriptReadyTaskWork,
+    waiting_for_stylesheets: bool,
 }
 
 /// PageVm-local payload residence for scheduler-visible child script tasks.
@@ -61,7 +63,11 @@ impl ChildDocumentScriptReadyTaskLedger {
     ) {
         let replaced = self.pending.insert(
             target.task_id(),
-            PendingChildDocumentScriptReadyTask { target, work },
+            PendingChildDocumentScriptReadyTask {
+                target,
+                work,
+                waiting_for_stylesheets: false,
+            },
         );
         debug_assert!(replaced.is_none(), "fresh child script id must be unique");
     }
@@ -307,6 +313,84 @@ impl PageScriptHost {
         target: RendererPageChildDocumentScriptReadyTarget,
     ) -> Option<FrameDocumentScriptReadyTaskWork> {
         self.child_document_script_ready_tasks.remove_exact(target)
+    }
+
+    pub(crate) fn defer_child_document_script_ready_for_stylesheets(
+        &mut self,
+        target: RendererPageChildDocumentScriptReadyTarget,
+    ) -> bool {
+        let document_owner = target.document_owner().document_owner();
+        if !self.frame_document_stylesheets.has_pending(document_owner) {
+            return false;
+        }
+        let Some(pending) = self
+            .child_document_script_ready_tasks
+            .pending
+            .get_mut(&target.task_id())
+        else {
+            return false;
+        };
+        if pending.target != target {
+            return false;
+        }
+        let waits_for_stylesheets = match &pending.work {
+            FrameDocumentScriptReadyTaskWork::Scheduler(
+                FrameDocumentScriptReadyWork::ParserClassicReady(_)
+                | FrameDocumentScriptReadyWork::ParserClassicSourceFailed(_),
+            ) => true,
+            FrameDocumentScriptReadyTaskWork::Scheduler(
+                FrameDocumentScriptReadyWork::ModuleScriptGraphReady(_)
+                | FrameDocumentScriptReadyWork::ModuleScriptGraphFailed(_),
+            ) => self
+                .frame_parser_deferred_script_order
+                .in_flight_head(document_owner)
+                .is_some_and(|head| {
+                    head.kind() == FrameParserDeferredScriptKind::Module
+                        && head.key().script_node_id() == pending.work.route().script_handle()
+                }),
+            _ => false,
+        };
+        if waits_for_stylesheets {
+            // The Page turn was selected, so keep its exact payload until the
+            // replacement stylesheet releases the current Document blocker.
+            pending.waiting_for_stylesheets = true;
+        }
+        waits_for_stylesheets
+    }
+
+    pub(in crate::native_bridge::context_host) fn requeue_child_scripts_after_stylesheets(
+        &mut self,
+        owner: FrameDocumentOwner,
+    ) -> bool {
+        if self.frame_document_stylesheets.has_pending(owner) {
+            return false;
+        }
+        let targets = self
+            .child_document_script_ready_tasks
+            .pending
+            .values_mut()
+            .filter(|pending| {
+                pending.waiting_for_stylesheets
+                    && pending.target.document_owner().document_owner() == owner
+            })
+            .map(|pending| {
+                pending.waiting_for_stylesheets = false;
+                pending.target
+            })
+            .collect::<Vec<_>>();
+        let mut queued = false;
+        for target in targets {
+            if self
+                .page_child_frame_task_sender()
+                .send_document_script_ready(target)
+                .is_ok()
+            {
+                queued = true;
+            } else {
+                self.discard_pending_child_document_script_ready_task(target.task_id());
+            }
+        }
+        queued
     }
 
     pub(crate) fn discard_pending_child_document_script_ready_task(

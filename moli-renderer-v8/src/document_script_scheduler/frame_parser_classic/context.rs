@@ -8,49 +8,27 @@ use crate::parser_script::context::{
     ParserClassicScriptSourceLoadCompletionState, ParserClassicScriptSourceLoadStartState,
     ParserClassicScriptSourceLoadState,
 };
-use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub(crate) struct FrameParserClassicScriptContext {
     task_owner: FrameDocumentTaskOwner,
     owner_document_handle: DomHandle,
     pending_script_key: ParserPendingScriptKey,
-    blocking_stylesheet_signatures:
-        HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
     load_delay_token: Option<DocumentLoadDelayTokenId>,
     pub(super) source_load_owner: Option<FrameDocumentClassicScriptSourceLoadOwner>,
 }
 
 impl FrameParserClassicScriptContext {
-    #[cfg(test)]
     pub(super) fn new(
         task_owner: FrameDocumentTaskOwner,
         owner_document_handle: DomHandle,
         pending_script_key: ParserPendingScriptKey,
-    ) -> Self {
-        Self::with_blocking_stylesheet_signatures(
-            task_owner,
-            owner_document_handle,
-            pending_script_key,
-            HashSet::new(),
-            None,
-        )
-    }
-
-    pub(super) fn with_blocking_stylesheet_signatures(
-        task_owner: FrameDocumentTaskOwner,
-        owner_document_handle: DomHandle,
-        pending_script_key: ParserPendingScriptKey,
-        blocking_stylesheet_signatures: HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
         load_delay_token: Option<DocumentLoadDelayTokenId>,
     ) -> Self {
         Self {
             task_owner,
             owner_document_handle,
             pending_script_key,
-            blocking_stylesheet_signatures,
             load_delay_token,
             source_load_owner: None,
         }
@@ -62,12 +40,6 @@ impl FrameParserClassicScriptContext {
 
     pub(super) fn pending_script_key(&self) -> ParserPendingScriptKey {
         self.pending_script_key
-    }
-
-    pub(super) fn blocking_stylesheet_signatures(
-        &self,
-    ) -> &HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature> {
-        &self.blocking_stylesheet_signatures
     }
 
     pub(super) fn load_delay_token(&self) -> Option<DocumentLoadDelayTokenId> {

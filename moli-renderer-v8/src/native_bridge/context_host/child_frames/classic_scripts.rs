@@ -1039,20 +1039,10 @@ impl PageScriptHost {
         if !self.frame_parser_classic_scripts.has_runner(document_owner) {
             return None;
         }
-        let stylesheet_blocked = self
-            .frame_parser_classic_scripts
-            .current_parser_blocking_stylesheet_signatures(document_owner)
-            .is_some_and(|signatures| {
-                self.frame_document_stylesheets
-                    .blocks_signatures(document_owner, signatures)
-            });
-        if stylesheet_blocked {
+        if self.frame_document_stylesheets.has_pending(document_owner) {
             tracing::debug!(
-                child_handle = ?handle,
-                owner = ?owner,
-                signatures = ?self
-                    .frame_parser_classic_scripts
-                    .current_parser_blocking_stylesheet_signatures(document_owner),
+                ?handle,
+                ?owner,
                 "retaining child parser-blocking classic behind stylesheet readiness"
             );
             return None;
@@ -1113,24 +1103,7 @@ impl PageScriptHost {
             );
             return None;
         }
-        let stylesheet_blocked = self
-            .frame_parser_classic_scripts
-            .current_deferred_stylesheet_signatures(document_owner)
-            .is_some_and(|signatures| {
-                self.frame_document_stylesheets
-                    .blocks_signatures(document_owner, signatures)
-            });
-        if stylesheet_blocked {
-            tracing::debug!(
-                child_handle = ?child_handle,
-                owner = ?owner,
-                parser_position = head.key().parser_position(),
-                script_node_id = ?head.key().script_node_id(),
-                signatures = ?self
-                    .frame_parser_classic_scripts
-                    .current_deferred_stylesheet_signatures(document_owner),
-                "retaining child parser-deferred classic head behind stylesheet readiness"
-            );
+        if self.frame_document_stylesheets.has_pending(document_owner) {
             return None;
         }
         if !self
@@ -1195,6 +1168,9 @@ impl PageScriptHost {
             }
             return false;
         }
+        if self.frame_document_stylesheets.has_pending(document_owner) {
+            return false;
+        }
         let Some(head) = self
             .frame_parser_deferred_script_order
             .pending_head(document_owner)
@@ -1220,28 +1196,6 @@ impl PageScriptHost {
                 let pending_script_id = head
                     .pending_module_script_id(document_owner)
                     .expect("module order head must carry a module PendingScript id");
-                let stylesheet_blocked = self
-                    .child_document_script_schedulers
-                    .parser_ordered_module_blocking_stylesheet_signatures(pending_script_id)
-                    .is_some_and(|signatures| {
-                        self.frame_document_stylesheets
-                            .blocks_signatures(document_owner, signatures)
-                    });
-                if stylesheet_blocked {
-                    tracing::debug!(
-                        child_handle = ?child_handle,
-                        owner = ?owner,
-                        parser_position = head.key().parser_position(),
-                        script_node_id = ?head.key().script_node_id(),
-                        signatures = ?self
-                            .child_document_script_schedulers
-                            .parser_ordered_module_blocking_stylesheet_signatures(
-                                pending_script_id
-                            ),
-                        "retaining child parser-deferred module head behind stylesheet readiness"
-                    );
-                    return false;
-                }
                 match self
                     .child_document_script_schedulers
                     .prepare_parser_ordered_module_terminal(pending_script_id)

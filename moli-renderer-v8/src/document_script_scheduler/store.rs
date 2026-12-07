@@ -354,9 +354,6 @@ where
         &mut self,
         owner: Owner,
         script: &PreparedScript,
-        blocking_stylesheet_signatures: std::collections::HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
     ) -> Option<ParserPendingScriptId<Owner>> {
         let expected_id = ParserPendingScriptId::from_key(
             owner,
@@ -366,7 +363,7 @@ where
             .documents
             .entry(owner)
             .or_default()
-            .accept_parser_ordered_module_script(script, blocking_stylesheet_signatures)?;
+            .accept_parser_ordered_module_script(script)?;
         let pending_script_id = ParserPendingScriptId::from_key(owner, key);
         if pending_script_id != expected_id {
             return None;
@@ -446,17 +443,6 @@ where
                 scheduler.prepare_parser_ordered_module_terminal(pending_script_id.key())
             })
             .unwrap_or(crate::document_script_scheduler::ParserOrderedModuleTerminalState::Missing)
-    }
-
-    pub(crate) fn parser_ordered_module_blocking_stylesheet_signatures(
-        &self,
-        pending_script_id: ParserPendingScriptId<Owner>,
-    ) -> Option<
-        &std::collections::HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
-    > {
-        self.documents
-            .get(&pending_script_id.owner())?
-            .module_script_blocking_stylesheet_signatures(pending_script_id.key())
     }
 
     pub(crate) fn promote_parser_ordered_module_terminal(
@@ -1145,7 +1131,7 @@ mod tests {
         later_async.mode = ScriptMode::Async;
 
         let first_id = store
-            .accept_parser_ordered_module_script(document_owner, &first, Default::default())
+            .accept_parser_ordered_module_script(document_owner, &first)
             .expect("parser-ordered module should be accepted");
         let async_watch = store.register_and_watch_module_script(document_owner, &later_async);
         assert!(!store.module_script_is_watching_for_test(first_id));

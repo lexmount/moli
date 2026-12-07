@@ -139,34 +139,10 @@ impl FrameParserClassicScriptRunner {
             .discard_current_deferred_script_if_handle(key.script_node_id())
     }
 
-    pub(crate) fn current_parser_blocking_stylesheet_signatures(
-        &self,
-    ) -> Option<
-        &std::collections::HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
-    > {
-        Some(
-            self.parser_runner
-                .current_parser_blocking_context()?
-                .blocking_stylesheet_signatures(),
-        )
-    }
-
     pub(crate) fn has_current_parser_blocking_script(&self) -> bool {
         self.parser_runner
             .current_parser_blocking_context()
             .is_some()
-    }
-
-    pub(crate) fn current_deferred_stylesheet_signatures(
-        &self,
-    ) -> Option<
-        &std::collections::HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
-    > {
-        Some(
-            self.parser_runner
-                .current_deferred_context()?
-                .blocking_stylesheet_signatures(),
-        )
     }
 
     fn current_script_load_delay(
