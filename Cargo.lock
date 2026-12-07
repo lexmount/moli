@@ -248,7 +248,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "anyrender"
 version = "0.12.0"
-source = "git+https://github.com/ldm0/anyrender?rev=3ff99c18f3806c0064201f10a9cbc15336cfd005#3ff99c18f3806c0064201f10a9cbc15336cfd005"
+source = "git+https://github.com/ldm0/anyrender?rev=464a2c10bd252d833b6ee6d0e0aaa2b5c1084496#464a2c10bd252d833b6ee6d0e0aaa2b5c1084496"
 dependencies = [
  "kurbo",
  "peniko",
@@ -259,7 +259,7 @@ dependencies = [
 [[package]]
 name = "anyrender_vello_cpu"
 version = "0.15.0"
-source = "git+https://github.com/ldm0/anyrender?rev=3ff99c18f3806c0064201f10a9cbc15336cfd005#3ff99c18f3806c0064201f10a9cbc15336cfd005"
+source = "git+https://github.com/ldm0/anyrender?rev=464a2c10bd252d833b6ee6d0e0aaa2b5c1084496#464a2c10bd252d833b6ee6d0e0aaa2b5c1084496"
 dependencies = [
  "anyrender",
  "debug_timer",
@@ -2997,7 +2997,7 @@ checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
 [[package]]
 name = "glifo"
 version = "0.3.0"
-source = "git+https://github.com/ldm0/vello?rev=1f3376b102ca9a0950221f3df09316c4ef1299ba#1f3376b102ca9a0950221f3df09316c4ef1299ba"
+source = "git+https://github.com/ldm0/vello?rev=f952c54337f66c08156e3d3e94154a4122d7ead6#f952c54337f66c08156e3d3e94154a4122d7ead6"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -10534,7 +10534,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vello_common"
 version = "0.2.0"
-source = "git+https://github.com/ldm0/vello?rev=1f3376b102ca9a0950221f3df09316c4ef1299ba#1f3376b102ca9a0950221f3df09316c4ef1299ba"
+source = "git+https://github.com/ldm0/vello?rev=f952c54337f66c08156e3d3e94154a4122d7ead6#f952c54337f66c08156e3d3e94154a4122d7ead6"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -10549,8 +10549,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
+source = "git+https://github.com/ldm0/vello?rev=f952c54337f66c08156e3d3e94154a4122d7ead6#f952c54337f66c08156e3d3e94154a4122d7ead6"
 dependencies = [
  "bytemuck",
  "glifo",

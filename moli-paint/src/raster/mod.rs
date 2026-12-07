@@ -471,7 +471,7 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 }
 
 struct RasterPaintResources {
-    shadow_image_bytes: usize,
+    shadow_masks: std::collections::HashSet<u64>,
     svg_images: Option<SvgImageRasterCache>,
     remaining_bytes: usize,
 }
@@ -479,7 +479,7 @@ struct RasterPaintResources {
 impl RasterPaintResources {
     fn new(surface_bytes: usize) -> Self {
         Self {
-            shadow_image_bytes: shadows::MAX_RASTER_SHADOW_IMAGE_BYTES,
+            shadow_masks: std::collections::HashSet::new(),
             svg_images: None,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }
@@ -506,6 +506,15 @@ impl RasterPaintResources {
     fn reserve(&mut self, bytes: usize) -> Result<(), PaintError> {
         self.check_budget(bytes)?;
         self.remaining_bytes -= bytes;
+        Ok(())
+    }
+
+    fn reserve_shadow_mask(&mut self, mask: &anyrender::AlphaMask) -> Result<(), PaintError> {
+        let pixels = mask.pixels();
+        if !self.shadow_masks.contains(&pixels.id()) {
+            self.reserve(pixels.len())?;
+            self.shadow_masks.insert(pixels.id());
+        }
         Ok(())
     }
 }
@@ -667,6 +676,7 @@ fn raster_filter_source(
 ) -> Result<FilterImage, PaintError> {
     let remaining_bytes = resources.remaining_bytes;
     resources.reserve(area.layout.byte_len)?;
+    let parent_shadow_masks = std::mem::take(&mut resources.shadow_masks);
     let translated;
     let fragments = if area.origin() == peniko::kurbo::Vec2::ZERO {
         fragments
@@ -705,9 +715,10 @@ fn raster_filter_source(
         },
         &mut rgba,
     );
-    // The source renderer and its mask paths are gone before evaluating
+    // The source renderer and its mask references are gone before evaluating
     // and recording the filter result in the parent scene.
     resources.remaining_bytes = remaining_bytes;
+    resources.shadow_masks = parent_shadow_masks;
     result?;
     unpremultiply::<false>(&mut rgba);
     Ok(FilterImage {

@@ -1,5 +1,6 @@
 use super::*;
-use anyrender::{Paint, Scene, recording::RenderCommand};
+use anyrender::{ImageRenderer, Scene, recording::RenderCommand};
+use anyrender_vello_cpu::VelloCpuImageRenderer;
 use moli_layout::{
     PaintBlendMode, PaintColor, PaintCompositeMode, PaintFilter, PaintFragment, PaintPoint,
     PaintRect, PaintShape, PaintSnapshot, PaintTransform2D, PaintViewport,
@@ -18,18 +19,20 @@ fn shadow(rect: PaintRect, blur_radius: f32) -> PaintBoxShadow {
     }
 }
 
-fn record_shadow(
-    shadow: &PaintBoxShadow,
-    scale: f64,
-    output: Option<Rect>,
-    image_bytes: &mut usize,
-) -> Scene {
+fn record_shadow(shadow: &PaintBoxShadow, scale: f64, output: Option<Rect>) -> (Scene, usize) {
     let mut scene = Scene::new();
     let mut resources = RasterPaintResources::new(0);
-    resources.shadow_image_bytes = *image_bytes;
+    let before = resources.remaining_bytes;
     assert!(paint_masked_shadow(&mut scene, shadow, scale, output, &mut resources).unwrap());
-    *image_bytes = resources.shadow_image_bytes;
-    scene
+    (scene, before - resources.remaining_bytes)
+}
+
+fn set_cache_capacity(capacity: usize) {
+    SHADOWS.with_borrow_mut(|cache| {
+        cache.entries.clear();
+        cache.bytes = 0;
+        cache.capacity = capacity;
+    });
 }
 
 #[test]
@@ -41,9 +44,12 @@ fn box_shadow_reuses_mask_across_sizes_colors_and_offsets() {
     second.offset.x -= 8.0;
     second.offset.y += 14.0;
     second.color = PaintColor::new(0.83, 0.25, 0.1, 0.75);
-    for shadow in [&first, &second] {
-        let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-        record_shadow(shadow, 2.0, None, &mut budget);
+    let (a, _) = record_shadow(&first, 2.0, None);
+    let (b, _) = record_shadow(&second, 2.0, None);
+    for (a, b) in a.commands.iter().zip(&b.commands) {
+        if let (RenderCommand::AlphaMask(a), RenderCommand::AlphaMask(b)) = (a, b) {
+            assert_eq!(a.mask.pixels().id(), b.mask.pixels().id());
+        }
     }
     SHADOWS.with_borrow(|cache| {
         assert_eq!(cache.entries.len(), 1);
@@ -59,21 +65,21 @@ fn box_shadow_reuses_mask_across_sizes_colors_and_offsets() {
 fn cold_shadow_masks_clear_reused_coverage_storage() {
     let shadow = shadow(PaintRect::new(14.25, 16.5, 200.0, 160.0), 7.0);
     let mut key = ShadowGeometry::new(&shadow, 2.0).unwrap().key;
-    let mut scratch = MaskScratch::new();
+    let mut scratch = MaskRasterizer::default();
     ShadowMask::render(&key, &mut scratch);
     key.x.near_phase = 0.25;
     key.y.far_phase = 0.75;
     let reused = ShadowMask::render(&key, &mut scratch);
-    let fresh = ShadowMask::render(&key, &mut MaskScratch::new());
+    let fresh = ShadowMask::render(&key, &mut MaskRasterizer::default());
     assert_eq!(reused.patches.len(), fresh.patches.len());
     for (a, b) in reused.patches.iter().zip(&fresh.patches) {
         assert_eq!((a.row, a.column), (b.row, b.column));
-        assert_eq!(a.alpha, b.alpha);
+        assert_eq!(a.mask, b.mask);
     }
 }
 
 fn render_mask(geometry: &ShadowGeometry, color: PaintColor) -> Vec<u8> {
-    let mask = ShadowMask::render(&geometry.key, &mut MaskScratch::new());
+    let mask = ShadowMask::render(&geometry.key, &mut MaskRasterizer::default());
     let mut output = Vec::new();
     VelloCpuImageRenderer::new(680, 470).render_to_vec(
         |scene| {
@@ -153,7 +159,7 @@ fn cached_box_shadow_matches_chromium_software_coverage() {
 
 #[cfg(feature = "molio")]
 #[test]
-fn box_shadow_image_budget_does_not_change_full_or_band_pixels() {
+fn box_shadow_cache_does_not_change_full_or_band_pixels() {
     use super::super::{
         RasterPaintResources, render_snapshot, render_snapshot_band,
         render_snapshot_with_resources, validated_snapshot_layout,
@@ -167,12 +173,13 @@ fn box_shadow_image_budget_does_not_change_full_or_band_pixels() {
     snapshot.push_fragment(PaintFragment::BoxShadow(caster));
 
     let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
-    let mut limited = vec![0; layout.byte_len];
-    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-    resources.shadow_image_bytes = 0;
-    render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources).unwrap();
     let mut full = vec![0; layout.byte_len];
     render_snapshot(&snapshot, layout, &mut full).unwrap();
+    set_cache_capacity(0);
+    let mut limited = vec![0; layout.byte_len];
+    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+    render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources).unwrap();
+    SHADOWS.with_borrow(|cache| assert!(cache.entries.is_empty()));
     let changed = full
         .as_chunks::<4>()
         .0
@@ -182,14 +189,14 @@ fn box_shadow_image_budget_does_not_change_full_or_band_pixels() {
         .count();
     assert_eq!(
         changed, 0,
-        "{changed} pixels changed with the image budget exhausted"
+        "{changed} pixels changed with cache capacity set to zero"
     );
 
     let row_bytes = layout.width as usize * 4;
-    for (rows, limit) in [(16..100, 0), (304..352, MAX_RASTER_SHADOW_IMAGE_BYTES)] {
+    for (rows, limit) in [(16..100, 0), (304..352, MAX_CACHE_BYTES)] {
         limited[rows.start as usize * row_bytes..rows.end as usize * row_bytes].fill(0x55);
         let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-        resources.shadow_image_bytes = limit;
+        set_cache_capacity(limit);
         render_snapshot_band(&snapshot, layout, &mut limited, rows, &mut resources).unwrap();
     }
     assert!(full == limited, "a band repaint changed the shadow pixels");
@@ -200,32 +207,28 @@ fn offscreen_box_shadow_does_not_warm_the_cache() {
     let shadow = shadow(PaintRect::new(250.0, -800.0, 1800.0, 1800.0), 50.0);
     let output = Rect::new(0.0, 0.0, 100.0, 100.0);
     assert!(ShadowGeometry::new(&shadow, 1.0).is_some());
-    let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-    let scene = record_shadow(&shadow, 1.0, Some(output), &mut budget);
+    let (scene, bytes) = record_shadow(&shadow, 1.0, Some(output));
     assert!(scene.commands.is_empty());
-    assert_eq!(budget, MAX_RASTER_SHADOW_IMAGE_BYTES);
+    assert_eq!(bytes, 0);
     SHADOWS.with_borrow(|cache| assert!(cache.entries.is_empty()));
 }
 
 #[test]
 fn box_shadow_charges_only_patches_in_the_output_band() {
     let shadow = shadow(PaintRect::new(40.0, 80.0, 512.0, 512.0), 12.0);
-    let mut full_budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
-    record_shadow(&shadow, 1.0, None, &mut full_budget);
-
-    let mut band_budget = MAX_RASTER_SHADOW_IMAGE_BYTES;
+    let (_, full_bytes) = record_shadow(&shadow, 1.0, None);
     let band = Rect::new(0.0, 320.0, 100.0, 340.0);
-    record_shadow(&shadow, 1.0, Some(band), &mut band_budget);
-    assert!(band_budget > full_budget);
-    assert!(band_budget < MAX_RASTER_SHADOW_IMAGE_BYTES);
-    let mut budget = MAX_RASTER_SHADOW_IMAGE_BYTES - band_budget - 1;
-    let before = budget;
-    let scene = record_shadow(&shadow, 1.0, Some(band), &mut budget);
-    assert!(scene.commands.iter().any(|command| matches!(command,
-        RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Solid(_)))));
-    assert!(scene.commands.iter().all(|command| !matches!(command,
-        RenderCommand::Fill(fill) if matches!(fill.brush, Paint::Image(_)))));
-    assert_eq!(budget, before);
+    let (scene, band_bytes) = record_shadow(&shadow, 1.0, Some(band));
+    assert!(band_bytes > 0 && band_bytes < full_bytes);
+    let command_bytes: usize = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::AlphaMask(command) => Some(command.mask.pixels().len()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(command_bytes, band_bytes);
 }
 
 #[test]
@@ -262,22 +265,27 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
     let (layout, _) = super::super::validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
     let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-    resources.shadow_image_bytes = 0;
+    set_cache_capacity(0);
     super::super::render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources)
         .unwrap();
     super::super::unpremultiply::<false>(&mut limited);
     assert!(
         filtered.rgba == limited,
-        "a filtered shadow changed with a smaller image budget"
+        "a filtered shadow changed with the cache disabled"
     );
 }
 
 #[test]
-fn inset_and_rotated_box_shadows_use_the_general_path() {
+fn inset_signed_spread_and_zero_blur_use_a8_masks() {
     let mut shadow = shadow(PaintRect::new(14.0, 17.0, 150.0, 100.0), 12.0);
     shadow.inset = true;
-    assert!(ShadowGeometry::new(&shadow, 1.0).is_none());
+    shadow.spread_radius = 4.0;
+    let inset = ShadowGeometry::new(&shadow, 1.0).unwrap();
+    assert!(inset.key.inset);
+    assert!(record_shadow(&shadow, 1.0, None).1 > 0);
     shadow.inset = false;
-    shadow.transform.coefficients[1] = 0.25;
-    assert!(ShadowGeometry::new(&shadow, 1.0).is_none());
+    shadow.spread_radius = -4.0;
+    shadow.blur_radius = 0.0;
+    shadow.transform.coefficients[0] = 1.5;
+    assert!(record_shadow(&shadow, 1.0, None).1 > 0);
 }
