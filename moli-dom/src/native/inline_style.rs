@@ -2230,7 +2230,10 @@ mod tests {
             box_shorthand_value_components("env( test 0 1 , green) 1px"),
             Some(vec!["env(test 0 1, green)".to_owned(), "1px".to_owned()])
         );
-        assert_eq!(box_shorthand_value_components("env(test -1, green)"), None);
+        assert_eq!(
+            box_shorthand_value_components("env({test} -1, green)"),
+            None
+        );
     }
 
     #[test]
@@ -2277,7 +2280,7 @@ mod tests {
         );
         assert_eq!(top_level_comma_separated_component_values("1px,"), None);
         assert_eq!(
-            top_level_comma_separated_component_values("env(test -1, green)"),
+            top_level_comma_separated_component_values("env({test} -1, green)"),
             None
         );
     }
@@ -2311,7 +2314,9 @@ mod tests {
             Some(r#"env(test 0 1, green) / url("http://localhost/")"#)
         );
         assert_eq!(
-            normalize_cssom_component_value_serialization_with_spaced_slash("env(test -1, green)"),
+            normalize_cssom_component_value_serialization_with_spaced_slash(
+                "env({test} -1, green)"
+            ),
             None
         );
     }
