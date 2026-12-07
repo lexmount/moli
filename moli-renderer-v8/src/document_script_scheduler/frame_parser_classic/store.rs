@@ -109,32 +109,10 @@ impl FrameParserClassicScriptRunnerStore {
             .is_some_and(|runner| runner.discard_current_deferred_script_if_key(key))
     }
 
-    pub(crate) fn current_parser_blocking_stylesheet_signatures(
-        &self,
-        owner: FrameDocumentOwner,
-    ) -> Option<
-        &std::collections::HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
-    > {
-        self.documents
-            .get(&owner)?
-            .current_parser_blocking_stylesheet_signatures()
-    }
-
     pub(crate) fn has_current_parser_blocking_script(&self, owner: FrameDocumentOwner) -> bool {
         self.documents
             .get(&owner)
             .is_some_and(FrameParserClassicScriptRunner::has_current_parser_blocking_script)
-    }
-
-    pub(crate) fn current_deferred_stylesheet_signatures(
-        &self,
-        owner: FrameDocumentOwner,
-    ) -> Option<
-        &std::collections::HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
-    > {
-        self.documents
-            .get(&owner)?
-            .current_deferred_stylesheet_signatures()
     }
 
     pub(crate) fn begin_ready_execution(

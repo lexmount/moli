@@ -65,8 +65,8 @@ pub(crate) use self::frame_module_script_owner::{
 };
 pub(crate) use self::frame_parser_classic::{
     FrameParserClassicScriptItem, FrameParserClassicScriptRunnerStore,
-    external_pending_frame_parser_classic_script_item_with_blocking_signatures,
-    inline_frame_parser_classic_script_item_with_blocking_signatures,
+    external_pending_frame_parser_classic_script_item_with_load_delay,
+    inline_frame_parser_classic_script_item_with_load_delay,
 };
 pub(crate) use self::frame_parser_deferred_order::{
     FrameParserDeferredScriptKind, FrameParserDeferredScriptOrderEntry,
@@ -293,22 +293,9 @@ impl<
     pub(super) fn accept_parser_ordered_module_script(
         &mut self,
         script: &PreparedScript,
-        blocking_stylesheet_signatures: std::collections::HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
     ) -> Option<ParserPendingScriptKey> {
         self.parser_runner
-            .accept_parser_ordered_module_script(script, blocking_stylesheet_signatures)
-    }
-
-    pub(super) fn module_script_blocking_stylesheet_signatures(
-        &self,
-        key: ParserPendingScriptKey,
-    ) -> Option<
-        &std::collections::HashSet<crate::stylesheet_blocking::DocumentBlockingStylesheetSignature>,
-    > {
-        self.parser_runner
-            .module_script_blocking_stylesheet_signatures(key)
+            .accept_parser_ordered_module_script(script)
     }
 
     pub(super) fn watch_module_script(&mut self, key: ParserPendingScriptKey) -> bool {

@@ -96,6 +96,18 @@ impl ScriptVm {
                 "child script executor received another child-frame task kind"
             ));
         };
+        if self
+            ._context_host
+            .borrow_mut()
+            .defer_child_document_script_ready_for_stylesheets(target)
+        {
+            return Ok(ChildDocumentScriptReadyRunOutcome::Applied(
+                ChildDocumentScriptRunOutcome::new(
+                    DocumentScriptExecutionOutcome::NoProgress,
+                    ChildDocumentScriptActivity::NoScriptOrEvent,
+                ),
+            ));
+        }
         let work = self
             ._context_host
             .borrow_mut()

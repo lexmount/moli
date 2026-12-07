@@ -133,9 +133,6 @@ impl PageScriptHost {
         &mut self,
         handle: DomHandle,
         script_handle: DomHandle,
-        blocking_stylesheet_signatures: std::collections::HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
         mut script: PreparedScript,
     ) -> bool {
         if !self.child_browsing_contexts.contains_key(&handle) {
@@ -187,11 +184,8 @@ impl PageScriptHost {
         let (registered_pending_script_id, accepted, queued_ready_work) = if parser_ordered {
             match self
                 .child_document_script_schedulers
-                .accept_parser_ordered_module_script(
-                    owner.document_owner(),
-                    &script,
-                    blocking_stylesheet_signatures,
-                ) {
+                .accept_parser_ordered_module_script(owner.document_owner(), &script)
+            {
                 Some(pending_script_id) => (pending_script_id, true, false),
                 None => (pending_script_id, false, false),
             }

@@ -222,6 +222,7 @@ fn child_parser_classic_script_item_from_runner_slot_for_test(
             1,
             NodeId::new(2),
         ),
+        None,
     );
     context.source_load_owner = source_load_owner;
     crate::parser_script::item::ParserClassicScriptRunnerItem::from_slot_for_test(

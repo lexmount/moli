@@ -3,6 +3,10 @@ use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
     document_runtime::DomHandle,
     document_script_scheduler::FrameDocumentStylesheetAdmission,
+    dom::{
+        NodeId,
+        native::{DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind},
+    },
     frame_owner_model::{DocumentLoadDelayTokenId, FrameDocumentOwner, FrameDocumentTaskOwner},
     native_bridge::{OwnerDispatchScope, WindowExecutionContextOwner},
     stylesheet_blocking::{
@@ -14,6 +18,48 @@ use crate::{
 use futures_util::future::Either;
 
 impl PageScriptHost {
+    pub(in crate::native_bridge::context_host) fn revoke_changed_child_parser_stylesheets(
+        &mut self,
+        changes: &[DomStylesheetOwnerChange],
+    ) -> (Vec<DomHandle>, Vec<FrameDocumentOwner>) {
+        let mut owners = Vec::new();
+        let mut affected_documents = Vec::new();
+        for change in changes {
+            let owner = change.owner();
+            if let DomStylesheetOwnerChangeKind::Attribute {
+                namespace,
+                local_name,
+            } = change.kind()
+                && (namespace.is_some()
+                    || !crate::document_runtime::attribute_reprocesses_connected_stylesheet(
+                        local_name,
+                        self.dom_host().is_inline_style_sheet_owner(owner),
+                    ))
+            {
+                continue;
+            }
+            if !owners.contains(&owner) {
+                owners.push(owner);
+                affected_documents.extend(
+                    self.frame_document_stylesheets
+                        .invalidate_owner(NodeId::new(owner.index())),
+                );
+            }
+        }
+        (owners, affected_documents)
+    }
+
+    pub(in crate::native_bridge::context_host) fn queue_child_parsers_after_stylesheet_changes(
+        &mut self,
+        mut affected_documents: Vec<FrameDocumentOwner>,
+    ) {
+        affected_documents.sort_unstable();
+        affected_documents.dedup();
+        for owner in affected_documents {
+            self.queue_child_parser_after_stylesheet_change(owner);
+        }
+    }
+
     pub(in crate::native_bridge::context_host) fn accept_child_parser_stylesheet_inputs(
         &mut self,
         child_handle: DomHandle,
@@ -318,7 +364,9 @@ impl PageScriptHost {
             return;
         }
 
-        if self.queue_current_child_parser_blocking_script_if_ready(completion.child_handle) {
+        if self.requeue_child_scripts_after_stylesheets(completion.owner.document_owner())
+            || self.queue_current_child_parser_blocking_script_if_ready(completion.child_handle)
+        {
             return;
         }
         if self.queue_next_child_parser_deferred_script_if_ready(

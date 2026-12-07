@@ -129,21 +129,6 @@ impl FrameDocumentStylesheetStore {
         })
     }
 
-    pub(crate) fn blocks_signatures<'a>(
-        &self,
-        owner: FrameDocumentOwner,
-        signatures: impl IntoIterator<Item = &'a DocumentBlockingStylesheetSignature>,
-    ) -> bool {
-        let Some(entries) = self.documents.get(&owner) else {
-            return false;
-        };
-        signatures.into_iter().any(|signature| {
-            entries
-                .get(signature)
-                .is_some_and(|entry| entry.blocks_scripts())
-        })
-    }
-
     pub(crate) fn has_pending(&self, owner: FrameDocumentOwner) -> bool {
         self.documents
             .get(&owner)
@@ -230,7 +215,6 @@ mod tests {
             store.discover(owner, &input, None, || Some(token)),
             FrameDocumentStylesheetAdmission::Start(acquired) if acquired == token
         ));
-        assert!(!store.blocks_signatures(owner, [input.signature()]));
         assert!(!store.has_pending(owner));
         assert_eq!(
             store
@@ -266,14 +250,14 @@ mod tests {
             ),
             "duplicate stylesheet discovery should join the original owner entry"
         );
-        assert!(store.blocks_signatures(owner, [input.signature()]));
+        assert!(store.has_pending(owner));
         assert_eq!(
             store
                 .take_completion(owner, input.signature(), load_delay_token)
                 .map(|done| done.load_delay_token),
             Some(load_delay_token)
         );
-        assert!(!store.blocks_signatures(owner, [input.signature()]));
+        assert!(!store.has_pending(owner));
         assert!(
             store
                 .take_completion(owner, input.signature(), load_delay_token)
@@ -296,7 +280,7 @@ mod tests {
                 .is_none(),
             "retired owner completion must not update replacement readiness"
         );
-        assert!(store.blocks_signatures(replacement_owner, [input.signature()]));
+        assert!(store.has_pending(replacement_owner));
     }
 
     #[test]
@@ -369,7 +353,7 @@ mod tests {
                 .take_completion(owner, first.signature(), first_token)
                 .is_none()
         );
-        assert!(store.blocks_signatures(owner, [later.signature()]));
+        assert!(store.has_pending(owner));
         let done = store
             .take_completion(owner, later.signature(), later_token)
             .unwrap();

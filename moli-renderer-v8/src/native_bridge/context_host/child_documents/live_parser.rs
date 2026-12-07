@@ -225,6 +225,9 @@ impl ParserMutationEffectConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
 
             // Admit the resource while this parser element is inserted/finished,
             // before a later meta can become policy for an earlier request.
+            let (_, affected_documents) = self
+                .host
+                .revoke_changed_child_parser_stylesheets(effects.stylesheet_owners().changes());
             let stylesheet_inputs = effects
                 .stylesheet_owners()
                 .changes()
@@ -246,6 +249,8 @@ impl ParserMutationEffectConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
                 self.host
                     .accept_child_parser_stylesheet_inputs(child, owner, stylesheet_inputs);
             }
+            self.host
+                .queue_child_parsers_after_stylesheet_changes(affected_documents);
         }
     }
 
@@ -641,6 +646,49 @@ enum ScriptDisposition {
 }
 
 impl PageScriptHost {
+    /// Refresh stylesheet subscriptions before making the child parser runnable.
+    /// Eligibility is read after the DOM and its stylesheet policy are up to date.
+    pub(crate) fn reconcile_child_parser_stylesheet_owner_changes(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        changes: &[DomStylesheetOwnerChange],
+    ) {
+        let (owners, affected_documents) = self.revoke_changed_child_parser_stylesheets(changes);
+        for stylesheet in owners {
+            let Some(document) = self.dom_host().owner_document_handle(stylesheet) else {
+                continue;
+            };
+            let Some(child_handle) = self.child_browsing_context_host_for_document_handle(document)
+            else {
+                continue;
+            };
+            let Some(owner) = self.current_child_document_task_owner(child_handle) else {
+                continue;
+            };
+            let document_owner = owner.document_owner();
+            if !self.dom_host().is_connected(stylesheet)
+                || !(affected_documents.contains(&document_owner)
+                    || self.child_document_parsers.contains(document_owner)
+                    || self
+                        .frame_parser_deferred_script_order
+                        .head(document_owner)
+                        .is_some())
+            {
+                continue;
+            }
+            let view = ChildFrameLiveParserOwner::new(self, scope, document);
+            let input =
+                crate::stylesheet_blocking::document_owned_stylesheet_discovery_input_for_node(
+                    &view,
+                    crate::dom::NodeId::new(stylesheet.index()),
+                );
+            if let Some(input) = input {
+                self.accept_child_parser_stylesheet_inputs(child_handle, owner, vec![input]);
+            }
+        }
+        self.queue_child_parsers_after_stylesheet_changes(affected_documents);
+    }
+
     fn suspend_live_child_parser(parser: &mut DocumentParserSession, cause: ParserSuspensionCause) {
         let _ = parser.suspend(cause);
     }
@@ -837,19 +885,20 @@ impl PageScriptHost {
             ParserScriptHandoff::BlockingClassic {
                 node_id,
                 start_line,
-                blocking_signatures_before,
                 script,
                 ..
             } => {
-                let waits_for_stylesheets = !blocking_signatures_before.is_empty();
+                let waits_for_stylesheets = self
+                    .current_child_document_task_owner(child_handle)
+                    .is_some_and(|owner| {
+                        self.frame_document_stylesheets
+                            .has_pending(owner.document_owner())
+                    });
                 let queued = self.push_child_parser_classic_script_for_current_document(
                     child_handle,
                     document_handle,
                     ChildParserClassicScriptCandidate::from_parser_handoff(
-                        node_id,
-                        start_line,
-                        blocking_signatures_before,
-                        script,
+                        node_id, start_line, script,
                     ),
                 );
                 if let Some(queued) = queued {
@@ -883,7 +932,6 @@ impl PageScriptHost {
             ParserScriptHandoff::NonAsyncPostParse {
                 node_id,
                 start_line,
-                blocking_signatures_before,
                 script,
                 ..
             } => self.queue_live_child_parser_non_async_post_parse_script_handoff(
@@ -891,7 +939,6 @@ impl PageScriptHost {
                 document_handle,
                 node_id,
                 start_line,
-                blocking_signatures_before,
                 script,
             ),
             ParserScriptHandoff::ImportMap {
@@ -968,7 +1015,6 @@ impl PageScriptHost {
             return self.queue_live_child_parser_post_parse_module_handoff(
                 child_handle,
                 script_handle,
-                Default::default(),
                 script,
             );
         }
@@ -994,9 +1040,6 @@ impl PageScriptHost {
         &mut self,
         child_handle: DomHandle,
         script_handle: DomHandle,
-        blocking_stylesheet_signatures: std::collections::HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
         script: crate::planning::PreparedScript,
     ) -> ScriptDisposition {
         if script.kind != ScriptKind::Module {
@@ -1005,7 +1048,6 @@ impl PageScriptHost {
         if !self.queue_child_parser_module_root_for_current_document(
             child_handle,
             script_handle,
-            blocking_stylesheet_signatures,
             script,
         ) {
             return ScriptDisposition::AdmissionFailed { script_handle };
@@ -1022,16 +1064,12 @@ impl PageScriptHost {
         document_handle: DomHandle,
         script_handle: DomHandle,
         start_line: u64,
-        blocking_stylesheet_signatures: std::collections::HashSet<
-            crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
-        >,
         script: crate::planning::PreparedScript,
     ) -> ScriptDisposition {
         if script.kind == ScriptKind::Module {
             return self.queue_live_child_parser_post_parse_module_handoff(
                 child_handle,
                 script_handle,
-                blocking_stylesheet_signatures,
                 script,
             );
         }
@@ -1048,7 +1086,6 @@ impl PageScriptHost {
                 ChildParserClassicScriptCandidate::from_deferred_handoff(
                     script_handle,
                     start_line,
-                    blocking_stylesheet_signatures,
                     script,
                 ),
             )

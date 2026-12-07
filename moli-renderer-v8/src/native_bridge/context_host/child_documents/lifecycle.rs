@@ -70,10 +70,13 @@ impl PageScriptHost {
             .is_ok()
     }
 
-    pub(in crate::native_bridge::context_host) fn queue_child_parser_after_stylesheet_revocation(
+    pub(in crate::native_bridge::context_host) fn queue_child_parser_after_stylesheet_change(
         &mut self,
         document_owner: FrameDocumentOwner,
     ) {
+        if self.frame_document_stylesheets.has_pending(document_owner) {
+            return;
+        }
         let Some((child_handle, owner)) = self
             .frame_owner_store
             .current_child_document_task_target(document_owner)
@@ -94,7 +97,9 @@ impl PageScriptHost {
                     realm.realm_id(),
                 );
             }
-        } else if !self.queue_current_child_parser_blocking_script_if_ready(child_handle) {
+        } else if !self.requeue_child_scripts_after_stylesheets(document_owner)
+            && !self.queue_current_child_parser_blocking_script_if_ready(child_handle)
+        {
             self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner);
         }
     }

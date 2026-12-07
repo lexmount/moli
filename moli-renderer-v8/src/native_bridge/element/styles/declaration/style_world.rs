@@ -337,11 +337,7 @@ pub(super) fn active_stylesheet_handles(
             let Some(element) = runtime.dom_host().node(*handle).and_then(Node::as_element) else {
                 return false;
             };
-            let style = element.is_inline_style_element()
-                && runtime
-                    .dom_host()
-                    .get_attribute(*handle, "disabled")
-                    .is_none();
+            let style = element.is_inline_style_element();
             let link =
                 element.is_html_element("link") && link_stylesheet_is_enabled(runtime, *handle);
             (style || link)

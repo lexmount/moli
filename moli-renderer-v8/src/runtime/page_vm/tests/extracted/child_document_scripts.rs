@@ -291,36 +291,55 @@ async fn page_vm_child_parser_removing_body_stylesheet_resumes_tokenizer() {
     child_parser_removes_pending_stylesheet(true).await;
 }
 
-async fn hold_child_stylesheet_response() -> (
-    Url,
-    oneshot::Receiver<()>,
-    oneshot::Sender<()>,
-    JoinHandle<()>,
-) {
+struct HeldChildStylesheet {
+    request: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
+
+async fn hold_child_stylesheet_responses(
+    paths: &[&'static str],
+) -> (Url, Vec<HeldChildStylesheet>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (request_seen, request) = oneshot::channel();
-    let (release, response) = oneshot::channel();
+    let mut gates = Vec::new();
+    let mut responses = Vec::new();
+    for &path in paths {
+        let (request_seen, request) = oneshot::channel();
+        let (release, response) = oneshot::channel();
+        gates.push(HeldChildStylesheet { request, release });
+        responses.push((path, request_seen, response));
+    }
     let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let head = read_http_request_head(&mut stream).await.unwrap();
-        assert!(head.starts_with("GET /held.css "));
-        request_seen.send(()).unwrap();
-        if response.await.is_err() {
-            return;
+        let mut connections = tokio::task::JoinSet::new();
+        for (path, request_seen, response) in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            connections.spawn(async move {
+                let head = read_http_request_head(&mut stream).await.unwrap();
+                assert!(head.starts_with(&format!("GET {path} ")), "{head}");
+                request_seen.send(()).unwrap();
+                if response.await.is_err() {
+                    return;
+                }
+                let body = format!(":root {{ --held-import: {path}; }}");
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            });
         }
-        stream
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
+        while let Some(result) = connections.join_next().await {
+            result.unwrap();
+        }
     });
     let url = Url::parse(&format!("http://{address}/page")).unwrap();
-    (url, request, release, server)
+    (url, gates, server)
 }
 
 async fn child_parser_removes_pending_stylesheet(in_body: bool) {
     run_page_vm_async_test(async move {
-        let (url, request, release, server) = hold_child_stylesheet_response().await;
+        let (url, mut gates, server) = hold_child_stylesheet_responses(&["/held.css"]).await;
+        let HeldChildStylesheet { request, release } = gates.pop().unwrap();
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
         let local_executor = page_vm.local_executor.clone();
@@ -413,8 +432,48 @@ testFrame.srcdoc = `{entry}
 
 #[tokio::test]
 async fn page_vm_child_parser_style_disabled_attribute_keeps_import_blocking() {
+    child_parser_reprocesses_held_import("held.setAttribute('disabled', '')", false, None).await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_style_type_change_keeps_import_blocking() {
+    child_parser_reprocesses_held_import("held.setAttribute('type', 'text/css')", false, None)
+        .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_style_contents_rebind_the_import_blocker() {
+    child_parser_reprocesses_held_import(
+        "held.textContent = '@import url(/replacement.css);'",
+        true,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_rechecks_stylesheets_before_running_a_queued_script() {
+    child_parser_reprocesses_held_import(
+        "held.type = 'text/plain'; held.textContent = '@import url(/replacement.css);'; held.type = 'text/css';",
+        true,
+        Some(ChildFrameSemanticTurnKind::DocumentScriptReady),
+    ).await;
+}
+
+async fn child_parser_reprocesses_held_import(
+    mutation: &'static str,
+    replaces_import: bool,
+    queued_turn: Option<ChildFrameSemanticTurnKind>,
+) {
     run_page_vm_async_test(async move {
-        let (url, request, release, server) = hold_child_stylesheet_response().await;
+        let mut paths = vec!["/held.css"];
+        if replaces_import {
+            paths.push("/replacement.css");
+        }
+        let (url, gates, server) = hold_child_stylesheet_responses(&paths).await;
+        let mut gates = gates.into_iter();
+        let original = gates.next().unwrap();
+        let replacement = gates.next();
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
         let local_executor = page_vm.local_executor.clone();
@@ -428,7 +487,10 @@ globalThis.ranChildScript = false;
 globalThis.testFrame = document.createElement('iframe');
 testFrame.srcdoc = `<head>
   <style id="held">@import url("/held.css");</style>
-  <script>parent.ranChildScript = true;<\/script>
+  <script>
+    parent.ranChildScript = true;
+    parent.importSeenByScript = getComputedStyle(document.documentElement).getPropertyValue('--held-import').trim();
+  <\/script>
 </head>`;
 (document.body || document.documentElement).append(testFrame);
 "#,
@@ -439,43 +501,46 @@ testFrame.srcdoc = `<head>
                     "child with pending style import",
                 )
                 .await;
-                run_expected_child_realm_materialization_for_wait(
-                    &mut page_vm,
-                    "child style import",
-                )
-                .await;
-                tokio::time::timeout(Duration::from_secs(10), request)
+                run_expected_child_realm_materialization_for_wait(&mut page_vm, "child style import").await;
+                tokio::time::timeout(Duration::from_secs(10), original.request)
                     .await
                     .expect("the child must request the style import")
                     .unwrap();
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
 
-                page_vm.vm_mut().eval(
-                    "testFrame.contentDocument.getElementById('held').setAttribute('disabled', '')",
-                )?;
+                page_vm.vm_mut().eval(&format!(
+                    "{{ const held = testFrame.contentDocument.getElementById('held'); {mutation} }}"
+                ))?;
                 assert_eq!(
-                    page_vm
-                        .run_next_child_frame_task_source_for_semantic_test()
-                        .await,
-                    None,
-                    "the style content attribute must leave the script waiting for its import"
+                    page_vm.run_next_child_frame_task_source_for_semantic_test().await,
+                    queued_turn,
                 );
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
 
-                release.send(()).unwrap();
-                let completion = take_child_stylesheet_test_completion(&mut page_vm).await;
-                assert!(matches!(
-                    completion.terminal(),
-                    RendererPageResourceTerminal::ChildBlockingStylesheet { .. }
-                ));
-                page_vm.apply_selected_page_resource_completion_turn(completion)?;
+                let expected_import = if let Some(replacement) = replacement {
+                    tokio::time::timeout(Duration::from_secs(10), replacement.request)
+                        .await
+                        .expect("the child must request the replacement import before the original completes")
+                        .unwrap();
+                    original.release.send(()).unwrap();
+                    apply_held_import_completion(&mut page_vm).await?;
+                    assert_eq!(page_vm.run_next_child_frame_task_source_for_semantic_test().await, None);
+                    assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
+                    replacement.release.send(()).unwrap();
+                    "/replacement.css"
+                } else {
+                    original.release.send(()).unwrap();
+                    "/held.css"
+                };
+                apply_held_import_completion(&mut page_vm).await?;
                 run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                     &mut page_vm,
                     ChildFrameSemanticTurnKind::DocumentScriptReady,
-                    "run the parser-blocking script after the import completes",
+                    "run the parser-blocking script after the current import completes",
                 )
                 .await;
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "true");
+                assert_eq!(page_vm.vm_mut().eval("importSeenByScript")?, expected_import);
                 Ok::<_, anyhow::Error>(())
             })
             .await
@@ -483,6 +548,16 @@ testFrame.srcdoc = `<head>
         server.await.unwrap();
     })
     .await;
+}
+
+async fn apply_held_import_completion(page_vm: &mut PageVm) -> anyhow::Result<()> {
+    let completion = take_child_stylesheet_test_completion(page_vm).await;
+    assert!(matches!(
+        completion.terminal(),
+        RendererPageResourceTerminal::ChildBlockingStylesheet { .. }
+    ));
+    page_vm.apply_selected_page_resource_completion_turn(completion)?;
+    Ok(())
 }
 
 #[tokio::test]

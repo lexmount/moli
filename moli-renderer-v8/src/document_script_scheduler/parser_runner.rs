@@ -298,17 +298,8 @@ impl<Target, ParserModuleGraphFailure> ParserScriptRunner<Target, ParserModuleGr
     pub(super) fn accept_parser_ordered_module_script(
         &mut self,
         script: &PreparedScript,
-        blocking_stylesheet_signatures: HashSet<DocumentBlockingStylesheetSignature>,
     ) -> Option<ParserPendingScriptKey> {
-        self.module_scripts
-            .accept_parser_ordered(script, blocking_stylesheet_signatures)
-    }
-
-    pub(super) fn module_script_blocking_stylesheet_signatures(
-        &self,
-        key: ParserPendingScriptKey,
-    ) -> Option<&HashSet<DocumentBlockingStylesheetSignature>> {
-        self.module_scripts.blocking_stylesheet_signatures(key)
+        self.module_scripts.accept_parser_ordered(script)
     }
 
     pub(super) fn notify_module_tree_load_finished(
@@ -376,10 +367,7 @@ impl<Target, ParserModuleGraphFailure> ParserScriptRunner<Target, ParserModuleGr
                     return None;
                 }
                 if script.kind == ScriptKind::Module {
-                    let Some(module_key) = self.accept_parser_ordered_module_script(
-                        &script,
-                        blocking_signatures_before.clone(),
-                    ) else {
+                    let Some(module_key) = self.accept_parser_ordered_module_script(&script) else {
                         tracing::warn!(
                             parser_position = key.parser_position(),
                             script_node_id = ?key.script_node_id(),
