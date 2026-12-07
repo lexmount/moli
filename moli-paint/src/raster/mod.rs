@@ -11,6 +11,8 @@
 
 mod filters;
 mod shadows;
+#[cfg(feature = "pdf")]
+pub(crate) use shadows::box_shadow_bounds;
 mod svg_filter;
 mod svg_image;
 #[cfg(test)]
@@ -26,7 +28,9 @@ use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
-use moli_layout::{PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot};
+use moli_layout::{
+    PaintBoxShadow, PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot,
+};
 use peniko::kurbo::{Affine, Rect, Shape};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
@@ -38,8 +42,8 @@ use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
 use svg_image::SvgImageRasterCache;
 
-/// Maximum estimated RGBA bytes simultaneously owned by the output and nested
-/// filter surfaces in one raster call.
+/// Maximum estimated bytes simultaneously owned by the output, filters and
+/// shadow masks in one raster call.
 pub const MAX_TRANSIENT_RASTER_BYTES: usize = 256 * 1024 * 1024;
 
 /// The device-pixel dimensions and storage size of a tightly packed 32-bit target.
@@ -470,6 +474,21 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
     );
 }
 
+pub(crate) fn paint_box_shadow(
+    scene: &mut impl PaintScene,
+    shadow: &PaintBoxShadow,
+    scale: f64,
+    input: Rect,
+) -> Result<(), PaintError> {
+    shadows::paint_box_shadow(
+        scene,
+        shadow,
+        scale,
+        input,
+        &mut RasterPaintResources::new(0),
+    )
+}
+
 struct RasterPaintResources {
     shadow_masks: std::collections::HashSet<u64>,
     svg_images: Option<SvgImageRasterCache>,
@@ -535,15 +554,8 @@ fn paint_fragment_stream(
     while index < fragments.len() {
         let fragment = &fragments[index];
         let input = filter_inputs.last().map_or(output, |&(_, input)| input);
-        if let PaintFragment::BoxShadow(shadow) = fragment
-            && shadows::paint_masked_shadow(
-                scene,
-                shadow,
-                scale,
-                filter_inputs.is_empty().then_some(output),
-                resources,
-            )?
-        {
+        if let PaintFragment::BoxShadow(shadow) = fragment {
+            shadows::paint_box_shadow(scene, shadow, scale, input, resources)?;
             index += 1;
             continue;
         }

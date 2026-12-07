@@ -407,9 +407,8 @@ where
         {
             return PaintCullBounds::Unbounded;
         }
-        // Match the software rasterizer's deliberately conservative shadow
-        // clip. Keeping the same four-sigma blur guard makes the culler unable
-        // to discard any pixels the backend could still touch.
+        // Bound both the blur footprint and fractional edge coverage before
+        // the device scale and transform are applied by the renderer.
         let spread = shadow.spread_radius.max(0.0);
         let blur = shadow.blur_radius.max(0.0);
         let extent = spread + blur * 4.0 + shadow.offset.x.hypot(shadow.offset.y) + 1.0;

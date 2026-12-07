@@ -6,20 +6,22 @@
 mod blur;
 #[cfg(test)]
 mod tests;
+mod tile;
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use anyrender::{AlphaMask, PaintScene};
 use anyrender_vello_cpu::MaskRasterizer;
 use moli_layout::{PaintBoxShadow, PaintCornerRadii, PaintCornerRadius};
-use peniko::kurbo::{Affine, Rect, Vec2};
+use peniko::kurbo::{Affine, BezPath, Rect, Vec2};
 use peniko::{Color, Fill};
 
 use self::blur::MaskBlur;
 use super::RasterPaintResources;
 use crate::PaintError;
 use crate::geometry::{
-    device_transform, normalize_radii, outset_radii, rect_path, rounded_rect_path, to_backend_rect,
+    device_transform, finite_nonnegative, finite_or_zero, normalize_radii, outset_radii, rect_path,
+    rounded_rect_path, to_backend_rect,
 };
 use crate::scene::to_backend_color;
 
@@ -96,46 +98,55 @@ struct MaskKey {
 }
 
 struct ShadowGeometry {
-    key: MaskKey,
+    // Each axis is sampled independently before the CSS transform is applied.
+    to_device: Affine,
+    caster: Rect,
+    radii: PaintCornerRadii,
+    blurs: (MaskBlur, MaskBlur),
     ink: Rect,
     border: Rect,
     border_radii: PaintCornerRadii,
+    inset: bool,
 }
 
 impl ShadowGeometry {
     fn new(shadow: &PaintBoxShadow, scale: f64) -> Option<Self> {
         let rect = to_backend_rect(shadow.rect)?;
         let device = device_transform(shadow.transform, scale);
-        let [sx, yx, xy, sy, _, _] = device.as_coeffs();
-        if !shadow.transform.is_finite()
-            || !shadow.offset.x.is_finite()
-            || !shadow.offset.y.is_finite()
-            || !shadow.spread_radius.is_finite()
-            || sx <= 0.0
-            || sy <= 0.0
-            || yx != 0.0
-            || xy != 0.0
-        {
-            return None;
-        }
-        let blur_x = MaskBlur::new(f64::from(shadow.blur_radius) * sx * 0.5)?;
-        let blur_y = MaskBlur::new(f64::from(shadow.blur_radius) * sy * 0.5)?;
-        let spread = if shadow.inset {
-            -shadow.spread_radius
+        let [a, b, c, d, _, _] = device.as_coeffs();
+        let (plane, to_device) = if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
+            (device, Affine::IDENTITY)
         } else {
-            shadow.spread_radius
+            // The rows of the inverse sample transform have unit length.
+            // This bounds the source footprint of a device tile under shear
+            // and near-singular transforms, as well as rotation and reflection.
+            let det = device.determinant().abs();
+            let sx = det / c.hypot(d);
+            let sy = det / a.hypot(b);
+            let inverse = Affine::scale_non_uniform(sx.recip(), sy.recip());
+            let to_device = device * inverse;
+            if !to_device.is_finite() || !to_device.inverse().is_finite() {
+                return None;
+            }
+            (Affine::scale_non_uniform(sx, sy), to_device)
         };
+        let [sx, _, _, sy, _, _] = plane.as_coeffs();
+        let sigma = f64::from(finite_nonnegative(shadow.blur_radius)) * 0.5;
+        let blur_x = MaskBlur::new(sigma * sx);
+        let blur_y = MaskBlur::new(sigma * sy);
+        let spread = finite_or_zero(shadow.spread_radius) * if shadow.inset { -1.0 } else { 1.0 };
         let shadow_rect = rect.inflate(f64::from(spread), f64::from(spread));
-        if shadow_rect.width() <= 0.0 || shadow_rect.height() <= 0.0 {
-            return None;
-        }
         let offset = Vec2::new(
-            f64::from(shadow.offset.x) * sx,
-            f64::from(shadow.offset.y) * sy,
+            f64::from(finite_or_zero(shadow.offset.x)) * sx,
+            f64::from(finite_or_zero(shadow.offset.y)) * sy,
         );
-        let border = device.transform_rect_bbox(rect);
-        let caster = device.transform_rect_bbox(shadow_rect) + offset;
-        if !border.is_finite() || !caster.is_finite() || caster.is_zero_area() {
+        let border = plane.transform_rect_bbox(rect);
+        let caster = if shadow_rect.width() <= 0.0 || shadow_rect.height() <= 0.0 {
+            Rect::ZERO
+        } else {
+            plane.transform_rect_bbox(shadow_rect) + offset
+        };
+        if !border.is_finite() || !caster.is_finite() || border.is_zero_area() {
             return None;
         }
 
@@ -149,44 +160,64 @@ impl ShadowGeometry {
             sx,
             sy,
         );
-        let halo_x = blur_x.radius();
-        let halo_y = blur_y.radius();
-        let x = MaskAxis::new(
-            caster.x0,
-            caster.x1,
-            radii.top_left.x.max(radii.bottom_left.x),
-            radii.top_right.x.max(radii.bottom_right.x),
-            halo_x,
-        )?;
-        let y = MaskAxis::new(
-            caster.y0,
-            caster.y1,
-            radii.top_left.y.max(radii.top_right.y),
-            radii.bottom_left.y.max(radii.bottom_right.y),
-            halo_y,
-        )?;
-        if x.length().checked_mul(y.length())? > MAX_MASK_BYTES {
-            return None;
-        }
-        let ink = Rect::new(
-            caster.x0.floor(),
-            caster.y0.floor(),
-            caster.x1.ceil(),
-            caster.y1.ceil(),
-        )
-        .inflate(halo_x as f64, halo_y as f64);
         Some(Self {
-            key: MaskKey {
-                radii,
-                blur_x,
-                blur_y,
-                x,
-                y,
-                inset: shadow.inset,
-            },
-            ink,
+            to_device,
+            caster,
+            radii,
+            blurs: (blur_x, blur_y),
+            ink: caster
+                .expand()
+                .inflate(blur_x.radius() as f64, blur_y.radius() as f64),
             border,
             border_radii,
+            inset: shadow.inset,
+        })
+    }
+
+    fn bounds(&self) -> Rect {
+        if self.inset { self.border } else { self.ink }
+    }
+
+    fn clip(&self) -> BezPath {
+        if self.inset {
+            rounded_rect_path(self.border, self.border_radii, true)
+        } else {
+            let outer = self.ink.union(self.border).inflate(1.0, 1.0);
+            let mut clip = rect_path(outer, true);
+            clip.extend(rounded_rect_path(self.border, self.border_radii, false));
+            clip
+        }
+    }
+
+    fn compact_key(&self) -> Option<MaskKey> {
+        // Transformed patch edges would be antialiased independently. Use
+        // device-clipped tiles for transformed shadows.
+        if self.to_device != Affine::IDENTITY {
+            return None;
+        }
+        let (blur_x, blur_y) = self.blurs;
+        let radii = self.radii;
+        let x = MaskAxis::new(
+            self.caster.x0,
+            self.caster.x1,
+            radii.top_left.x.max(radii.bottom_left.x),
+            radii.top_right.x.max(radii.bottom_right.x),
+            blur_x.radius(),
+        )?;
+        let y = MaskAxis::new(
+            self.caster.y0,
+            self.caster.y1,
+            radii.top_left.y.max(radii.top_right.y),
+            radii.bottom_left.y.max(radii.bottom_right.y),
+            blur_y.radius(),
+        )?;
+        (x.length().checked_mul(y.length())? <= MAX_MASK_BYTES).then_some(MaskKey {
+            radii,
+            blur_x,
+            blur_y,
+            x,
+            y,
+            inset: self.inset,
         })
     }
 }
@@ -230,17 +261,13 @@ impl ShadowMask {
             width as f64 - halo_x - key.x.far_phase,
             height as f64 - halo_y - key.y.far_phase,
         );
-        let path = rounded_rect_path(caster, key.radii, true);
-        let mut alpha = vec![0; width * height];
-        rasterizer.rasterize(
-            &path,
-            Fill::NonZero,
-            Affine::IDENTITY,
-            width as u16,
-            height as u16,
-            &mut alpha,
+        let mut alpha = rasterize_coverage(
+            caster,
+            key.radii,
+            (key.blur_x, key.blur_y),
+            Rect::new(0.0, 0.0, width as f64, height as f64),
+            rasterizer,
         );
-        key.blur_x.apply(key.blur_y, &mut alpha, width, height);
         if key.inset {
             for coverage in &mut alpha {
                 *coverage = 255 - *coverage;
@@ -282,38 +309,20 @@ impl ShadowMask {
         &self,
         scene: &mut impl PaintScene,
         geometry: &ShadowGeometry,
+        key: &MaskKey,
         color: Color,
         output: Option<Rect>,
         resources: &mut RasterPaintResources,
     ) -> Result<(), PaintError> {
-        let x = geometry
-            .key
-            .x
-            .destinations(geometry.ink.x0, geometry.ink.x1);
-        let y = geometry
-            .key
-            .y
-            .destinations(geometry.ink.y0, geometry.ink.y1);
-        let clip = if geometry.key.inset {
-            rounded_rect_path(geometry.border, geometry.border_radii, true)
-        } else {
-            let outer = geometry.ink.union(geometry.border).inflate(1.0, 1.0);
-            let mut clip = rect_path(outer, true);
-            clip.extend(rounded_rect_path(
-                geometry.border,
-                geometry.border_radii,
-                false,
-            ));
-            clip
-        };
-        scene.push_clip_layer(Affine::IDENTITY, &clip);
-        if geometry.key.inset {
+        let x = key.x.destinations(geometry.ink.x0, geometry.ink.x1);
+        let y = key.y.destinations(geometry.ink.y0, geometry.ink.y1);
+        if geometry.inset {
             let mut exterior =
                 rect_path(geometry.ink.union(geometry.border).inflate(1.0, 1.0), true);
             exterior.extend(rect_path(geometry.ink, false));
             scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &exterior);
         }
-        let result = self.patches.iter().try_for_each(|patch| {
+        self.patches.iter().try_for_each(|patch| {
             let dst = Rect::new(
                 x[patch.column],
                 y[patch.row],
@@ -333,10 +342,37 @@ impl ShadowMask {
                 );
             }
             Ok(())
-        });
-        scene.pop_layer();
-        result
+        })
     }
+}
+
+fn rasterize_coverage(
+    caster: Rect,
+    radii: PaintCornerRadii,
+    (blur_x, blur_y): (MaskBlur, MaskBlur),
+    area: Rect,
+    rasterizer: &mut MaskRasterizer,
+) -> Vec<u8> {
+    let (width, height) = (area.width() as usize, area.height() as usize);
+    let path = rounded_rect_path(caster - area.origin().to_vec2(), radii, true);
+    let mut alpha = vec![0; width * height];
+    rasterizer.rasterize(
+        &path,
+        Fill::NonZero,
+        Affine::IDENTITY,
+        width.try_into().expect("bounded mask width"),
+        height.try_into().expect("bounded mask height"),
+        &mut alpha,
+    );
+    blur_x.apply(blur_y, &mut alpha, width, height);
+    alpha
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn box_shadow_bounds(shadow: &PaintBoxShadow, scale: f64) -> Rect {
+    ShadowGeometry::new(shadow, scale).map_or(Rect::ZERO, |geometry| {
+        geometry.to_device.transform_rect_bbox(geometry.bounds())
+    })
 }
 
 struct ShadowCache {
@@ -378,60 +414,56 @@ impl ShadowCache {
     }
 }
 
-pub(super) fn paint_masked_shadow(
+pub(super) fn paint_box_shadow(
     scene: &mut impl PaintScene,
     shadow: &PaintBoxShadow,
     scale: f64,
-    output: Option<Rect>,
+    output: Rect,
     resources: &mut RasterPaintResources,
-) -> Result<bool, PaintError> {
+) -> Result<(), PaintError> {
     let color = to_backend_color(shadow.color);
-    if color.components[3] == 0.0 {
-        return Ok(true);
-    }
-    if shadow.blur_radius == 0.0
-        && shadow.spread_radius == 0.0
-        && shadow.offset.x == 0.0
-        && shadow.offset.y == 0.0
+    if color.components[3] == 0.0
+        || (shadow.blur_radius == 0.0
+            && shadow.spread_radius == 0.0
+            && shadow.offset.x == 0.0
+            && shadow.offset.y == 0.0)
     {
-        return Ok(true);
-    }
-    if let Some(rect) = to_backend_rect(shadow.rect) {
-        let spread = f64::from(if shadow.inset {
-            -shadow.spread_radius
-        } else {
-            shadow.spread_radius
-        });
-        if rect.width() + 2.0 * spread <= 0.0 || rect.height() + 2.0 * spread <= 0.0 {
-            if shadow.inset {
-                let clip = rounded_rect_path(
-                    rect,
-                    normalize_radii(shadow.radii, rect.width(), rect.height()),
-                    true,
-                );
-                scene.fill(
-                    Fill::NonZero,
-                    device_transform(shadow.transform, scale),
-                    color,
-                    None,
-                    &clip,
-                );
-            }
-            return Ok(true);
-        }
+        return Ok(());
     }
     let Some(geometry) = ShadowGeometry::new(shadow, scale) else {
-        return Ok(false);
+        return Ok(());
     };
-    let bounds = if shadow.inset {
-        geometry.border
-    } else {
-        geometry.ink
-    };
-    if output.is_some_and(|output| output.intersect(bounds).is_zero_area()) {
-        return Ok(true);
+    if geometry
+        .to_device
+        .transform_rect_bbox(geometry.bounds())
+        .intersect(output)
+        .is_zero_area()
+    {
+        return Ok(());
     }
-    let mask = SHADOWS.with_borrow_mut(|cache| cache.get(&geometry.key));
-    mask.paint(scene, &geometry, color, output, resources)?;
-    Ok(true)
+    if geometry.caster.is_zero_area() {
+        if geometry.inset {
+            scene.fill(
+                Fill::NonZero,
+                geometry.to_device,
+                color,
+                None,
+                &geometry.clip(),
+            );
+        }
+        return Ok(());
+    }
+
+    scene.push_clip_layer(geometry.to_device, &geometry.clip());
+    let result = if let Some(key) = geometry.compact_key() {
+        let mask = SHADOWS.with_borrow_mut(|cache| cache.get(&key));
+        mask.paint(scene, &geometry, &key, color, Some(output), resources)
+    } else {
+        SHADOWS.with_borrow_mut(|cache| {
+            let rasterizer = cache.scratch.get_or_insert_with(Default::default);
+            tile::paint(scene, &geometry, color, output, resources, rasterizer)
+        })
+    };
+    scene.pop_layer();
+    result
 }

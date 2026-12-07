@@ -646,15 +646,12 @@ fn fragment_bounds(
         PaintFragment::GlyphRun(run) => {
             return super::text::ink_bounds(snapshot, run, glyphs).map(Some);
         }
-        PaintFragment::BoxShadow(shadow) => (
-            super::rect(shadow.rect).inflate(
-                (shadow.blur_radius * 3.0 + shadow.spread_radius.abs() + shadow.offset.x.abs())
-                    as f64,
-                (shadow.blur_radius * 3.0 + shadow.spread_radius.abs() + shadow.offset.y.abs())
-                    as f64,
-            ),
-            shadow.transform,
-        ),
+        PaintFragment::BoxShadow(shadow) => {
+            let scale = f64::from(EFFECT_RASTER_SCALE);
+            return Ok(Some(Affine::scale(scale.recip()).transform_rect_bbox(
+                crate::raster::box_shadow_bounds(shadow, scale),
+            )));
+        }
         PaintFragment::TextShadow(shadow) => {
             let mut bounds = Rect::ZERO;
             for (i, g) in shadow.run.glyphs.iter().enumerate() {

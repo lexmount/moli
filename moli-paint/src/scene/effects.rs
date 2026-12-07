@@ -7,76 +7,11 @@
 // - crates/anyrender_svg (parsed SVG tree execution)
 // The source project is licensed MIT OR Apache-2.0.
 
-//! AnyRender box-shadow and supported filter commands.
+//! Lower supported CSS filters to AnyRender commands.
 
-use super::to_backend_color;
-use crate::geometry::{
-    average_radius, finite_nonnegative, finite_or_zero, normalize_radii, outset_radii, rect_path,
-    rounded_rect_path, to_backend_rect,
-};
-use anyrender::PaintScene;
+use crate::geometry::{finite_nonnegative, finite_or_zero};
 use anyrender::{Filter, filters::FilterEffect};
-use moli_layout::{PaintBoxShadow, PaintFilter};
-use peniko::kurbo::{Affine, Vec2};
-use peniko::{Color, Compose, Fill, Mix};
-use std::f64::consts::FRAC_1_SQRT_2;
-
-pub(crate) fn paint_box_shadow(
-    scene: &mut impl PaintScene,
-    shadow: &PaintBoxShadow,
-    device_transform: Affine,
-) {
-    let Some(rect) = to_backend_rect(shadow.rect) else {
-        return;
-    };
-    if shadow.color.alpha <= 0.0 {
-        return;
-    }
-    let spread = finite_nonnegative(shadow.spread_radius) as f64;
-    let blur = finite_nonnegative(shadow.blur_radius) as f64;
-    // CSS sets sigma to half the blur radius. Vello CPU's analytic shadow
-    // uses erf(distance / width), so its width is sqrt(2) times sigma.
-    let blur_width = blur * FRAC_1_SQRT_2;
-    let offset = Vec2::new(
-        f64::from(finite_or_zero(shadow.offset.x)),
-        f64::from(finite_or_zero(shadow.offset.y)),
-    );
-    let shadow_rect = rect.inflate(spread, spread);
-    let radii = normalize_radii(
-        outset_radii(shadow.radii, spread as f32),
-        shadow_rect.width(),
-        shadow_rect.height(),
-    );
-    let radius = average_radius(radii);
-    let transform = device_transform * Affine::translate(offset);
-    let color = to_backend_color(shadow.color);
-
-    if shadow.inset {
-        let clip = rounded_rect_path(
-            rect,
-            normalize_radii(shadow.radii, rect.width(), rect.height()),
-            true,
-        );
-        scene.push_layer(Mix::Normal, 1.0, device_transform, &clip, None, None);
-        scene.fill(Fill::NonZero, device_transform, color, None, &clip);
-        scene.push_layer(Compose::DestOut, 1.0, device_transform, &clip, None, None);
-        scene.draw_box_shadow(transform, shadow_rect, Color::WHITE, radius, blur_width);
-        scene.pop_layer();
-        scene.pop_layer();
-    } else {
-        let extent = spread + blur * 4.0 + offset.hypot() + 1.0;
-        let outer = rect.inflate(extent, extent);
-        let mut clip = rect_path(outer, true);
-        clip.extend(rounded_rect_path(
-            rect,
-            normalize_radii(shadow.radii, rect.width(), rect.height()),
-            false,
-        ));
-        scene.push_clip_layer(device_transform, &clip);
-        scene.draw_box_shadow(transform, shadow_rect, color, radius, blur_width);
-        scene.pop_layer();
-    }
-}
+use moli_layout::PaintFilter;
 
 pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
     let effect = match *filter {

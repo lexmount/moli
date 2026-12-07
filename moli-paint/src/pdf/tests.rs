@@ -202,6 +202,63 @@ fn shadows_masks_and_filtered_text_have_one_semantic_copy() {
     let doc = document(&snapshot, &options());
     assert_eq!(extracted(&doc, &[1, 2]), "Shadow Filtered");
 }
+
+#[test]
+fn tiled_box_shadow_pdf_mask_matches_the_screenshot() {
+    use moli_layout::{PaintBoxShadow, PaintCornerRadii, PaintCornerRadius};
+
+    let mut snapshot =
+        PaintSnapshot::new(PaintViewport::new(700, 330, 2.0), PaintColor::TRANSPARENT);
+    let shadow = PaintBoxShadow {
+        rect: PaintRect::new(35.25, 30.75, 630.0, 266.0),
+        radii: PaintCornerRadii::all(PaintCornerRadius::new(39.0, 14.0)),
+        color: PaintColor::new(0.21, 0.41, 0.55, 0.8),
+        offset: PaintPoint::new(-8.25, 12.0),
+        blur_radius: 44.0,
+        spread_radius: 13.0,
+        inset: true,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let ink = crate::raster::box_shadow_bounds(&shadow, 2.0);
+    let region = Affine::scale(2.0)
+        .transform_rect_bbox(Affine::scale(0.5).transform_rect_bbox(ink).expand());
+    snapshot.push_fragment(PaintFragment::BoxShadow(shadow));
+    let doc = document(
+        &snapshot,
+        &PdfOptions {
+            width: 700.0,
+            height: 330.0,
+            ..options()
+        },
+    );
+    let masks: Vec<_> = doc
+        .objects
+        .values()
+        .filter_map(|object| {
+            let image = object.as_stream().ok()?;
+            let id = image.dict.get(b"SMask").ok()?.as_reference().ok()?;
+            Some(doc.get_object(id).unwrap().as_stream().unwrap())
+        })
+        .collect();
+    assert_eq!(masks.len(), 1, "one bounded image holds the entire shadow");
+    let alpha = masks[0].decompressed_content().unwrap();
+    assert_eq!(alpha.len(), region.area() as usize);
+    assert!(alpha.iter().any(|&a| a > 30));
+
+    let screenshot = crate::raster_snapshot(&snapshot).unwrap();
+    let width = region.width() as usize;
+    for (row, alpha) in alpha.chunks_exact(width).enumerate() {
+        let start =
+            ((region.y0 as usize + row) * screenshot.width as usize + region.x0 as usize) * 4;
+        let screenshot_row = &screenshot.rgba[start..start + width * 4];
+        assert!(
+            alpha
+                .iter()
+                .zip(screenshot_row.as_chunks::<4>().0)
+                .all(|(&pdf, rgba)| pdf == rgba[3])
+        );
+    }
+}
 #[test]
 fn clips_exclude_off_page_text_and_dpr_does_not_change_pagination() {
     let mut snapshot = snapshot();

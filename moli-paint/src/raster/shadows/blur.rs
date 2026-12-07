@@ -7,18 +7,17 @@ pub(super) enum MaskBlur {
 }
 
 impl MaskBlur {
-    pub(super) fn new(sigma: f64) -> Option<Self> {
+    pub(super) fn new(sigma: f64) -> Self {
         // The large-blur windows and their summed 8-bit coverage must fit
-        // in a u32. Use the same supported sigma range as Skia's CPU blur.
-        if !(0.0..=135.0).contains(&sigma) {
-            return None;
-        }
+        // in a u32. Cap each axis at Skia's CPU sigma limit regardless of
+        // cache admission, tile size, or the area being repainted.
+        let sigma = sigma.min(135.0);
         if sigma < 2.0 {
-            Some(Self::Small(sigma))
+            Self::Small(sigma)
         } else {
             // SVG's three-box Gaussian approximation, also used by Skia.
             let window = (sigma * (0.75 * std::f64::consts::TAU.sqrt())).round() as usize;
-            Some(Self::Boxes(window))
+            Self::Boxes(window)
         }
     }
 

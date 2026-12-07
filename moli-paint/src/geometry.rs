@@ -204,29 +204,26 @@ fn radius_pair(radius: PaintCornerRadius) -> (f64, f64) {
 }
 
 pub(crate) fn outset_radii(radii: PaintCornerRadii, spread: f32) -> PaintCornerRadii {
-    let outset = |radius: PaintCornerRadius| {
-        PaintCornerRadius::new((radius.x + spread).max(0.0), (radius.y + spread).max(0.0))
+    let spread = f64::from(spread);
+    let adjust = |radius: f32| {
+        let radius = f64::from(radius);
+        // CSS Backgrounds and Borders §6.1.1 preserves sharp corners when
+        // the caster grows outward. Apply the correction to each axis.
+        let delta = if radius < spread {
+            spread * (1.0 + (radius / spread - 1.0).powi(3))
+        } else {
+            spread
+        };
+        (radius + delta).clamp(0.0, f64::from(f32::MAX)) as f32
     };
+    let outset =
+        |radius: PaintCornerRadius| PaintCornerRadius::new(adjust(radius.x), adjust(radius.y));
     PaintCornerRadii {
         top_left: outset(radii.top_left),
         top_right: outset(radii.top_right),
         bottom_right: outset(radii.bottom_right),
         bottom_left: outset(radii.bottom_left),
     }
-}
-
-pub(crate) fn average_radius(radii: PaintCornerRadii) -> f64 {
-    let values = [
-        radii.top_left,
-        radii.top_right,
-        radii.bottom_right,
-        radii.bottom_left,
-    ];
-    values
-        .into_iter()
-        .map(|radius| f64::from(radius.x + radius.y) * 0.5)
-        .sum::<f64>()
-        / 4.0
 }
 
 pub(crate) fn device_transform(transform: PaintTransform2D, scale: f64) -> Affine {
