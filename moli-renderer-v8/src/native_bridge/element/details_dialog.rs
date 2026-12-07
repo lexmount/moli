@@ -338,9 +338,7 @@ enum DialogClosedBy {
 
 impl DialogClosedBy {
     fn for_dialog(runtime: &PageScriptHost, handle: DomHandle) -> Self {
-        let value = runtime
-            .dom_host()
-            .get_attribute_ns(handle, None, "closedby");
+        let value = reflected_attribute(runtime, handle, "closedby");
         match value.as_deref() {
             Some(value) if value.eq_ignore_ascii_case("any") => Self::Any,
             Some(value) if value.eq_ignore_ascii_case("closerequest") => Self::CloseRequest,
@@ -622,6 +620,7 @@ pub(super) fn dialog_request_close_callback<'s>(
         handle,
         parsed.return_value.as_deref(),
         None,
+        false,
     );
 }
 
@@ -631,12 +630,19 @@ fn request_close_dialog(
     handle: DomHandle,
     return_value: Option<&str>,
     source: Option<DomHandle>,
+    respect_closed_by: bool,
 ) {
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "dialog")
         || !has_reflected_attribute(runtime, handle, "open")
         || !dialog_is_in_active_document(runtime, handle)
     {
+        return;
+    }
+    let Some(request) = DialogCloseRequest::new(runtime, handle) else {
+        return;
+    };
+    if respect_closed_by && !request.is_enabled(runtime) {
         return;
     }
     let Some(event) = construct_simple_event(scope, "cancel", false, true, false) else {
@@ -646,7 +652,11 @@ fn request_close_dialog(
         return;
     }
     let allows_close = dispatch_public_event(scope, runtime_ptr, handle, event).allows_default();
-    if allows_close {
+    let runtime = unsafe { &*runtime_ptr };
+    if allows_close
+        && request.is_active(runtime)
+        && (!respect_closed_by || request.is_enabled(runtime))
+    {
         close_dialog_element(scope, runtime_ptr, handle, return_value, source);
     }
     unsafe { &mut *runtime_ptr }.end_dialog_request_close(handle);
@@ -671,7 +681,14 @@ pub(super) fn run_dialog_command_steps(
             if command == "close" {
                 close_dialog_element(scope, runtime_ptr, handle, value.as_deref(), Some(source));
             } else {
-                request_close_dialog(scope, runtime_ptr, handle, value.as_deref(), Some(source));
+                request_close_dialog(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    value.as_deref(),
+                    Some(source),
+                    false,
+                );
             }
         }
         _ => {}
@@ -727,15 +744,9 @@ struct DialogCloseRequest {
 }
 
 impl DialogCloseRequest {
-    fn new(runtime: &PageScriptHost, document: DomHandle) -> Option<Self> {
-        let dialog = runtime
-            .dom_host()
-            .active_modal_dialog_for_document(document)?;
-        let opening = runtime
-            .dom_host()
-            .node(dialog)?
-            .as_element()?
-            .dialog_modal_generation();
+    fn new(runtime: &PageScriptHost, dialog: DomHandle) -> Option<Self> {
+        let document = runtime.dom_host().owner_document_handle(dialog)?;
+        let opening = runtime.dom_host().dialog_opening(document, dialog)?;
         Some(Self {
             document,
             dialog,
@@ -744,17 +755,11 @@ impl DialogCloseRequest {
     }
 
     fn is_active(&self, runtime: &PageScriptHost) -> bool {
-        runtime.dom_host().is_connected(self.dialog)
-            && runtime.dom_host().owner_document_handle(self.dialog) == Some(self.document)
+        runtime.document_is_fully_active(self.document)
             && runtime
                 .dom_host()
-                .node(self.dialog)
-                .and_then(|node| node.as_element())
-                .is_some_and(|element| {
-                    element.dialog_modal()
-                        && element.has_attribute("open")
-                        && element.dialog_modal_generation() == self.opening
-                })
+                .dialog_opening(self.document, self.dialog)
+                == Some(self.opening)
     }
 
     fn is_enabled(&self, runtime: &PageScriptHost) -> bool {
@@ -776,24 +781,75 @@ pub(crate) fn perform_dialog_escape_default_action_for_dispatched_event(
     if event_string_property(scope, event, "key").as_deref() != Some("Escape") {
         return;
     }
-    let Some(request) = DialogCloseRequest::new(unsafe { &*runtime_ptr }, document) else {
+    let Some(dialog) = unsafe { &*runtime_ptr }
+        .dom_host()
+        .active_modal_dialog_for_document(document)
+    else {
         return;
     };
-    if !request.is_enabled(unsafe { &*runtime_ptr }) {
-        return;
-    }
-    let Some(cancel_event) = construct_simple_event(scope, "cancel", false, true, false) else {
+    request_close_dialog(scope, runtime_ptr, dialog, None, None, true);
+}
+
+#[cfg(feature = "devtools")]
+pub(crate) fn light_dismiss_dialogs_for_pointer_event(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    event_name: &str,
+    target: DomHandle,
+    event: v8::Local<'_, v8::Object>,
+) {
+    let pointerdown = match event_name {
+        "pointerdown" => true,
+        "pointerup" => false,
+        _ => return,
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(target) else {
         return;
     };
-    let outcome = dispatch_public_event(scope, runtime_ptr, request.dialog, cancel_event);
-    // A cancel listener can destroy the original opening and start a new one.
-    // That new opening does not belong to this close request.
-    if outcome.allows_default()
-        && request.is_active(unsafe { &*runtime_ptr })
-        && request.is_enabled(unsafe { &*runtime_ptr })
+    let Some(topmost_dialog) = runtime.dom_host().last_open_dialog(document) else {
+        return;
+    };
+    let clicked = nearest_clicked_dialog(scope, runtime, document, target, event);
+    let runtime = unsafe { &mut *runtime_ptr };
+    let previous = runtime
+        .dom_host_mut()
+        .replace_dialog_pointerdown_target(document, if pointerdown { clicked } else { None });
+    if !pointerdown
+        && previous == clicked
+        && clicked != Some(topmost_dialog)
+        && DialogClosedBy::for_dialog(runtime, topmost_dialog) == DialogClosedBy::Any
     {
-        close_dialog_element(scope, runtime_ptr, request.dialog, None, None);
+        request_close_dialog(scope, runtime_ptr, topmost_dialog, None, None, true);
     }
+}
+
+#[cfg(feature = "devtools")]
+fn nearest_clicked_dialog(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    target: DomHandle,
+    event: v8::Local<'_, v8::Object>,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    if dom.dialog_opening(document, target).is_some() && dialog_is_modal(runtime, target) {
+        // The modal's backdrop is dispatched at the dialog itself.
+        let backing = crate::context_bootstrap::event_backing(scope, event);
+        let x = backing
+            .get(scope, v8str(scope, "clientX").into())?
+            .number_value(scope)?;
+        let y = backing
+            .get(scope, v8str(scope, "clientY").into())?
+            .number_value(scope)?;
+        if let Ok(rect) = super::geometry::read_bounding_client_rect(runtime, target)
+            && (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)
+        {
+            return None;
+        }
+    }
+    std::iter::successors(Some(target), |&handle| dom.flat_tree_parent(handle))
+        .find(|&handle| dom.dialog_opening(document, handle).is_some())
 }
 
 fn event_string_property(
