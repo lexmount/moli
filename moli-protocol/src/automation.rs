@@ -1453,7 +1453,7 @@ pub struct DevToolsContinueInterceptedRequestCommand {
     /// No replacement when absent; an empty buffer explicitly clears the upload.
     pub post_data: Option<bytes::Bytes>,
     pub headers: Option<moli_fetch::RequestHeaders>,
-    pub intercept_response: bool,
+    pub intercept_response: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

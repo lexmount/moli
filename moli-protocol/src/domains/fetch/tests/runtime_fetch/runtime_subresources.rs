@@ -1547,7 +1547,7 @@ async fn cdp_fetch_then_bidi_network_intercept_request_stage_chain_completes() {
                 method: None,
                 post_data: None,
                 headers: None,
-                intercept_response: false,
+                intercept_response: None,
             },
         ))
         .await

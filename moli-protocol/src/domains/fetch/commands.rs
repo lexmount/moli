@@ -201,7 +201,7 @@ fn build_cdp_continue_intercepted_request_command(
         method: params.method,
         post_data: decoded_post_data,
         headers,
-        intercept_response: params.intercept_response.unwrap_or(false),
+        intercept_response: params.intercept_response,
     })
 }
 
@@ -450,13 +450,16 @@ fn start_devtools_continue_intercepted_request_command(
         return FetchCommandTaskStep::Complete(plan);
     }
     if command.context.protocol == FrontendProtocol::Cdp
-        && pending_subresource_response_request_for_action_session(
-            conn,
-            owner,
-            action_session_id,
-            &request_id,
-        )
-        .is_some()
+        && (conn
+            .pending_document_response_for_owner(owner, action_session_id, &request_id)
+            .is_some()
+            || pending_subresource_response_request_for_action_session(
+                conn,
+                owner,
+                action_session_id,
+                &request_id,
+            )
+            .is_some())
     {
         // Chromium also accepts continueRequest without response overrides at
         // a response pause. Keep its body and handler-chain checks in one path.
@@ -820,7 +823,7 @@ fn start_devtools_fulfill_intercepted_request_command(
     let request_id = command.request_id.into_string();
     let response_code = command.response_code;
     let response_headers = command.response_headers;
-    let decoded_body = command.body;
+    let decoded_body = command.body.map(bytes::Bytes::from);
     let _ = command.response_phrase;
 
     let action_session_id = action_session_id_for_devtools_context(
@@ -883,13 +886,12 @@ fn start_devtools_fulfill_intercepted_request_command(
                     },
                 );
                 response.response_chain.remaining = handlers;
-                response
-                    .replace_response(
-                        response_code,
-                        response_headers,
-                        decoded_body.unwrap_or_default(),
-                    )
-                    .request = Some(crate::conn::FulfilledSubresourceRequest {
+                response.fulfill_response(
+                    response_code,
+                    response_headers,
+                    Some(decoded_body.unwrap_or_default()),
+                );
+                response.fulfilled_request = Some(crate::conn::FulfilledSubresourceRequest {
                     overrides: request_overrides.map(Box::new),
                 });
                 return start_subresource_response_action(
@@ -947,11 +949,16 @@ fn start_devtools_fulfill_intercepted_request_command(
         action_session_id,
         &request_id,
     ) {
-        pending.replace_response(
-            response_code,
-            response_headers,
-            decoded_body.unwrap_or_default(),
-        );
+        if decoded_body.is_none() && pending.response_chain.body_taken_as_stream {
+            conn.register_pending_subresource_fetch_response_request_for_owner(
+                owner, request_id, pending,
+            );
+            return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
+                -32602,
+                CONTINUE_RESPONSE_AFTER_BODY_TAKEN_ERROR,
+            ));
+        }
+        pending.fulfill_response(response_code, response_headers, decoded_body);
         return start_subresource_response_action(
             conn, command_id, owner, request_id, pending, None, None,
         );
@@ -963,7 +970,7 @@ fn start_devtools_fulfill_intercepted_request_command(
             pending,
             response_code,
             response_headers,
-            decoded_body.map(RendererSyntheticResponseBody::from_bytes),
+            decoded_body,
         );
     }
 
@@ -987,7 +994,7 @@ fn start_devtools_fulfill_intercepted_request_command(
             transfer,
             response_code,
             response_headers,
-            decoded_body.map(RendererSyntheticResponseBody::from_bytes),
+            decoded_body,
         );
     }
 
@@ -1585,7 +1592,7 @@ mod protocol_neutral_tests {
             command.headers.map(|headers| headers.to_byte_strings()),
             Some(vec![("x-test".to_owned(), "1".to_owned())])
         );
-        assert!(command.intercept_response);
+        assert_eq!(command.intercept_response, Some(true));
         assert_eq!(
             parsed_url.as_ref().map(|url| url.as_str()),
             Some("https://example.test/next")
@@ -1871,7 +1878,7 @@ mod protocol_neutral_tests {
             response_headers: vec![("content-type".to_owned(), b"application/json".to_vec())],
             response_body: CapturedBody::from_bytes(br#"{"ok":true}"#.to_vec()),
             response_chain: Default::default(),
-            replacement: None,
+            fulfilled_request: None,
         };
         pending
             .response_chain

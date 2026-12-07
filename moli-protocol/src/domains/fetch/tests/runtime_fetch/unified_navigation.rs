@@ -249,7 +249,7 @@ async fn continue_redirect_with_request_edits(with_bidi: bool) {
                         headers: Some(
                             vec![("x-current-hop".to_owned(), "persistent".to_owned())].into(),
                         ),
-                        intercept_response: false,
+                        intercept_response: None,
                     },
                 ),
             )

@@ -23,9 +23,7 @@ pub(super) fn capture_response_decision(
             lifetime: conn.fetch_command_wait_lifetime_for_target_session(owner, session_id)?,
         }
     } else {
-        if !command.intercept_response {
-            return None;
-        }
+        command.intercept_response?;
         let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
         let mut registration = FetchResponseStageRegistration::NetworkOrBidi {
             session_id: session_id.map(str::to_owned),
@@ -56,11 +54,22 @@ pub(super) fn response_stage_handlers(
 ) -> VecDeque<FetchResponseHandler> {
     let requested = decisions
         .iter()
-        .filter(|decision| decision.intercept_response)
+        .filter(|decision| decision.intercept_response == Some(true))
         .map(|decision| decision.handler.registration.clone());
     let mut handlers: VecDeque<FetchResponseHandler> = VecDeque::new();
     for mut registration in requested.chain(configured) {
         if !registration.retain_active(snapshot) {
+            continue;
+        }
+        let decision = decisions.iter().find(|decision| {
+            same_handler(&decision.handler.registration, &registration)
+                && decision
+                    .handler
+                    .registration
+                    .clone()
+                    .retain_active(snapshot)
+        });
+        if decision.is_some_and(|decision| decision.intercept_response == Some(false)) {
             continue;
         }
         if let Some(handler) = handlers
@@ -80,14 +89,8 @@ pub(super) fn response_stage_handlers(
                     }
                 }
             }
-        } else if let Some(request_id) = decisions
-            .iter()
-            .map(|decision| &decision.handler)
-            .find(|handler| {
-                same_handler(&handler.registration, &registration)
-                    && handler.registration.clone().retain_active(snapshot)
-            })
-            .map(|handler| handler.request_id.clone())
+        } else if let Some(request_id) = decision
+            .map(|decision| decision.handler.request_id.clone())
             .or_else(|| allocate_id(conn, &registration))
         {
             handlers.push_back(FetchResponseHandler {

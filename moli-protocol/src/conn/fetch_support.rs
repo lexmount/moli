@@ -19,7 +19,7 @@ use moli_core::page::{
 };
 use moli_fetch::{
     InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RawResponse,
-    RequestHeaderOverride, RequestOverrides, ResponseHead, StreamingRawResponse,
+    RedirectSource, RequestHeaderOverride, RequestOverrides, ResponseHead, StreamingRawResponse,
     url_pattern_matches,
 };
 
@@ -263,7 +263,7 @@ pub(crate) struct FetchResponseHandler {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FetchResponseDecision {
     pub(crate) handler: FetchResponseHandler,
-    pub(crate) intercept_response: bool,
+    pub(crate) intercept_response: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -273,6 +273,7 @@ pub(crate) struct FetchResponseChain {
     pub(crate) headers: Option<Vec<(String, Vec<u8>)>>,
     // Reading the stream to EOF does not restore permission to continue the original body.
     pub(crate) body_taken_as_stream: bool,
+    pub(crate) replacement: Option<CapturedBody>,
 }
 
 impl FetchResponseChain {
@@ -303,10 +304,17 @@ impl FetchResponseChain {
         }
     }
 
-    fn reset_response(&mut self) {
-        self.status = None;
-        self.headers = None;
-        self.body_taken_as_stream = false;
+    fn fulfill(
+        &mut self,
+        status: u16,
+        headers: Vec<(String, Vec<u8>)>,
+        body: Option<CapturedBody>,
+    ) {
+        if let Some(body) = body {
+            self.body_taken_as_stream = false;
+            self.replacement = Some(body);
+        }
+        self.override_head(Some(status), Some(headers));
     }
 }
 
@@ -325,7 +333,6 @@ pub struct PendingFetchNavigation {
     pub(crate) document_navigation_token: Option<DocumentNavigationToken>,
     pub navigation: NavigationDispatchState,
     pub(crate) request_cookie_report: Option<StoredCookieQueryReport>,
-    pub intercept_response: bool,
     pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
 }
 
@@ -404,7 +411,6 @@ pub struct PendingFetchAuthNavigation {
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub auth_response: Arc<NetworkFetchResult<RawResponse>>,
     pub challenge: FetchAuthChallenge,
-    pub intercept_response: bool,
     pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
     pub auth_stage_chain: Option<Box<PendingSubresourceFetchAuthStageChain>>,
 }
@@ -450,14 +456,10 @@ impl PendingFetchAuthNavigation {
 /// Protocol keeps navigation ownership even while a task exclusively reads the body.
 #[derive(Debug)]
 pub struct PausedDocumentTransfer {
-    reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    fetch_request_id: String,
-    document_navigation_token: Option<DocumentNavigationToken>,
-    navigation: NavigationDispatchState,
-    interception_session_id: Option<String>,
+    pending: PendingFetchNavigation,
+    response_source: Option<RedirectSource>,
     interception_owner_kind: PendingSubresourceFetchOwnerKind,
     pub(crate) response_chain: FetchResponseChain,
-    fulfilled: bool,
     state: PausedDocumentTransferState,
 }
 
@@ -587,7 +589,6 @@ impl PausedDocumentTransfers {
             .is_some_and(|transfer| transfer.matches_action_session(session_id))
     }
 
-    #[cfg(test)]
     pub(crate) fn get(&self, request_id: &str) -> Option<&PausedDocumentTransfer> {
         self.transfers.get(request_id)
     }
@@ -701,12 +702,11 @@ impl PausedDocumentTransfers {
     ) {
         self.register(
             request_id.clone(),
-            PausedDocumentTransfer::pending(
+            PausedDocumentTransfer::pending_for_test(
                 request_id,
                 document_navigation_token,
                 navigation,
                 interception_session_id,
-                PendingSubresourceFetchOwnerKind::Fetch,
                 body,
             ),
         );
@@ -943,16 +943,16 @@ impl PausedDocumentTransfer {
     pub(crate) fn with_response_handlers(
         mut self,
         remaining: VecDeque<FetchResponseHandler>,
-        fulfilled: bool,
+        replacement: Option<CapturedBody>,
     ) -> Self {
         self.response_chain.remaining = remaining;
-        self.fulfilled = fulfilled;
+        self.response_chain.replacement = replacement;
         self
     }
 
     pub(crate) fn set_response_handler(&mut self, handler: FetchResponseHandler) {
-        self.fetch_request_id = handler.request_id;
-        self.interception_session_id = handler.registration.session_id().map(str::to_owned);
+        self.pending.fetch_request_id = handler.request_id;
+        self.pending.interception_session_id = handler.registration.session_id().map(str::to_owned);
         self.interception_owner_kind = handler.registration.owner_kind();
     }
 
@@ -973,12 +973,14 @@ impl PausedDocumentTransfer {
     }
 
     fn matches_action_session(&self, session_id: Option<&str>) -> bool {
-        self.interception_session_id.as_deref() == session_id
+        self.pending.interception_session_id.as_deref() == session_id
             && !matches!(&self.state, PausedDocumentTransferState::Reading(read) if read.resume_after_read)
     }
 
     fn release_handler_during_body_read(&mut self) -> bool {
-        if self.response_chain.body_taken_as_stream || self.document_navigation_token.is_none() {
+        if self.response_chain.body_taken_as_stream
+            || self.pending.document_navigation_token.is_none()
+        {
             return false;
         }
         let PausedDocumentTransferState::Reading(read) = &mut self.state else {
@@ -986,14 +988,6 @@ impl PausedDocumentTransfer {
         };
         read.resume_after_read = true;
         true
-    }
-
-    pub(crate) fn with_service_worker_client(
-        mut self,
-        client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    ) -> Self {
-        self.reserved_service_worker_client = client;
-        self
     }
 
     pub(crate) fn cancellation_handle(&self) -> Option<moli_fetch::FetchCancelHandle> {
@@ -1015,11 +1009,11 @@ impl PausedDocumentTransfer {
     }
 
     pub(crate) fn navigation_token(&self) -> Option<&DocumentNavigationToken> {
-        self.document_navigation_token.as_ref()
+        self.pending.document_navigation_token.as_ref()
     }
 
     pub(crate) fn navigation(&self) -> &NavigationDispatchState {
-        &self.navigation
+        &self.pending.navigation
     }
 
     pub(crate) fn navigation_parts_mut(
@@ -1029,8 +1023,8 @@ impl PausedDocumentTransfer {
         &mut NavigationDispatchState,
     ) {
         (
-            self.document_navigation_token.as_ref(),
-            &mut self.navigation,
+            self.pending.document_navigation_token.as_ref(),
+            &mut self.pending.navigation,
         )
     }
 
@@ -1054,67 +1048,23 @@ impl PausedDocumentTransfer {
     }
 
     pub(crate) fn prepare_response(
-        self,
+        mut self,
         conn: &mut CdpConnection,
-    ) -> PreparedFetchNavigationResponse {
+    ) -> crate::domains::fetch::NavigationResponseHop {
+        use crate::domains::fetch::{
+            NavigationResponseHop::Ready, follow_response_redirect, prepare_navigation_redirect,
+        };
+        use PreparedFetchNavigationResponse as Prepared;
         debug_assert!(self.can_resume_original_response());
         let PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) = self.state
         else {
             unreachable!("response continuation requires an available body");
         };
-        let (mut head, body, journal, progress) = match *body {
-            DocumentBodySource::Failed { error, .. } => {
-                return PreparedFetchNavigationResponse::Result(Err(error));
-            }
-            DocumentBodySource::BufferedRaw {
-                response,
-                network_observation_journal,
-                ..
-            } => {
-                let (head, body) = response.into_body();
-                let body = body.try_into_materialized_bytes().expect(
-                    "RawResponse body must remain materialized at the continuation boundary",
-                );
-                (
-                    head,
-                    CapturedBody::from_bytes(body),
-                    network_observation_journal,
-                    MainDocumentBodyProgressSource::default(),
-                )
-            }
-            DocumentBodySource::CapturedRaw {
-                head,
-                body,
-                network_observation_journal,
-                body_progress_source,
-                ..
-            } => (
-                head,
-                body,
-                network_observation_journal,
-                body_progress_source,
-            ),
-            DocumentBodySource::StreamingRaw {
-                response,
-                network_observation_journal,
-                body_progress_source,
-                ..
-            } => {
-                return PreparedFetchNavigationResponse::prepare_streaming(
-                    conn,
-                    self.document_navigation_token.as_ref(),
-                    &self.navigation,
-                    NetworkFetchResult::with_observation_journal(
-                        response,
-                        network_observation_journal,
-                    ),
-                    body_progress_source,
-                    self.response_chain.status,
-                    self.response_chain.headers,
-                    self.reserved_service_worker_client,
-                );
-            }
+        let body = match *body {
+            DocumentBodySource::Failed { error, .. } => return Ready(Prepared::Result(Err(error))),
+            body => body,
         };
+        let mut head = body.response_head();
         if let Some(status) = self.response_chain.status {
             head.status = status;
             head.status_text = None;
@@ -1122,66 +1072,149 @@ impl PausedDocumentTransfer {
         let previous_headers = self
             .response_chain
             .headers
-            .map(|headers| std::mem::replace(&mut head.headers, headers));
-        let interception = if self.fulfilled {
+            .as_ref()
+            .map(|headers| std::mem::replace(&mut head.headers, headers.clone()));
+        let replacement = self.response_chain.replacement.is_some();
+        let interception = if replacement {
             Some(InterceptedResponseKind::Fulfill)
         } else {
             previous_headers
                 .as_deref()
                 .map(|previous_headers| InterceptedResponseKind::Continue { previous_headers })
         };
+        let source = self.response_source.map(|source| {
+            if replacement {
+                RedirectSource::SyntheticResponse
+            } else {
+                source
+            }
+        });
+        let extra_info = !head.from_cache
+            && body.observation_journal().is_some_and(|journal| {
+                journal.has_response_observation_for_redirect_hop(head.redirect_chain.len())
+            });
+        match follow_response_redirect(
+            conn,
+            &mut self.pending,
+            &mut head,
+            source,
+            extra_info,
+            interception,
+        ) {
+            // The hop's extra info was already published with the response pause.
+            Ok(true) => return prepare_navigation_redirect(conn, self.pending, None),
+            Err(error) => return Ready(Prepared::Result(Err(error))),
+            Ok(false) => {}
+        }
+        let (body, journal, progress) = match body {
+            DocumentBodySource::Failed { .. } => {
+                unreachable!("failed body is settled before following or committing")
+            }
+            DocumentBodySource::BufferedRaw {
+                response,
+                network_observation_journal,
+                ..
+            } => {
+                let (_, body) = response.into_body();
+                let body = body
+                    .try_into_materialized_bytes()
+                    .expect("RawResponse body is materialized at continuation");
+                (
+                    CapturedBody::from_bytes(body),
+                    network_observation_journal,
+                    MainDocumentBodyProgressSource::default(),
+                )
+            }
+            DocumentBodySource::CapturedRaw {
+                body,
+                network_observation_journal,
+                body_progress_source,
+                ..
+            } => (body, network_observation_journal, body_progress_source),
+            DocumentBodySource::StreamingRaw {
+                response,
+                network_observation_journal,
+                body_progress_source,
+                ..
+            } => {
+                return Ready(Prepared::prepare_streaming(
+                    conn,
+                    self.pending.document_navigation_token.as_ref(),
+                    &self.pending.navigation,
+                    NetworkFetchResult::with_observation_journal(
+                        response,
+                        network_observation_journal,
+                    ),
+                    body_progress_source,
+                    self.response_chain.status,
+                    self.response_chain.headers,
+                    self.pending.reserved_service_worker_client,
+                ));
+            }
+        };
         let response = conn.prepare_captured_navigation_response(
-            self.document_navigation_token.as_ref(),
-            &self.navigation,
+            self.pending.document_navigation_token.as_ref(),
+            &self.pending.navigation,
             head,
             body,
             journal,
             progress,
             interception,
         );
-        PreparedFetchNavigationResponse::Captured(response.map(|response| {
-            Box::new(response.with_service_worker_client(self.reserved_service_worker_client))
-        }))
+        Ready(Prepared::Captured(response.map(|response| {
+            Box::new(
+                response.with_service_worker_client(self.pending.reserved_service_worker_client),
+            )
+        })))
     }
 
     pub(crate) fn replace_with_synthetic_response(
         &mut self,
         response_code: u16,
         response_headers: Vec<(String, Vec<u8>)>,
-        synthetic_body: CapturedBody,
+        synthetic_body: Option<bytes::Bytes>,
     ) -> Result<()> {
-        let (mut head, body_progress_source) = match &self.state {
-            PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) => {
-                (body.response_head(), body.body_progress_source())
-            }
+        let Some(synthetic_body) = synthetic_body else {
+            self.response_chain
+                .fulfill(response_code, response_headers, None);
+            return Ok(());
+        };
+        let synthetic_body = CapturedBody::from_bytes(synthetic_body);
+        let (mut head, journal, body_progress_source) = match &self.state {
+            PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) => (
+                body.response_head(),
+                body.observation_journal().cloned().unwrap_or_default(),
+                body.body_progress_source(),
+            ),
             PausedDocumentTransferState::Available(PausedDocumentBody::ActiveBodyStream {
                 stream,
                 ..
-            }) => (stream.response.head(), stream.body_progress_source.clone()),
+            }) => (
+                stream.response.head(),
+                stream.network_observation_journal.clone(),
+                stream.body_progress_source.clone(),
+            ),
             PausedDocumentTransferState::Reading(_) => {
                 anyhow::bail!("ResponseBodyReadInProgress");
             }
         };
-        head.status = response_code;
-        head.status_text = None;
-        head.headers = response_headers;
         head.cookie_set_reports.clear();
         head.from_cache = false;
         head.cache_state = Default::default();
         head.negotiated_http_version = None;
         let body = DocumentBodySource::CapturedRaw {
-            requested_url: self.navigation.requested_url.clone(),
-            request_method: self.navigation.request_method.clone(),
-            request_headers: self.navigation.request_headers.clone(),
+            requested_url: self.pending.navigation.requested_url.clone(),
+            request_method: self.pending.navigation.request_method.clone(),
+            request_headers: self.pending.navigation.request_headers.clone(),
             head,
-            body: synthetic_body,
-            network_observation_journal: NetworkObservationJournal::default(),
+            body: synthetic_body.clone(),
+            network_observation_journal: journal,
             body_progress_source,
         };
         self.state =
             PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(body)));
-        self.response_chain.reset_response();
-        self.fulfilled = true;
+        self.response_chain
+            .fulfill(response_code, response_headers, Some(synthetic_body));
         Ok(())
     }
 
@@ -1189,37 +1222,60 @@ impl PausedDocumentTransfer {
         self,
     ) -> (Option<DocumentNavigationToken>, NavigationDispatchState) {
         // The available body or in-flight read registration cancels its transport on drop.
-        (self.document_navigation_token, self.navigation)
+        (
+            self.pending.document_navigation_token,
+            self.pending.navigation,
+        )
     }
 
     pub(crate) fn pending(
-        fetch_request_id: String,
-        document_navigation_token: Option<DocumentNavigationToken>,
-        navigation: NavigationDispatchState,
-        interception_session_id: Option<String>,
-        interception_owner_kind: PendingSubresourceFetchOwnerKind,
+        pending: PendingFetchNavigation,
         body: DocumentBodySource,
+        response_source: Option<RedirectSource>,
     ) -> Self {
         Self {
-            reserved_service_worker_client: None,
-            fetch_request_id,
-            document_navigation_token,
-            navigation,
-            interception_session_id,
-            interception_owner_kind,
+            pending,
+            response_source,
+            interception_owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
             response_chain: FetchResponseChain::default(),
-            fulfilled: false,
             state: PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(
                 body,
             ))),
         }
     }
 
-    pub(crate) fn fetch_request_id(&self) -> &str {
-        &self.fetch_request_id
+    #[cfg(test)]
+    pub(crate) fn pending_for_test(
+        fetch_request_id: String,
+        document_navigation_token: Option<DocumentNavigationToken>,
+        navigation: NavigationDispatchState,
+        interception_session_id: Option<String>,
+        body: DocumentBodySource,
+    ) -> Self {
+        Self::pending(
+            PendingFetchNavigation {
+                reserved_service_worker_client: None,
+                interception: None,
+                remaining_request_stages: Vec::new(),
+                redirected_request_id: None,
+                url_overridden: false,
+                auth_retry_budget: Default::default(),
+                fetch_request_id,
+                interception_session_id,
+                document_navigation_token,
+                navigation,
+                request_cookie_report: None,
+                response_stage_decisions: Vec::new(),
+            },
+            body,
+            None,
+        )
     }
 
-    #[cfg(test)]
+    pub(crate) fn fetch_request_id(&self) -> &str {
+        &self.pending.fetch_request_id
+    }
+
     pub(crate) fn is_pending(&self) -> bool {
         matches!(
             self.state,
@@ -1440,6 +1496,24 @@ async fn read_next_active_body_stream_chunk_async(
 }
 
 impl DocumentBodySource {
+    fn observation_journal(&self) -> Option<&NetworkObservationJournal> {
+        match self {
+            Self::BufferedRaw {
+                network_observation_journal,
+                ..
+            }
+            | Self::StreamingRaw {
+                network_observation_journal,
+                ..
+            }
+            | Self::CapturedRaw {
+                network_observation_journal,
+                ..
+            } => Some(network_observation_journal),
+            Self::Failed { .. } => None,
+        }
+    }
+
     fn into_shared_buffered_body(self) -> (Self, CapturedBody) {
         let source = match self {
             Self::BufferedRaw {
@@ -2010,14 +2084,8 @@ pub struct PendingSubresourceFetchResponseRequest {
     /// Exact paused response body for `Fetch.getResponseBody` and IO streams.
     pub response_body: CapturedBody,
     pub(crate) response_chain: FetchResponseChain,
-    pub(crate) replacement: Option<SubresourceResponseReplacement>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct SubresourceResponseReplacement {
-    pub(crate) body: bytes::Bytes,
     /// The loader can still be paused at request stage while Fetch inspects a synthetic response.
-    pub(crate) request: Option<FulfilledSubresourceRequest>,
+    pub(crate) fulfilled_request: Option<FulfilledSubresourceRequest>,
 }
 
 #[derive(Debug, Clone)]
@@ -2026,23 +2094,17 @@ pub(crate) struct FulfilledSubresourceRequest {
 }
 
 impl PendingSubresourceFetchResponseRequest {
-    pub(crate) fn replace_response(
+    pub(crate) fn fulfill_response(
         &mut self,
         status: u16,
         headers: Vec<(String, Vec<u8>)>,
-        body: Vec<u8>,
-    ) -> &mut SubresourceResponseReplacement {
-        let body = bytes::Bytes::from(body);
-        self.response_status = status;
-        self.response_headers = headers;
-        self.response_chain.reset_response();
-        self.response_body = CapturedBody::from_bytes(body.clone());
-        let request = self
-            .replacement
-            .take()
-            .and_then(|replacement| replacement.request);
-        self.replacement
-            .insert(SubresourceResponseReplacement { body, request })
+        body: Option<bytes::Bytes>,
+    ) {
+        let body = body.map(|body| {
+            self.response_body = CapturedBody::from_bytes(body);
+            self.response_body.clone()
+        });
+        self.response_chain.fulfill(status, headers, body);
     }
 }
 

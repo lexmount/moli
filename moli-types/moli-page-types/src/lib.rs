@@ -1540,7 +1540,10 @@ pub struct SubresourceResponseBody {
 
 #[derive(Debug)]
 enum SubresourceResponseBodyInner {
-    Memory(Vec<u8>),
+    Memory {
+        bytes: bytes::Bytes,
+        retained: usize,
+    },
     Disk {
         storage: PooledSubresourceResponseBody,
     },
@@ -1629,8 +1632,8 @@ impl PartialEq for SubresourceResponseBody {
         }
         match (self.inner.as_ref(), other.inner.as_ref()) {
             (
-                SubresourceResponseBodyInner::Memory(left),
-                SubresourceResponseBodyInner::Memory(right),
+                SubresourceResponseBodyInner::Memory { bytes: left, .. },
+                SubresourceResponseBodyInner::Memory { bytes: right, .. },
             ) => left[..self.len()] == right[..other.len()],
             (
                 SubresourceResponseBodyInner::ParkableImage(left),
@@ -1787,7 +1790,20 @@ impl SubresourceResponseBodyWriter {
 impl SubresourceResponseBody {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self {
-            inner: Arc::new(SubresourceResponseBodyInner::Memory(bytes)),
+            inner: Arc::new(SubresourceResponseBodyInner::Memory {
+                retained: bytes.capacity(),
+                bytes: bytes.into(),
+            }),
+            prefix_len: None,
+        }
+    }
+
+    pub fn from_shared_bytes(bytes: bytes::Bytes) -> Self {
+        Self {
+            inner: Arc::new(SubresourceResponseBodyInner::Memory {
+                retained: bytes.len(),
+                bytes,
+            }),
             prefix_len: None,
         }
     }
@@ -1835,7 +1851,9 @@ impl SubresourceResponseBody {
 
     pub fn try_bytes(&self) -> io::Result<Cow<'_, [u8]>> {
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory(bytes) => Ok(Cow::Borrowed(&bytes[..self.len()])),
+            SubresourceResponseBodyInner::Memory { bytes, .. } => {
+                Ok(Cow::Borrowed(&bytes[..self.len()]))
+            }
             SubresourceResponseBodyInner::Disk { .. } => self.materialize_bytes().map(Cow::Owned),
             SubresourceResponseBodyInner::ParkableImage(image) => image
                 .snapshot()
@@ -1893,7 +1911,7 @@ impl SubresourceResponseBody {
             return Ok(Vec::new());
         }
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory(bytes) => {
+            SubresourceResponseBodyInner::Memory { bytes, .. } => {
                 let Some(remaining) = bytes.get(offset..) else {
                     return Ok(Vec::new());
                 };
@@ -1918,7 +1936,7 @@ impl SubresourceResponseBody {
             return Ok(());
         }
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory(bytes) => writer.write_all(bytes),
+            SubresourceResponseBodyInner::Memory { bytes, .. } => writer.write_all(bytes),
             SubresourceResponseBodyInner::Disk { storage, .. } => storage.write_to(writer),
             SubresourceResponseBodyInner::ParkableImage(image) => {
                 writer.write_all(&image.snapshot()?)
@@ -1928,7 +1946,7 @@ impl SubresourceResponseBody {
 
     pub fn len(&self) -> usize {
         let len = match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory(bytes) => bytes.len(),
+            SubresourceResponseBodyInner::Memory { bytes, .. } => bytes.len(),
             SubresourceResponseBodyInner::Disk { storage, .. } => storage.len,
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         };
@@ -1940,7 +1958,7 @@ impl SubresourceResponseBody {
     /// This does not read or materialize the body, and excludes object metadata.
     pub fn retained_size_bytes(&self) -> usize {
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory(bytes) => bytes.capacity(),
+            SubresourceResponseBodyInner::Memory { retained, .. } => *retained,
             SubresourceResponseBodyInner::Disk { storage } => storage.len,
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         }
@@ -4606,12 +4624,20 @@ mod tests {
             b"hello".to_vec(),
         );
         let body = SubresourceResponseBody::from_fetch_response(&response);
-        let SubresourceResponseBodyInner::Memory(bytes) = body.inner.as_ref() else {
+        let SubresourceResponseBodyInner::Memory { bytes, .. } = body.inner.as_ref() else {
             panic!("fetch response should use in-memory byte storage");
         };
 
-        assert_eq!(bytes, b"hello");
+        assert_eq!(bytes.as_ref(), b"hello");
         assert_eq!(body.try_bytes().unwrap().as_ref(), b"hello");
+    }
+
+    #[test]
+    fn synthetic_subresource_body_keeps_shared_bytes() {
+        let shared = bytes::Bytes::from(vec![0, 0xff, 1]);
+        let body = SubresourceResponseBody::from_shared_bytes(shared.clone());
+        assert_eq!(body.try_bytes().unwrap().as_ptr(), shared.as_ptr());
+        assert_eq!(body.retained_size_bytes(), shared.len());
     }
 
     #[test]

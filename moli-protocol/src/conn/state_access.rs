@@ -354,33 +354,21 @@ impl ProtocolWorkflowState<'_> {
             .prepare_navigation_load_error(Some(&token), &navigation, error)
     }
 
-    pub(crate) fn prepare_fetch_navigation_redirect(
-        self,
-        pending: super::PendingFetchNavigation,
-        executor: moli_core::network::NavigationInterception,
-        completed_observations: moli_fetch::NetworkObservationJournal,
-    ) -> crate::domains::fetch::RedirectNavigation {
-        crate::domains::fetch::prepare_navigation_redirect(
-            self.connection,
-            pending,
-            executor,
-            completed_observations,
-        )
-    }
-
     pub(crate) fn accept_fetch_navigation_response(
         self,
         pending: super::PendingFetchNavigation,
         response: Result<crate::domains::fetch::FetchNavigationResponse>,
         handle_auth: bool,
         prior_journal: Option<moli_fetch::NetworkObservationJournal>,
-    ) -> crate::domains::fetch::PreparedFetchNavigationResponse {
+        redirect_source: moli_fetch::RedirectSource,
+    ) -> crate::domains::fetch::NavigationResponseHop {
         crate::domains::fetch::accept_navigation_response(
             self.connection,
             pending,
             response,
             handle_auth,
             prior_journal,
+            redirect_source,
         )
     }
 }

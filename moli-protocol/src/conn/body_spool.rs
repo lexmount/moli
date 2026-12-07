@@ -150,10 +150,11 @@ impl CapturedBody {
         Self::from_bytes(body)
     }
 
-    pub(crate) fn from_optional_renderer_synthetic_response_body(
-        body: Option<moli_core::page::RendererSyntheticResponseBody>,
-    ) -> Self {
-        Self::from_bytes(body.map(|body| body.into_body_bytes()).unwrap_or_default())
+    pub(crate) fn memory_bytes(&self) -> Option<bytes::Bytes> {
+        match self.inner.as_ref() {
+            CapturedBodyInner::Memory(bytes) => Some(bytes.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn from_subresource_response_body(

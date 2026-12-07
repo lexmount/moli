@@ -126,7 +126,7 @@ fn pending_response(
         response_headers: Vec::new(),
         response_body: CapturedBody::from_bytes(Vec::new()),
         response_chain: Default::default(),
-        replacement: None,
+        fulfilled_request: None,
     }
 }
 

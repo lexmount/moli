@@ -127,7 +127,7 @@ impl PreparedFetchCleanup {
                         || pending
                             .response_stage_decisions
                             .iter()
-                            .any(|decision| decision.intercept_response))
+                            .any(|decision| decision.intercept_response == Some(true)))
                 {
                     CleanupSubresource::ContinueRequest {
                         request_id,
@@ -145,7 +145,7 @@ impl PreparedFetchCleanup {
                         || pending
                             .response_stage_decisions
                             .iter()
-                            .any(|decision| decision.intercept_response))
+                            .any(|decision| decision.intercept_response == Some(true)))
                 {
                     CleanupSubresource::ContinueAuth {
                         request_id,
@@ -161,7 +161,7 @@ impl PreparedFetchCleanup {
                     && !pending.response_chain.body_taken_as_stream
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
                         || pending.residence.has_native_network_pause()
-                        || pending.replacement.is_some()
+                        || pending.response_chain.replacement.is_some()
                         || pending.response_chain.status.is_some()
                         || pending.response_chain.headers.is_some()
                         || !pending.response_chain.remaining.is_empty())

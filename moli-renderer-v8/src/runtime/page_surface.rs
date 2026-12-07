@@ -97,56 +97,63 @@ impl RendererDownloadBody {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RendererSyntheticResponseBody {
-    text: String,
-    bytes: Vec<u8>,
+    bytes: bytes::Bytes,
+    lossy_text: std::sync::OnceLock<String>,
 }
+
+impl Clone for RendererSyntheticResponseBody {
+    fn clone(&self) -> Self {
+        Self::from_bytes(self.bytes.clone())
+    }
+}
+
+impl PartialEq for RendererSyntheticResponseBody {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for RendererSyntheticResponseBody {}
 
 impl RendererSyntheticResponseBody {
     pub fn empty() -> Self {
+        Self::from_bytes(bytes::Bytes::new())
+    }
+
+    pub fn from_bytes(bytes: impl Into<bytes::Bytes>) -> Self {
         Self {
-            text: String::new(),
-            bytes: Vec::new(),
+            bytes: bytes.into(),
+            lossy_text: Default::default(),
         }
     }
 
-    pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        Self { text, bytes }
-    }
-
     pub fn text(&self) -> &str {
-        &self.text
+        std::str::from_utf8(&self.bytes).unwrap_or_else(|_| {
+            self.lossy_text
+                .get_or_init(|| String::from_utf8_lossy(&self.bytes).into_owned())
+        })
     }
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// Clones the exact synthetic payload for protocol/body-capture boundaries.
     pub fn clone_body_bytes(&self) -> Vec<u8> {
-        self.bytes.clone()
+        self.bytes.to_vec()
     }
 
-    /// Consumes the synthetic payload when the caller owns the body and needs
-    /// exact bytes for a protocol or replay boundary.
     pub fn into_body_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.bytes.into()
     }
 
     fn into_response_body(self) -> moli_fetch::ResponseBody {
-        moli_fetch::ResponseBody::materialized_text(self.text, self.bytes)
+        moli_fetch::ResponseBody::lossy_text_from_bytes(self.into_body_bytes())
     }
 
-    fn clone_response_body(&self) -> moli_fetch::ResponseBody {
-        moli_fetch::ResponseBody::materialized_text(self.text.clone(), self.bytes.clone())
-    }
-
-    /// Converts a synthetic fulfill body into the renderer-neutral subresource
-    /// record body without reopening a loose text/byte pair at each call site.
     pub fn into_subresource_response_body(self) -> crate::protocol_types::SubresourceResponseBody {
-        crate::protocol_types::SubresourceResponseBody::from_bytes(self.into_body_bytes())
+        crate::protocol_types::SubresourceResponseBody::from_shared_bytes(self.bytes)
     }
 
     /// Builds a materialized fetch response for worker/Web compatibility paths
@@ -175,11 +182,7 @@ impl RendererSyntheticResponseBody {
         &self,
         head: moli_fetch::ResponseHead,
     ) -> crate::protocol_types::NavigationResponse {
-        crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
-            head,
-            self.clone_response_body(),
-        )
-        .with_redirect_source(moli_fetch::RedirectSource::SyntheticResponse)
+        self.clone().into_navigation_response(head)
     }
 
     /// Compatibility alias for callers that still use the older materializing

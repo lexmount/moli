@@ -1293,12 +1293,15 @@ impl Request {
     /// A request-scoped replacement is complete, including omitted defaults.
     /// Browser-wide defaults still belong to the baseline restored on redirect.
     pub fn apply_default_headers(&mut self, defaults: &crate::RequestHeaders) {
+        let mut headers = defaults.clone();
+        // A manually followed hop re-enters policy after its upload is stripped.
+        if !self.removed_redirect_headers.is_empty() {
+            headers.retain(|(name, _)| !is_request_body_header_name(name));
+        }
         if let Some(redirect_headers) = &mut self.redirect_headers {
-            let mut headers = defaults.clone();
             headers.overlay(std::mem::take(redirect_headers));
             *redirect_headers = headers;
         } else {
-            let mut headers = defaults.clone();
             headers.overlay(std::mem::take(&mut self.request_headers));
             self.request_headers = headers;
         }

@@ -5,6 +5,7 @@ use super::*;
 enum ResponseChainDecision {
     Continue,
     Redirect,
+    FulfilledRedirect,
     ReenableFirst,
     FailAtSecond,
     SupersedeAtSecond,
@@ -15,6 +16,7 @@ async fn websocket_cdp_document_response_chain_honors_each_request_override() {
     for decision in [
         ResponseChainDecision::Continue,
         ResponseChainDecision::Redirect,
+        ResponseChainDecision::FulfilledRedirect,
         ResponseChainDecision::ReenableFirst,
         ResponseChainDecision::FailAtSecond,
         ResponseChainDecision::SupersedeAtSecond,
@@ -28,7 +30,7 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
         Router::new()
             .route(
                 "/page-redirect",
-                get(|| async { axum::response::Redirect::temporary("/page") }),
+                get(|| async { axum::response::Redirect::temporary("/wrong") }),
             )
             .route(
                 "/page",
@@ -40,11 +42,11 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     );
     let url = format!("http://{fixture_addr}/page");
     let redirect = format!("{url}-redirect");
-    let navigation_url = if decision == ResponseChainDecision::Redirect {
-        &redirect
-    } else {
-        &url
-    };
+    let redirected = matches!(
+        decision,
+        ResponseChainDecision::Redirect | ResponseChainDecision::FulfilledRedirect
+    );
+    let navigation_url = if redirected { &redirect } else { &url };
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
     let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
     let (mut driver, _) = connect_async(&endpoint).await.unwrap();
@@ -79,20 +81,73 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     )
     .await;
     let mut redirected_ids = Vec::new();
-    if decision == ResponseChainDecision::Redirect {
+    if redirected {
         for (socket, session) in [(&mut first, &first_session), (&mut second, &second_session)] {
             let pause = pause_for(socket, session, &redirect, None).await;
-            expect_command_success(
-                socket,
-                7,
-                session,
-                "Fetch.continueRequest",
-                json!({
-                    "requestId": pause["requestId"], "interceptResponse": true,
-                }),
+            let (method, params) = if decision == ResponseChainDecision::FulfilledRedirect
+                && session == &second_session
+            {
+                (
+                    "Fetch.fulfillRequest",
+                    json!({
+                        "requestId": pause["requestId"], "responseCode": 307,
+                        "responseHeaders": [{"name": "Location", "value": "/wrong"}],
+                    }),
+                )
+            } else {
+                (
+                    "Fetch.continueRequest",
+                    json!({
+                        "requestId": pause["requestId"], "interceptResponse": true,
+                    }),
+                )
+            };
+            expect_command_success(socket, 7, session, method, params).await;
+            redirected_ids.push(pause["requestId"].clone());
+        }
+        let pause = pause_for(&mut first, &first_session, &redirect, Some(307)).await;
+        assert_eq!(pause["requestId"], redirected_ids[0]);
+        let original_headers = pause["responseHeaders"].as_array().unwrap();
+        assert!(has_header(original_headers, "Location", "/wrong"));
+        for (id, method) in [
+            (8, "Fetch.getResponseBody"),
+            (9, "Fetch.takeResponseBodyAsStream"),
+        ] {
+            let reply = send_cdp_command(
+                &mut first,
+                id,
+                method,
+                Some(&first_session),
+                json!({"requestId": pause["requestId"]}),
             )
             .await;
-            redirected_ids.push(pause["requestId"].clone());
+            assert_eq!(
+                reply.last().unwrap()["error"]["message"],
+                "Response body is unavailable for redirects",
+                "{reply:?}"
+            );
+        }
+        expect_command_success(&mut first, 10, &first_session, "Fetch.continueResponse", json!({
+            "requestId": pause["requestId"], "responseCode": 301, "responsePhrase": "Moved Permanently",
+            "responseHeaders": [{"name": "Location", "value": "/page"}],
+        })).await;
+        if decision == ResponseChainDecision::Redirect {
+            let second_pause = pause_for(&mut second, &second_session, &redirect, Some(301)).await;
+            assert_eq!(second_pause["requestId"], redirected_ids[1]);
+            assert_eq!(second_pause["networkId"], pause["networkId"]);
+            assert!(has_header(
+                second_pause["responseHeaders"].as_array().unwrap(),
+                "Location",
+                "/page"
+            ));
+            expect_command_success(
+                &mut second,
+                8,
+                &second_session,
+                "Fetch.continueRequest",
+                json!({"requestId": second_pause["requestId"]}),
+            )
+            .await;
         }
     }
     let first_request = pause_for(&mut first, &first_session, &url, None).await;
@@ -110,7 +165,7 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     .await;
     let second_request = pause_for(&mut second, &second_session, &url, None).await;
     assert_eq!(second_request["networkId"], *network_id);
-    if decision == ResponseChainDecision::Redirect {
+    if redirected {
         for (pause, previous_id) in [&first_request, &second_request]
             .into_iter()
             .zip(redirected_ids)
@@ -161,11 +216,13 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
         decision,
         ResponseChainDecision::Continue
             | ResponseChainDecision::Redirect
+            | ResponseChainDecision::FulfilledRedirect
             | ResponseChainDecision::ReenableFirst
     );
     match decision {
         ResponseChainDecision::Continue
         | ResponseChainDecision::Redirect
+        | ResponseChainDecision::FulfilledRedirect
         | ResponseChainDecision::ReenableFirst => {
             let mut headers = pause["responseHeaders"].as_array().unwrap().clone();
             if decision != ResponseChainDecision::ReenableFirst {
@@ -314,14 +371,30 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
             "{observed:?}"
         );
         assert_eq!(terminals[0]["method"], "Network.loadingFinished");
-        let response = observed
+        let responses: Vec<_> = observed
             .iter()
-            .find(|event| {
+            .filter(|event| {
                 event["method"] == "Network.responseReceived"
                     && event["params"]["requestId"] == *network_id
             })
-            .expect("original response metadata");
-        assert_eq!(response["params"]["response"]["status"], 202);
+            .collect();
+        assert_eq!(responses.len(), 1, "{observed:?}");
+        assert_eq!(responses[0]["params"]["response"]["status"], 202);
+        if redirected {
+            assert_eq!(
+                observed
+                    .iter()
+                    .filter(|event| {
+                        event["method"] == "Network.requestWillBeSent"
+                            && event["params"]["requestId"] == *network_id
+                            && event["params"]["redirectResponse"]["status"] == 301
+                            && event["params"]["request"]["url"] == url
+                    })
+                    .count(),
+                1,
+                "{observed:?}"
+            );
+        }
     } else {
         let (error, expected) = if decision == ResponseChainDecision::FailAtSecond {
             (&replies[0]["error"]["message"], "Aborted")

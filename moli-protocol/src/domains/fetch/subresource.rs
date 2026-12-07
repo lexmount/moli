@@ -728,7 +728,7 @@ pub(super) fn needs_response_pause(
     request
         .response_stage_decisions
         .iter()
-        .any(|decision| decision.intercept_response)
+        .any(|decision| decision.intercept_response == Some(true))
         || conn
             .target_fetch_subresource_interception_snapshot_for_owner(owner)
             .is_some_and(|snapshot| {
@@ -821,7 +821,7 @@ pub(in crate::domains) fn pending_subresource_response(
             &response_info.response_body,
         ),
         response_chain: Default::default(),
-        replacement: None,
+        fulfilled_request: None,
     }
 }
 
@@ -931,11 +931,15 @@ pub(super) fn settle_subresource_response(
     let internal_id = pending.internal_id;
     let response_code = response_code.or(pending.response_chain.status);
     let response_headers = response_headers.or_else(|| pending.response_chain.headers.clone());
-    if let Some(replacement) = &pending.replacement {
+    if let Some(replacement) = &pending.response_chain.replacement {
         let response_code = response_code.unwrap_or(pending.response_status);
         let response_headers = response_headers.unwrap_or_else(|| pending.response_headers.clone());
-        let response_body = RendererSyntheticResponseBody::from_bytes(replacement.body.to_vec());
-        return match &replacement.request {
+        let response_body = RendererSyntheticResponseBody::from_bytes(
+            replacement
+                .memory_bytes()
+                .expect("synthetic response bytes are materialized"),
+        );
+        return match &pending.fulfilled_request {
             Some(request) => RendererDevToolsPageCommand::FulfillPendingSubresourceFetch {
                 internal_id,
                 request_overrides: request.overrides.clone(),
@@ -963,11 +967,7 @@ pub(super) fn fail_subresource_response(
     error_text: String,
 ) -> RendererDevToolsPageCommand {
     let internal_id = pending.internal_id;
-    if pending
-        .replacement
-        .as_ref()
-        .is_some_and(|replacement| replacement.request.is_some())
-    {
+    if pending.fulfilled_request.is_some() {
         RendererDevToolsPageCommand::FailPendingSubresourceFetch {
             internal_id,
             error_text,

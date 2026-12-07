@@ -985,7 +985,6 @@ fn pending_navigation_rejects_generic_request_action_without_consuming_id() {
         document_navigation_token: None,
         navigation: test_navigation_dispatch_state("FETCH-NAV"),
         request_cookie_report: None,
-        intercept_response: false,
         response_stage_decisions: Vec::new(),
     });
 
@@ -1039,7 +1038,6 @@ fn pending_auth_navigation_rejects_generic_request_action_without_consuming_id()
             auth_response: PendingFetchAuthNavigation::test_auth_response(
                 Url::parse("https://example.test/").unwrap(),
             ),
-            intercept_response: false,
             response_stage_decisions: Vec::new(),
             auth_stage_chain: None,
         },
@@ -1089,7 +1087,6 @@ fn unscoped_fetch_owned_auth_navigation_allows_routed_action_session() {
             auth_response: PendingFetchAuthNavigation::test_auth_response(
                 Url::parse("https://example.test/").unwrap(),
             ),
-            intercept_response: false,
             response_stage_decisions: Vec::new(),
             auth_stage_chain: None,
         },
@@ -1123,7 +1120,6 @@ fn unscoped_fetch_owned_auth_navigation_allows_routed_action_session() {
             auth_response: PendingFetchAuthNavigation::test_auth_response(
                 Url::parse("https://example.test/").unwrap(),
             ),
-            intercept_response: false,
             response_stage_decisions: Vec::new(),
             auth_stage_chain: None,
         },

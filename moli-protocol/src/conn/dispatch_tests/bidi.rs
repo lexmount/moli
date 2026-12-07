@@ -235,7 +235,6 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                     source_document_security: Default::default(),
                 },
                 request_cookie_report: None,
-                intercept_response: false,
                 response_stage_decisions: Vec::new(),
             },
         )
@@ -299,7 +298,7 @@ async fn bidi_fetch_request_actions_resolve_background_request_owner() {
             method: None,
             post_data: None,
             headers: None,
-            intercept_response: false,
+            intercept_response: None,
         }),
         "FETCH-background-continue-request",
     )
