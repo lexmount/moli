@@ -534,15 +534,71 @@ impl TargetNetworkAgentState {
             .map_or(0, |announcement| announcement.announced_redirects)
     }
 
-    pub(crate) fn replace_navigation_fetch_request_id(
+    pub(crate) fn start_navigation_fetch_hop(
         &mut self,
         network_id: String,
-        session_id: Option<String>,
-        fetch_id: String,
-    ) -> Option<String> {
-        self.artifacts
+        allocated: Vec<(Option<String>, String)>,
+        redirected: bool,
+    ) -> NavigationFetchHopIds {
+        let announced = &mut self
+            .artifacts
             .subresource_network_artifacts
-            .replace_navigation_fetch_request_id(network_id, session_id, fetch_id)
+            .fetch_pause_announced_request_ids;
+        if allocated.is_empty() {
+            if let Some(entry) = announced.get_mut(&network_id) {
+                entry.fetch_ids.clear();
+            }
+            return HashMap::new();
+        }
+        let ids = &mut announced.entry(network_id).or_default().fetch_ids;
+        let current: NavigationFetchHopIds = allocated
+            .into_iter()
+            .map(|(session_id, request_id)| {
+                let previous = if redirected {
+                    ids.get(&session_id).map(|(id, _)| id.clone())
+                } else {
+                    None
+                };
+                (session_id, (request_id, previous))
+            })
+            .collect();
+        ids.clone_from(&current);
+        current
+    }
+
+    pub(crate) fn navigation_fetch_request_id(
+        &self,
+        network_id: &str,
+        session_id: Option<&str>,
+    ) -> Option<&str> {
+        let (id, _) = self
+            .artifacts
+            .subresource_network_artifacts
+            .fetch_pause_announced_request_ids
+            .get(network_id)?
+            .fetch_ids
+            .get(&session_id.map(str::to_owned))?;
+        Some(id)
+    }
+
+    pub(crate) fn record_navigation_fetch_response_id(
+        &mut self,
+        network_id: &str,
+        session_id: Option<&str>,
+        request_id: &str,
+    ) -> Option<&str> {
+        // A handler first enabled during the hop gets an ID when its response pauses.
+        let (id, previous) = self
+            .artifacts
+            .subresource_network_artifacts
+            .fetch_pause_announced_request_ids
+            .entry(network_id.to_owned())
+            .or_default()
+            .fetch_ids
+            .entry(session_id.map(str::to_owned))
+            .or_insert_with(|| (request_id.to_owned(), None));
+        debug_assert_eq!(id.as_str(), request_id);
+        previous.as_deref()
     }
 
     pub(crate) fn request_was_announced_by_fetch_pause(&self, request_id: &str) -> bool {
@@ -1903,9 +1959,11 @@ struct SubresourceNetworkArtifacts {
     fetch_pause_announced_request_ids: HashMap<String, FetchPauseAnnouncement>,
 }
 
+pub(crate) type NavigationFetchHopIds = HashMap<Option<String>, (String, Option<String>)>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct FetchPauseAnnouncement {
-    fetch_ids: HashMap<Option<String>, String>,
+    fetch_ids: NavigationFetchHopIds,
     announced_redirects: usize,
 }
 
@@ -1981,19 +2039,6 @@ impl SubresourceNetworkArtifacts {
         self.fetch_pause_announced_request_ids
             .entry(request_id)
             .or_default();
-    }
-
-    fn replace_navigation_fetch_request_id(
-        &mut self,
-        network_id: String,
-        session_id: Option<String>,
-        fetch_id: String,
-    ) -> Option<String> {
-        self.fetch_pause_announced_request_ids
-            .entry(network_id)
-            .or_default()
-            .fetch_ids
-            .insert(session_id, fetch_id)
     }
 
     fn request_was_announced_by_fetch_pause(&self, request_id: &str) -> bool {

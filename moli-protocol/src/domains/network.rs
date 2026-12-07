@@ -67,7 +67,7 @@ pub(crate) use agent::PreparedIoStreamRead;
 #[cfg(test)]
 pub(crate) use agent::TargetIoStreamRead;
 pub(crate) use agent::{
-    CapturedRequestBody, CapturedResponseBody, CollectedNetworkDataArtifact,
+    CapturedRequestBody, CapturedResponseBody, CollectedNetworkDataArtifact, NavigationFetchHopIds,
     NetworkBacklogPreferredRequestId, RetiringTargetNetworkAgentState, TargetNetworkAgentState,
 };
 pub(crate) use backlog::{

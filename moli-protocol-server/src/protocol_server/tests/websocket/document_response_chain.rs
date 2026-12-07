@@ -12,6 +12,112 @@ enum ResponseChainDecision {
 }
 
 #[tokio::test]
+async fn websocket_cdp_document_redirect_links_each_handlers_response_only_hop() {
+    let (fixture_addr, _fixture_server) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/redirect",
+                get(|| async { (axum::http::StatusCode::FOUND, [("location", "/final")]) }),
+            )
+            .route(
+                "/final",
+                get(|| async { axum::response::Html("<main>redirect landed</main>") }),
+            ),
+        "redirect-response-only-fetch-ids",
+    );
+    let redirect = format!("http://{fixture_addr}/redirect");
+    let destination = format!("http://{fixture_addr}/final");
+    let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
+    let (mut driver, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut driver, 1).await;
+    let target = cdp_create_attached_target(&mut driver, 2, &context).await;
+    let filters = json!({"patterns": [
+        {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"},
+        {"urlPattern": "*/final", "resourceType": "Document", "requestStage": "Request"},
+    ]});
+    let mut handlers = [
+        attach_fetch_handler(&endpoint, &target.target_id, filters.clone()).await,
+        attach_fetch_handler(&endpoint, &target.target_id, filters).await,
+    ];
+    send_cdp_command_without_wait(
+        &mut driver,
+        3,
+        "Page.navigate",
+        Some(&target.session_id),
+        json!({"url": redirect}),
+    )
+    .await;
+
+    let mut redirect_pauses = Vec::new();
+    for (socket, session) in &mut handlers {
+        let pause = pause_for(socket, session, &redirect, Some(302)).await;
+        assert!(pause.get("redirectedRequestId").is_none(), "{pause:?}");
+        expect_command_success(
+            socket,
+            3,
+            session,
+            "Fetch.continueResponse",
+            json!({"requestId": pause["requestId"]}),
+        )
+        .await;
+        redirect_pauses.push(pause);
+    }
+    assert_ne!(
+        redirect_pauses[0]["requestId"],
+        redirect_pauses[1]["requestId"]
+    );
+    assert!(redirect_pauses[0]["networkId"].is_string());
+
+    let mut request_pauses = Vec::new();
+    for ((socket, session), upstream) in handlers.iter_mut().zip(&redirect_pauses) {
+        let pause = pause_for(socket, session, &destination, None).await;
+        assert_eq!(
+            pause["redirectedRequestId"], upstream["requestId"],
+            "{pause:?}"
+        );
+        assert_ne!(pause["requestId"], upstream["requestId"]);
+        assert_eq!(pause["networkId"], redirect_pauses[0]["networkId"]);
+        expect_command_success(
+            socket,
+            4,
+            session,
+            "Fetch.continueRequest",
+            json!({"requestId": pause["requestId"]}),
+        )
+        .await;
+        request_pauses.push(pause);
+    }
+    for ((socket, session), request) in handlers.iter_mut().zip(&request_pauses) {
+        let pause = pause_for(socket, session, &destination, Some(200)).await;
+        assert_eq!(pause["requestId"], request["requestId"]);
+        assert_eq!(
+            pause["redirectedRequestId"], request["redirectedRequestId"],
+            "{pause:?}"
+        );
+        assert_eq!(pause["networkId"], request["networkId"]);
+        expect_command_success(
+            socket,
+            5,
+            session,
+            "Fetch.continueResponse",
+            json!({"requestId": pause["requestId"]}),
+        )
+        .await;
+    }
+
+    let replies = recv_until_id(&mut driver, 3).await;
+    let reply = replies.last().unwrap();
+    assert_eq!(reply["result"]["frameId"], target.target_id, "{reply:?}");
+    assert!(reply["result"]["errorText"].is_null(), "{reply:?}");
+    for (socket, _) in &mut handlers {
+        let _ = socket.close(None).await;
+    }
+    let _ = driver.close(None).await;
+    abort_test_cdp_server(protocol_server).await;
+}
+
+#[tokio::test]
 async fn websocket_cdp_document_response_chain_honors_each_request_override() {
     for decision in [
         ResponseChainDecision::Continue,

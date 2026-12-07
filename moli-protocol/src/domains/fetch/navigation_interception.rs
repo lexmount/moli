@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::automation::{DevToolsContinueInterceptedRequestCommand, DevToolsNetworkResourceType};
 use crate::conn::{
     CdpConnection, CommandOwnerScope, DocumentNavigationToken, FetchRequestStage,
@@ -7,9 +5,7 @@ use crate::conn::{
     PendingFetchAuthNavigation, PendingFetchNavigation, PendingSubresourceFetchOwnerKind,
     PendingSubresourceFetchRequestStage, TargetFetchSubresourceInterceptionSnapshot,
 };
-use crate::domains::command_output::CommandOutputPlan;
-
-type NavigationHopIds = HashMap<Option<String>, (String, Option<String>)>;
+use crate::domains::{command_output::CommandOutputPlan, network::NavigationFetchHopIds};
 
 /// Every Fetch handler advances its own hop identity, including unmatched
 /// hops. The transport's navigation identity is independent of these IDs.
@@ -21,8 +17,8 @@ pub(super) fn navigation_hop_ids(
     network_id: &str,
     first_id: &str,
     redirected: bool,
-) -> Option<NavigationHopIds> {
-    let mut ids = HashMap::new();
+) -> Option<NavigationFetchHopIds> {
+    let mut ids = Vec::new();
     for (index, session_id) in snapshot
         .fetch_session_ids(default_session_id)
         .into_iter()
@@ -34,18 +30,12 @@ pub(super) fn navigation_hop_ids(
             conn.allocate_pending_subresource_fetch_request_ids_for_owner(owner)?
                 .0
         };
-        let previous = conn
-            .runtime_session_owner_slot_mut_for_owner(owner)
-            .and_then(|slot| {
-                slot.replace_navigation_fetch_request_id(
-                    network_id.to_owned(),
-                    session_id.clone(),
-                    id.clone(),
-                )
-            });
-        ids.insert(session_id, (id, previous.filter(|_| redirected)));
+        ids.push((session_id, id));
     }
-    Some(ids)
+    Some(
+        conn.runtime_session_owner_slot_mut_for_owner(owner)?
+            .start_navigation_fetch_hop(network_id.to_owned(), ids, redirected),
+    )
 }
 
 pub(crate) fn prepare_navigation_request_pause(
