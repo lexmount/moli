@@ -93,10 +93,17 @@ pub(super) fn render_compressor<'s>(
     node: v8::Local<'s, v8::Object>,
     rate: f64,
 ) -> dsp::Compressor {
-    dsp::Compressor::new([THRESHOLD, KNEE, RATIO, ATTACK, RELEASE].map(|slot| {
-        let param = web_audio_object_slot(scope, node, slot).expect("Compressor parameter");
-        audio_param::render_value(scope, param, rate)
-    }))
+    dsp::Compressor::new(
+        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate)),
+    )
+}
+
+pub(super) fn render_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> [v8::Local<'s, v8::Object>; 5] {
+    [THRESHOLD, KNEE, RATIO, ATTACK, RELEASE]
+        .map(|slot| web_audio_object_slot(scope, node, slot).expect("Compressor parameter"))
 }
 
 pub(super) fn publish_reduction<'s>(

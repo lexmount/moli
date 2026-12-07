@@ -37,7 +37,11 @@ pub(in crate::web_audio) struct Node {
 
 pub(in crate::web_audio) enum Observation {
     Waveform(Vec<f32>),
-    Reduction(f64),
+    OscillatorParameters([f32; 2]),
+    Compressor {
+        reduction: f64,
+        parameters: [f32; 5],
+    },
 }
 
 pub(in crate::web_audio) enum RenderError {
@@ -50,17 +54,41 @@ pub(in crate::web_audio) struct Rendered {
     pub(in crate::web_audio) observations: Vec<(usize, Observation)>,
 }
 
+pub(in crate::web_audio) struct RenderFrames {
+    output: usize,
+    pub(in crate::web_audio) processing: usize,
+    quantum: usize,
+}
+
+impl RenderFrames {
+    pub(in crate::web_audio) fn new(output: usize, quantum: usize) -> Option<Self> {
+        Some(Self {
+            output,
+            processing: output.checked_next_multiple_of(quantum)?,
+            quantum,
+        })
+    }
+}
+
 pub(in crate::web_audio) fn render(
     mut nodes: Vec<Node>,
     destination: usize,
-    length: usize,
+    frames: RenderFrames,
     rate: f64,
-    quantum: usize,
 ) -> Result<Rendered, RenderError> {
     let (order, cyclic) = dependency_order(&nodes)?;
-    let output_samples = length.saturating_mul(nodes[destination].channels.count);
-    let (active, widths) = prepare(&nodes, &order, &cyclic, output_samples, length, rate)?;
-    let byte_length = length * SAMPLE_BYTES;
+    let output_samples = frames
+        .output
+        .saturating_mul(nodes[destination].channels.count);
+    let (active, widths) = prepare(
+        &mut nodes,
+        &order,
+        &cyclic,
+        output_samples,
+        frames.processing,
+        rate,
+    )?;
+    let byte_length = frames.output * SAMPLE_BYTES;
     let mut channels = Vec::with_capacity(widths[destination]);
     for _ in 0..widths[destination] {
         let mut bytes = Vec::new();
@@ -76,8 +104,8 @@ pub(in crate::web_audio) fn render(
         .zip(&widths)
         .map(|(&active, &width)| vec![[0.0; BLOCK]; if active { width } else { 0 }])
         .collect();
-    let history_length = length.min(MAX_FFT_SIZE);
-    let history_start = length - history_length;
+    let history_length = frames.processing.min(MAX_FFT_SIZE);
+    let history_start = frames.processing - history_length;
     let mut history: Vec<_> = nodes
         .iter()
         .zip(&active)
@@ -91,40 +119,46 @@ pub(in crate::web_audio) fn render(
         .collect();
 
     let mut start = 0;
-    while start < length && !order.is_empty() {
-        let frames = BLOCK.min(length - start).min(quantum - start % quantum);
+    while start < frames.processing && !order.is_empty() {
+        let quantum_offset = start % frames.quantum;
+        let block_length = BLOCK.min(frames.quantum - quantum_offset);
+        let end = start + block_length;
         for &id in &order {
             let node = &mut nodes[id];
             for channel in &mut buffers[id] {
-                channel[..frames].fill(0.0);
+                channel[..block_length].fill(0.0);
             }
             for &input in &node.inputs {
-                if active[input] {
-                    let [source, target] = buffers
-                        .get_disjoint_mut([input, id])
-                        .expect("active nodes must form a directed acyclic graph");
-                    mix(source, target, frames, node.channels.speakers);
-                }
+                let [source, target] = buffers
+                    .get_disjoint_mut([input, id])
+                    .expect("active nodes must form a directed acyclic graph");
+                mix(source, target, block_length, node.channels.speakers);
             }
             let buffer = &mut buffers[id];
             match &mut node.processor {
                 Processor::Oscillator(oscillator) => {
-                    oscillator.render(start, &mut buffer[0][..frames], rate, quantum);
+                    if quantum_offset == 0 {
+                        oscillator.begin_quantum(start);
+                    }
+                    oscillator.render(start, &mut buffer[0][..block_length], rate);
                 }
                 Processor::Compressor(compressor) => {
-                    compressor.render(start, frames, buffer, rate, quantum);
+                    if quantum_offset == 0 {
+                        compressor.begin_quantum(start);
+                    }
+                    compressor.render(block_length, buffer, rate);
                 }
-                Processor::Analyser if start + frames > history_start => {
+                Processor::Analyser if end > history_start => {
                     let mut mono = [[0.0; BLOCK]];
-                    mix(buffer, &mut mono, frames, true);
+                    mix(buffer, &mut mono, block_length, true);
                     let first = history_start.max(start);
-                    history[id][first - history_start..start + frames - history_start]
-                        .copy_from_slice(&mono[0][first - start..frames]);
+                    history[id][first - history_start..end - history_start]
+                        .copy_from_slice(&mono[0][first - start..block_length]);
                 }
-                Processor::Destination => {
+                Processor::Destination if start < frames.output => {
+                    let output_end = end.min(frames.output);
                     for (output, samples) in channels.iter_mut().zip(buffer) {
-                        let (output, _) = output
-                            [start * SAMPLE_BYTES..(start + frames) * SAMPLE_BYTES]
+                        let (output, _) = output[start * SAMPLE_BYTES..output_end * SAMPLE_BYTES]
                             .as_chunks_mut::<SAMPLE_BYTES>();
                         for (bytes, sample) in output.iter_mut().zip(samples) {
                             *bytes = sample.to_ne_bytes();
@@ -134,7 +168,7 @@ pub(in crate::web_audio) fn render(
                 _ => {}
             }
         }
-        start += frames;
+        start = end;
     }
 
     let observations = nodes
@@ -145,9 +179,17 @@ pub(in crate::web_audio) fn render(
             Processor::Analyser if !samples.is_empty() => {
                 Some((id, Observation::Waveform(samples)))
             }
-            Processor::Compressor(compressor) if active[id] => {
-                Some((id, Observation::Reduction(compressor.reduction())))
-            }
+            Processor::Oscillator(oscillator) if active[id] => Some((
+                id,
+                Observation::OscillatorParameters(oscillator.parameter_values()),
+            )),
+            Processor::Compressor(compressor) if active[id] => Some((
+                id,
+                Observation::Compressor {
+                    reduction: compressor.reduction(),
+                    parameters: compressor.parameter_values(),
+                },
+            )),
             _ => None,
         })
         .collect();
@@ -158,11 +200,11 @@ pub(in crate::web_audio) fn render(
 }
 
 fn prepare(
-    nodes: &[Node],
+    nodes: &mut [Node],
     order: &[usize],
     cyclic: &[bool],
     output_samples: usize,
-    length: usize,
+    processing_length: usize,
     rate: f64,
 ) -> Result<(Vec<bool>, Vec<usize>), RenderError> {
     let mut active = vec![false; nodes.len()];
@@ -170,7 +212,7 @@ fn prepare(
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
     for &id in order {
-        let node = &nodes[id];
+        let node = &mut nodes[id];
         // Cycles have no implemented delay node to break the feedback path.
         if cyclic[id] {
             continue;
@@ -181,33 +223,39 @@ fn prepare(
             .map(|&input| widths[input])
             .max()
             .unwrap_or(1);
-        let channels = match node.channels.mode {
-            ChannelMode::Max => input_width,
-            ChannelMode::ClampedMax => input_width.min(node.channels.count),
-            ChannelMode::Explicit => node.channels.count,
+        let channels = match node.processor {
+            Processor::Oscillator(_) | Processor::Silent => 1,
+            _ => match node.channels.mode {
+                ChannelMode::Max => input_width,
+                ChannelMode::ClampedMax => input_width.min(node.channels.count),
+                ChannelMode::Explicit => node.channels.count,
+            },
         };
         widths[id] = channels;
-        let active_inputs = node.inputs.iter().filter(|&&input| active[input]).count();
+        // Connected silence still affects mixing format. Prune those edges
+        // once widths have been negotiated, so only budgeted edges are mixed.
+        node.inputs.retain(|&input| active[input]);
         active[id] = match node.processor {
             Processor::Oscillator(_) => true,
             Processor::Silent | Processor::Unsupported { .. } => false,
-            _ => active_inputs != 0,
+            _ => !node.inputs.is_empty(),
         };
         if !active[id] {
             continue;
         }
         storage_samples = storage_samples.saturating_add(channels * BLOCK);
         let retained = match &node.processor {
-            Processor::Analyser => length.min(MAX_FFT_SIZE),
+            Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
             Processor::Compressor(_) => channels * Compressor::delay_frames(rate),
             Processor::Oscillator(oscillator) => oscillator.max_table_samples(),
             _ => 0,
         };
         storage_samples = storage_samples.saturating_add(retained);
-        work_per_frame = work_per_frame.saturating_add(channels.saturating_mul(1 + active_inputs));
+        work_per_frame =
+            work_per_frame.saturating_add(channels.saturating_mul(1 + node.inputs.len()));
     }
     if storage_samples > MAX_PCM_BYTES / size_of::<f32>()
-        || length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
+        || processing_length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
     {
         return Err(RenderError::Capacity);
     }
@@ -339,5 +387,49 @@ fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
 fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
     for (output, &input) in target[..frames].iter_mut().zip(&source[..frames]) {
         *output += gain * input;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web_audio::dsp::{Param, Waveform};
+
+    #[test]
+    fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {
+        let node = |processor, inputs, count, mode| Node {
+            processor,
+            inputs,
+            channels: Channels {
+                count,
+                mode,
+                speakers: true,
+            },
+        };
+        let oscillator = Oscillator::new(
+            Waveform::Sine,
+            Param::new(440.0, Vec::new(), false),
+            Param::new(0.0, Vec::new(), false),
+            0.0,
+            f64::INFINITY,
+            8192.0,
+        );
+        let mut nodes = [
+            node(Processor::Analyser, vec![1, 2, 3], 1, ChannelMode::Max),
+            node(
+                Processor::Oscillator(Box::new(oscillator)),
+                vec![],
+                4,
+                ChannelMode::Explicit,
+            ),
+            node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
+            node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
+        ];
+        let (active, widths) = prepare(&mut nodes, &[1, 2, 3, 0], &[false; 4], 0, 128, 8192.0)
+            .ok()
+            .expect("small graph should fit within the renderer budget");
+        assert_eq!(widths, [2, 1, 1, 2]);
+        assert_eq!(active, [true, true, false, false]);
+        assert_eq!(nodes[0].inputs, [1]);
     }
 }

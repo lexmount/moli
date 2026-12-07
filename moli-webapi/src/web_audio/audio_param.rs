@@ -3,6 +3,7 @@ use crate::interfaces as web_api_interfaces;
 
 const DEFAULT_VALUE: &str = "__moliAudioParamDefaultValue";
 const VALUE: &str = "__moliAudioParamValue";
+const PENDING_RENDER_VALUE: &str = "__moliAudioParamPendingRenderValue";
 const MIN_VALUE: &str = "__moliAudioParamMinValue";
 const MAX_VALUE: &str = "__moliAudioParamMaxValue";
 const SCHEDULE: &str = "__moliAudioParamSchedule";
@@ -84,6 +85,37 @@ pub(super) fn set_value<'s>(
     let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
     let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
     set_web_audio_number_slot(scope, param, VALUE, f64::from(value).clamp(min, max));
+    // A write between startRendering() and completion wins over the snapshot.
+    if get_private_value(scope, param, PENDING_RENDER_VALUE).is_some() {
+        set_private_value(
+            scope,
+            param,
+            PENDING_RENDER_VALUE,
+            v8::undefined(scope).into(),
+        );
+    }
+}
+
+pub(super) fn stage_render_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    value: f32,
+) -> bool {
+    let value = f64::from(value);
+    if web_audio_number_slot(scope, param, VALUE).map(f64::to_bits) == Some(value.to_bits()) {
+        return false;
+    }
+    set_web_audio_number_slot(scope, param, PENDING_RENDER_VALUE, value);
+    true
+}
+
+pub(super) fn publish_render_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+) {
+    if let Some(value) = web_audio_number_slot(scope, param, PENDING_RENDER_VALUE) {
+        set_value(scope, param, value as f32);
+    }
 }
 
 #[derive(webidl::WebIdlArgs)]

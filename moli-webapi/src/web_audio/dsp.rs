@@ -9,12 +9,15 @@ mod render;
 pub(super) use compressor::Compressor;
 pub(super) use fft::spectrum;
 pub(super) use oscillator::{Oscillator, Waveform};
-pub(super) use render::{ChannelMode, Channels, Node, Observation, Processor, RenderError, render};
+pub(super) use render::{
+    ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, render,
+};
 
 pub(super) const MAX_FFT_SIZE: usize = 32768;
 
 pub(super) struct Param {
     value: f32,
+    current_value: f32,
     events: std::iter::Peekable<std::vec::IntoIter<(usize, f32)>>,
     k_rate: bool,
 }
@@ -23,21 +26,33 @@ impl Param {
     pub(super) fn new(value: f32, events: Vec<(usize, f32)>, k_rate: bool) -> Self {
         Self {
             value,
+            current_value: value,
             events: events.into_iter().peekable(),
             k_rate,
         }
     }
 
-    fn at(&mut self, frame: usize, quantum: usize) -> f64 {
-        let frame = if self.k_rate {
-            frame - frame % quantum
-        } else {
-            frame
-        };
+    fn advance_to(&mut self, frame: usize) {
         while let Some((_, value)) = self.events.next_if(|(at, _)| *at <= frame) {
             self.value = value;
         }
+    }
+
+    fn begin_quantum(&mut self, frame: usize) {
+        self.advance_to(frame);
+        // AudioParam.value samples the intrinsic value at the start of the quantum.
+        self.current_value = self.value;
+    }
+
+    fn at(&mut self, frame: usize) -> f64 {
+        if !self.k_rate {
+            self.advance_to(frame);
+        }
         f64::from(self.value)
+    }
+
+    fn current_value(&self) -> f32 {
+        self.current_value
     }
 }
 
