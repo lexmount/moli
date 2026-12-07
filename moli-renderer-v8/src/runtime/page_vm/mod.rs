@@ -174,9 +174,12 @@ use backend_node_registry::new_shared_renderer_backend_node_registry;
 #[cfg(feature = "devtools")]
 use css_agent_state::RendererCssAgentSessionState;
 use dom_agent_state::RendererDomAgentState;
+#[cfg(feature = "molio")]
 pub(in crate::runtime) use followed_navigation::{
-    LoadedFollowedLocationNavigation, PageVmCommittedNavigationBootstrap,
-    PageVmDocumentCommitPreparation, PageVmFollowedNavigationRequest,
+    LoadedFollowedLocationNavigation, PageVmFollowedNavigationRequest,
+};
+pub(in crate::runtime) use followed_navigation::{
+    PageVmCommittedNavigationBootstrap, PageVmDocumentCommitPreparation,
     PageVmPreparedFollowedNavigationCommit, PageVmSourceDocumentCommit,
     PageVmValidatedFollowedNavigationCommit, attach_navigation_response_to_page_vm,
 };
