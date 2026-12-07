@@ -415,6 +415,15 @@ pub fn render_offline<'s>(
     quantum: usize,
 ) -> Option<OfflineRender<'s>> {
     let length = web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)? as usize;
+    let Some(frames) = dsp::RenderFrames::new(length, quantum) else {
+        throw_dom_exception(
+            scope,
+            "NotSupportedError",
+            9,
+            "The requested offline audio render is too large.",
+        );
+        return None;
+    };
     let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)?;
     let channels =
         web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)? as usize;
@@ -447,12 +456,12 @@ pub fn render_offline<'s>(
             processor: if is_destination {
                 dsp::Processor::Destination
             } else {
-                processor(scope, node, length, rate)
+                processor(scope, node, frames.processing, rate)
             },
         });
     }
 
-    let rendered = match dsp::render(graph, 0, length, rate, quantum) {
+    let rendered = match dsp::render(graph, 0, frames, rate) {
         Ok(rendered) => rendered,
         Err(error) => {
             let message = match error {
@@ -471,17 +480,29 @@ pub fn render_offline<'s>(
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
     let buffer = buffer::rendered(scope, length, rate, rendered.channels);
-    let observations: Vec<v8::Local<v8::Value>> = rendered
-        .observations
-        .into_iter()
-        .flat_map(|(id, observation)| {
-            let value = match observation {
-                dsp::Observation::Waveform(samples) => buffer::sample_view(scope, samples).into(),
-                dsp::Observation::Reduction(db) => v8::Number::new(scope, db).into(),
-            };
-            [objects_by_id[id].into(), value]
-        })
-        .collect();
+    let mut observations = Vec::new();
+    for (id, observation) in rendered.observations {
+        let node = objects_by_id[id];
+        match observation {
+            dsp::Observation::Waveform(samples) => {
+                observations.push(node.into());
+                observations.push(buffer::sample_view(scope, samples).into());
+            }
+            dsp::Observation::OscillatorParameters(values) => {
+                let parameters = oscillator::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
+            }
+            dsp::Observation::Compressor {
+                reduction,
+                parameters: values,
+            } => {
+                observations.push(node.into());
+                observations.push(v8::Number::new(scope, reduction).into());
+                let parameters = compressor::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
+            }
+        }
+    }
 
     Some(OfflineRender {
         buffer,
@@ -492,7 +513,7 @@ pub fn render_offline<'s>(
 fn processor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-    length: usize,
+    processing_length: usize,
     rate: f64,
 ) -> dsp::Processor {
     if get_private_value(scope, node, UNSUPPORTED_GENERATOR)
@@ -511,7 +532,7 @@ fn processor<'s>(
     }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
-        if dsp::first_frame(start, rate) >= dsp::first_frame(stop, rate).min(length) {
+        if dsp::first_frame(start, rate) >= dsp::first_frame(stop, rate).min(processing_length) {
             return dsp::Processor::Silent;
         }
         if source::needs_rendering_backend(scope, node) {
@@ -540,6 +561,21 @@ fn processor<'s>(
     }
 }
 
+fn stage_parameters<'s, const N: usize>(
+    scope: &mut v8::PinScope<'s, '_>,
+    observations: &mut Vec<v8::Local<'s, v8::Value>>,
+    parameters: [v8::Local<'s, v8::Object>; N],
+    values: [f32; N],
+) {
+    for (parameter, value) in parameters.into_iter().zip(values) {
+        if audio_param::stage_render_value(scope, parameter, value) {
+            // The value lives on the parameter so later control writes can cancel it.
+            observations.push(parameter.into());
+            observations.push(v8::undefined(scope).into());
+        }
+    }
+}
+
 pub fn publish_offline_observations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     observations: v8::Local<'s, v8::Array>,
@@ -552,7 +588,9 @@ pub fn publish_offline_observations<'s>(
         let value = observations
             .get_index(scope, index + 1)
             .expect("Offline observation value");
-        if let Ok(reduction) = v8::Local::<v8::Number>::try_from(value) {
+        if value.is_undefined() {
+            audio_param::publish_render_value(scope, node);
+        } else if let Ok(reduction) = v8::Local::<v8::Number>::try_from(value) {
             compressor::publish_reduction(scope, node, reduction.value());
         } else {
             analyser::publish_waveform(scope, node, value);

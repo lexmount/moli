@@ -413,10 +413,12 @@ for (const [name, sources] of cases) {
   const context = new OfflineAudioContext(2, 64, rate);
   const analyserOnly = name === 'analyser-only';
   const sink = analyserOnly ? context.createAnalyser() : context.destination;
-  const signalAt = frame => sources.reduce((sum, [start, stop = 64]) =>
+  const signalAt = frame => sources.reduce((sum, [start, stop = Infinity]) =>
     frame >= start && frame < stop ? sum + Math.sin(2 * Math.PI * frequency * (frame - start) / rate) : sum, 0);
   for (const [start, stop] of sources) {
     const oscillator = context.createOscillator();
+    oscillator.channelCount = 4;
+    oscillator.channelCountMode = 'explicit';
     oscillator.frequency.value = frequency;
     oscillator.connect(sink);
     oscillator.start(start / rate);
@@ -433,7 +435,7 @@ for (const [name, sources] of cases) {
       sink.fftSize = 64;
       const waveform = new Float32Array(64);
       sink.getFloatTimeDomainData(waveform);
-      correct &&= waveform.every((sample, frame) => Math.abs(sample - signalAt(frame)) < 1e-6);
+      correct &&= waveform.every((sample, frame) => Math.abs(sample - signalAt(frame + 64)) < 1e-6);
     }
     audioSchedules.push([name, correct]);
   });
@@ -456,7 +458,8 @@ fn offline_audio_params_sample_future_events_at_their_automation_rate() {
         r#"
 globalThis.audioAutomation = [];
 const rate = 8192;
-for (const [automationRate, start] of [['a-rate', 17], ['k-rate', 32]]) {
+const {get, set} = Object.getOwnPropertyDescriptor(AudioParam.prototype, 'value');
+for (const [automationRate, start, writeAfterStart] of [['a-rate', 17, false], ['k-rate', 32, false], ['a-rate', 17, true]]) {
   const context = new OfflineAudioContext({length: 63, sampleRate: rate, renderSizeHint: 16});
   const oscillator = context.createOscillator();
   const param = oscillator.frequency;
@@ -464,14 +467,23 @@ for (const [automationRate, start] of [['a-rate', 17], ['k-rate', 32]]) {
   param.value = 0;
   param.setValueAtTime(256, 17 / rate);
   param.setValueAtTime(512, 17 / rate);
+  param.setValueAtTime(1024, 55 / rate);
   const initialValue = param.value;
   Object.defineProperty(param, 'value', { get() { throw Error('author getter'); } });
   oscillator.connect(context.destination);
   oscillator.start();
-  context.startRendering().then(buffer => {
-    const expected = frame => frame < start ? 0 : Math.sin((frame - start) * Math.PI / 8);
-    audioAutomation.push([initialValue, buffer.getChannelData(0).every((sample, frame) =>
-      Math.abs(sample - expected(frame)) < 1e-6)]);
+  const rendering = context.startRendering();
+  const beforeCompletion = get.call(param);
+  if (writeAfterStart) set.call(param, 0);
+  rendering.then(buffer => {
+    const change = automationRate === 'a-rate' ? 55 : Infinity;
+    const expected = frame => {
+      const first = Math.max(0, Math.min(frame, change) - start);
+      const second = Math.max(0, frame - change);
+      return Math.sin((first + 2 * second) * Math.PI / 8);
+    };
+    audioAutomation.push([initialValue, beforeCompletion, get.call(param),
+      buffer.getChannelData(0).every((sample, frame) => Math.abs(sample - expected(frame)) < 1e-6)]);
   });
 }
 "#,
@@ -480,7 +492,7 @@ for (const [automationRate, start] of [['a-rate', 17], ['k-rate', 32]]) {
     .expect("offline automation should use native snapshots");
     assert_eq!(
         vm.eval("JSON.stringify(audioAutomation)").unwrap(),
-        "[[0,true],[0,true]]"
+        "[[0,0,512,true],[0,0,512,true],[0,0,0,true]]"
     );
 }
 
@@ -500,7 +512,10 @@ context.startRendering().then(buffer => {
   const waveform = new Float32Array(260).fill(42);
   analyser.getFloatTimeDomainData(waveform.subarray(2));
   const pcm = buffer.getChannelData(0);
-  const timeMatches = pcm.slice(-256).every((sample, i) => waveform[i + 2] === sample);
+  // The graph processes 640 frames, including a full last quantum.
+  const sampleAt = frame => Math.sin(2 * Math.PI * frame / 32);
+  const timeMatches = pcm.slice(384).every((sample, i) => waveform[i + 2] === sample) &&
+    waveform.subarray(2, 258).every((sample, i) => Math.abs(sample - sampleAt(384 + i)) < 1e-6);
   const bytes = new Uint8Array(256);
   analyser.getByteTimeDomainData(bytes);
   const timeBytesMatch = bytes.every((value, i) =>
@@ -515,8 +530,8 @@ context.startRendering().then(buffer => {
   analyser.fftSize = 1024;
   const longer = new Float32Array(1024);
   analyser.getFloatTimeDomainData(longer);
-  const historyMatches = longer.slice(0, 511).every(sample => sample === 0) &&
-    pcm.every((sample, i) => longer[511 + i] === sample);
+  const historyMatches = longer.slice(0, 384).every(sample => sample === 0) &&
+    longer.slice(384).every((sample, i) => Math.abs(sample - sampleAt(i)) < 1e-6);
   const largerBins = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(largerBins);
   const newPeak = largerBins.reduce((peak, db, i) => db > largerBins[peak] ? i : peak, 0);
@@ -530,6 +545,62 @@ context.startRendering().then(buffer => {
     assert_eq!(
         vm.eval("JSON.stringify(audioAnalysis)").unwrap(),
         "[true,true,true,true,42,42,8,32]"
+    );
+}
+
+#[test]
+fn offline_audio_finishes_the_last_quantum_and_trims_destination_pcm() {
+    let mut vm = new_storage_test_vm("https://offline-audio-tail.test/");
+    vm.exec(
+        r#"
+(async () => {
+  const rate = 8192;
+  async function render(length, startsInTail) {
+    const ctx = new OfflineAudioContext(1, length, rate);
+    const oscillator = ctx.createOscillator(), analyser = ctx.createAnalyser();
+    const compressor = ctx.createDynamicsCompressor();
+    analyser.fftSize = 64;
+    oscillator.channelCount = 4;
+    oscillator.channelCountMode = 'explicit';
+    compressor.threshold.setValueAtTime(-12, 31 / rate);
+    compressor.threshold.setValueAtTime(-36, 160 / rate);
+    oscillator.connect(analyser).connect(compressor).connect(ctx.destination);
+    if (startsInTail) {
+      oscillator.start(64 / rate);
+    } else {
+      oscillator.start();
+      oscillator.stop(64 / rate);
+    }
+    const before = compressor.threshold.value;
+    const buffer = await ctx.startRendering();
+    const tail = new Float32Array(64);
+    analyser.getFloatTimeDomainData(tail);
+    return {
+      pcm: buffer.getChannelData(0),
+      tailSilent: tail.every(sample => sample === 0),
+      reduction: compressor.reduction,
+      before,
+      threshold: compressor.threshold.value
+    };
+  }
+  const short = await render(64, false), full = await render(128, false);
+  const tail = await render(64, true), secondQuantum = await render(129, false);
+  globalThis.offlineTail = [
+    short.pcm.length === 64 && short.pcm.some(sample => sample !== 0),
+    short.pcm.every((sample, i) => sample === full.pcm[i]),
+    short.tailSilent && full.tailSilent,
+    short.reduction === full.reduction && short.reduction < 0,
+    tail.pcm.every(sample => sample === 0) && !tail.tailSilent,
+    short.before === -24 && short.threshold === -24 && secondQuantum.threshold === -12
+  ];
+})();
+"#,
+        None,
+    )
+    .expect("offline rendering should advance complete quanta");
+    assert_eq!(
+        vm.eval("JSON.stringify(offlineTail)").unwrap(),
+        "[true,true,true,true,true,true]"
     );
 }
 

@@ -334,14 +334,15 @@ pub(super) fn render_oscillator<'s>(
         "triangle" => dsp::Waveform::Triangle,
         _ => dsp::Waveform::Sine,
     };
-    let frequency = web_audio_object_slot(scope, node, FREQUENCY).expect("Oscillator frequency");
-    let detune = web_audio_object_slot(scope, node, DETUNE).expect("Oscillator detune");
-    dsp::Oscillator::new(
-        waveform,
-        audio_param::render_value(scope, frequency, rate),
-        audio_param::render_value(scope, detune, rate),
-        start,
-        stop,
-        rate,
-    )
+    let [frequency, detune] =
+        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate));
+    dsp::Oscillator::new(waveform, frequency, detune, start, stop, rate)
+}
+
+pub(super) fn render_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> [v8::Local<'s, v8::Object>; 2] {
+    [FREQUENCY, DETUNE]
+        .map(|slot| web_audio_object_slot(scope, node, slot).expect("Oscillator parameter"))
 }
