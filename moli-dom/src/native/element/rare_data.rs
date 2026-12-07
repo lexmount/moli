@@ -26,7 +26,7 @@ struct ElementRareDataPayload {
     control_state: Option<Arc<ElementControlState>>,
     svg_state: Option<Arc<SvgDomState>>,
     custom_element_state: Option<CustomElementState>,
-    references: Option<Box<ElementReferences>>,
+    associations: Option<Box<ElementAssociations>>,
     custom_element_is_name: Option<Arc<DomStringValue>>,
     keep_custom_element_registry_null: bool,
     parser_associated_form_owner: Option<NativeNodeId>,
@@ -37,9 +37,18 @@ struct ElementRareDataPayload {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ElementReferences {
+struct ElementAssociations {
     reference: Option<ElementReference>,
     internals_labelled_by: Option<Box<[ElementReference]>>,
+    internals_content_attributes: ThinVec<(LocalName, DomStringValue)>,
+}
+
+impl ElementAssociations {
+    fn is_empty(&self) -> bool {
+        self.reference.is_none()
+            && self.internals_labelled_by.is_none()
+            && self.internals_content_attributes.is_empty()
+    }
 }
 
 impl ElementRareDataPayload {
@@ -47,7 +56,7 @@ impl ElementRareDataPayload {
         self.control_state.is_none()
             && self.svg_state.is_none()
             && self.custom_element_state.is_none()
-            && self.references.is_none()
+            && self.associations.is_none()
             && self.custom_element_is_name.is_none()
             && !self.keep_custom_element_registry_null
             && self.parser_associated_form_owner.is_none()
@@ -59,13 +68,13 @@ impl ElementRareDataPayload {
 
 impl ElementRareData {
     pub(super) fn reference(&self) -> Option<ElementReference> {
-        self.payload.as_deref()?.references.as_deref()?.reference
+        self.payload.as_deref()?.associations.as_deref()?.reference
     }
 
     pub(super) fn ensure_reference(&mut self) -> ElementReference {
         *self
             .payload_mut()
-            .references
+            .associations
             .get_or_insert_with(Box::default)
             .reference
             .get_or_insert_with(ElementReference::new)
@@ -74,7 +83,7 @@ impl ElementRareData {
     pub(super) fn internals_labelled_by(&self) -> Option<&[ElementReference]> {
         self.payload
             .as_deref()?
-            .references
+            .associations
             .as_deref()?
             .internals_labelled_by
             .as_deref()
@@ -83,15 +92,59 @@ impl ElementRareData {
     pub(super) fn set_internals_labelled_by(&mut self, references: Option<Vec<ElementReference>>) {
         if let Some(references) = references {
             self.payload_mut()
-                .references
+                .associations
                 .get_or_insert_with(Box::default)
                 .internals_labelled_by = Some(references.into_boxed_slice());
         } else if let Some(payload) = self.payload.as_deref_mut()
-            && let Some(references) = payload.references.as_deref_mut()
+            && let Some(associations) = payload.associations.as_deref_mut()
         {
-            references.internals_labelled_by = None;
-            if references.reference.is_none() {
-                payload.references = None;
+            associations.internals_labelled_by = None;
+            if associations.is_empty() {
+                payload.associations = None;
+            }
+            self.release_empty_payload();
+        }
+    }
+
+    pub(super) fn internals_content_attribute(&self, name: &str) -> Option<&DomStringValue> {
+        self.payload
+            .as_deref()?
+            .associations
+            .as_deref()?
+            .internals_content_attributes
+            .iter()
+            .find_map(|(attribute, value)| {
+                (AsRef::<str>::as_ref(attribute) == name).then_some(value)
+            })
+    }
+
+    pub(super) fn set_internals_content_attribute(
+        &mut self,
+        name: &str,
+        value: Option<DomStringValue>,
+    ) {
+        if let Some(value) = value {
+            let attributes = &mut self
+                .payload_mut()
+                .associations
+                .get_or_insert_with(Box::default)
+                .internals_content_attributes;
+            if let Some((_, current)) = attributes
+                .iter_mut()
+                .find(|(attribute, _)| AsRef::<str>::as_ref(attribute) == name)
+            {
+                *current = value;
+            } else {
+                attributes.push((LocalName::from(name), value));
+            }
+        } else if let Some(payload) = self.payload.as_deref_mut()
+            && let Some(associations) = payload.associations.as_deref_mut()
+        {
+            associations
+                .internals_content_attributes
+                .retain(|(attribute, _)| AsRef::<str>::as_ref(attribute) != name);
+            if associations.is_empty() {
+                payload.associations = None;
             }
             self.release_empty_payload();
         }

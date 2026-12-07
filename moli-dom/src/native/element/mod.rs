@@ -262,6 +262,21 @@ impl Element {
         self.rare_data.set_internals_labelled_by(references);
     }
 
+    pub fn internals_content_attribute(&self, name: &str) -> Option<&DomStringValue> {
+        self.rare_data.internals_content_attribute(name)
+    }
+
+    pub fn set_internals_content_attribute(&mut self, name: &str, value: Option<DomStringValue>) {
+        self.rare_data.set_internals_content_attribute(name, value);
+    }
+
+    pub(crate) fn effective_aria_attribute(&self, name: &str) -> Option<&str> {
+        self.attribute_ns("", name).or_else(|| {
+            self.internals_content_attribute(name)
+                .map(DomStringValue::as_str_lossy)
+        })
+    }
+
     pub fn set_explicit_element_references(
         &mut self,
         attribute: &str,

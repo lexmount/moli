@@ -48,7 +48,7 @@ pub(super) fn ax_role(document: &NativeDom, node: &Node) -> AxRole {
         NodeData::Document(_) => "RootWebArea",
         NodeData::DocumentType(_) => "none",
         NodeData::Element(element) => {
-            let role = match explicit_aria_role(document, node, element) {
+            let role = match aria_role(document, node, element) {
                 Some("none") => return AxRole::Presentational,
                 Some(role) => role,
                 None => native_ax_role(element),
@@ -156,27 +156,28 @@ fn native_ax_role(element: &Element) -> &'static str {
     }
 }
 
-fn explicit_aria_role(
-    document: &NativeDom,
-    node: &Node,
-    element: &Element,
-) -> Option<&'static str> {
-    let role = element
-        .attribute_ns("", "role")?
-        .split_ascii_whitespace()
-        .find_map(aria_role_to_ax_role)?;
-    // Blink resolves presentational-role conflicts before selecting the native
-    // role. Explicit semantic overrides such as button keep their precedence.
-    if role == "none"
-        && !element.is_html_element("iframe")
-        && !element.is_html_element("frame")
-        && (has_global_aria_property(element)
-            || document.focus_support(node.id()) == FocusSupport::Supported)
-    {
-        None
-    } else {
-        Some(role)
-    }
+fn aria_role(document: &NativeDom, node: &Node, element: &Element) -> Option<&'static str> {
+    // The host's role takes precedence over the custom element's default role.
+    element
+        .attribute_ns("", "role")
+        .into_iter()
+        .chain(
+            element
+                .internals_content_attribute("role")
+                .map(|value| value.as_str_lossy()),
+        )
+        .filter_map(|roles| {
+            roles
+                .split_ascii_whitespace()
+                .find_map(aria_role_to_ax_role)
+        })
+        .find(|&role| {
+            role != "none"
+                || element.is_html_element("iframe")
+                || element.is_html_element("frame")
+                || (!has_global_aria_property(element)
+                    && document.focus_support(node.id()) != FocusSupport::Supported)
+        })
 }
 
 fn has_global_aria_property(element: &Element) -> bool {
@@ -211,7 +212,7 @@ fn has_global_aria_property(element: &Element) -> bool {
         "aria-roledescription",
     ]
     .into_iter()
-    .any(|name| element.has_attribute_ns("", name))
+    .any(|name| element.effective_aria_attribute(name).is_some())
 }
 
 // Keep this mapping aligned with Blink's generated AriaRoleToInternalRole().
