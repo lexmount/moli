@@ -3,10 +3,7 @@ use std::time::Instant;
 use dom::ElementState as StyloElementState;
 use tracing::debug;
 
-use crate::{
-    style_engine,
-    util::{utf16_split_units_lossy, utf16_units},
-};
+use crate::style_engine;
 use moli_dom::native::{Element, Node, NodeType};
 
 use super::*;
@@ -375,50 +372,6 @@ impl DocumentRuntime {
         if should_reset {
             let _ = self.dom_host.set_selection_range(handle, 0, 0);
         }
-    }
-
-    pub(crate) fn split_text(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        offset: usize,
-        original: &str,
-    ) -> Option<DomHandle> {
-        let original_units = utf16_units(original);
-        let original_len = original_units.len();
-        let (left, right) = utf16_split_units_lossy(&original_units, offset);
-        let next_sibling = self.dom_host.node(handle).and_then(Node::next_sibling);
-        let parent = self.dom_host.node(handle).and_then(Node::parent_node);
-
-        let original_node_type = self.dom_host.node(handle).map(Node::node_type)?;
-        let owner_document = self.dom_host.owner_document_handle(handle)?;
-        let _ = self.set_text_content(scope, host_ptr, handle, &left);
-        let new_text = match original_node_type {
-            NodeType::CDataSection => {
-                self.create_cdata_section_for_document(owner_document, &right)
-            }
-            _ => self.create_text_node_for_document(owner_document, &right),
-        };
-        if let Some(parent) = parent {
-            let _ = self.insert_before(scope, host_ptr, parent, new_text, next_sibling);
-            context_bootstrap::live_ranges_text_split(
-                scope,
-                host_ptr,
-                handle,
-                new_text,
-                offset as u32,
-            );
-        } else {
-            context_bootstrap::live_ranges_character_data_edit(
-                scope,
-                handle,
-                offset as u32,
-                original_len.saturating_sub(offset) as u32,
-                0,
-            );
-        }
-        Some(new_text)
     }
 
     pub(crate) fn normalize(

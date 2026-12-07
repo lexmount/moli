@@ -1,5 +1,6 @@
 use super::*;
-use crate::page_task_queue::RendererPageModuleReactionEvent;
+use crate::{context_bootstrap, page_task_queue::RendererPageModuleReactionEvent};
+use moli_dom::native::NodeType;
 
 fn slotchange_microtask_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -1559,6 +1560,54 @@ impl PageScriptHost {
                 .insert(handle, U16String::from_vec(units.to_vec()));
         }
         changed
+    }
+
+    pub(crate) fn split_text(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        offset: usize,
+        original: &[u16],
+    ) -> Option<DomHandle> {
+        let (left, right) = original.split_at(offset.min(original.len()));
+        let node = self.dom_host().node(handle)?;
+        let next_sibling = node.next_sibling();
+        let parent = node.parent_node();
+        let node_type = node.node_type();
+        let owner_document = self.dom_host().owner_document_handle(handle)?;
+
+        self.set_character_data_utf16_units(scope, host_ptr, handle, left);
+        let new_text = if node_type == NodeType::CDataSection {
+            let value = string_from_utf16_units_lossy(right);
+            let cdata = self.create_cdata_section_for_document(owner_document, &value);
+            if utf16_units_contain_unpaired_surrogate(right) {
+                self.character_data_utf16_overrides
+                    .insert(cdata, U16String::from_vec(right.to_vec()));
+            }
+            cdata
+        } else {
+            self.create_text_node_with_utf16(Some(owner_document), right.to_vec())
+        };
+        if let Some(parent) = parent {
+            let _ = self.insert_before(scope, host_ptr, parent, new_text, next_sibling);
+            context_bootstrap::live_ranges_text_split(
+                scope,
+                host_ptr,
+                handle,
+                new_text,
+                offset as u32,
+            );
+        } else {
+            context_bootstrap::live_ranges_character_data_edit(
+                scope,
+                handle,
+                offset as u32,
+                right.len() as u32,
+                0,
+            );
+        }
+        Some(new_text)
     }
 
     pub(crate) fn set_text_content(
