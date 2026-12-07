@@ -373,9 +373,9 @@ impl Browser {
     pub fn subscribe_viewport_actions(&self) -> crate::RendererOutputTransportReceiver {
         let (sender, receiver) = crate::renderer_output_transport_channel();
         self.set_renderer_output_transport_sender(sender.with_desktop_downloads());
-        self.js_runtime
-            .browser_context_runtime()
-            .enable_viewport_auxiliary_pages();
+        let context = self.js_runtime.browser_context_runtime();
+        context.enable_viewport_auxiliary_pages();
+        context.enable_interactive_viewport_navigation();
         receiver
     }
 

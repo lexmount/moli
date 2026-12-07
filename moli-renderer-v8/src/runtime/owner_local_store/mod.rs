@@ -63,8 +63,9 @@ pub(in crate::runtime) use entry::{
     CommittedNavigationEntry, LivePageEntry, PublishedReplacementDocument, RetiringPageEntry,
 };
 pub(in crate::runtime) use navigation_follow::{
-    LivePageNavigationFollowEntryAdvance, LivePageNavigationFollowOutcome,
-    LivePageNavigationFollowTurn, commit_prepared_document_response_on_entry_via_local_task,
+    FollowedLocationNavigation, LivePageNavigationFollowEntryAdvance,
+    LivePageNavigationFollowOutcome, LivePageNavigationFollowTurn,
+    commit_prepared_document_response_on_entry_via_local_task,
     follow_pending_location_navigation_one_turn_on_entry_via_local_task,
 };
 pub(in crate::runtime) use phase_one::{

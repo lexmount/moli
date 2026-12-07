@@ -1333,6 +1333,9 @@ impl RendererOwnerHandle {
                 self.wait_live_page_child_frame_lifecycle_turn(token, deadline, capture_policy)
                     .await
             }
+            RenderRuntimeTurn::CompleteBackgroundLocationNavigation { token, handoff } => {
+                Box::pin(self.complete_background_location_navigation_turn(token, handoff)).await
+            }
             RenderRuntimeTurn::ClaimLivePageTopLevelNavigationHandoff { token, handoff } => {
                 self.claim_top_level_navigation_handoff(token, handoff)
             }

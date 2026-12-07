@@ -7,6 +7,7 @@ use tracing::debug;
 use url::Url;
 
 use crate::local_executor::{JsLocalExecutor, is_on_named_owner_execution_lane_for};
+use crate::native_bridge::{PendingLocationNavigation, PendingLocationNavigationKind};
 use crate::network::{
     ResourceRequestClient,
     navigation::{DocumentFetchContextSeed, NavigationResourceLoader},
@@ -26,7 +27,7 @@ use crate::runtime::{
 
 use super::{PageVm, PageVmEnvConfig, PageVmRuntimeHooks};
 
-pub(super) enum LoadedFollowedLocationNavigation {
+pub(in crate::runtime) enum LoadedFollowedLocationNavigation {
     NoDocument,
     Download(RendererPendingDownloadActivation),
     StreamingDocument {
@@ -98,6 +99,7 @@ pub(super) async fn load_followed_location_navigation(
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     initiator: Option<&RendererNavigationInitiator>,
+    cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
     debug!(%url, "starting pre-commit location navigation fetch");
     if let Some(response) = about_blank_navigation_response(&url)
@@ -166,7 +168,7 @@ pub(super) async fn load_followed_location_navigation(
                     loader.page_network_policy(),
                 );
             navigation_client
-                .fetch_raw_stream_with_cancel(request, FetchCancelHandle::new())
+                .fetch_raw_stream_with_cancel(request, cancel)
                 .await?
         }
     };
@@ -653,6 +655,49 @@ pub(in crate::runtime) enum PageVmDocumentCommitPreparation {
     Prepared(Box<PageVmPreparedFollowedNavigationCommit>),
 }
 
+/// The pre-commit request and history seed. It owns no PageVm or V8 scope.
+pub(in crate::runtime) struct PageVmFollowedNavigationRequest {
+    pending: PendingLocationNavigation,
+    initiator_url: Url,
+    stage: PageVmInitStage,
+}
+
+impl PageVmFollowedNavigationRequest {
+    pub(in crate::runtime) fn handoff(
+        &self,
+    ) -> crate::page_task_queue::RendererTopLevelNavigationHandoff {
+        self.pending.handoff
+    }
+
+    pub(in crate::runtime) fn fetch(
+        &self,
+        loader: ResourceRequestClient,
+        cancel: FetchCancelHandle,
+    ) -> impl Future<Output = Result<LoadedFollowedLocationNavigation>> + use<> {
+        let initiator_url = self.initiator_url.clone();
+        let url = self.pending.url.clone();
+        let method = self.pending.request_method.clone();
+        let body = self.pending.request_body.clone();
+        let headers = self.pending.request_headers.clone();
+        let kind = self.pending.browser_navigation_kind;
+        let initiator = self.pending.navigation_initiator.clone();
+        async move {
+            load_followed_location_navigation(
+                &loader,
+                initiator_url,
+                url,
+                method,
+                body,
+                headers,
+                kind,
+                initiator.as_ref(),
+                cancel,
+            )
+            .await
+        }
+    }
+}
+
 pub(in crate::runtime) struct PageVmPreparedFollowedNavigationCommit {
     initiator_url: Url,
     navigation_handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
@@ -897,100 +942,111 @@ impl PageVm {
                 PageVmFollowNavigationTurnOutcome::Completed,
             )));
         };
-        let navigation_kind = pending.kind();
-        let navigation_bootstrap_entry = match (
-            pending.entry_seed,
-            pending.history_mutation,
-            navigation_kind,
-        ) {
-            (
-                None,
-                Some(mutation),
-                crate::native_bridge::PendingLocationNavigationKind::Document,
-            ) => self
-                .vm_mut()
-                .capture_top_level_navigation_history(&pending.url, mutation)?,
-            (seed, _, _) => seed,
-        };
+        if pending.kind() == PendingLocationNavigationKind::Document {
+            let request = self.prepare_followed_document_navigation(pending, stage)?;
+            let loaded = request
+                .fetch(self.request_client.clone(), FetchCancelHandle::new())
+                .await;
+            return self.finish_followed_document_navigation(request, loaded);
+        }
+
         let initiator_url = self.vm().document_runtime.document_url().clone();
-        let navigation_handoff = pending.handoff;
-        let url = pending.url.clone();
-        let request_method = pending.request_method.clone();
-        let request_body = pending.request_body.clone();
-        let request_headers = pending.request_headers.clone();
-        let browser_navigation_kind = pending.browser_navigation_kind;
+        let url = pending.url;
+        let service_worker_client_navigate = pending.service_worker_client_navigate;
+        if let Some(client) = pending.reserved_service_worker_client {
+            self.vm_mut()
+                .unregister_reserved_service_worker_client_after_navigation_abort(client.release());
+        }
+        let replacement_lifecycle_snapshot = self.document_replacement_lifecycle_action_snapshot();
+        let source_document = self.document_lifecycle.identity();
+        let outcome = self.follow_taken_javascript_location_navigation(initiator_url, url, stage);
+        let reconciliation = self
+            .reconcile_javascript_navigation_lifecycle_after_owner_action(
+                replacement_lifecycle_snapshot,
+                pending_document_lifecycle_turn,
+                source_document,
+            )
+            .await;
+        let outcome = match (outcome, reconciliation) {
+            (Ok(PageVmFollowNavigationTurnOutcome::Completed), Ok(reconciliation)) => {
+                Ok(reconciliation.into_follow_outcome_after_completed_javascript_url())
+            }
+            (Ok(outcome), Ok(_)) => Ok(outcome),
+            (Err(navigation_error), Ok(_)) => Err(navigation_error),
+            (Ok(_), Err(reconciliation_error)) => Err(reconciliation_error),
+            (Err(navigation_error), Err(reconciliation_error)) => Err(anyhow!(
+                "javascript: navigation failed ({navigation_error:#}) and its Document replacement lifecycle reconciliation also failed ({reconciliation_error:#})"
+            )),
+        };
+        if let Some(continuation) = service_worker_client_navigate {
+            match &outcome {
+                Ok(PageVmFollowNavigationTurnOutcome::Download(_)) => self
+                    .vm_mut()
+                    .reject_pending_service_worker_client_navigate_after_follow(
+                        continuation,
+                        "Cannot navigate to URL.".to_owned(),
+                    ),
+                Ok(PageVmFollowNavigationTurnOutcome::Completed)
+                | Ok(PageVmFollowNavigationTurnOutcome::PostParseLifecycle { .. })
+                | Ok(PageVmFollowNavigationTurnOutcome::TriggeredNavigation { .. }) => self
+                    .vm_mut()
+                    .complete_pending_service_worker_client_navigate_after_follow(continuation),
+                Err(error) => self
+                    .vm_mut()
+                    .reject_pending_service_worker_client_navigate_after_follow(
+                        continuation,
+                        format!("Cannot navigate to URL: {error}"),
+                    ),
+            }
+        }
+        outcome.map(|outcome| PageVmDocumentCommitPreparation::Uncommitted(Box::new(outcome)))
+    }
+
+    pub(in crate::runtime) fn prepare_background_followed_document_navigation(
+        &mut self,
+        stage: PageVmInitStage,
+    ) -> Result<Option<PageVmFollowedNavigationRequest>> {
+        let Some(pending) = self.vm_mut().take_background_document_location_navigation() else {
+            return Ok(None);
+        };
+        self.prepare_followed_document_navigation(pending, stage)
+            .map(Some)
+    }
+
+    fn prepare_followed_document_navigation(
+        &mut self,
+        mut pending: PendingLocationNavigation,
+        stage: PageVmInitStage,
+    ) -> Result<PageVmFollowedNavigationRequest> {
+        if let (None, Some(mutation)) = (&pending.entry_seed, pending.history_mutation) {
+            pending.entry_seed = self
+                .vm_mut()
+                .capture_top_level_navigation_history(&pending.url, mutation)?;
+        }
+        tracing::debug!(?stage, url = %pending.url, "following pending location navigation");
+        Ok(PageVmFollowedNavigationRequest {
+            pending,
+            initiator_url: self.vm().document_runtime.document_url().clone(),
+            stage,
+        })
+    }
+
+    pub(in crate::runtime) fn finish_followed_document_navigation(
+        &mut self,
+        request: PageVmFollowedNavigationRequest,
+        loaded: Result<LoadedFollowedLocationNavigation>,
+    ) -> Result<PageVmDocumentCommitPreparation> {
+        let PageVmFollowedNavigationRequest {
+            pending,
+            initiator_url,
+            stage,
+        } = request;
         let reserved_service_worker_client_id = pending
             .reserved_service_worker_client
             .map(|reserved| reserved.release());
         let service_worker_client_navigate = pending.service_worker_client_navigate;
         let web_mcp_invocation = pending.web_mcp_invocation;
-        tracing::debug!(stage = ?stage, %url, "following pending location navigation asynchronously");
-
-        if navigation_kind == crate::native_bridge::PendingLocationNavigationKind::JavascriptUrl {
-            if let Some(client_id) = reserved_service_worker_client_id {
-                self.vm_mut()
-                    .unregister_reserved_service_worker_client_after_navigation_abort(client_id);
-            }
-            let replacement_lifecycle_snapshot =
-                self.document_replacement_lifecycle_action_snapshot();
-            let source_document = self.document_lifecycle.identity();
-            let outcome =
-                self.follow_taken_javascript_location_navigation(initiator_url, url, stage);
-            let reconciliation = self
-                .reconcile_javascript_navigation_lifecycle_after_owner_action(
-                    replacement_lifecycle_snapshot,
-                    pending_document_lifecycle_turn,
-                    source_document,
-                )
-                .await;
-            let outcome = match (outcome, reconciliation) {
-                (Ok(PageVmFollowNavigationTurnOutcome::Completed), Ok(reconciliation)) => {
-                    Ok(reconciliation.into_follow_outcome_after_completed_javascript_url())
-                }
-                (Ok(outcome), Ok(_)) => Ok(outcome),
-                (Err(navigation_error), Ok(_)) => Err(navigation_error),
-                (Ok(_), Err(reconciliation_error)) => Err(reconciliation_error),
-                (Err(navigation_error), Err(reconciliation_error)) => Err(anyhow!(
-                    "javascript: navigation failed ({navigation_error:#}) and its Document replacement lifecycle reconciliation also failed ({reconciliation_error:#})"
-                )),
-            };
-            if let Some(continuation) = service_worker_client_navigate {
-                match &outcome {
-                    Ok(PageVmFollowNavigationTurnOutcome::Download(_)) => self
-                        .vm_mut()
-                        .reject_pending_service_worker_client_navigate_after_follow(
-                            continuation,
-                            "Cannot navigate to URL.".to_owned(),
-                        ),
-                    Ok(PageVmFollowNavigationTurnOutcome::Completed)
-                    | Ok(PageVmFollowNavigationTurnOutcome::PostParseLifecycle { .. })
-                    | Ok(PageVmFollowNavigationTurnOutcome::TriggeredNavigation { .. }) => self
-                        .vm_mut()
-                        .complete_pending_service_worker_client_navigate_after_follow(continuation),
-                    Err(error) => self
-                        .vm_mut()
-                        .reject_pending_service_worker_client_navigate_after_follow(
-                            continuation,
-                            format!("Cannot navigate to URL: {error}"),
-                        ),
-                }
-            }
-            return outcome
-                .map(|outcome| PageVmDocumentCommitPreparation::Uncommitted(Box::new(outcome)));
-        }
-
-        let loaded = match load_followed_location_navigation(
-            &self.request_client,
-            initiator_url.clone(),
-            url,
-            request_method,
-            request_body,
-            request_headers,
-            browser_navigation_kind,
-            pending.navigation_initiator.as_ref(),
-        )
-        .await
-        {
+        let loaded = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
                 if let Some(id) = web_mcp_invocation {
@@ -1039,10 +1095,10 @@ impl PageVm {
         Ok(PageVmDocumentCommitPreparation::Prepared(Box::new(
             PageVmPreparedFollowedNavigationCommit {
                 initiator_url,
-                navigation_handoff,
+                navigation_handoff: pending.handoff,
                 loaded,
                 initial_document_environment: pending.initial_document_environment,
-                navigation_bootstrap_entry,
+                navigation_bootstrap_entry: pending.entry_seed,
                 reserved_service_worker_client_id,
                 service_worker_client_navigate,
                 web_mcp_invocation,
@@ -1691,7 +1747,7 @@ mod tests {
         update_history_entry_after_redirect,
     };
     use crate::network::ResourceRequestClient;
-    use moli_fetch::{BrowserNavigationRequestKind, outgoing_request_headers};
+    use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, outgoing_request_headers};
     use url::Url;
 
     #[test]
@@ -1845,6 +1901,7 @@ mod tests {
                 Vec::new(),
                 BrowserNavigationRequestKind::Navigate,
                 None,
+                FetchCancelHandle::new(),
             )
             .await;
             match result {
@@ -1864,6 +1921,7 @@ mod tests {
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             None,
+            FetchCancelHandle::new(),
         )
         .await
         .unwrap();

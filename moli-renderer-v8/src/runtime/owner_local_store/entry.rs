@@ -1,6 +1,8 @@
 use crate::runtime::page_vm::PageVmSourceDocumentCommit;
 
-use super::navigation_follow::CommittedNavigationBootstrapCompletion;
+use super::navigation_follow::{
+    BackgroundLocationNavigation, CommittedNavigationBootstrapCompletion,
+};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -68,6 +70,7 @@ pub(in crate::runtime) struct LivePageEntry {
     pub(in crate::runtime) slot: RendererPageSlotHandle,
     pub(super) top_level_navigation_dispatch: RendererTopLevelNavigationDispatch,
     pub(super) renderer_navigation_follow: RendererNavigationFollowState,
+    pub(super) background_location_navigation: Option<Box<BackgroundLocationNavigation>>,
     // Keep executable continuation state before `vm`: Rust drops fields in
     // declaration order, so an exceptional entry drop still releases any
     // ScriptVm-bound task before releasing the PageVm itself.
@@ -108,9 +111,10 @@ pub(in crate::runtime) struct RetiringPageEntry {
 
 impl CommittedNavigationEntry {
     pub(super) fn new(
-        entry: LivePageEntry,
+        mut entry: LivePageEntry,
         navigation: Box<PageVmCommittedNavigationBootstrap>,
     ) -> Self {
+        entry.cancel_background_location_navigation();
         Self {
             entry,
             navigation,
@@ -325,6 +329,7 @@ impl LivePageEntry {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow: RendererNavigationFollowState::Idle,
+            background_location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
             vm: Some(vm),
@@ -349,6 +354,7 @@ impl LivePageEntry {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow: RendererNavigationFollowState::Idle,
+            background_location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
             vm: None,
@@ -424,7 +430,22 @@ impl LivePageEntry {
         requested: Option<crate::page_task_queue::RendererTopLevelNavigationHandoff>,
     ) -> bool {
         let current = self.renderer_owned_pending_navigation_handoff();
+        if let Some(current) = current
+            && requested.is_none_or(|requested| requested == current)
+            && self
+                .background_location_navigation
+                .as_ref()
+                .is_some_and(|navigation| navigation.handoff() != current)
+        {
+            self.cancel_background_location_navigation();
+        }
         self.renderer_navigation_follow.claim(current, requested)
+    }
+
+    pub(in crate::runtime) fn cancel_background_location_navigation(&mut self) {
+        if self.background_location_navigation.take().is_some() {
+            self.renderer_navigation_follow = RendererNavigationFollowState::Idle;
+        }
     }
 
     pub(in crate::runtime) fn settle_renderer_navigation_follow(&mut self, succeeded: bool) {

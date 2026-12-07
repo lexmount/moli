@@ -175,7 +175,8 @@ use backend_node_registry::new_shared_renderer_backend_node_registry;
 use css_agent_state::RendererCssAgentSessionState;
 use dom_agent_state::RendererDomAgentState;
 pub(in crate::runtime) use followed_navigation::{
-    PageVmCommittedNavigationBootstrap, PageVmDocumentCommitPreparation,
+    LoadedFollowedLocationNavigation, PageVmCommittedNavigationBootstrap,
+    PageVmDocumentCommitPreparation, PageVmFollowedNavigationRequest,
     PageVmPreparedFollowedNavigationCommit, PageVmSourceDocumentCommit,
     PageVmValidatedFollowedNavigationCommit, attach_navigation_response_to_page_vm,
 };

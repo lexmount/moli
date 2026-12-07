@@ -423,6 +423,17 @@ impl RendererOwnerHandle {
                     command_admission_output_predecessor: None,
                 });
             }
+            RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff } => {
+                pending_turns.push_back(RenderRuntimePendingTurn {
+                    reply_tx: None,
+                    turn: RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
+                        token,
+                        handoff,
+                    },
+                    allow_command_overtake: true,
+                    command_admission_output_predecessor: None,
+                });
+            }
             RendererOwnerWake::ReplacementDocumentViewSettled {
                 token,
                 vm_creation_id,

@@ -5,16 +5,16 @@ use super::navigation::{
 };
 use super::owner_local::RendererAttachedPage;
 use super::owner_local_store::{
-    CommittedNavigationEntry, LivePageEntry, LivePageEntryCheckoutError,
-    LivePageNavigationFailureRecipient, LivePageNavigationFollowEntryAdvance,
-    LivePageNavigationFollowOutcome, LivePageNavigationFollowTurn,
-    LivePagePendingNavigationCompletion, LivePagePendingNavigationPhaseOneAdvance,
-    NavigationReplyPolicy, PendingPhaseOneEntryAdvance, RendererDisplacedOrdinaryTurn,
-    RendererDocumentIsolateAllocator, RendererDocumentIsolateReservation,
-    RendererOwnerLocalContext, RendererOwnerLocalStore, RendererPageCommandDispatch,
-    RendererPageCreationResolution, RendererPageScheduledTurn, RendererPageToken,
-    RendererPageTurnAdmission, RendererPageTurnCheckoutError, RendererPendingPageCreation,
-    RendererPreparedDocumentResidence, RetiringPageEntry,
+    CommittedNavigationEntry, FollowedLocationNavigation, LivePageEntry,
+    LivePageEntryCheckoutError, LivePageNavigationFailureRecipient,
+    LivePageNavigationFollowEntryAdvance, LivePageNavigationFollowOutcome,
+    LivePageNavigationFollowTurn, LivePagePendingNavigationCompletion,
+    LivePagePendingNavigationPhaseOneAdvance, NavigationReplyPolicy, PendingPhaseOneEntryAdvance,
+    RendererDisplacedOrdinaryTurn, RendererDocumentIsolateAllocator,
+    RendererDocumentIsolateReservation, RendererOwnerLocalContext, RendererOwnerLocalStore,
+    RendererPageCommandDispatch, RendererPageCreationResolution, RendererPageScheduledTurn,
+    RendererPageToken, RendererPageTurnAdmission, RendererPageTurnCheckoutError,
+    RendererPendingPageCreation, RendererPreparedDocumentResidence, RetiringPageEntry,
     advance_document_lifecycle_one_page_turn_via_local_task,
     advance_dom_stable_wait_turn_on_entry_via_local_task,
     advance_idle_wait_turn_on_entry_via_local_task, advance_page_owner_one_turn_via_local_task,
@@ -50,7 +50,7 @@ use super::owner_local_store::{
     restore_entry_after_command_on_bound_owner_local_store,
     restore_entry_after_document_lifecycle_on_bound_owner_local_store,
     restore_retiring_entry_after_command_on_bound_owner_local_store,
-    schedule_page_turn_on_bound_owner_local_store,
+    run_entry_on_bound_owner_local_store_local_task, schedule_page_turn_on_bound_owner_local_store,
     settle_owner_maintenance_task_on_bound_owner_local_store,
     snapshot_due_page_task_tokens_on_bound_owner_local_store,
     take_entry_for_command_on_bound_owner_local_store,
@@ -850,6 +850,10 @@ enum RenderRuntimeTurn {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
     },
+    CompleteBackgroundLocationNavigation {
+        token: RendererPageToken,
+        handoff: RendererTopLevelNavigationHandoff,
+    },
     FollowLivePagePendingLocationNavigation {
         token: RendererPageToken,
         stage: PageVmInitStage,
@@ -944,6 +948,7 @@ impl RenderRuntimeTurn {
             | Self::WaitLivePageSubresourceResponse { token, .. }
             | Self::WaitLivePageChildFrameLifecycle { token, .. }
             | Self::ClaimLivePageTopLevelNavigationHandoff { token, .. }
+            | Self::CompleteBackgroundLocationNavigation { token, .. }
             | Self::FollowLivePagePendingLocationNavigation { token, .. }
             | Self::ContinueLivePagePendingLocationNavigationPhaseOne { token, .. }
             | Self::ContinueLivePageNavigationPostParseLifecycle { token, .. } => Some(*token),

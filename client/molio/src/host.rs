@@ -925,6 +925,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn background_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (host, _events) =
+            BrowserHost::start_with_download_directory(None, directory.path().to_owned(), None)?;
+        let mut tab = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let (start_navigation, start) = oneshot::channel();
+        let (navigation_requested, requested) = oneshot::channel();
+        let (click_received, clicked) = oneshot::channel();
+
+        let server = tokio::spawn(async move {
+            let mut start = Some(start);
+            let mut navigation_requested = Some(navigation_requested);
+            let mut click_received = Some(click_received);
+            let mut stalled = None;
+            let source = r#"<title>Source</title><link rel="icon" href="data:,">
+                <style>html{background:red}body{margin:0}button{position:absolute;left:8px;top:4px}</style>
+                <button onclick="fetch('/clicked')">Click</button>
+                <script>
+                addEventListener('load', () => fetch('/start').then(() => location.assign('/stalled')));
+                </script>"#;
+            loop {
+                let (socket, _) = listener.accept().await?;
+                let mut socket = BufReader::new(socket);
+                let body = match read_http_request(&mut socket).await?.0.as_str() {
+                    "/source" => source,
+                    "/favicon.ico" => "",
+                    "/start" => {
+                        start
+                            .take()
+                            .context("unexpected repeated navigation trigger")?
+                            .await?;
+                        ""
+                    }
+                    "/stalled" => {
+                        stalled = Some(socket);
+                        navigation_requested
+                            .take()
+                            .context("unexpected repeated navigation")?
+                            .send(())
+                            .map_err(|_| {
+                                anyhow::anyhow!("test stopped waiting for the navigation request")
+                            })?;
+                        continue;
+                    }
+                    "/clicked" => {
+                        click_received
+                            .take()
+                            .context("unexpected repeated click")?
+                            .send(())
+                            .map_err(|_| anyhow::anyhow!("test stopped waiting for the click"))?;
+                        ""
+                    }
+                    "/replacement" => {
+                        r#"<title>Replacement</title><link rel="icon" href="data:,">"#
+                    }
+                    other => anyhow::bail!("unexpected request: {other}"),
+                };
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ).as_bytes()).await?;
+                if body.contains("<title>Replacement</title>") {
+                    let mut stalled =
+                        stalled.context("replacement started before the stalled navigation")?;
+                    let mut byte = [0];
+                    assert_eq!(
+                        stalled.read(&mut byte).await?,
+                        0,
+                        "superseded fetch must close"
+                    );
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        });
+        let result = async {
+            navigate(&tab, format!("{origin}/source"))?;
+            show_tab(&mut tab, "Source", 1, [0, 0, 255, 255]).await?;
+            start_navigation
+                .send(())
+                .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            tokio::time::timeout(Duration::from_secs(5), requested)
+                .await
+                .context("waiting for the stalled navigation request")??;
+
+            click(&tab, 0)?;
+            tokio::time::timeout(Duration::from_secs(5), clicked)
+                .await
+                .context("source must handle clicks while navigation waits for headers")??;
+
+            let replacement = format!("{origin}/replacement");
+            navigate(&tab, &replacement)?;
+            wait_for_navigation(&tab, &replacement, "Replacement").await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if result.is_err() {
+            server.abort();
+        }
+        result?;
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .context("waiting for the superseded fetch to close")???;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn attachment_download_survives_tab_close_and_blob_does_not_overwrite_it() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let (host, _events) =
@@ -1072,7 +1180,7 @@ mod tests {
                     .map(|_| (frame.document, frame.viewport_revision))
             })
             .flatten()
-            .context("no displayed viewport for the popup link")?;
+            .context("no displayed viewport for the click")?;
         for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
             tab.commands
                 .send(TabCommand::Pointer(RendererViewportPointerInput {
@@ -1085,7 +1193,7 @@ mod tests {
                     click_count: 1,
                     modifiers,
                 }))
-                .map_err(|_| anyhow::anyhow!("click popup link"))?;
+                .map_err(|_| anyhow::anyhow!("dispatch viewport click"))?;
         }
         Ok(())
     }
