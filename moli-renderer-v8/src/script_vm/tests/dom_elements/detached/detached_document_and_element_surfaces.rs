@@ -85,6 +85,35 @@ fn live_document_clones_snapshot_encoding_independently_of_the_active_document()
 }
 
 #[test]
+fn template_fragment_noscript_uses_the_parsing_context_document() {
+    let mut vm = new_storage_test_vm("https://template-noscript-parsing.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const markup = "<noscript><span>fallback</span></noscript>";
+  const live = document.createElement("template");
+  const inert = document.implementation.createHTMLDocument("").createElement("template");
+  const outcomes = [];
+  for (const set of [(node, html) => { node.innerHTML = html; },
+                     (node, html) => { node.setHTMLUnsafe(html); }]) {
+    set(live, markup);
+    set(inert, markup);
+    outcomes.push(live.content.firstElementChild.firstChild.nodeType);
+    outcomes.push(inert.content.firstElementChild.firstChild.nodeType);
+  }
+  live.innerHTML = "<noscript>&amp;</noscript>";
+  outcomes.push(live.content.firstElementChild.textContent);
+  outcomes.push(live.content.firstElementChild.innerHTML);
+  return JSON.stringify(outcomes);
+})()
+"#,
+        )
+        .expect("template fragment noscript probe should evaluate");
+    assert_eq!(result, r#"[3,1,3,1,"&amp;","&amp;amp;"]"#);
+}
+
+#[test]
 fn template_contents_serialize_noscript_with_the_inert_node_document() {
     let mut vm = new_storage_test_vm("https://template-noscript-serialization.test/");
 
@@ -1783,7 +1812,7 @@ fn offline_html_documents_parse_and_serialize_noscript_with_scripting_disabled()
     'text/html'
   );
 
-  const template = document.createElement('template');
+  const template = parsed.createElement('template');
   template.innerHTML = markup(encoded);
 
   const created = document.implementation.createHTMLDocument('');
