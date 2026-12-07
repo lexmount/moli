@@ -1,5 +1,5 @@
 use crate::native::host::StylesheetCandidateChanges;
-use crate::native::{NativeDom, NativeNodeId, Node};
+use crate::native::{DialogOpening, DialogOpeningChange, NativeDom, NativeNodeId, Node};
 
 #[derive(Clone, Copy)]
 enum StylesheetCandidateRegistryMutation {
@@ -68,12 +68,24 @@ impl NativeDom {
             return;
         };
         let open = connected && node.flags().connected() && element.has_attribute_ns("", "open");
-        if let Some(document) = node
-            .owner_document()
-            .and_then(|document| self.node_mut(document))
+        let Some(document) = node.owner_document() else {
+            return;
+        };
+        let generation = self
+            .node_mut(document)
             .and_then(|node| node.data_mut().as_document_mut())
-        {
-            document.update_open_dialog(handle, open);
+            .and_then(|document| document.update_open_dialog(handle, open));
+        if let (Some(generation), Some(changes)) = (generation, &mut self.dialog_opening_changes) {
+            let opening = DialogOpening {
+                document,
+                dialog: handle,
+                generation,
+            };
+            changes.push(if open {
+                DialogOpeningChange::Opened(opening)
+            } else {
+                DialogOpeningChange::Closed(opening)
+            });
         }
     }
 

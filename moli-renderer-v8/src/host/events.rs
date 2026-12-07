@@ -2182,9 +2182,6 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             crate::native_bridge::element::perform_access_key_default_action_for_dispatched_event(
                 scope, host_ptr, event, document,
             );
-            crate::native_bridge::element::perform_dialog_escape_default_action_for_dispatched_event(
-                scope, host_ptr, event, document,
-            );
         }
     }
     finish_dispatch(scope, event);

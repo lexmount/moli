@@ -2171,12 +2171,15 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn begin_dialog_request_close(&mut self, dialog: DomHandle) -> bool {
-        self.active_dialog_request_closes.insert(dialog)
+    pub(crate) fn begin_dialog_request_close(
+        &mut self,
+        opening: crate::dom::native::DialogOpening,
+    ) -> bool {
+        self.active_dialog_request_closes.insert(opening)
     }
 
-    pub(crate) fn end_dialog_request_close(&mut self, dialog: DomHandle) {
-        self.active_dialog_request_closes.remove(&dialog);
+    pub(crate) fn end_dialog_request_close(&mut self, opening: crate::dom::native::DialogOpening) {
+        self.active_dialog_request_closes.remove(&opening);
     }
 
     pub(crate) fn observers(&self, _access: &ObserverStoreAccessToken) -> &ObserverStore {

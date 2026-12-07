@@ -1,16 +1,19 @@
 use super::*;
 
-// Match the real-input Chromium probe: Escape itself does not grant history
-// activation, so establish it with an ordinary trusted key first.
+#[cfg(feature = "devtools")]
+fn activate_dialog_close_watcher_group(vm: &mut ScriptVm) {
+    for event in ["keydown", "keyup"] {
+        vm.dispatch_key_event(event, "a", "KeyA", "", 0, false, false)
+            .unwrap();
+    }
+}
+
+// Escape itself does not grant history activation.
 #[cfg(feature = "devtools")]
 fn press_dialog_escape(vm: &mut ScriptVm) {
-    for (event, key, code) in [
-        ("keydown", "a", "KeyA"),
-        ("keyup", "a", "KeyA"),
-        ("keydown", "Escape", "Escape"),
-        ("keyup", "Escape", "Escape"),
-    ] {
-        vm.dispatch_key_event(event, key, code, "", 0, false, false)
+    activate_dialog_close_watcher_group(vm);
+    for event in ["keydown", "keyup"] {
+        vm.dispatch_key_event(event, "Escape", "Escape", "", 0, false, false)
             .unwrap();
     }
 }
@@ -954,69 +957,75 @@ fn dialog_escape_keydown_respects_prevent_default() {
 
 #[cfg(feature = "devtools")]
 #[test]
-fn dialog_escape_keydown_does_not_close_non_modal_dialog() {
-    let mut vm = new_storage_test_vm("https://dialog-escape-non-modal.test/");
-
-    vm.eval(
-        r#"
-(() => {
+fn dialog_escape_respects_modeless_dialog_close_policy() {
+    for (open_dialog, policy, should_close) in [
+        ("d.show()", "", false),
+        ("d.show()", "none", false),
+        ("d.show()", "closerequest", true),
+        ("d.show()", "any", true),
+        ("d.open = true", "", false),
+        ("d.open = true", "closerequest", true),
+    ] {
+        let mut vm = new_storage_test_vm("https://dialog-escape-non-modal.test/");
+        vm.eval(&format!(
+            r#"
+(() => {{
   const d = document.createElement('dialog');
   d.id = 'plain';
   (document.body || document.documentElement || document).appendChild(d);
+  if ('{policy}') d.closedBy = '{policy}';
   window.__cancels = 0;
-  d.addEventListener('cancel', () => { window.__cancels += 1; });
-  d.show();
-  return d.open;
-})()
-"#,
-    )
-    .expect("non-modal dialog setup should evaluate");
-
-    press_dialog_escape(&mut vm);
-
-    let result = vm
-        .eval(
-            r#"(JSON.stringify({ open: document.getElementById('plain').open, cancels: window.__cancels }))"#,
-        )
-        .expect("non-modal Escape result should evaluate");
-    assert_eq!(
-        result, r#"{"open":true,"cancels":0}"#,
-        "Escape must not light-dismiss a non-modal dialog"
-    );
+  d.addEventListener('cancel', () => window.__cancels += 1);
+  {open_dialog};
+}})()
+"#
+        ))
+        .unwrap();
+        press_dialog_escape(&mut vm);
+        assert_eq!(
+            vm.eval("JSON.stringify([document.getElementById('plain').open, __cancels])")
+                .unwrap(),
+            format!("[{},{}]", !should_close, u8::from(should_close)),
+            "{open_dialog}; closedby={policy}"
+        );
+    }
 }
 
 #[cfg(feature = "devtools")]
 #[test]
 fn dialog_escape_follows_modal_open_order() {
     for (options, expected) in [
-        (r#"{}"#, r#"{"open":[true,false],"cancels":["second"]}"#),
+        (
+            r#"{}"#,
+            r#"{"open":[false,false],"cancels":["second","first"]}"#,
+        ),
         (
             r#"{"openOrder":["second","first"]}"#,
-            r#"{"open":[false,true],"cancels":["first"]}"#,
+            r#"{"open":[false,false],"cancels":["first","second"]}"#,
         ),
         (
             r#"{"creationOrder":["second","first"]}"#,
-            r#"{"open":[true,false],"cancels":["second"]}"#,
+            r#"{"open":[false,false],"cancels":["second","first"]}"#,
         ),
         (
             r#"{"creationOrder":["second","first"],"openOrder":["second","first"]}"#,
-            r#"{"open":[false,true],"cancels":["first"]}"#,
+            r#"{"open":[false,false],"cancels":["first","second"]}"#,
         ),
         (
             r#"{"reopen":"first"}"#,
-            r#"{"open":[false,true],"cancels":["first"]}"#,
+            r#"{"open":[false,false],"cancels":["first","second"]}"#,
         ),
         (
             r#"{"creationOrder":["second","first"],"openOrder":["second","first"],"reopen":"second"}"#,
-            r#"{"open":[true,false],"cancels":["second"]}"#,
+            r#"{"open":[false,false],"cancels":["second","first"]}"#,
         ),
         (
             r#"{"repeat":"first"}"#,
-            r#"{"open":[true,false],"cancels":["second"]}"#,
+            r#"{"open":[false,false],"cancels":["second","first"]}"#,
         ),
         (
             r#"{"openOrder":["second","first"],"repeat":"second"}"#,
-            r#"{"open":[false,true],"cancels":["first"]}"#,
+            r#"{"open":[false,false],"cancels":["first","second"]}"#,
         ),
     ] {
         let mut vm = new_storage_test_vm("https://dialog-modal-order.test/");
@@ -1039,10 +1048,12 @@ fn dialog_escape_follows_modal_open_order() {
 fn dialog_escape_cancellation_preserves_modal_order() {
     let mut vm = new_storage_test_vm("https://dialog-cancel-modal-order.test/");
     vm.eval(&format!(
-        "globalThis.dialogProbe = ({})({{openOrder:['second','first'], blockKeydown:true}})",
+        "globalThis.dialogProbe = ({})({{openOrder:['second'], blockKeydown:true}})",
         include_str!("dialog_escape_order.js")
     ))
     .unwrap();
+    activate_dialog_close_watcher_group(&mut vm);
+    vm.eval("dialogProbe.dialogs.first.showModal()").unwrap();
     for (prepare, expected) in [
         ("", r#"{"open":[true,true],"cancels":[]}"#),
         (
@@ -1128,7 +1139,7 @@ fn dialog_escape_untrusted_keydown_keeps_modal_order() {
     press_dialog_escape(&mut vm);
     assert_eq!(
         vm.eval("JSON.stringify(dialogProbe.state())").unwrap(),
-        r#"{"open":[false,true],"cancels":["first"]}"#
+        r#"{"open":[false,false],"cancels":["first","second"]}"#
     );
 }
 
@@ -1281,13 +1292,15 @@ fn dialog_escape_after_atomic_move_keeps_original_opening_order() {
     let mut vm = new_storage_test_vm("https://dialog-escape-atomic-move.test/");
     vm.eval(&format!(
         r#"
-globalThis.dialogProbe = ({fixture})({{}});
-const destination = document.body.appendChild(document.createElement('div'));
-destination.moveBefore(dialogProbe.dialogs.first, null);
-dialogProbe.dialogs.second.querySelector('button').focus();
+globalThis.dialogProbe = ({fixture})({{openOrder:['first']}});
 "#,
         fixture = include_str!("dialog_escape_order.js"),
     ))
+    .unwrap();
+    activate_dialog_close_watcher_group(&mut vm);
+    vm.eval(
+        "dialogProbe.dialogs.second.showModal(); document.body.appendChild(document.createElement('div')).moveBefore(dialogProbe.dialogs.first, null); dialogProbe.dialogs.second.querySelector('button').focus()",
+    )
     .unwrap();
     press_dialog_escape(&mut vm);
     assert_eq!(
@@ -1436,24 +1449,31 @@ else setPolicy();
 
 #[cfg(feature = "devtools")]
 #[test]
-fn dialog_escape_does_not_bypass_top_modal_closedby_none() {
-    // This covers the current modal-only close-request selection. Chromium can
-    // skip a disabled watcher and reach another enabled watcher in the same
-    // group; CloseWatcher registration order and grouping remain follow-ups.
-    let mut vm = new_storage_test_vm("https://dialog-escape-disabled-top.test/");
-    vm.eval(&format!(
-        r#"
-globalThis.dialogProbe = ({fixture})({{}});
-dialogProbe.dialogs.second.setAttribute('closedby', 'none');
-"#,
-        fixture = include_str!("dialog_escape_order.js"),
-    ))
-    .unwrap();
-    press_dialog_escape(&mut vm);
-    assert_eq!(
-        vm.eval("JSON.stringify(dialogProbe.state())").unwrap(),
-        r#"{"open":[true,true],"cancels":[]}"#
-    );
+fn dialog_escape_skips_disabled_watchers_within_the_last_group() {
+    for (split_group, expected) in [
+        (false, r#"{"open":[false,true],"cancels":["first"]}"#),
+        (true, r#"{"open":[true,true],"cancels":[]}"#),
+    ] {
+        let mut vm = new_storage_test_vm("https://dialog-escape-disabled-top.test/");
+        vm.eval(&format!(
+            "globalThis.dialogProbe = ({})({{openOrder:['first']}})",
+            include_str!("dialog_escape_order.js"),
+        ))
+        .unwrap();
+        if split_group {
+            activate_dialog_close_watcher_group(&mut vm);
+        }
+        vm.eval(
+            "dialogProbe.dialogs.second.closedBy = 'none'; dialogProbe.dialogs.second.showModal()",
+        )
+        .unwrap();
+        press_dialog_escape(&mut vm);
+        assert_eq!(
+            vm.eval("JSON.stringify(dialogProbe.state())").unwrap(),
+            expected,
+            "separate groups: {split_group}"
+        );
+    }
 }
 
 #[test]

@@ -24,6 +24,19 @@ pub enum DocumentTitleSetterTarget {
     PrependToSvgRoot(NativeNodeId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DialogOpening {
+    pub document: NativeNodeId,
+    pub dialog: NativeNodeId,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum DialogOpeningChange {
+    Opened(DialogOpening),
+    Closed(DialogOpening),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentKind {
     Html,
@@ -271,6 +284,10 @@ impl Document {
             .map(|&(dialog, _)| dialog)
     }
 
+    pub(super) fn open_dialogs(&self) -> &[(NativeNodeId, u64)] {
+        &self.arena_state.open_dialogs
+    }
+
     pub(super) fn dialog_opening(&self, dialog: NativeNodeId) -> Option<u64> {
         self.arena_state
             .open_dialogs
@@ -278,17 +295,22 @@ impl Document {
             .find_map(|&(entry, opening)| (entry == dialog).then_some(opening))
     }
 
-    pub(super) fn update_open_dialog(&mut self, dialog: NativeNodeId, open: bool) {
+    pub(super) fn update_open_dialog(&mut self, dialog: NativeNodeId, open: bool) -> Option<u64> {
         if open {
-            if self.dialog_opening(dialog).is_none() {
-                let opening = self.arena_state.next_dialog_opening;
-                self.arena_state.next_dialog_opening = opening.wrapping_add(1);
-                self.arena_state.open_dialogs.push((dialog, opening));
+            if self.dialog_opening(dialog).is_some() {
+                return None;
             }
+            let opening = self.arena_state.next_dialog_opening;
+            self.arena_state.next_dialog_opening = opening.wrapping_add(1);
+            self.arena_state.open_dialogs.push((dialog, opening));
+            Some(opening)
         } else {
-            self.arena_state
+            let index = self
+                .arena_state
                 .open_dialogs
-                .retain(|&(entry, _)| entry != dialog);
+                .iter()
+                .position(|&(entry, _)| entry == dialog)?;
+            Some(self.arena_state.open_dialogs.remove(index).1)
         }
     }
 

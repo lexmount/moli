@@ -23,8 +23,9 @@ use std::{collections::HashMap, sync::Arc};
 pub use attributes::parse_html_legacy_font_size;
 use document::DocumentKind;
 pub use document::{
-    Document, DocumentBaseUrlPolicyCheck, DocumentFragment, DocumentMetaReferrerPolicySource,
-    DocumentReadyState, DocumentTitleSetterTarget, DocumentType, ParagraphSeparator,
+    DialogOpening, DialogOpeningChange, Document, DocumentBaseUrlPolicyCheck, DocumentFragment,
+    DocumentMetaReferrerPolicySource, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
+    ParagraphSeparator,
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
@@ -80,6 +81,7 @@ pub struct NativeDom {
     content_patch_markers: ContentPatchMarkers,
     element_reference_handles: Option<Arc<HashMap<ElementReference, NativeNodeId>>>,
     pending_base_url_documents: Vec<NativeNodeId>,
+    dialog_opening_changes: Option<Vec<DialogOpeningChange>>,
     parse_errors: Vec<String>,
 }
 
@@ -95,6 +97,7 @@ impl Clone for NativeDom {
             content_patch_markers: self.content_patch_markers.clone(),
             element_reference_handles: self.element_reference_handles.clone(),
             pending_base_url_documents: self.pending_base_url_documents.clone(),
+            dialog_opening_changes: None,
             parse_errors: self.parse_errors.clone(),
         }
     }
@@ -141,6 +144,7 @@ impl NativeDom {
             content_patch_markers: ContentPatchMarkers::default(),
             element_reference_handles: None,
             pending_base_url_documents: Vec::new(),
+            dialog_opening_changes: None,
             parse_errors: Vec::new(),
         }
     }
@@ -162,6 +166,7 @@ impl NativeDom {
             content_patch_markers: ContentPatchMarkers::default(),
             element_reference_handles: None,
             pending_base_url_documents: Vec::new(),
+            dialog_opening_changes: None,
             parse_errors: Vec::new(),
         }
     }

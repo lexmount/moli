@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::{DialogOpening, DialogOpeningChange};
 
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,30 @@ impl DomHost {
 
     pub fn dialog_opening(&self, document: DomHandle, dialog: DomHandle) -> Option<u64> {
         self.node(document)?.as_document()?.dialog_opening(dialog)
+    }
+
+    pub fn dialog_openings(&self, document: DomHandle) -> impl Iterator<Item = DialogOpening> + '_ {
+        self.node(document)
+            .and_then(Node::as_document)
+            .into_iter()
+            .flat_map(|node| node.open_dialogs())
+            .map(move |&(dialog, generation)| DialogOpening {
+                document,
+                dialog,
+                generation,
+            })
+    }
+
+    pub fn record_dialog_opening_changes(&mut self) {
+        self.dom.dialog_opening_changes.get_or_insert_with(Vec::new);
+    }
+
+    pub fn take_dialog_opening_changes(&mut self) -> Vec<DialogOpeningChange> {
+        self.dom
+            .dialog_opening_changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn replace_dialog_pointerdown_target(

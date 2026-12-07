@@ -329,14 +329,17 @@ pub(crate) fn process_close_watchers<'s>(
     else {
         return false;
     };
+    unsafe { &mut *host_ptr }
+        .synchronize_dialog_close_watchers(identity.dispatch_scope(), identity.owner());
     // Snapshot only the last group before invoking script. A listener may
     // destroy other watchers, create new groups, or retire this Window.
     let watchers = unsafe { &*host_ptr }.close_watchers_to_process(identity.owner());
-    let processed = !watchers.is_empty();
+    let mut processed = false;
     for watcher in watchers {
         match watcher.as_ref() {
             RegisteredCloseWatcher::Script { object, .. } => {
                 let object = v8::Local::new(scope, object);
+                processed |= is_active(scope, object);
                 if !request_close(scope, object, true) {
                     break;
                 }
@@ -346,9 +349,24 @@ pub(crate) fn process_close_watchers<'s>(
                 // Only the registration in this snapshot can receive the request.
                 if unsafe { &mut *host_ptr }.take_popover_close_watcher(identity.owner(), &watcher)
                 {
+                    processed = true;
                     PageScriptHost::close_popover_from_close_watcher(
                         scope, host_ptr, *document, *element,
                     );
+                }
+            }
+            RegisteredCloseWatcher::Dialog(opening) => {
+                let cancelable =
+                    unsafe { &*host_ptr }.close_watcher_can_prevent_close(identity.owner());
+                if let Some(should_proceed) =
+                    crate::native_bridge::element::request_close_dialog_from_close_watcher(
+                        scope, host_ptr, *opening, cancelable,
+                    )
+                {
+                    processed = true;
+                    if !should_proceed {
+                        break;
+                    }
                 }
             }
         }
