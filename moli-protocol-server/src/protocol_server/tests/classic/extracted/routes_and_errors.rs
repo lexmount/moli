@@ -455,12 +455,23 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         <labelled-element id="internals-default"></labelled-element>
         <labelled-element id="internals-override" aria-labelledby="two"></labelled-element>
         <labelled-element id="internals-empty" aria-labelledby></labelled-element>
+        <semantic-element id="semantic-default"></semantic-element>
+        <semantic-element id="semantic-override" role="unrecognized checkbox" aria-label="Author label"></semantic-element>
+        <semantic-element id="semantic-empty" aria-label=""></semantic-element>
         <custom-element id="host"></custom-element>
         <script>
           customElements.define('labelled-element', class extends HTMLElement {
             constructor() {
               super();
               this.attachInternals().ariaLabelledByElements = [document.getElementById('one')];
+            }
+          });
+          customElements.define('semantic-element', class extends HTMLElement {
+            constructor() {
+              super();
+              const internals = this.attachInternals();
+              internals.role = 'img';
+              internals.ariaLabel = 'Default label';
             }
           });
           document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML =
@@ -494,6 +505,9 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         ("#internals-default", "ok"),
         ("#internals-override", "go"),
         ("#internals-empty", ""),
+        ("#semantic-default", "Default label"),
+        ("#semantic-override", "Author label"),
+        ("#semantic-empty", ""),
     ] {
         let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
         let label = classic_request_json(
@@ -515,6 +529,8 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         ("#submit", "button"),
         ("#search", "searchbox"),
         ("#img-button", "button"),
+        ("#semantic-default", "image"),
+        ("#semantic-override", "checkbox"),
     ] {
         let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
         let role = classic_request_json(
