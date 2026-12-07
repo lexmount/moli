@@ -2652,7 +2652,7 @@ dependencies = [
 [[package]]
 name = "fontique"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=b456e278105eccf378fdbdb5cd1bcbffdc430c58#b456e278105eccf378fdbdb5cd1bcbffdc430c58"
+source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
 dependencies = [
  "hashbrown 0.17.1",
  "linebender_resource_handle",
@@ -7385,7 +7385,7 @@ dependencies = [
 [[package]]
 name = "parlance"
 version = "0.1.0"
-source = "git+https://github.com/lexmount/parley?rev=b456e278105eccf378fdbdb5cd1bcbffdc430c58#b456e278105eccf378fdbdb5cd1bcbffdc430c58"
+source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
 
 [[package]]
 name = "parlance"
@@ -7396,7 +7396,7 @@ checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 [[package]]
 name = "parley"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=b456e278105eccf378fdbdb5cd1bcbffdc430c58#b456e278105eccf378fdbdb5cd1bcbffdc430c58"
+source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
 dependencies = [
  "fontique 0.11.0",
  "hashbrown 0.17.1",
@@ -7423,7 +7423,7 @@ dependencies = [
 [[package]]
 name = "parley_data"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=b456e278105eccf378fdbdb5cd1bcbffdc430c58#b456e278105eccf378fdbdb5cd1bcbffdc430c58"
+source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
 dependencies = [
  "icu_collections",
  "icu_properties",
@@ -7442,7 +7442,7 @@ dependencies = [
 [[package]]
 name = "parley_emoji"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=b456e278105eccf378fdbdb5cd1bcbffdc430c58#b456e278105eccf378fdbdb5cd1bcbffdc430c58"
+source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
 
 [[package]]
 name = "parley_emoji"
@@ -7453,7 +7453,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=b456e278105eccf378fdbdb5cd1bcbffdc430c58#b456e278105eccf378fdbdb5cd1bcbffdc430c58"
+source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
 dependencies = [
  "fontique 0.11.0",
  "harfrust",

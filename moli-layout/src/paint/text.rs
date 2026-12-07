@@ -165,7 +165,7 @@ fn project_text_phase<N>(
                 })
                 .collect();
             if let Some(TextClipMaskScope::InlineBox(target)) = mask_scope
-                && !context.style_is_within_box(usize::from(glyph_run.style_index()), target)
+                && !context.style_is_within_box(glyph_run.style_index() as usize, target)
             {
                 continue;
             }
@@ -175,10 +175,8 @@ fn project_text_phase<N>(
             let vertical_offset = line_placement
                 .map(|placement| placement.item_offset(item_index))
                 .unwrap_or_default();
-            let brush = context.paint_brush(
-                usize::from(glyph_run.style_index()),
-                &glyph_run.style().brush,
-            );
+            let brush =
+                context.paint_brush(glyph_run.style_index() as usize, &glyph_run.style().brush);
             paint.project_run(&glyph_run, brush, vertical_offset, clusters, snapshot);
         }
         if line_index + 1 == visible_lines
@@ -451,7 +449,7 @@ impl<'a> InlineTextPaint<'a> {
             .map_or(0.0, |line| line.item_offset(item_index));
         paint.project_run(
             glyphs,
-            context.paint_brush(usize::from(glyphs.style_index()), &glyphs.style().brush),
+            context.paint_brush(glyphs.style_index() as usize, &glyphs.style().brush),
             vertical_offset,
             if paint.text.is_some() {
                 clusters
