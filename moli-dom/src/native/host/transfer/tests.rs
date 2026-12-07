@@ -346,9 +346,9 @@ fn internals_label_references_resolve_after_separate_adoptions() {
     source.append_child(source_root, owner);
     source.append_child(source_root, label);
     let reference = source.reference_element(label).unwrap();
-    source.set_internals_labelled_by(owner, Some(vec![reference]));
+    source.set_internals_element_references(owner, "aria-labelledby", Some(vec![reference]));
     assert_eq!(
-        source.internals_labelled_by_handles(owner),
+        source.internals_element_reference_handles(owner, "aria-labelledby"),
         Some(vec![label])
     );
     let snapshot = source.dom().clone();
@@ -361,7 +361,7 @@ fn internals_label_references_resolve_after_separate_adoptions() {
         .root();
     target.append_child(target_root, moved_owner);
     assert_eq!(
-        target.internals_labelled_by_handles(moved_owner),
+        target.internals_element_reference_handles(moved_owner, "aria-labelledby"),
         Some(vec![])
     );
 
@@ -375,7 +375,7 @@ fn internals_label_references_resolve_after_separate_adoptions() {
     assert_eq!(source.dom().element_for_reference(reference), None);
     assert_eq!(snapshot.element_for_reference(reference), Some(label));
     assert_eq!(
-        target.internals_labelled_by_handles(moved_owner),
+        target.internals_element_reference_handles(moved_owner, "aria-labelledby"),
         Some(vec![moved_label])
     );
 }
