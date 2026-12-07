@@ -420,9 +420,6 @@ impl<'s> Propagation<'_, 's> {
                 element::perform_access_key_default_action_for_dispatched_event(
                     scope, host, event, document,
                 );
-                element::perform_dialog_escape_default_action_for_dispatched_event(
-                    scope, host, event, document,
-                );
             }
         }
     }

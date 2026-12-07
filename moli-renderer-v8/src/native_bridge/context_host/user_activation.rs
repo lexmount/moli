@@ -56,9 +56,16 @@ impl PageScriptHost {
                     .or_insert_with(|| UserActivationState::new(owner));
                 state.window.notify(deadline);
                 state.history_action_active = true;
-                self.notify_close_watcher_activation(owner);
+                self.notify_close_watcher_activation(target, owner);
             }
         }
+    }
+
+    pub(crate) fn window_user_activation_state(&self, source: OwnerDispatchScope) -> (bool, bool) {
+        self.current_window_execution_context_owner(source)
+            .and_then(|owner| self.user_activations.get(&owner))
+            .map(|state| state.window.state())
+            .unwrap_or_default()
     }
 
     pub(crate) fn window_has_transient_user_activation(

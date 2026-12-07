@@ -142,9 +142,15 @@ fn select_show_picker_checks_receiver_state_and_consumes_activation() {
         r#"{"metadata":true,"disabled":"InvalidStateError","disabledFieldset":"InvalidStateError","noActivation":"NotAllowedError","wrongElement":"TypeError","authorProxy":"TypeError"}"#
     );
 
-    vm._context_host
-        .borrow_mut()
-        .notify_close_watcher_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
+    {
+        let mut host = vm._context_host.borrow_mut();
+        let document = host
+            .window_document_handle_for_dispatch_scope(
+                crate::native_bridge::OwnerDispatchScope::Top,
+            )
+            .unwrap();
+        host.notify_input_user_activation(document);
+    }
     assert_eq!(
         vm.eval(
             r#"
@@ -164,9 +170,15 @@ fn select_show_picker_checks_receiver_state_and_consumes_activation() {
         r#"{"hidden":"NotSupportedError","stillActive":true,"shown":"ok","consumed":true,"secondCall":"NotAllowedError"}"#
     );
 
-    vm._context_host
-        .borrow_mut()
-        .notify_close_watcher_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
+    {
+        let mut host = vm._context_host.borrow_mut();
+        let document = host
+            .window_document_handle_for_dispatch_scope(
+                crate::native_bridge::OwnerDispatchScope::Top,
+            )
+            .unwrap();
+        host.notify_input_user_activation(document);
+    }
     assert_eq!(
         vm.eval(
             r#"
