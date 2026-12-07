@@ -2254,6 +2254,73 @@ fn parser_created_customelementregistry_sets_null_registry_once() {
 }
 
 #[test]
+fn custom_element_registry_marker_reflects_and_stops_preserving_null_after_initialization() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const attribute = "customelementregistry";
+              const reactions = [];
+              customElements.define("registry-marker-probe", class extends HTMLElement {
+                static observedAttributes = [attribute];
+                attributeChangedCallback(name, oldValue, newValue) {
+                  reactions.push([name, oldValue, newValue]);
+                }
+              });
+              const dynamic = document.createElement("registry-marker-probe");
+              const defaultValue = dynamic.htmlCustomElementRegistry;
+              dynamic.htmlCustomElementRegistry = "named";
+
+              const container = document.createElement("div");
+              container.setHTMLUnsafe(
+                "<div customelementregistry='named'><span customelementregistry></span></div>"
+              );
+              const root = container.firstElementChild;
+              const originalValue = root.htmlCustomElementRegistry;
+              root.htmlCustomElementRegistry = "\uD800";
+              const nodes = [root, root.firstElementChild];
+              const haveRegistry = registry =>
+                nodes.every(node => node.customElementRegistry === registry);
+              const detached = document.implementation.createHTMLDocument();
+              detached.adoptNode(root);
+              document.adoptNode(root);
+              const keptNull = haveRegistry(null);
+              customElements.initialize(root);
+              const initialized = haveRegistry(customElements);
+              detached.adoptNode(root);
+              const adoptedNull = haveRegistry(null);
+              document.adoptNode(root);
+              return JSON.stringify({
+                defaultValue, reactions, originalValue, keptNull, initialized, adoptedNull,
+                dynamicUsesDefault: dynamic.customElementRegistry === customElements,
+                reflectedValue: root.htmlCustomElementRegistry.charCodeAt(0),
+                attributeValue: root.getAttribute(attribute).charCodeAt(0),
+                adoptedDefault: haveRegistry(customElements)
+              });
+            })()
+            "#,
+        )
+        .expect("custom element registry marker probe should evaluate");
+
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!({
+            "defaultValue": "",
+            "reactions": [["customelementregistry", null, "named"]],
+            "originalValue": "named",
+            "keptNull": true,
+            "initialized": true,
+            "adoptedNull": true,
+            "dynamicUsesDefault": true,
+            "reflectedValue": 0xd800,
+            "attributeValue": 0xd800,
+            "adoptedDefault": true,
+        })
+    );
+}
+
+#[test]
 fn custom_elements_when_defined_rejects_invalid_name() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

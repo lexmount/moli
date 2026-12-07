@@ -34,10 +34,18 @@ fn initialize_registry_for_subtree_inner(
                         CustomElementRegistryAssociation::Registry(_) => continue,
                     }
                 }
-                unsafe { &mut *host_ptr }.set_custom_element_registry_association(
+                let host = unsafe { &mut *host_ptr };
+                host.set_custom_element_registry_association(
                     handle,
                     CustomElementRegistryAssociation::Registry(registry_key),
                 );
+                if let Some(element) = host
+                    .dom_host_mut()
+                    .node_mut(handle)
+                    .and_then(|node| node.data_mut().as_element_mut())
+                {
+                    element.clear_keep_custom_element_registry_null();
+                }
             }
         }
         if !upgrade_handle_with_immediate_form_lifecycle_if_defined(scope, host_ptr, handle) {
