@@ -1,8 +1,11 @@
 use super::PageScriptHost;
+use crate::custom_elements::CustomElementRegistryAssociation;
+use crate::document_runtime::DomHandle;
 use crate::dom::native::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlSerializationError,
-    HtmlSerializationPolicy,
+    HtmlSerializationPolicy, NodeType,
 };
+use crate::native_bridge::document::XHTML_NS;
 use std::borrow::Cow;
 
 impl HtmlEmbeddedDocumentProvider for PageScriptHost {
@@ -44,6 +47,41 @@ impl HtmlEmbeddedDocumentProvider for PageScriptHost {
 }
 
 impl PageScriptHost {
+    pub(crate) fn should_serialize_element_registry_attribute(&self, handle: DomHandle) -> bool {
+        let dom = self.dom_host();
+        let Some(node) = dom.node(handle) else {
+            return false;
+        };
+        let Some(element) = node.as_element() else {
+            return false;
+        };
+        if element.namespace() != XHTML_NS
+            || element.attribute_ns("", "customelementregistry").is_some()
+        {
+            return false;
+        }
+        let parent = node.parent_node();
+        let registry_parent = parent.filter(|&parent| {
+            dom.node(parent)
+                .is_some_and(|parent| parent.node_type() != NodeType::DocumentFragment)
+                || dom.is_shadow_root(parent)
+        });
+        // Without an override, both lookups agree unless an exclusive fragment
+        // changes the serialization context to the owner document.
+        if registry_parent == parent && self.custom_element_registry_association(handle).is_none() {
+            return false;
+        }
+        let registry = self.effective_custom_element_registry_association(handle);
+        if !registry.is_null_or_scoped_registry() {
+            return false;
+        }
+        let inherited_from = registry_parent.or_else(|| dom.owner_document_handle(handle));
+        let inherited = inherited_from.map_or(CustomElementRegistryAssociation::Null, |parent| {
+            self.effective_custom_element_registry_association(parent)
+        });
+        registry != inherited
+    }
+
     pub(crate) fn document_markup_for_export(
         &self,
         document: crate::document_runtime::DomHandle,
