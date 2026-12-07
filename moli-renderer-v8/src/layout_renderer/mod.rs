@@ -36,6 +36,7 @@ pub(crate) use working_sets::{
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
+    rc::Rc,
 };
 
 use moli_layout::{
@@ -534,17 +535,16 @@ fn build_page_document_layout<'host>(
             } else {
                 (child_request, None)
             };
-            let mut services = embedded_document_services
-                .entry(document)
-                .or_default()
-                .services
-                .get_mut()
-                .take()
-                .unwrap_or_default();
-            let result = build_page_document_layout(
+            let services = Rc::clone(
+                embedded_document_services
+                    .entry(document)
+                    .or_default()
+                    .layout_services(),
+            );
+            let (tree, snapshot, work) = build_page_document_layout(
                 runtime,
                 root,
-                &mut services,
+                &mut services.borrow_mut(),
                 embedded_document_services,
                 child_request,
                 css_images,
@@ -558,13 +558,8 @@ fn build_page_document_layout<'host>(
                     inputs
                 },
                 retained,
-            );
-            *embedded_document_services
-                .entry(document)
-                .or_default()
-                .services
-                .get_mut() = Some(services);
-            let (tree, snapshot, work) = result?.into_embedded_snapshot();
+            )?
+            .into_embedded_snapshot();
             feedback.embedded.insert(
                 document,
                 PublishedDocumentLayout::new(Some(frame), owner, tree, work, None),

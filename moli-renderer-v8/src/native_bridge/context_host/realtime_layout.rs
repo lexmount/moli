@@ -438,16 +438,12 @@ impl PageScriptHost {
              size,
              options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>| {
                 let document = self.layout_document_for_source(root)?;
-                let mut services = layouts.slot(document)?.services.borrow_mut();
-                self.with_inline_svg_font_declarations(
-                    document,
-                    services.get_or_insert_with(Default::default),
-                    |services| {
-                        crate::layout_renderer::solve_svg_layout(
-                            self, document, viewport, node, style, size, options, services,
-                        )
-                    },
-                )
+                let mut services = layouts.slot(document)?.layout_services().borrow_mut();
+                self.with_inline_svg_font_declarations(document, &mut services, |services| {
+                    crate::layout_renderer::solve_svg_layout(
+                        self, document, viewport, node, style, size, options, services,
+                    )
+                })
             };
         let inline_svg =
             |node, input: &std::sync::Arc<moli_layout::SvgLayoutResult<DomHandle>>, size| {
