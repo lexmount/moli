@@ -11,7 +11,7 @@ mod mp4;
 mod worker;
 
 pub use audio::AudioPlayback;
-pub use fragmented::FragmentAppend;
+pub use fragmented::{FragmentAppend, add_range};
 pub use h264::VideoFrame;
 pub use mp4::{Mp4Decoder, VideoMetadata};
 pub use worker::{DecodeRequest, DecodeResult, VideoWorker};

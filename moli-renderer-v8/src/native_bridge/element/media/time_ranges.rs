@@ -40,23 +40,21 @@ fn media_ranges_getter<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let ranges: &[(f64, f64)] = &[];
+    #[cfg(not(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
+    let ranges = [];
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    let video_ranges;
-    #[cfg(all(
-        feature = "media-ext",
-        any(target_os = "linux", target_os = "macos"),
-        target_pointer_width = "64"
-    ))]
-    let ranges = if member == "buffered" || member == "seekable" {
-        video_ranges = unsafe { &*_host }.video_buffered(_handle);
-        video_ranges.as_slice()
+    let ranges = if member == "played" {
+        unsafe { &*_host }.video_played(_handle)
     } else {
-        ranges
+        unsafe { &*_host }.video_buffered(_handle)
     };
-    rv.set(crate::context_bootstrap::new_time_ranges_value(scope, ranges).into());
+    rv.set(crate::context_bootstrap::new_time_ranges_value(scope, &ranges).into());
 }
