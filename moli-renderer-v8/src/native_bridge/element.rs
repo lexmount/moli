@@ -633,6 +633,8 @@ use pointer_capture::{
     node_has_pointer_capture_callback, node_release_pointer_capture_callback,
     node_set_pointer_capture_callback,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use popover::light_dismiss_popovers_for_pointer_event;
 pub(crate) use popover::perform_popover_invoker_default_action;
 pub(super) use popover::{dispatch_popover_show_events, dispatch_popover_toggle_events};
 pub(super) use popover::{

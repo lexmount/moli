@@ -90,6 +90,8 @@ struct DocumentArenaState {
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
     svg_use_resource: Option<Arc<SvgUseResourceDocument>>,
+    open_popovers: Vec<NativeNodeId>,
+    popover_pointer_press: Option<(i32, Option<NativeNodeId>)>,
     // Modal entries in top-layer insertion order, independent of DOM order.
     modal_dialogs: Vec<NativeNodeId>,
 }
@@ -107,6 +109,39 @@ impl Document {
 
     pub(super) fn svg_use_resource(&self) -> Option<&SvgUseResourceDocument> {
         self.arena_state.svg_use_resource.as_deref()
+    }
+
+    pub(super) fn open_popovers(&self) -> &[NativeNodeId] {
+        &self.arena_state.open_popovers
+    }
+
+    pub(super) fn update_open_popovers(&mut self, popover: NativeNodeId, open: bool) {
+        if open {
+            self.arena_state.open_popovers.push(popover);
+        } else {
+            self.arena_state
+                .open_popovers
+                .retain(|entry| *entry != popover);
+        }
+    }
+
+    pub(super) fn record_popover_pointer_press(&mut self, id: i32, target: Option<NativeNodeId>) {
+        self.arena_state.popover_pointer_press = Some((id, target));
+    }
+
+    pub(super) fn take_popover_pointer_press(&mut self, id: i32) -> Option<Option<NativeNodeId>> {
+        if self
+            .arena_state
+            .popover_pointer_press
+            .is_some_and(|(pointer_id, _)| pointer_id == id)
+        {
+            self.arena_state
+                .popover_pointer_press
+                .take()
+                .map(|(_, target)| target)
+        } else {
+            None
+        }
     }
 
     pub fn new(url: Url) -> Self {

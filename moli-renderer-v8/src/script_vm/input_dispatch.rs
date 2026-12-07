@@ -34,6 +34,7 @@ use crate::dom::{
     forms::InputType,
     native::{Node, SelectedFile},
 };
+use crate::native_bridge::element::light_dismiss_popovers_for_pointer_event;
 use crate::native_bridge::element::{
     InputEventCoordinates, InputHitTestMode, InputHitTestPolicy, TextEditInputType,
     TextInputSource, TouchEventPoint, WheelScrollTarget, activate_handle_after_pointer_release,
@@ -1285,6 +1286,15 @@ impl ScriptVm {
                     .active_pointer_capture_target(id)
                     .or_else(last_target);
                 cancel.coordinates = coordinates_for(target);
+                if let Some(target) = target {
+                    light_dismiss_popovers_for_pointer_event(
+                        scope,
+                        runtime_ptr,
+                        "pointercancel",
+                        target,
+                        id,
+                    );
+                }
                 let event = cancel.construct(scope, "pointercancel");
                 if let (Some(target), Some(event)) = (target, event) {
                     let _ = dispatch_public_event(scope, runtime_ptr, target, event);
@@ -1865,6 +1875,15 @@ impl ScriptVm {
             if let Some((event, input_document)) = pointer_event
                 && input_document.contains(runtime(), pointer_dispatch_handle)
             {
+                if let Some(name) = pointer_event_name {
+                    light_dismiss_popovers_for_pointer_event(
+                        scope,
+                        runtime_ptr,
+                        name,
+                        pointer_dispatch_handle,
+                        pointer_id,
+                    );
+                }
                 if (pointer_event_name == Some("pointerdown") && pointer.pointer_type == "mouse")
                     || (pointer_event_name == Some("pointerup") && pointer.pointer_type != "mouse")
                 {
@@ -2091,6 +2110,13 @@ impl ScriptVm {
                         modifiers,
                     };
                     unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, false);
+                    light_dismiss_popovers_for_pointer_event(
+                        scope,
+                        runtime_ptr,
+                        "pointercancel",
+                        cancel_target,
+                        pointer_id,
+                    );
                     if let Some(event) = cancel.construct(scope, "pointercancel") {
                         let _ = dispatch_public_event(scope, runtime_ptr, cancel_target, event);
                         cancel.release_capture(scope, runtime_ptr, Some(event));
@@ -2615,6 +2641,13 @@ impl ScriptVm {
                         sampled.as_deref(),
                     );
                     if input_document.contains(runtime(), pointer_handle) {
+                        light_dismiss_popovers_for_pointer_event(
+                            scope,
+                            runtime_ptr,
+                            event_name_for_pointer,
+                            pointer_handle,
+                            pointer_id,
+                        );
                         if event_name_for_pointer == "pointerup" {
                             unsafe { &mut *runtime_ptr }
                                 .notify_close_watcher_input_activation(pointer_handle);

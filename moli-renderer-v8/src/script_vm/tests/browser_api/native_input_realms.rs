@@ -566,3 +566,90 @@ fn mouse_button_events_report_click_count_in_detail() {
             .starts_with("mousedown|d0,mouseup|d0")
     );
 }
+
+#[test]
+fn trusted_pointer_release_light_dismisses_unrelated_popovers() {
+    let mut vm = new_rendered_test_vm(
+        "https://popover-pointer.test/",
+        r#"<!doctype html>
+        <style>
+          #outer, #inner, #manual {
+            position: fixed; inset: auto; margin: 0; top: 10px;
+            padding: 0; border: 0; width: 90px; height: 75px;
+          }
+          #outer { left: 10px; }
+          #inner { left: 130px; }
+          #manual { left: 250px; }
+          #inside, #invoker, #outside {
+            width: 50px; height: 25px; padding: 0;
+          }
+          #outside { position: fixed; left: 360px; top: 10px; }
+        </style>
+        <div id="outer" popover>
+          <div id="inside">Inside</div>
+          <button id="invoker" type="button" popovertarget="inner" popovertargetaction="show">Keep</button>
+          <div id="inner" popover>Nested</div>
+        </div>
+        <div id="manual" popover="manual">Manual</div>
+        <button id="outside">Outside</button>"#,
+    );
+    vm.eval(
+        r#"
+          globalThis.openPopovers = () => [outer, inner, manual]
+            .map(element => element.matches(':popover-open')).join(',');
+          globalThis.closing = [];
+          for (const element of [outer, inner, manual]) {
+            element.addEventListener('beforetoggle', event => {
+              if (event.newState === 'closed') closing.push(element.id);
+            });
+            element.showPopover();
+          }
+          for (const type of ['pointerdown', 'pointerup']) {
+            outside.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 1}));
+          }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("openPopovers()").unwrap(), "true,true,true");
+
+    let dispatch = |vm: &mut ScriptVm, x, y, event, buttons| {
+        vm.publish_layout_for_test().unwrap();
+        vm.dispatch_mouse_input(
+            x,
+            y,
+            event,
+            0,
+            Some(buttons),
+            1,
+            0.0,
+            0.0,
+            crate::runtime::RendererPointerEventProperties::default(),
+            0,
+            false,
+            MouseDispatchCompletion::FinishTurn,
+        )
+        .unwrap();
+    };
+    dispatch(&mut vm, 30.0, 20.0, "mousedown", 1);
+    dispatch(&mut vm, 380.0, 20.0, "mouseup", 0);
+    assert_eq!(vm.eval("openPopovers()").unwrap(), "true,true,true");
+    assert_eq!(vm.eval("closing.join(',')").unwrap(), "");
+
+    // The invoker lies outside the nested popover but resolves to its endpoint.
+    dispatch(&mut vm, 30.0, 45.0, "mousedown", 1);
+    dispatch(&mut vm, 30.0, 45.0, "mouseup", 0);
+    assert_eq!(vm.eval("openPopovers()").unwrap(), "true,true,true");
+    assert_eq!(vm.eval("closing.join(',')").unwrap(), "");
+
+    dispatch(&mut vm, 30.0, 20.0, "mousedown", 1);
+    dispatch(&mut vm, 30.0, 20.0, "mouseup", 0);
+    assert_eq!(vm.eval("openPopovers()").unwrap(), "true,false,true");
+    assert_eq!(vm.eval("closing.join(',')").unwrap(), "inner");
+
+    vm.eval("inner.showPopover(); closing.length = 0;").unwrap();
+    dispatch(&mut vm, 380.0, 20.0, "mousedown", 1);
+    assert_eq!(vm.eval("openPopovers()").unwrap(), "true,true,true");
+    dispatch(&mut vm, 380.0, 20.0, "mouseup", 0);
+    assert_eq!(vm.eval("openPopovers()").unwrap(), "false,false,true");
+    assert_eq!(vm.eval("closing.join(',')").unwrap(), "inner,outer");
+}
