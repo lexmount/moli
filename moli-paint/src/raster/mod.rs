@@ -476,7 +476,6 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 }
 
 pub(crate) struct RasterPaintResources {
-    shadow_image_bytes: usize,
     svg_images: Option<SvgImageRasterCache>,
     remaining_bytes: usize,
 }
@@ -484,7 +483,6 @@ pub(crate) struct RasterPaintResources {
 impl RasterPaintResources {
     fn new(surface_bytes: usize) -> Self {
         Self {
-            shadow_image_bytes: shadows::MAX_RASTER_SHADOW_IMAGE_BYTES,
             svg_images: None,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }
@@ -686,7 +684,6 @@ fn raster_filter_source(
     resources: &mut RasterPaintResources,
 ) -> Result<FilterImage, PaintError> {
     let remaining_bytes = resources.remaining_bytes;
-    let shadow_image_bytes = resources.shadow_image_bytes;
     resources.reserve(area.layout.byte_len)?;
     let translated;
     let fragments = if area.origin() == peniko::kurbo::Vec2::ZERO {
@@ -729,7 +726,6 @@ fn raster_filter_source(
     // The source renderer and its shadow commands are gone before evaluating
     // and recording the filter result in the parent scene.
     resources.remaining_bytes = remaining_bytes;
-    resources.shadow_image_bytes = shadow_image_bytes;
     result?;
     unpremultiply::<false>(&mut rgba);
     Ok(FilterImage {
