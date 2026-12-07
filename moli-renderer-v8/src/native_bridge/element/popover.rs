@@ -20,18 +20,9 @@ use super::focus::{focus_element, is_focusable, update_focus};
 use super::forms::{form_associated_form_owner, is_valid_submit_button, normalized_button_command};
 use super::toggle_event::{construct_toggle_event_with_source, queue_element_toggle_event};
 use super::{
-    PageScriptHost, dispatch_public_event,
-    remove_reflected_attribute, resolved_reflected_element_attribute_handle,
-    set_reflected_attribute,
+    PageScriptHost, dispatch_public_event, remove_reflected_attribute,
+    resolved_reflected_element_attribute_handle, set_reflected_attribute,
 };
-
-pub(super) fn effective_popover_state(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<&'static str> {
-    let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    element.popover_state_for_attribute(element.attribute("popover"))
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PopoverStack {
@@ -83,18 +74,21 @@ impl DocumentPopovers {
 
 impl PageScriptHost {
     pub(in crate::native_bridge) fn retire_document_popovers(&mut self, document: DomHandle) {
-        let Some(state) = self.document_popovers.remove(&document) else {
+        let Some(state) = self.document_popovers.get_mut(&document) else {
             return;
         };
-        if let Some(owner) = state.close_watcher_owner {
+        state.pointerdown_target = None;
+        let owner = state.close_watcher_owner.take();
+        let open_popovers: Vec<_> = state.auto.iter().chain(&state.hint).copied().collect();
+        if let Some(owner) = owner {
             self.remove_popover_close_watchers(owner, document, None);
         }
-        for handle in state.auto.into_iter().chain(state.hint) {
+        // A retained element can still be closed after its Window is retired.
+        // Keep the stack order until those popovers are hidden or removed.
+        for handle in open_popovers {
             self.take_popover_focus_restore_target(handle);
-            if self.dom_host().owner_document_handle(handle) == Some(document) {
-                self.dom_host_mut().set_popover_open(handle, false);
-            }
         }
+        discard_idle_popover_state(self, document);
     }
 
     fn remove_popover_from_stack(&mut self, document: DomHandle, handle: DomHandle) {
@@ -169,6 +163,14 @@ impl PopoverValidityError {
     }
 }
 
+pub(super) fn effective_popover_state(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<&'static str> {
+    let element = runtime.dom_host().element(handle)?;
+    element.popover_state_for_attribute(element.attribute_ns("", "popover"))
+}
+
 fn popover_stack_kind(runtime: &PageScriptHost, handle: DomHandle) -> Option<PopoverStack> {
     match effective_popover_state(runtime, handle)? {
         "auto" => Some(PopoverStack::Auto),
@@ -192,11 +194,14 @@ fn ensure_popover_supported(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &PageScriptHost,
     handle: DomHandle,
+    throw_exceptions: bool,
 ) -> bool {
     if effective_popover_state(runtime, handle).is_some() {
         return true;
     }
-    PopoverValidityError::MissingAttribute.throw(scope);
+    if throw_exceptions {
+        PopoverValidityError::MissingAttribute.throw(scope);
+    }
     false
 }
 
@@ -224,13 +229,9 @@ fn can_show_popover(
     expected_document: Option<DomHandle>,
     throw_exceptions: bool,
 ) -> bool {
-    if effective_popover_state(runtime, handle).is_none() {
-        if throw_exceptions {
-            ensure_popover_supported(scope, runtime, handle);
-        }
-        return false;
-    }
-    if popover_is_open(runtime, handle) {
+    if !ensure_popover_supported(scope, runtime, handle, throw_exceptions)
+        || popover_is_showing(runtime, handle)
+    {
         return false;
     }
     if expected_document.is_some_and(|document| {
@@ -456,7 +457,7 @@ fn can_hide_popover(
     expected_document: Option<DomHandle>,
     options: HidePopover,
 ) -> Result<bool, PopoverValidityError> {
-    if !options.allow_missing_attribute && !has_reflected_attribute(runtime, handle, "popover") {
+    if !options.allow_missing_attribute && effective_popover_state(runtime, handle).is_none() {
         return Err(PopoverValidityError::MissingAttribute);
     }
     let Some(element) = runtime
@@ -659,7 +660,7 @@ pub(crate) fn handle_popover_attribute_change(
         return;
     }
     let runtime = unsafe { &*runtime_ptr };
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+    let Some(element) = runtime.dom_host().element(handle) else {
         return;
     };
     let old_type = element.popover_state_for_attribute(old_value);
@@ -667,7 +668,7 @@ pub(crate) fn handle_popover_attribute_change(
     if old_type == new_type {
         return;
     }
-    if popover_is_open(runtime, handle) {
+    if popover_is_showing(runtime, handle) {
         let removed_during_show = new_type.is_none()
             && runtime
                 .dom_host()
@@ -1017,7 +1018,7 @@ fn popover_light_dismiss_invoker_target(
         if form_owner.is_some() && element.button_type_state() != ButtonTypeState::Button {
             return None;
         }
-        let command = normalized_button_command(reflected_attribute(runtime, handle, "command"));
+        let command = normalized_button_command(runtime, handle);
         return matches!(
             command.as_str(),
             "show-popover" | "hide-popover" | "toggle-popover"
@@ -1173,7 +1174,7 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
     let showing = popover_is_showing(runtime, handle);
     let next = force.unwrap_or(!showing);
     let hiding = showing && !next;
-    if !ensure_popover_supported(scope, runtime, handle)
+    if !ensure_popover_supported(scope, runtime, handle, true)
         || (!hiding && !ensure_popover_connected(scope, runtime, handle))
     {
         rv.set_bool(false);

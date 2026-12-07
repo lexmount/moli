@@ -633,8 +633,9 @@ impl DomHost {
             if single_child_was_connected_before_insert && !self.is_connected(child) {
                 effects.mark_disconnected_root(child);
             }
-            if single_child_was_connected_before_insert
-                && (!self.is_connected(child) || new_owner_document != old_owner_document)
+            if (new_owner_document != old_owner_document
+                || (single_child_was_connected_before_insert && !self.is_connected(child))
+                || (!single_child_was_connected_before_insert && !is_atomic_move))
                 && let Some((_, _, removal_context, _)) = implicit_removal_slot_state.as_ref()
             {
                 self.clear_popover_open_states(
