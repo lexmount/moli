@@ -1,7 +1,7 @@
 use super::super::{dom_binding_timing_started, record_dom_binding_timing};
 use super::{
-    node_iterators::NodeIteratorRemovalPlan, policy::TreeMutationSourceProfile,
-    resources::ImageRelevantMutationPlan,
+    custom_element_lifecycle::DisabledFieldsetLegend, node_iterators::NodeIteratorRemovalPlan,
+    policy::TreeMutationSourceProfile, resources::ImageRelevantMutationPlan,
 };
 use crate::{
     custom_elements,
@@ -15,6 +15,7 @@ pub(super) struct TreeRemovalPlan {
     pub(super) parent: DomHandle,
     pub(super) root: DomHandle,
     pub(super) lifecycle_connected_roots_before_remove: Vec<DomHandle>,
+    pub(super) disabled_fieldset_legend: Option<DisabledFieldsetLegend>,
     pub(super) focus_reset_handle_before_remove: Option<DomHandle>,
     pub(super) live_range_removal_index: Option<u32>,
     pub(super) live_range_previous_sibling: Option<DomHandle>,
@@ -56,10 +57,13 @@ impl DocumentRuntime {
             custom_elements::registry_association_retargets_before_removal(host_ptr, root);
         let image_relevant_mutation_plan =
             self.image_relevant_mutation_plan_before_remove(parent, root);
+        let disabled_fieldset_legend =
+            self.disabled_fieldset_legend_before_remove(host_ptr, parent, root);
         TreeRemovalPlan {
             parent,
             root,
             lifecycle_connected_roots_before_remove,
+            disabled_fieldset_legend,
             focus_reset_handle_before_remove,
             live_range_removal_index,
             live_range_previous_sibling,
