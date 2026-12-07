@@ -292,7 +292,7 @@ async fn verify_request_overrides(decision: ResponseChainDecision) {
     abort_test_cdp_server(protocol_server).await;
 }
 
-async fn pause_for(
+pub(super) async fn pause_for(
     socket: &mut CdpSocket,
     session: &str,
     url: &str,
@@ -322,7 +322,7 @@ fn has_header(headers: &[serde_json::Value], name: &str, value: &str) -> bool {
     })
 }
 
-async fn expect_command_success(
+pub(super) async fn expect_command_success(
     socket: &mut CdpSocket,
     id: u64,
     session: &str,

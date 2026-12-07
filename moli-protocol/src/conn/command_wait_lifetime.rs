@@ -11,6 +11,14 @@ pub struct CommandWaitLifetime {
     revoked: Arc<tokio::sync::Notify>,
 }
 
+impl PartialEq for CommandWaitLifetime {
+    fn eq(&self, other: &Self) -> bool {
+        self.state.ptr_eq(&other.state)
+    }
+}
+
+impl Eq for CommandWaitLifetime {}
+
 #[derive(Debug)]
 struct CommandWaitLifetimeState {
     active: AtomicBool,

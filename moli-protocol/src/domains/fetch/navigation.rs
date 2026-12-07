@@ -2,10 +2,9 @@ use anyhow::Result;
 
 use crate::automation::DevToolsNetworkResourceType;
 use crate::conn::{
-    BackgroundProtocolEvent, CapturedBody, CdpConnection, CommandOwnerScope, DocumentBodySource,
-    FetchAuthChallenge, NavigationDispatchState, NavigationResponseStageOverride,
-    PausedDocumentTransfer, PendingFetchNavigation, PendingSubresourceFetchAuthStage,
-    PendingSubresourceFetchAuthStageChain, PendingSubresourceFetchOwnerKind,
+    BackgroundProtocolEvent, CapturedBody, CdpConnection, DocumentBodySource, FetchAuthChallenge,
+    NavigationDispatchState, PausedDocumentTransfer, PendingFetchNavigation,
+    PendingSubresourceFetchAuthStage, PendingSubresourceFetchAuthStageChain,
     TargetFetchAuthRequiredSession, TargetFetchResponseStageSession, decode_data_url_response,
 };
 use crate::domains::{command_output::CommandOutputBuffer, network};
@@ -19,6 +18,9 @@ use url::Url;
 use super::helpers::{
     navigation_response_stage_request_paused_event, pending_fetch_auth_navigation_required_event,
 };
+use super::response_interception::{
+    capture_response_handler, registered_response_handler, response_stage_handlers,
+};
 
 pub(super) fn navigation_response_handlers(
     conn: &CdpConnection,
@@ -29,82 +31,38 @@ pub(super) fn navigation_response_handlers(
         return None;
     }
     let owner = &pending.navigation.protocol_scope();
+    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
     let configured = if pending.intercept_response {
-        conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?
-            .matching_response_stage_pause_sessions(
-                None,
-                DevToolsNetworkResourceType::Document,
-                final_url,
-            )
+        snapshot.matching_response_stage_pause_sessions(
+            None,
+            DevToolsNetworkResourceType::Document,
+            final_url,
+        )
     } else {
         Vec::new()
     };
-    let requested = pending
-        .response_stage_overrides
-        .iter()
-        .filter_map(|stage| registered_response_handler(conn, owner, stage));
-    let mut handlers: Vec<TargetFetchResponseStageSession> = Vec::new();
-    for handler in requested.chain(configured) {
-        if let Some(current) = handlers.iter_mut().find(|current| {
-            current.session_id == handler.session_id && current.owner_kind == handler.owner_kind
-        }) {
-            for intercept in handler.blocked_intercepts {
-                if !current.blocked_intercepts.contains(&intercept) {
-                    current.blocked_intercepts.push(intercept);
-                }
-            }
-        } else {
-            handlers.push(handler);
-        }
-    }
+    let handlers: Vec<_> = response_stage_handlers(
+        &snapshot,
+        pending
+            .response_stage_overrides
+            .iter()
+            .map(|registration| (registration, None)),
+        configured,
+    )
+    .into_iter()
+    .map(|(handler, _)| handler)
+    .collect();
     (!handlers.is_empty()).then_some(handlers)
-}
-
-fn registered_response_handler(
-    conn: &CdpConnection,
-    owner: &CommandOwnerScope,
-    stage: &NavigationResponseStageOverride,
-) -> Option<TargetFetchResponseStageSession> {
-    match stage {
-        NavigationResponseStageOverride::Fetch {
-            session_id,
-            lifetime,
-        } if lifetime.is_active() => Some(TargetFetchResponseStageSession {
-            session_id: session_id.clone(),
-            owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
-            blocked_intercepts: Vec::new(),
-        }),
-        NavigationResponseStageOverride::NetworkOrBidi {
-            session_id,
-            intercepts,
-        } => {
-            let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
-            let blocked_intercepts: Vec<_> = intercepts
-                .iter()
-                .filter(|id| snapshot.network_intercept_is_registered(id, session_id.as_deref()))
-                .cloned()
-                .collect();
-            if blocked_intercepts.is_empty() {
-                None
-            } else {
-                Some(TargetFetchResponseStageSession {
-                    session_id: session_id.clone(),
-                    owner_kind: PendingSubresourceFetchOwnerKind::NetworkOrBidi,
-                    blocked_intercepts,
-                })
-            }
-        }
-        _ => None,
-    }
 }
 
 pub(super) fn next_navigation_response_handler(
     conn: &mut CdpConnection,
     transfer: &mut PausedDocumentTransfer,
 ) -> Option<TargetFetchResponseStageSession> {
+    let owner = &transfer.navigation().protocol_scope();
+    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
     while let Some(stage) = transfer.next_response_handler() {
-        let owner = &transfer.navigation().protocol_scope();
-        if let Some(handler) = registered_response_handler(conn, owner, &stage) {
+        if let Some(handler) = registered_response_handler(&snapshot, &stage) {
             let request_id = conn.allocate_fetch_navigation_request_id_for_owner(owner)?;
             transfer.set_response_handler(request_id, &handler);
             return Some(handler);
@@ -145,25 +103,9 @@ fn pause_with_response_handlers(
 ) {
     let mut handlers = handlers.into_iter();
     let handler = handlers.next().expect("a response has a matching handler");
+    let owner = pending.navigation.protocol_scope();
     let remaining = handlers
-        .filter_map(|handler| match handler.owner_kind {
-            PendingSubresourceFetchOwnerKind::Fetch => {
-                let lifetime = conn.fetch_command_wait_lifetime_for_target_session(
-                    &pending.navigation.protocol_scope(),
-                    handler.session_id.as_deref(),
-                )?;
-                Some(NavigationResponseStageOverride::Fetch {
-                    session_id: handler.session_id,
-                    lifetime,
-                })
-            }
-            PendingSubresourceFetchOwnerKind::NetworkOrBidi => {
-                Some(NavigationResponseStageOverride::NetworkOrBidi {
-                    session_id: handler.session_id,
-                    intercepts: handler.blocked_intercepts,
-                })
-            }
-        })
+        .filter_map(|handler| capture_response_handler(conn, &owner, handler))
         .collect();
     let transfer = PausedDocumentTransfer::pending(
         pending.fetch_request_id,

@@ -42,6 +42,8 @@ fn pending_subresource_fetch_with_owner_kind(
         resource_type: SubresourceResourceType::Fetch,
         websocket_socket_id: None,
         is_http_redirect: false,
+        request_stage_intercepts: Vec::new(),
+        response_stage_overrides: Vec::new(),
         request_stage_chain: None,
     }
 }
@@ -80,6 +82,7 @@ fn pending_subresource_fetch_auth(
             realm: "private".to_owned(),
         },
         intercept_response: false,
+        response_stage_overrides: Vec::new(),
         auth_stage_chain: None,
     }
 }

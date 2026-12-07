@@ -292,11 +292,16 @@ impl TargetFetchState {
 
     fn clear_in_flight_response_stage_for_session(&mut self, session_id: Option<&str>) {
         for in_flight in self.in_flight_subresource_fetches.values_mut() {
-            if !Self::pending_fetch_owner_matches_disable(
-                in_flight.pending.owner_kind,
-                &in_flight.pending.owner_session_id,
-                session_id,
-            ) {
+            // This entry also correlates response decisions from earlier
+            // request handlers. Resolve their registration lifetimes when the
+            // response arrives, even if the last request handler has left.
+            if !in_flight.pending.response_stage_overrides.is_empty()
+                || !Self::pending_fetch_owner_matches_disable(
+                    in_flight.pending.owner_kind,
+                    &in_flight.pending.owner_session_id,
+                    session_id,
+                )
+            {
                 continue;
             }
             if let Some(request_id) = in_flight.request_id.take() {
@@ -1815,18 +1820,6 @@ impl TargetFetchSubresourceInterceptionSnapshot {
                         .is_none_or(|filter| filter.matches_resource_type(resource_type))
             })
     }
-
-    pub(crate) fn matches_response_stage(
-        &self,
-        resource_type: DevToolsNetworkResourceType,
-        url: &Url,
-    ) -> bool {
-        self.enabled
-            && self.patterns.iter().any(|pattern| {
-                pattern.request_stage == FetchRequestStage::Response
-                    && pattern.matches_request(resource_type, url)
-            })
-    }
 }
 
 fn matching_network_intercepts(
@@ -2529,6 +2522,8 @@ mod tests {
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
             is_http_redirect: false,
+            request_stage_intercepts: Vec::new(),
+            response_stage_overrides: Vec::new(),
             request_stage_chain: None,
         }
     }
@@ -2573,6 +2568,7 @@ mod tests {
                 realm: "test".to_owned(),
             },
             intercept_response: false,
+            response_stage_overrides: Vec::new(),
             auth_stage_chain: None,
         }
     }

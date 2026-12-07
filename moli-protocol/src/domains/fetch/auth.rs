@@ -438,6 +438,8 @@ pub(super) fn continued_subresource_request(
         resource_type: pending.resource_type,
         websocket_socket_id: pending.websocket_socket_id,
         is_http_redirect: false,
+        request_stage_intercepts: Vec::new(),
+        response_stage_overrides: pending.response_stage_overrides.clone(),
         request_stage_chain: None,
     }
 }

@@ -185,7 +185,7 @@ pub(crate) fn prepare_subresource_continue_action(
             let Some(ClaimedSubresourceContinueRequest::InFlight(in_flight)) = request else {
                 return None;
             };
-            let Some(request_id) = in_flight.request_id else {
+            let Some(mut request_id) = in_flight.request_id else {
                 return PreparedSubresourceContinuation::prepare(
                     conn,
                     command_owner,
@@ -193,17 +193,35 @@ pub(crate) fn prepare_subresource_continue_action(
                     SubresourceContinuationKind::Response(response_info.internal_id),
                 );
             };
-            if in_flight
-                .response_stage_url_match_policy
-                .requires_final_url_match()
-                && !conn
-                    .target_fetch_subresource_interception_snapshot_for_owner(command_owner)
-                    .is_some_and(|snapshot| {
-                        snapshot.matches_response_stage(
+            let snapshot = conn
+                .target_fetch_subresource_interception_snapshot_for_target(
+                    &in_flight.pending.frame_id,
+                )
+                .or_else(|| {
+                    conn.target_fetch_subresource_interception_snapshot_for_owner(command_owner)
+                });
+            let overrides = &in_flight.pending.response_stage_overrides;
+            let response_stage_sessions = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    fetch::response_stage_handlers(
+                        snapshot,
+                        overrides
+                            .iter()
+                            .map(|entry| (&entry.registration, Some(entry.request_id.as_str()))),
+                        snapshot.matching_response_stage_pause_sessions(
+                            session_id,
                             response_info.resource_type.into(),
                             &response_info.final_url,
-                        )
-                    })
+                        ),
+                    )
+                })
+                .unwrap_or_default();
+            if response_stage_sessions.is_empty()
+                && (!overrides.is_empty()
+                    || in_flight
+                        .response_stage_url_match_policy
+                        .requires_final_url_match())
             {
                 return PreparedSubresourceContinuation::prepare(
                     conn,
@@ -238,22 +256,11 @@ pub(crate) fn prepare_subresource_continue_action(
             let mut pending_response = pending_response_request(&in_flight.pending, &response_info);
             let mut response_event_session_id = fetch_event_session_id.map(str::to_owned);
             let mut response_event_blocked_intercepts = blocked_intercepts.clone();
-            let response_stage_sessions = conn
-                .target_fetch_subresource_interception_snapshot_for_target(
-                    &in_flight.pending.frame_id,
-                )
-                .or_else(|| {
-                    conn.target_fetch_subresource_interception_snapshot_for_owner(command_owner)
-                })
-                .map(|snapshot| {
-                    snapshot.matching_response_stage_pause_sessions(
-                        session_id,
-                        response_info.resource_type.into(),
-                        &response_info.final_url,
-                    )
-                })
-                .unwrap_or_default();
-            if let Some(first_pause_session) = response_stage_sessions.first().cloned() {
+            let mut response_stage_sessions = response_stage_sessions.into_iter();
+            if let Some((first_pause_session, original_id)) = response_stage_sessions.next() {
+                if let Some(original_id) = original_id {
+                    request_id = original_id.to_owned();
+                }
                 pending_response.owner_session_id = routable_stage_owner_session_id(
                     conn,
                     session_id,
@@ -267,9 +274,16 @@ pub(crate) fn prepare_subresource_continue_action(
                     &blocked_intercepts,
                 );
                 let mut remaining_sessions = Vec::new();
-                for session in response_stage_sessions.into_iter().skip(1) {
-                    let (next_request_id, _) = conn
-                        .allocate_pending_subresource_fetch_request_ids_for_owner(command_owner)?;
+                for (session, original_id) in response_stage_sessions {
+                    let next_request_id = match original_id {
+                        Some(id) => id.to_owned(),
+                        None => {
+                            conn.allocate_pending_subresource_fetch_request_ids_for_owner(
+                                command_owner,
+                            )?
+                            .0
+                        }
+                    };
                     remaining_sessions.push(PendingSubresourceFetchResponseStage {
                         session_id: session.session_id,
                         owner_kind: session.owner_kind,
@@ -466,6 +480,7 @@ fn pending_auth_request(
             realm: auth_info.challenge.realm.clone(),
         },
         intercept_response: auth_info.intercept_response,
+        response_stage_overrides: pending.response_stage_overrides.clone(),
         auth_stage_chain: None,
     }
 }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::automation::{DevToolsNetworkResourceType, FrontendProtocol};
 use crate::conn::{
     CdpConnection, CommandOwnerScope, DocumentNavigationToken, FetchRequestStage,
-    NavigationDispatchState, NavigationResponseStageOverride, PausedDocumentTransfer,
+    FetchResponseStageRegistration, NavigationDispatchState, PausedDocumentTransfer,
     PendingFetchAuthNavigation, PendingFetchNavigation, PendingSubresourceFetchOwnerKind,
     PendingSubresourceFetchRequestStage, TargetFetchSubresourceInterceptionSnapshot,
 };
@@ -146,26 +146,20 @@ pub(super) fn capture_navigation_response_stage_override(
     pending: &PendingFetchNavigation,
     session_id: Option<&str>,
     protocol: FrontendProtocol,
-) -> Option<NavigationResponseStageOverride> {
-    let owner = &pending.navigation.protocol_scope();
-    if protocol == FrontendProtocol::Cdp {
-        let lifetime = conn.fetch_command_wait_lifetime_for_target_session(owner, session_id)?;
-        return Some(NavigationResponseStageOverride::Fetch {
-            session_id: session_id.map(str::to_owned),
-            lifetime,
-        });
-    }
-    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
-    let mut intercepts = snapshot.matching_network_intercepts(
-        FetchRequestStage::Request,
-        DevToolsNetworkResourceType::Document,
-        &pending.navigation.requested_url,
-    );
-    intercepts.retain(|id| snapshot.network_intercept_is_registered(id, session_id));
-    (!intercepts.is_empty()).then_some(NavigationResponseStageOverride::NetworkOrBidi {
-        session_id: session_id.map(str::to_owned),
-        intercepts,
-    })
+) -> Option<FetchResponseStageRegistration> {
+    super::response_interception::capture_request_response_override(
+        conn,
+        &pending.navigation.protocol_scope(),
+        session_id,
+        protocol,
+        |snapshot| {
+            snapshot.matching_network_intercepts(
+                FetchRequestStage::Request,
+                DevToolsNetworkResourceType::Document,
+                &pending.navigation.requested_url,
+            )
+        },
+    )
 }
 
 pub(super) fn resume_navigation_request(
