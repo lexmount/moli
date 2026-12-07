@@ -431,6 +431,8 @@ impl PageScriptHost {
         };
         let replaced_image =
             |source, kind| crate::layout_renderer::native_replaced_image(self, source, kind);
+        // Reuse the document and viewport style inputs across deferred SVG solves.
+        let svg_reads = std::cell::OnceCell::new();
         let solve_svg =
             |root,
              viewport,
@@ -439,10 +441,15 @@ impl PageScriptHost {
              size,
              options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>| {
                 let document = self.layout_document_for_source(root)?;
+                let reads = svg_reads.get_or_init(|| {
+                    RefCell::new(crate::layout_renderer::layout_style_read_scope(
+                        self, document, viewport, None,
+                    ))
+                });
                 let mut services = layouts.slot(document)?.layout_services().borrow_mut();
                 self.with_inline_svg_font_declarations(document, &mut services, |services| {
                     crate::layout_renderer::solve_svg_layout(
-                        self, document, viewport, node, style, size, options, services,
+                        self, reads, node, style, size, options, services,
                     )
                 })
             };
