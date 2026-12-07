@@ -82,27 +82,37 @@ impl DomHost {
         }
     }
 
-    pub fn internals_labelled_by_handles(&self, owner: NativeNodeId) -> Option<Vec<NativeNodeId>> {
-        let references = self.element(owner)?.internals_labelled_by()?;
+    /// ElementInternals can refer to an element with the same shadow-including
+    /// root as its target element. See WHATWG HTML PR #8932.
+    pub fn internals_element_reference_handles(
+        &self,
+        owner: NativeNodeId,
+        attribute: &str,
+    ) -> Option<Vec<NativeNodeId>> {
+        let references = self
+            .element(owner)?
+            .internals_element_references(attribute)?;
+        let root = self.shadow_including_root_handle(owner)?;
         Some(
             references
                 .iter()
                 .filter_map(|&reference| self.dom.element_for_reference(reference))
-                .filter(|&candidate| self.element_reference_is_in_valid_scope(owner, candidate))
+                .filter(|&candidate| self.shadow_including_root_handle(candidate) == Some(root))
                 .collect(),
         )
     }
 
-    pub fn set_internals_labelled_by(
+    pub fn set_internals_element_references(
         &mut self,
         owner: NativeNodeId,
+        attribute: &str,
         references: Option<Vec<ElementReference>>,
     ) {
         if let Some(element) = self
             .node_mut(owner)
             .and_then(|node| node.data_mut().as_element_mut())
         {
-            element.set_internals_labelled_by(references);
+            element.set_internals_element_references(attribute, references);
         }
     }
 }
