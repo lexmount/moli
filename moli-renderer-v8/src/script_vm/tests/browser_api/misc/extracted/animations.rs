@@ -45,6 +45,30 @@ fn animation_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn element_animate_uses_the_target_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-target-realm.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const target = frame.contentDocument.createElement('div');
+            const animation = Element.prototype.animate.call(target, null);
+            JSON.stringify([
+                animation instanceof frame.contentWindow.Animation,
+                animation instanceof Animation,
+                animation.timeline === frame.contentDocument.timeline,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,false,true]",
+    );
+}
+
+#[test]
 fn element_animation_dispatches_finish_to_event_target_listeners() {
     let mut vm = new_parsed_test_vm(
         "https://animation-finish-event.test/",
