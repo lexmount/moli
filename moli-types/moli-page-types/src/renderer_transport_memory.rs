@@ -170,9 +170,9 @@ impl SubresourceResponseBody {
     #[doc(hidden)]
     pub fn renderer_transport_retained_memory_bytes(&self) -> usize {
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory(bytes) => bytes
-                .capacity()
-                .saturating_add(std::mem::size_of::<SubresourceResponseBodyInner>()),
+            SubresourceResponseBodyInner::Memory { retained, .. } => {
+                retained.saturating_add(std::mem::size_of::<SubresourceResponseBodyInner>())
+            }
             SubresourceResponseBodyInner::Disk { storage } => storage
                 .chunks
                 .capacity()

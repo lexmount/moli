@@ -59,7 +59,6 @@ pub(super) fn navigation_for_auth_retry(
         document_navigation_token: pending.document_navigation_token,
         navigation: pending.navigation,
         request_cookie_report: None,
-        intercept_response: pending.intercept_response,
         response_stage_decisions: pending.response_stage_decisions,
     }
 }
@@ -87,7 +86,6 @@ pub(super) fn canceled_auth_response(
             document_navigation_token: pending.document_navigation_token,
             navigation: pending.navigation,
             request_cookie_report: pending.request_cookie_report,
-            intercept_response: pending.intercept_response,
             response_stage_decisions: pending.response_stage_decisions,
         },
         response,

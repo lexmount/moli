@@ -1277,7 +1277,6 @@ async fn disable_clears_fetch_state() {
                 source_document_security: Default::default(),
             },
             request_cookie_report: None,
-            intercept_response: false,
             response_stage_decisions: Vec::new(),
         });
     bc.active_page_target_mut()
@@ -1330,7 +1329,6 @@ async fn disable_clears_fetch_state() {
                 auth_response: PendingFetchAuthNavigation::test_auth_response(
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
-                intercept_response: false,
                 response_stage_decisions: Vec::new(),
                 auth_stage_chain: None,
             },
@@ -1577,7 +1575,6 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                 auth_response: PendingFetchAuthNavigation::test_auth_response(
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
-                intercept_response: false,
                 response_stage_decisions: Vec::new(),
                 auth_stage_chain: None,
             },
@@ -1660,7 +1657,6 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                 auth_response: PendingFetchAuthNavigation::test_auth_response(
                     Url::parse("http://example.test/auth").unwrap(),
                 ),
-                intercept_response: false,
                 response_stage_decisions: Vec::new(),
                 auth_stage_chain: None,
             },
@@ -1835,7 +1831,6 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
             source_document_security: Default::default(),
         },
         request_cookie_report: None,
-        intercept_response: false,
         response_stage_decisions: Vec::new(),
     };
     let challenge = FetchAuthChallenge {
@@ -1933,7 +1928,6 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                             realm: "retired".to_owned(),
                         },
                         request_cookie_report: None,
-                        intercept_response: false,
                         response_stage_decisions: Vec::new(),
                         auth_stage_chain: None,
                     },
@@ -1955,7 +1949,6 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                         document_navigation_token: None,
                         navigation,
                         request_cookie_report: None,
-                        intercept_response: false,
                         response_stage_decisions: Vec::new(),
                     },
                 )

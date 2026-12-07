@@ -579,7 +579,7 @@ async fn assert_document_redirect_response_stage_network_contract(
     assert_eq!(
         final_request["params"]["requestId"],
         json!(paused_network_id),
-        "document response-stage pause should use the final redirect request id: {:?}",
+        "document response-stage pause should share the redirect chain's request id: {:?}",
         ctx.sent
     );
     assert_eq!(
@@ -989,18 +989,33 @@ async fn rust_cdp_p0_document_redirect_response_stage_get_body_then_continue() {
 }
 
 // P0 browser contract source:
-// Chromium Fetch response-stage URL patterns should be matched against the final
-// main-document response URL after redirects.
+// Chromium matches Fetch response-stage URL patterns on each redirect hop.
 #[tokio::test(flavor = "multi_thread")]
-async fn rust_cdp_p0_document_redirect_response_stage_final_url_mismatch_completes() {
+async fn rust_cdp_p0_document_redirect_response_stage_pauses_only_matching_hop() {
     let fixture = SmokeFixtureServer::start().await;
     let mut ctx = TestContext::new_with_target_discovery(false);
     let page = CdpPageHarness::attach(&mut ctx, 160_100).await;
 
     enable_document_response_stage(&mut ctx, &page, 160_105, "*redirect-start*").await;
-    start_page_navigation(&mut ctx, &page, 160_106, fixture.url("/redirect-start")).await;
+    let start_url = fixture.url("/redirect-start");
+    start_page_navigation(&mut ctx, &page, 160_106, start_url.clone()).await;
+    let paused = ctx
+        .wait_for_scheduler_message("matching redirect response pause", |message| {
+            message["method"] == "Fetch.requestPaused"
+                && message["sessionId"] == page.session_id
+                && message["params"]["resourceType"] == "Document"
+                && message["params"]["request"]["url"] == start_url
+        })
+        .await;
+    assert_eq!(paused["params"]["responseStatusCode"], 302, "{paused}");
+    assert!(request_will_be_sent_for_suffix(&ctx.sent, "/redirect-final").is_none());
+    continue_paused_response(&mut ctx, &page, 160_108, &paused).await;
 
-    let navigation = take_response_by_id(&mut ctx, 160_106);
+    let navigation = ctx
+        .wait_for_scheduler_message("continued redirect navigation", |message| {
+            message["id"] == 160_106
+        })
+        .await;
     assert_eq!(navigation["result"]["frameId"], page.target_id);
     assert!(
         navigation["result"]["loaderId"].as_str().is_some(),
@@ -1016,18 +1031,13 @@ async fn rust_cdp_p0_document_redirect_response_stage_final_url_mismatch_complet
             message["method"] == json!("Fetch.requestPaused")
                 && message["params"]["resourceType"] == json!("Document")
         }),
-        "Document response-stage should not pause when only the initial redirect URL matches: {:?}",
+        "only the initial redirect URL should pause: {:?}",
         ctx.sent
     );
-    wait_until_messages(
+    assert_document_redirect_response_stage_network_contract(
         &mut ctx,
-        Some(page.session_id.as_str()),
-        "Document redirect final response completed without Fetch pause",
-        |messages| {
-            request_will_be_sent_for_suffix(messages, "/redirect-start").is_some()
-                && request_will_be_sent_for_suffix(messages, "/redirect-final").is_some()
-                && response_received_for_suffix(messages, "/redirect-final").is_some()
-        },
+        &page,
+        paused["params"]["networkId"].as_str().unwrap(),
     )
     .await;
 }

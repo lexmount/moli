@@ -1028,7 +1028,7 @@ fn bidi_network_continue_request_command(
         method: optional_string(&command.params, "method")?.map(str::to_owned),
         post_data: optional_network_bytes(&command.params, "body")?.map(bytes::Bytes::from),
         headers,
-        intercept_response: optional_bool(&command.params, "interceptResponse")?.unwrap_or(false),
+        intercept_response: optional_bool(&command.params, "interceptResponse")?,
     })
 }
 

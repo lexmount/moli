@@ -10,10 +10,13 @@ enum RequestDecision {
     FirstOnly,
     BothWithConfiguredHandlers,
     ConfiguredResponse,
+    SuppressConfiguredResponse,
     DisableLastAtResponse,
     DetachLastAtResponse,
     FulfillAtRequest,
     FulfillAtResponse,
+    FulfillHeadersOnly,
+    FulfillEmptyBody,
     DisableLastWhilePaused,
     DisableLastAfterContinue,
     DisableFirstAtResponse,
@@ -65,9 +68,12 @@ async fn websocket_cdp_subresource_response_chain_retains_edits_and_replacements
     ]) {
         for decision in [
             RequestDecision::ConfiguredResponse,
+            RequestDecision::SuppressConfiguredResponse,
             release,
             RequestDecision::FulfillAtRequest,
             RequestDecision::FulfillAtResponse,
+            RequestDecision::FulfillHeadersOnly,
+            RequestDecision::FulfillEmptyBody,
         ] {
             verify_response_stage_overrides(expression, decision).await;
         }
@@ -81,6 +87,7 @@ async fn websocket_cdp_subresource_response_chain_retains_edits_and_replacements
     for decision in [
         RequestDecision::FulfillAtRequest,
         RequestDecision::FulfillAtResponse,
+        RequestDecision::FulfillHeadersOnly,
     ] {
         verify_response_stage_overrides(iframe, decision).await;
     }
@@ -176,19 +183,30 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
         decision,
         RequestDecision::DisableLastAtResponse | RequestDecision::DetachLastAtResponse
     );
-    let configured_response = decision == RequestDecision::ConfiguredResponse;
+    let suppress_configured_response = decision == RequestDecision::SuppressConfiguredResponse;
+    let configured_response =
+        suppress_configured_response || decision == RequestDecision::ConfiguredResponse;
     let fulfill_at_request = decision == RequestDecision::FulfillAtRequest;
-    let fulfill_at_response = decision == RequestDecision::FulfillAtResponse;
     let replacement = "<main>response replacement</main>";
+    let original = "<main>response override body</main>";
+    let fulfill_at_response = match decision {
+        RequestDecision::FulfillAtResponse => Some(Some(replacement)),
+        RequestDecision::FulfillHeadersOnly => Some(None),
+        RequestDecision::FulfillEmptyBody => Some(Some("")),
+        _ => None,
+    };
     let replacement_headers = json!([
         {"name": "Content-Type", "value": "text/html"},
         {"name": "X-Handler", "value": "replacement"}
     ]);
-    let replace = |id: &Value| {
-        json!({
+    let replace = |id: &Value, body: Option<&str>| {
+        let mut params = json!({
             "requestId": id, "responseCode": 202, "responseHeaders": replacement_headers,
-            "body": base64::engine::general_purpose::STANDARD.encode(replacement),
-        })
+        });
+        if let Some(body) = body {
+            params["body"] = json!(base64::engine::general_purpose::STANDARD.encode(body));
+        }
+        params
     };
     let first_patterns = if both || configured_response {
         json!([request_pattern, response_pattern])
@@ -233,14 +251,16 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
     let first_id = &first_request["requestId"];
     let network_id = &first_request["networkId"];
     assert!(network_id.is_string(), "{first_request:?}");
+    let mut params = json!({"requestId": first_id});
+    if suppress_configured_response || !configured_response {
+        params["interceptResponse"] = json!(!suppress_configured_response);
+    }
     expect_command_success(
         &mut first,
         3,
         &first_session,
         "Fetch.continueRequest",
-        json!({
-            "requestId": first_id, "interceptResponse": !configured_response,
-        }),
+        params,
     )
     .await;
     let second_request = pause_for(&mut second, &second_session, &url, None).await;
@@ -267,7 +287,7 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
             3,
             &second_session,
             "Fetch.fulfillRequest",
-            replace(second_id),
+            replace(second_id, Some(replacement)),
         )
         .await;
     } else {
@@ -277,7 +297,7 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
             &second_session,
             "Fetch.continueRequest",
             json!({
-                "requestId": second_id, "interceptResponse": both || disable_first_at_response || release_last_at_response || fulfill_at_response,
+                "requestId": second_id, "interceptResponse": both || disable_first_at_response || release_last_at_response || suppress_configured_response || fulfill_at_response.is_some(),
             }),
         )
         .await;
@@ -313,7 +333,7 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
             })).await;
         }
     }
-    if decision != RequestDecision::ReenableFirst {
+    if decision != RequestDecision::ReenableFirst && !suppress_configured_response {
         let response_status = if fulfill_at_request {
             202
         } else if decision == RequestDecision::DisableAuthHandler {
@@ -332,13 +352,13 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
         };
         if disable_first_at_response {
             expect_command_success(&mut first, 6, &first_session, "Fetch.disable", json!({})).await;
-        } else if fulfill_at_response {
+        } else if let Some(body) = fulfill_at_response {
             expect_command_success(
                 &mut first,
                 6,
                 &first_session,
                 "Fetch.fulfillRequest",
-                replace(first_id),
+                replace(first_id, body),
             )
             .await;
         } else {
@@ -356,8 +376,13 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
             .await;
         }
     }
-    if both || disable_first_at_response || release_last_at_response || fulfill_at_response {
-        let status = if fulfill_at_response {
+    if both
+        || disable_first_at_response
+        || release_last_at_response
+        || suppress_configured_response
+        || fulfill_at_response.is_some()
+    {
+        let status = if fulfill_at_response.is_some() {
             202
         } else if both || release_last_at_response {
             201
@@ -367,9 +392,16 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
         let second_response = pause_for(&mut second, &second_session, &url, Some(status)).await;
         assert_eq!(second_response["requestId"], *second_id);
         assert_eq!(second_response["networkId"], *network_id);
-        if fulfill_at_response {
+        if let Some(body) = fulfill_at_response {
             assert_eq!(second_response["responseHeaders"], replacement_headers);
-            assert_paused_body(&mut second, 6, &second_session, second_id, replacement).await;
+            assert_paused_body(
+                &mut second,
+                6,
+                &second_session,
+                second_id,
+                body.unwrap_or(original),
+            )
+            .await;
         }
         if decision == RequestDecision::DetachLastAtResponse {
             let replies = send_cdp_command(
@@ -415,8 +447,14 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
     let value = messages.last().unwrap()["result"]["result"]["value"]
         .as_str()
         .unwrap_or_default();
-    let expected_body = if fulfill_at_request || fulfill_at_response {
-        "response replacement"
+    let fulfilled_body = if fulfill_at_request {
+        Some(replacement)
+    } else {
+        fulfill_at_response.map(|body| body.unwrap_or(original))
+    };
+    let expected_body = if let Some(body) = fulfilled_body {
+        body.trim_start_matches("<main>")
+            .trim_end_matches("</main>")
     } else if decision == RequestDecision::DisableAuthHandler {
         "auth required"
     } else {
@@ -428,10 +466,12 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
         assert_eq!(response[0], 201);
         assert_eq!(response[1], "first");
     }
-    if (fulfill_at_request || fulfill_at_response) && !expression.contains("iframe") {
+    if let Some(body) = fulfilled_body
+        && !expression.contains("iframe")
+    {
         assert_eq!(
             serde_json::from_str::<Value>(value).unwrap(),
-            json!([202, "replacement", replacement])
+            json!([202, "replacement", body])
         );
     }
     assert_eq!(

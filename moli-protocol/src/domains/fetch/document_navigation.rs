@@ -1,15 +1,13 @@
 use crate::conn::{
-    BackgroundProtocolEvent, CapturedBody, CdpConnection, DocumentNavigationToken,
-    NavigationDispatchState, NavigationLoadOutcome, PausedDocumentTransfer, PendingFetchNavigation,
-    ProtocolWorkflowDriver,
+    BackgroundProtocolEvent, CdpConnection, DocumentNavigationToken, NavigationDispatchState,
+    NavigationLoadOutcome, PausedDocumentTransfer, PendingFetchNavigation, ProtocolWorkflowDriver,
 };
 use crate::domains::{
     command_output::{CommandOutputBuffer, CommandOutputPlan},
     network, page,
 };
-use moli_core::page::RendererSyntheticResponseBody;
 
-use super::document_request::{PreparedFulfilledNavigation, RedirectNavigation};
+use super::document_request::NavigationResponseHop;
 use super::{FetchCommandTaskStep, PreparedFetchNavigationResponse};
 
 const INVALID_AUTH_CREDENTIALS: &str = "net::ERR_INVALID_AUTH_CREDENTIALS";
@@ -82,6 +80,26 @@ fn resume_response(
     CommandOutputPlan::default()
 }
 
+fn resume_hop(
+    conn: &mut CdpConnection,
+    token: Option<DocumentNavigationToken>,
+    state: NavigationDispatchState,
+    hop: NavigationResponseHop,
+) -> CommandOutputPlan {
+    match hop {
+        NavigationResponseHop::Follow(pending) => {
+            conn.resume_fetch_navigation_in_background(*pending, None, None);
+            CommandOutputPlan::default()
+        }
+        NavigationResponseHop::Ready(PreparedFetchNavigationResponse::Superseded) => {
+            untracked_navigation_output(&state, Vec::new())
+        }
+        NavigationResponseHop::Ready(response) => {
+            resume_response(conn, token, state, response, Vec::new())
+        }
+    }
+}
+
 pub(super) fn fail_navigation(
     conn: &mut CdpConnection,
     token: Option<DocumentNavigationToken>,
@@ -111,12 +129,7 @@ pub(crate) fn prepare_document_navigation_request(
         );
     if handle_auth
         || matches!(scheme, "http" | "https")
-        || (scheme != "data"
-            && (pending.intercept_response
-                || pending
-                    .response_stage_decisions
-                    .iter()
-                    .any(|decision| decision.intercept_response)))
+        || (scheme != "data" && super::navigation::navigation_response_candidate(conn, &pending))
     {
         return DocumentNavigationResponse::Request(Box::new(
             super::document_request::PreparedInterceptedNavigationRequest::new(
@@ -170,43 +183,23 @@ pub(super) fn fulfill_navigation_request(
     pending: PendingFetchNavigation,
     response_code: u16,
     response_headers: Vec<(String, Vec<u8>)>,
-    decoded_body: Option<RendererSyntheticResponseBody>,
+    decoded_body: Option<bytes::Bytes>,
 ) -> FetchCommandTaskStep {
     let Some(token) = pending.document_navigation_token.clone() else {
         return finish_untracked_navigation(&pending.navigation, Vec::new());
     };
     let state = pending.navigation.clone();
-    let response = match super::document_request::prepare_fulfilled_navigation(
+    let hop = super::document_request::prepare_fulfilled_navigation(
         conn,
         pending,
         response_code,
         response_headers,
         decoded_body,
-    ) {
-        Ok(PreparedFulfilledNavigation::Redirect(RedirectNavigation::Continue(next))) => {
-            let (mut pending, executor) = *next;
-            pending.interception = Some(executor);
-            conn.resume_fetch_navigation_in_background(pending, None, None);
-            return accept_navigation_action(CommandOutputPlan::default());
-        }
-        Ok(PreparedFulfilledNavigation::Redirect(RedirectNavigation::Paused(plan))) => {
-            return accept_navigation_action(
-                plan.into_background_event_plan(state.reply_command_id(), state.reply_session_id()),
-            );
-        }
-        Ok(PreparedFulfilledNavigation::Redirect(RedirectNavigation::Superseded)) => {
-            return finish_untracked_navigation(&state, Vec::new());
-        }
-        Ok(PreparedFulfilledNavigation::Response(response)) => response,
-        Err(error) => PreparedFetchNavigationResponse::Result(Err(error)),
-    };
-    accept_navigation_action(resume_response(
-        conn,
-        Some(token),
-        state,
-        response,
-        Vec::new(),
-    ))
+    )
+    .unwrap_or_else(|error| {
+        NavigationResponseHop::Ready(PreparedFetchNavigationResponse::Result(Err(error)))
+    });
+    accept_navigation_action(resume_hop(conn, Some(token), state, hop))
 }
 
 pub(super) fn fulfill_navigation_response(
@@ -214,16 +207,14 @@ pub(super) fn fulfill_navigation_response(
     mut transfer: PausedDocumentTransfer,
     response_code: u16,
     response_headers: Vec<(String, Vec<u8>)>,
-    decoded_body: Option<RendererSyntheticResponseBody>,
+    decoded_body: Option<bytes::Bytes>,
 ) -> FetchCommandTaskStep {
     if transfer.navigation_token().is_none() {
         return finish_untracked_navigation(transfer.navigation(), Vec::new());
     }
-    if let Err(error) = transfer.replace_with_synthetic_response(
-        response_code,
-        response_headers,
-        CapturedBody::from_optional_renderer_synthetic_response_body(decoded_body),
-    ) {
+    if let Err(error) =
+        transfer.replace_with_synthetic_response(response_code, response_headers, decoded_body)
+    {
         return fail_navigation(
             conn,
             transfer.navigation_token().cloned(),
@@ -270,8 +261,8 @@ pub(super) fn continue_navigation_response(
     }
     let token = transfer.navigation_token().cloned();
     let state = transfer.navigation().clone();
-    let response = transfer.prepare_response(conn);
-    Ok(resume_response(conn, token, state, response, Vec::new()))
+    let hop = transfer.prepare_response(conn);
+    Ok(resume_hop(conn, token, state, hop))
 }
 
 fn prepare_auth_challenge_response(
@@ -326,6 +317,7 @@ fn prepare_auth_challenge_response(
             pending,
             handlers,
             response,
+            None,
         );
         return (
             PreparedFetchNavigationResponse::Transferred(output.into_plan()),

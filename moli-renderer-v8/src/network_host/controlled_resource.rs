@@ -438,7 +438,7 @@ impl ControlledResourceLoad {
         status: u16,
         headers: Vec<(String, Vec<u8>)>,
         body: crate::RendererSyntheticResponseBody,
-    ) -> Result<Response, String> {
+    ) -> Result<LoadedResponse, String> {
         let cookie_set_reports = self
             .load
             .request_client()
@@ -450,19 +450,24 @@ impl ControlledResourceLoad {
                 moli_fetch::InterceptedResponseKind::Fulfill,
             )
             .map_err(|error| error.to_string())?;
-        Ok(body.into_fetch_response(ResponseHead {
-            final_url: self.request.url.clone(),
-            status,
-            status_text: None,
-            headers,
-            request_cookie_report: None,
-            cookie_set_reports,
-            redirected: self.request.redirect_count() != 0,
-            redirect_chain: self.request.redirect_chain().to_vec(),
-            from_cache: false,
-            cache_state: Default::default(),
-            negotiated_http_version: None,
-        }))
+        Ok(LoadedResponse {
+            head: ResponseHead {
+                final_url: self.request.url.clone(),
+                status,
+                status_text: None,
+                headers,
+                request_cookie_report: None,
+                cookie_set_reports,
+                redirected: self.request.redirect_count() != 0,
+                redirect_chain: self.request.redirect_chain().to_vec(),
+                from_cache: false,
+                cache_state: Default::default(),
+                negotiated_http_version: None,
+            },
+            body: crate::network::ResourceInterceptionBody::from_complete(
+                body.into_subresource_response_body(),
+            ),
+        })
     }
 
     async fn run_inner(
@@ -566,30 +571,26 @@ impl ControlledResourceLoad {
                 self.check_request()?;
             }
             if synthetic.is_none() && matches!(self.request.url.scheme(), "blob" | "data") {
-                synthetic = Some(
+                synthetic = Some(LoadedResponse::from_response(
                     crate::network_host::local_url_response_result(
                         &self.request.url,
                         &self.request.method,
                     )
                     .expect("local resource routing")
                     .map_err(|error| error.to_string())?,
-                );
+                ));
             }
             self.response_source = crate::network::ResourceResponseSource::Network;
             if synthetic.is_none()
                 && let Some(source) = self.service_worker.clone()
                 && let Some(response) = self.fetch_service_worker_hop(source).await?
             {
-                synthetic = Some(response);
+                synthetic = Some(LoadedResponse::from_response(response));
             }
             let loader: ResourceRequestClient = self.load.request_client();
             let hop_cancel = self.cancel.child_for_subrequest();
             let (response, is_synthetic, observations) = match synthetic.take() {
-                Some(response) => (
-                    LoadedResponse::from_response(response),
-                    true,
-                    NetworkObservationJournal::default(),
-                ),
+                Some(response) => (response, true, NetworkObservationJournal::default()),
                 None => {
                     if self.load.network_offline() {
                         return Err("Network emulation offline".into());
@@ -747,9 +748,7 @@ impl ControlledResourceLoad {
                         headers,
                         body,
                     } => {
-                        response = LoadedResponse::from_response(
-                            self.fulfilled_response(status, headers, body)?,
-                        );
+                        response = self.fulfilled_response(status, headers, body)?;
                         self.response_source = crate::network::ResourceResponseSource::Network;
                         is_synthetic = true;
                     }

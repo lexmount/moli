@@ -110,7 +110,6 @@ pub(crate) struct TargetNavigationRequestPreflight {
     pub(crate) inherited_secure_context_type: String,
     pub(crate) request_headers: moli_fetch::RequestHeaders,
     pub(crate) document_fetch_request_stage: Option<FetchRequestStage>,
-    pub(crate) document_fetch_response_stage_candidate: bool,
     pub(crate) document_auth_required: bool,
     pub(crate) document_loader_id: String,
     pub(crate) document_request_id: Option<String>,
@@ -843,8 +842,6 @@ impl<'a> TargetSessionOwnerMut<'a> {
                         .next()
                 })
                 .flatten();
-            let document_fetch_response_stage_candidate =
-                !is_data_url && fetch_config.has_document_response_stage_candidate();
             let document_fetch_request_stage = document_request_pause
                 .as_ref()
                 .map(|_| FetchRequestStage::Request)
@@ -854,9 +851,10 @@ impl<'a> TargetSessionOwnerMut<'a> {
                         .map(|_| FetchRequestStage::Response)
                 })
                 .or_else(|| {
-                    (document_fetch_response_stage_candidate
-                        || (!is_data_url
-                            && fetch_snapshot.has_request_stage_candidate(
+                    (!is_data_url
+                        && (fetch_snapshot
+                            .has_response_stage_candidate(DevToolsNetworkResourceType::Document)
+                            || fetch_snapshot.has_request_stage_candidate(
                                 DevToolsNetworkResourceType::Document,
                             )))
                     .then_some(FetchRequestStage::Response)
@@ -890,7 +888,6 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 inherited_secure_context_type,
                 request_headers,
                 document_fetch_request_stage,
-                document_fetch_response_stage_candidate,
                 document_auth_required,
                 document_loader_id,
                 document_request_id,

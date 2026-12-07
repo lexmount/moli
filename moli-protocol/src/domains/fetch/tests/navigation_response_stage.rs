@@ -2159,6 +2159,18 @@ async fn fulfilling_navigation_after_see_other_stores_cookie_at_final_url() {
         },
     }))
     .await;
+    let redirect_pause = |message: &Value| {
+        message["method"] == "Fetch.requestPaused"
+            && message["params"]["requestId"] == initial["params"]["requestId"]
+            && message["params"]["responseStatusCode"] == 303
+    };
+    wait_until_scheduler_message(&mut ctx, "form redirect response pause", redirect_pause).await;
+    ctx.process_async(json!({
+        "id": 507, "method": "Fetch.continueResponse", "sessionId": "SID-1",
+        "params": {"requestId": initial["params"]["requestId"]},
+    }))
+    .await;
+    ctx.expect_result(507, json!({}), Some("SID-1"));
     let final_pause = |message: &Value| {
         message["method"] == "Fetch.requestPaused"
             && message["params"]["request"]["url"] == final_url

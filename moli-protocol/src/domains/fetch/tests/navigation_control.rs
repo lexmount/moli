@@ -431,8 +431,8 @@ async fn failed_paused_navigation_commits_error_document_and_recovers() {
                     .find(|message| message["method"] == "Fetch.requestPaused")
                     .unwrap()
                     .clone();
-                // Let the transport follow redirects internally, as it does
-                // when only response-stage interception is configured.
+                // Configure a response pause at the destination, then opt in
+                // to the current redirect response on the original request.
                 ctx.process_async(json!({
                     "id": 314, "method": "Fetch.enable", "sessionId": "SID-1",
                     "params": {"patterns": [{
@@ -450,12 +450,27 @@ async fn failed_paused_navigation_commits_error_document_and_recovers() {
                     }
                 }))
                 .await;
-                wait_until_scheduler_message(&mut ctx, "redirect response pause", |message| {
+                let redirect_pause = |message: &Value| {
+                    message["method"] == "Fetch.requestPaused"
+                        && message["params"]["requestId"] == request["params"]["requestId"]
+                        && message["params"]["responseStatusCode"]
+                            == if route == "/temporary" { 307 } else { 303 }
+                };
+                wait_until_scheduler_message(&mut ctx, "redirect response pause", redirect_pause)
+                    .await;
+                ctx.take_first_matching("redirect response pause", redirect_pause);
+                ctx.process_async(json!({
+                    "id": 318, "method": "Fetch.continueResponse", "sessionId": "SID-1",
+                    "params": {"requestId": request["params"]["requestId"]},
+                }))
+                .await;
+                wait_until_scheduler_message(&mut ctx, "destination response pause", |message| {
                     message["method"] == "Fetch.requestPaused"
                         && message["params"]["responseStatusCode"] == 200
                 })
                 .await;
                 ctx.expect_result(315, json!({}), Some("SID-1"));
+                ctx.expect_result(318, json!({}), Some("SID-1"));
             }
             let pause = ctx
                 .sent

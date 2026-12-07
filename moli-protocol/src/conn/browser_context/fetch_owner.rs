@@ -550,6 +550,17 @@ impl CdpConnection {
             .take_available_fetch_response_transfer(request_id)
     }
 
+    pub(crate) fn pending_document_response_for_owner(
+        &mut self,
+        owner: &CommandOwnerScope,
+        action_session_id: Option<&str>,
+        request_id: &str,
+    ) -> Option<&PausedDocumentTransfer> {
+        self.resource_target_for_document_response_action(owner, action_session_id, request_id)?
+            .fetch_owner
+            .pending_document_response(request_id)
+    }
+
     fn resource_target_for_document_response_action(
         &mut self,
         owner: &CommandOwnerScope,

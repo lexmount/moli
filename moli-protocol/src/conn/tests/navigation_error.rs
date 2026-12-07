@@ -502,12 +502,11 @@ async fn fetch_body_materialization_preserves_error_type_and_request_identity() 
 async fn fetch_body_stream_read_preserves_error_type_and_paused_transfer() {
     let (_ctx, _token, navigation) = navigation_fixture();
     let body = failing_streamed_document(&navigation);
-    let transfer = crate::conn::PausedDocumentTransfer::pending(
+    let transfer = crate::conn::PausedDocumentTransfer::pending_for_test(
         "fetch-typed-error".to_owned(),
         None,
         navigation,
         None,
-        crate::conn::PendingSubresourceFetchOwnerKind::Fetch,
         body,
     )
     .open_body_stream("stream-typed-error".to_owned())

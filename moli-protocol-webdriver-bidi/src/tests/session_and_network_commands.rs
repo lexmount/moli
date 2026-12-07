@@ -716,7 +716,7 @@ fn maps_network_continue_request_to_shared_fetch_command() {
     assert_eq!(command.url.as_deref(), Some("https://example.test/next"));
     assert_eq!(command.method.as_deref(), Some("POST"));
     assert_eq!(command.post_data.as_deref(), Some(b"payload".as_slice()));
-    assert!(command.intercept_response);
+    assert_eq!(command.intercept_response, Some(true));
     assert_eq!(
         command.headers.map(|headers| headers.to_byte_strings()),
         Some(vec![

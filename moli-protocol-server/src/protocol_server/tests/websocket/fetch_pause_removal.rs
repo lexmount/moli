@@ -430,6 +430,8 @@ async fn websocket_cdp_auth_handler_removal_forwards_challenge_then_uses_default
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum DocumentResponseDecision {
     Modify,
+    FulfillHeadersOnly,
+    FulfillEmptyBody,
     Replace,
     FulfillRequest,
     DisableWhileReading,
@@ -690,6 +692,8 @@ async fn verify_truncated_document_body(decision: TruncatedBodyDecision) {
 async fn websocket_cdp_document_response_handlers_share_one_navigation() {
     for decision in [
         DocumentResponseDecision::Modify,
+        DocumentResponseDecision::FulfillHeadersOnly,
+        DocumentResponseDecision::FulfillEmptyBody,
         DocumentResponseDecision::Replace,
         DocumentResponseDecision::FulfillRequest,
         DocumentResponseDecision::DisableWhileReading,
@@ -765,6 +769,18 @@ async fn verify_document_response_chain(decision: DocumentResponseDecision) {
             }),
             201,
             "head tail",
+        ),
+        DocumentResponseDecision::FulfillHeadersOnly => (
+            "Fetch.fulfillRequest",
+            json!({"requestId": request_id, "responseCode": 201, "responseHeaders": [{"name": "Content-Type", "value": "text/html"}]}),
+            201,
+            "head tail",
+        ),
+        DocumentResponseDecision::FulfillEmptyBody => (
+            "Fetch.fulfillRequest",
+            json!({"requestId": request_id, "responseCode": 202, "responseHeaders": [{"name": "Content-Type", "value": "text/html"}], "body": ""}),
+            202,
+            "",
         ),
         DocumentResponseDecision::Replace | DocumentResponseDecision::FulfillRequest => (
             "Fetch.fulfillRequest",
@@ -850,7 +866,11 @@ async fn verify_document_response_chain(decision: DocumentResponseDecision) {
         let bytes = BASE64_STANDARD
             .decode(read.last().unwrap()["result"]["body"].as_str().unwrap())
             .unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains(expected_text));
+        if decision == DocumentResponseDecision::FulfillEmptyBody {
+            assert!(bytes.is_empty(), "{bytes:?}");
+        } else {
+            assert!(String::from_utf8_lossy(&bytes).contains(expected_text));
+        }
         let continued = send_cdp_command(
             &mut second,
             6,
@@ -884,7 +904,7 @@ async fn verify_document_response_chain(decision: DocumentResponseDecision) {
         5,
         "Runtime.evaluate",
         Some(&target.session_id),
-        json!({"expression": "document.querySelector('main').textContent", "returnByValue": true}),
+        json!({"expression": "document.querySelector('main')?.textContent ?? ''", "returnByValue": true}),
     ).await);
     assert_eq!(
         messages.last().unwrap()["result"]["result"]["value"],

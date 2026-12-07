@@ -1251,16 +1251,6 @@ impl TargetFetchConfig {
         matching_network_intercepts(&self.network_intercepts, request_stage, resource_type, url)
     }
 
-    pub(crate) fn has_document_response_stage_candidate(&self) -> bool {
-        self.enabled
-            && self.patterns.iter().any(|pattern| {
-                pattern.request_stage == FetchRequestStage::Response
-                    && pattern.resource_type_filter.is_none_or(|filter| {
-                        filter.matches_resource_type(DevToolsNetworkResourceType::Document)
-                    })
-            })
-    }
-
     pub(crate) fn reset(&mut self) {
         self.revoke_wait_lifetimes();
         *self = Self::default();
@@ -2081,6 +2071,15 @@ impl TargetFetchOwner {
             .matches_action_session(request_id, session_id)
     }
 
+    pub(crate) fn pending_document_response(
+        &self,
+        request_id: &str,
+    ) -> Option<&PausedDocumentTransfer> {
+        self.pending
+            .pending_fetch_response_transfers
+            .get(request_id)
+    }
+
     pub(crate) fn take_fetch_response_transfer_for_cancellation(
         &mut self,
         request_id: &str,
@@ -2592,7 +2591,7 @@ mod tests {
             response_headers: Vec::new(),
             response_body: CapturedBody::from_bytes(Vec::new()),
             response_chain: Default::default(),
-            replacement: None,
+            fulfilled_request: None,
         }
     }
 
@@ -2643,7 +2642,6 @@ mod tests {
                 scheme: "basic".to_owned(),
                 realm: "test".to_owned(),
             },
-            intercept_response: false,
             response_stage_decisions: Vec::new(),
             auth_stage_chain: None,
         }

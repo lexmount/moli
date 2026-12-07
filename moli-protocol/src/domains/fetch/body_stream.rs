@@ -72,8 +72,8 @@ impl FetchResponseBodySource {
 fn response_body_source(
     pending: &crate::conn::PendingSubresourceFetchResponseRequest,
 ) -> crate::conn::ProtocolResponseBody {
-    if pending.replacement.is_some() {
-        return pending.response_body.clone().into();
+    if let Some(replacement) = &pending.response_chain.replacement {
+        return replacement.clone().into();
     }
     match pending.residence.native_response_body() {
         Some(body) => crate::conn::ProtocolResponseBody::Network(body.clone()),
@@ -156,6 +156,9 @@ pub(super) fn start_get_response_body_command(
             ));
         }
     };
+    if is_redirecting_document_response(conn, &owner, &params.request_id) {
+        return FetchCommandTaskStep::Complete(redirect_body_error());
+    }
     let limit = conn.response_body_materialize_limit();
     let prepared =
         match conn.start_pending_fetch_response_body_read_for_owner(&owner, &params.request_id) {
@@ -265,6 +268,9 @@ pub(super) fn take_response_body_as_stream_command(
             return CommandOutputPlan::error(-32602, "InvalidParams");
         }
     };
+    if is_redirecting_document_response(conn, &owner, &params.request_id) {
+        return redirect_body_error();
+    }
     match open_pending_response_navigation_body_stream(conn, cmd.session_id, &params.request_id) {
         Ok(Some(handle)) => {
             return CommandOutputPlan::result(json!({ "stream": handle }));
@@ -305,6 +311,24 @@ pub(super) fn take_response_body_as_stream_command(
         }
     }
     pending_request_action_output_plan(conn, &owner, &params.request_id)
+}
+
+fn is_redirecting_document_response(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    request_id: &str,
+) -> bool {
+    conn.pending_document_response_for_owner(owner, owner.session_id(), request_id)
+        .filter(|transfer| transfer.is_pending())
+        .is_some_and(|transfer| {
+            let head = transfer.response_head_for_pause();
+            moli_core::network::NavigationInterception::redirect_destination(&head, 0)
+                .is_ok_and(|destination| destination.is_some())
+        })
+}
+
+fn redirect_body_error() -> CommandOutputPlan {
+    CommandOutputPlan::error(-32000, "Response body is unavailable for redirects")
 }
 
 fn open_pending_response_navigation_body_stream(

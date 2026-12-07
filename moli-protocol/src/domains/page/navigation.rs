@@ -2726,7 +2726,6 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             document_navigation_token: None,
             navigation: navigation_state.clone(),
             request_cookie_report: None,
-            intercept_response: preflight.document_fetch_response_stage_candidate,
             response_stage_decisions: Vec::new(),
         });
     }

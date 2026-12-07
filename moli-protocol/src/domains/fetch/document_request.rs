@@ -11,8 +11,8 @@ use crate::domains::{
 use moli_core::network::NavigationInterception;
 use moli_core::page::SubresourceAuthCredentials;
 use moli_fetch::{
-    NetworkFetchResult, NetworkObservationJournal, RawResponse, RedirectSource,
-    StreamingRawResponse,
+    InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RawResponse,
+    RedirectSource, ResponseHead, StreamingRawResponse,
 };
 
 use super::{
@@ -41,6 +41,11 @@ struct UnsupportedNavigationAuthInterception(moli_core::page::SubresourceAuthSch
 pub(crate) enum FetchNavigationResponse {
     Streaming(NetworkFetchResult<StreamingRawResponse>),
     Captured(NetworkFetchResult<RawResponse>),
+}
+
+pub(crate) enum NavigationResponseHop {
+    Follow(Box<PendingFetchNavigation>),
+    Ready(PreparedFetchNavigationResponse),
 }
 
 pub(crate) enum PreparedFetchNavigationResponse {
@@ -103,8 +108,7 @@ impl PreparedInterceptedNavigationRequest {
             None
         } else if handle_auth
             && buffered
-            && (pending.intercept_response
-                || navigation::has_requested_navigation_response_pause(conn, &pending))
+            && navigation::navigation_response_candidate(conn, &pending)
         {
             // Keep the existing protocol limitation; do not expose libcurl's
             // intermediate Digest challenge as a final streaming response.
@@ -116,16 +120,7 @@ impl PreparedInterceptedNavigationRequest {
             network::record_main_document_request_body(conn, &pending.navigation);
             let prepared = prepare_request_executor(conn, &mut pending, auth);
             Some(prepared.map(|mut prepared| {
-                let intercept = conn
-                    .target_fetch_subresource_interception_snapshot_for_owner(
-                        &pending.navigation.protocol_scope(),
-                    )
-                    .is_some_and(|snapshot| {
-                        snapshot.has_request_stage_candidate(
-                            crate::automation::DevToolsNetworkResourceType::Document,
-                        )
-                    });
-                prepared.set_manual_redirects(intercept);
+                prepared.set_manual_redirects(true);
                 prepared
             }))
         };
@@ -154,7 +149,7 @@ impl PreparedInterceptedNavigationRequest {
             Ok(request) => request,
             Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
         };
-        let response = loop {
+        loop {
             let service_worker_response = if let Some(runtime) = &self.renderer_runtime {
                 match runtime
                     .fetch_service_worker_main_resource_for_navigation(
@@ -167,7 +162,7 @@ impl PreparedInterceptedNavigationRequest {
                         self.pending.reserved_service_worker_client = fetch.reserved_client;
                         fetch.response
                     }
-                    Err(error) => break Err(error),
+                    Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
                 }
             } else {
                 None
@@ -221,62 +216,32 @@ impl PreparedInterceptedNavigationRequest {
                     response => response.map(FetchNavigationResponse::Streaming),
                 }
             };
-            let head = match &response {
-                Ok(FetchNavigationResponse::Streaming(response)) => {
-                    Some((response.response().head(), response.observation_journal()))
-                }
-                Ok(FetchNavigationResponse::Captured(response)) => {
-                    Some((response.response().head(), response.observation_journal()))
-                }
-                Err(_) => None,
-            };
-            match head.map(|(head, journal)| {
-                let has_extra_info = !head.from_cache
-                    && journal.has_response_observation_for_redirect_hop(head.redirect_chain.len());
-                request.follow_redirect(&head, redirect_source, has_extra_info)
-            }) {
-                Some(Ok(Some(_))) => {}
-                Some(Err(error)) => break Err(error),
-                _ => break response,
-            }
-            let journal = match response.expect("redirect has a response") {
-                FetchNavigationResponse::Streaming(response) => {
-                    response.into_parts_with_observation_journal().1
-                }
-                FetchNavigationResponse::Captured(response) => {
-                    response.into_parts_with_observation_journal().1
-                }
-            };
-            let mut completed_observations = self.prior_journal.take().unwrap_or_default();
-            completed_observations.append(journal);
+            self.pending.interception = Some(request);
             let pending = self.pending;
-            let redirected = driver.with_state(move |state| {
-                state.prepare_fetch_navigation_redirect(pending, request, completed_observations)
+            let handle_auth = self.handle_auth;
+            let prior_journal = self.prior_journal.take();
+            let accepted = driver.with_state(move |state| {
+                state.accept_fetch_navigation_response(
+                    pending,
+                    response,
+                    handle_auth,
+                    prior_journal,
+                    redirect_source,
+                )
             });
-            match redirected {
-                Ok(RedirectNavigation::Continue(next)) => {
-                    let (pending, executor) = *next;
-                    self.pending = pending;
-                    request = executor;
+            match accepted {
+                Ok(NavigationResponseHop::Follow(next)) => {
+                    self.pending = *next;
+                    request = self
+                        .pending
+                        .interception
+                        .take()
+                        .expect("redirect owns its loader");
                 }
-                Ok(RedirectNavigation::Paused(plan)) => {
-                    return PreparedFetchNavigationResponse::Transferred(*plan);
-                }
-                Ok(RedirectNavigation::Superseded) => {
-                    return PreparedFetchNavigationResponse::Superseded;
-                }
+                Ok(NavigationResponseHop::Ready(response)) => return response,
                 Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
             }
-        };
-        let result = driver.with_state(move |state| {
-            state.accept_fetch_navigation_response(
-                self.pending,
-                response,
-                self.handle_auth,
-                self.prior_journal,
-            )
-        });
-        result.unwrap_or_else(|error| PreparedFetchNavigationResponse::Result(Err(error)))
+        }
     }
 }
 
@@ -286,134 +251,156 @@ pub(crate) fn accept_navigation_response(
     response: Result<FetchNavigationResponse>,
     handle_auth: bool,
     prior_journal: Option<NetworkObservationJournal>,
-) -> PreparedFetchNavigationResponse {
+    redirect_source: RedirectSource,
+) -> NavigationResponseHop {
+    use NavigationResponseHop::Ready;
+    use PreparedFetchNavigationResponse as Prepared;
     let token = pending
         .document_navigation_token
         .as_ref()
         .expect("request token")
         .clone();
     if !conn.accepts_pending_document_navigation(&pending.navigation.target_owner, &token) {
-        return PreparedFetchNavigationResponse::Superseded;
+        return Ready(Prepared::Superseded);
     }
     let response = match response {
-        Ok(response) => response,
-        Err(error) => return PreparedFetchNavigationResponse::Result(Err(error)),
+        Ok(FetchNavigationResponse::Streaming(response)) => FetchNavigationResponse::Streaming(
+            navigation::append_prior_network_observations(response, prior_journal),
+        ),
+        Ok(FetchNavigationResponse::Captured(response)) => FetchNavigationResponse::Captured(
+            navigation::append_prior_network_observations(response, prior_journal),
+        ),
+        Err(error) => return Ready(Prepared::Result(Err(error))),
     };
     let mut output = CommandOutputBuffer::default();
-    match response {
-        FetchNavigationResponse::Captured(response) => {
-            let response = navigation::append_prior_network_observations(response, prior_journal);
-            let head = response.response();
-            let auth_sessions = if handle_auth && matches!(head.status, 401 | 407) {
-                conn.target_fetch_subresource_interception_snapshot_for_owner(
+    if let FetchNavigationResponse::Captured(captured) = &response {
+        let head = captured.response();
+        if handle_auth
+            && matches!(head.status, 401 | 407)
+            && let Some(mut challenge) = extract_auth_challenge(&head.headers)
+        {
+            let auth_sessions = conn
+                .target_fetch_subresource_interception_snapshot_for_owner(
                     &pending.navigation.protocol_scope(),
                 )
                 .map(|snapshot| {
                     snapshot.matching_auth_required_pause_sessions(None, &head.final_url)
                 })
-                .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            if !auth_sessions.is_empty()
-                && let Some(mut challenge) = extract_auth_challenge(&head.headers)
-            {
+                .unwrap_or_default();
+            if !auth_sessions.is_empty() {
                 populate_auth_challenge_origin(
                     conn,
                     &pending.navigation.protocol_scope(),
                     &head.final_url,
                     &mut challenge,
                 );
+                let request_cookie_report = head.request_cookie_report.clone();
+                let FetchNavigationResponse::Captured(response) = response else {
+                    unreachable!()
+                };
                 let event = navigation::register_navigation_auth_required_event(
                     conn,
                     &pending,
                     challenge,
-                    head.request_cookie_report.clone(),
+                    request_cookie_report,
                     response,
                     auth_sessions.into_iter(),
                 );
                 output.extend_background_events_after_messages([event]);
-            } else if let Some(handlers) =
-                navigation::navigation_response_handlers(conn, &pending, &head.final_url)
-            {
-                navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
-                    conn,
-                    &mut output,
-                    pending,
-                    handlers,
-                    response,
-                );
-            } else {
-                let progress = network::fetch_navigation_network_progress(
-                    conn,
-                    &pending.navigation,
-                    pending.request_cookie_report.as_ref(),
-                    false,
-                );
-                let (response, journal) = response.into_parts_with_observation_journal();
-                let (head, body) = response.into_body();
-                return PreparedFetchNavigationResponse::Captured(
-                    conn.prepare_captured_navigation_response(
-                        Some(&token),
-                        &pending.navigation,
-                        head,
-                        crate::conn::CapturedBody::from_bytes(
-                            body.try_into_materialized_bytes()
-                                .expect("captured request body"),
-                        ),
-                        journal,
-                        progress,
-                        None,
-                    )
-                    .map(|response| {
-                        Box::new(response.with_service_worker_client(
-                            pending.reserved_service_worker_client.take(),
-                        ))
-                    }),
-                );
+                return Ready(Prepared::Transferred(output.into_plan()));
             }
         }
+    }
+    let (mut head, journal) = match &response {
         FetchNavigationResponse::Streaming(response) => {
-            let response = navigation::append_prior_network_observations(response, prior_journal);
-            if let Some(handlers) = navigation::navigation_response_handlers(
-                conn,
-                &pending,
-                &response.response().final_url,
-            ) {
+            (response.response().head(), response.observation_journal())
+        }
+        FetchNavigationResponse::Captured(response) => {
+            (response.response().head(), response.observation_journal())
+        }
+    };
+    if let Some(handlers) =
+        navigation::navigation_response_handlers(conn, &pending, &head.final_url)
+    {
+        match response {
+            FetchNavigationResponse::Streaming(response) => {
                 navigation::pause_streaming_response_stage_navigation_into_buffer(
                     conn,
                     &mut output,
                     pending,
                     handlers,
                     response,
-                );
-            } else {
-                let progress = network::fetch_navigation_network_progress(
+                    redirect_source,
+                )
+            }
+            FetchNavigationResponse::Captured(response) => {
+                navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
                     conn,
-                    &pending.navigation,
-                    pending.request_cookie_report.as_ref(),
-                    false,
-                );
-                return PreparedFetchNavigationResponse::prepare_streaming(
-                    conn,
-                    Some(&token),
-                    &pending.navigation,
+                    &mut output,
+                    pending,
+                    handlers,
                     response,
-                    progress,
-                    None,
-                    None,
-                    pending.reserved_service_worker_client,
-                );
+                    Some(redirect_source),
+                )
             }
         }
+        return Ready(Prepared::Transferred(output.into_plan()));
     }
-    PreparedFetchNavigationResponse::Transferred(output.into_plan())
-}
-
-pub(crate) enum RedirectNavigation {
-    Continue(Box<(PendingFetchNavigation, NavigationInterception)>),
-    Paused(Box<crate::domains::command_output::CommandOutputPlan>),
-    Superseded,
+    let extra_info = !head.from_cache
+        && journal.has_response_observation_for_redirect_hop(head.redirect_chain.len());
+    match follow_response_redirect(
+        conn,
+        &mut pending,
+        &mut head,
+        Some(redirect_source),
+        extra_info,
+        None,
+    ) {
+        Ok(true) => return prepare_navigation_redirect(conn, pending, Some(journal)),
+        Err(error) => return Ready(Prepared::Result(Err(error))),
+        Ok(false) => {}
+    }
+    let progress = network::fetch_navigation_network_progress(
+        conn,
+        &pending.navigation,
+        pending.request_cookie_report.as_ref(),
+        false,
+    );
+    Ready(match response {
+        FetchNavigationResponse::Streaming(response) => Prepared::prepare_streaming(
+            conn,
+            Some(&token),
+            &pending.navigation,
+            response,
+            progress,
+            None,
+            None,
+            pending.reserved_service_worker_client,
+        ),
+        FetchNavigationResponse::Captured(response) => {
+            let (response, journal) = response.into_parts_with_observation_journal();
+            let (head, body) = response.into_body();
+            Prepared::Captured(
+                conn.prepare_captured_navigation_response(
+                    Some(&token),
+                    &pending.navigation,
+                    head,
+                    crate::conn::CapturedBody::from_bytes(
+                        body.try_into_materialized_bytes()
+                            .expect("captured request body"),
+                    ),
+                    journal,
+                    progress,
+                    None,
+                )
+                .map(|response| {
+                    Box::new(
+                        response.with_service_worker_client(pending.reserved_service_worker_client),
+                    )
+                }),
+            )
+        }
+    })
 }
 
 fn prepare_request_executor(
@@ -437,90 +424,110 @@ fn prepare_request_executor(
     )
 }
 
-pub(super) enum PreparedFulfilledNavigation {
-    Redirect(RedirectNavigation),
-    Response(PreparedFetchNavigationResponse),
-}
-
 pub(super) fn prepare_fulfilled_navigation(
     conn: &mut CdpConnection,
     mut pending: PendingFetchNavigation,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
-    body: Option<moli_core::page::RendererSyntheticResponseBody>,
-) -> Result<PreparedFulfilledNavigation> {
+    body: Option<bytes::Bytes>,
+) -> Result<NavigationResponseHop> {
     let mut head = CdpConnection::synthetic_navigation_head(
         &pending.navigation,
         status,
         headers,
         pending.request_cookie_report.clone(),
     );
-    let destination = if matches!(head.final_url.scheme(), "http" | "https") {
-        NavigationInterception::redirect_destination(&head, head.url_list().redirect_count())?
-    } else {
-        None
-    };
-    let Some(destination) = destination else {
-        let body = crate::conn::CapturedBody::from_optional_renderer_synthetic_response_body(body);
-        if let Some(mut handlers) =
-            navigation::navigation_response_handlers(conn, &pending, &head.final_url)
-        {
-            handlers.retain(|handler| {
-                handler.registration.session_id() != pending.interception_session_id.as_deref()
-            });
-            if !handlers.is_empty() {
-                let mut out = CommandOutputBuffer::default();
-                navigation::pause_captured_navigation_response_into_buffer(
-                    conn,
-                    &mut out,
-                    pending,
-                    handlers,
-                    NetworkFetchResult::without_request_observation((head, body)),
-                    true,
-                );
-                return Ok(PreparedFulfilledNavigation::Response(
-                    PreparedFetchNavigationResponse::Transferred(out.into_plan()),
-                ));
-            }
+    let body = crate::conn::CapturedBody::from_bytes(body.unwrap_or_default());
+    if let Some(mut handlers) =
+        navigation::navigation_response_handlers(conn, &pending, &head.final_url)
+    {
+        handlers.retain(|handler| {
+            handler.registration.session_id() != pending.interception_session_id.as_deref()
+        });
+        if !handlers.is_empty() {
+            let mut out = CommandOutputBuffer::default();
+            navigation::pause_captured_navigation_response_into_buffer(
+                conn,
+                &mut out,
+                pending,
+                handlers,
+                NetworkFetchResult::without_request_observation((head, body)),
+                None,
+                true,
+            );
+            return Ok(NavigationResponseHop::Ready(
+                PreparedFetchNavigationResponse::Transferred(out.into_plan()),
+            ));
         }
-        let response = conn
-            .prepare_captured_navigation_response(
-                pending.document_navigation_token.as_ref(),
-                &pending.navigation,
-                head,
-                body,
-                NetworkObservationJournal::default(),
-                network::MainDocumentBodyProgressSource::default(),
-                Some(moli_fetch::InterceptedResponseKind::Fulfill),
-            )
-            .map(|response| {
-                Box::new(
-                    response.with_service_worker_client(pending.reserved_service_worker_client),
-                )
-            });
-        return Ok(PreparedFulfilledNavigation::Response(
-            PreparedFetchNavigationResponse::Captured(response),
-        ));
-    };
-    conn.prepare_navigation_response_head(
-        pending.document_navigation_token.as_ref(),
-        &pending.navigation,
-        &mut head,
-        Some(moli_fetch::InterceptedResponseKind::Fulfill),
-    )?;
-    let mut request = prepare_request_executor(conn, &mut pending, None)?;
-    request.follow_external_redirect(head, destination)?;
-    Ok(PreparedFulfilledNavigation::Redirect(
-        prepare_navigation_redirect(conn, pending, request, NetworkObservationJournal::default()),
+    }
+    let interception = Some(InterceptedResponseKind::Fulfill);
+    let journal = NetworkObservationJournal::default();
+    if follow_response_redirect(conn, &mut pending, &mut head, None, false, interception)? {
+        return Ok(prepare_navigation_redirect(conn, pending, Some(&journal)));
+    }
+    let response = conn
+        .prepare_captured_navigation_response(
+            pending.document_navigation_token.as_ref(),
+            &pending.navigation,
+            head,
+            body,
+            journal,
+            network::MainDocumentBodyProgressSource::default(),
+            interception,
+        )
+        .map(|response| {
+            Box::new(response.with_service_worker_client(pending.reserved_service_worker_client))
+        });
+    Ok(NavigationResponseHop::Ready(
+        PreparedFetchNavigationResponse::Captured(response),
     ))
+}
+
+// A supplied request-stage response has no ready transport. A fetched hop keeps
+// its executor at ResponseReady until its final status and Location are known.
+pub(crate) fn follow_response_redirect(
+    conn: &mut CdpConnection,
+    pending: &mut PendingFetchNavigation,
+    head: &mut ResponseHead,
+    source: Option<RedirectSource>,
+    extra_info: bool,
+    interception: Option<InterceptedResponseKind<'_>>,
+) -> Result<bool> {
+    if !matches!(head.final_url.scheme(), "http" | "https") {
+        return Ok(false);
+    }
+    let Some(destination) =
+        NavigationInterception::redirect_destination(head, head.url_list().redirect_count())?
+    else {
+        return Ok(false);
+    };
+    if interception.is_some() {
+        conn.prepare_navigation_response_head(
+            pending.document_navigation_token.as_ref(),
+            &pending.navigation,
+            head,
+            interception,
+        )?;
+    }
+    if let Some(source) = source {
+        pending
+            .interception
+            .as_mut()
+            .expect("a fetched response has an executor")
+            .follow_redirect(head, source, extra_info)?;
+    } else {
+        let mut executor = prepare_request_executor(conn, pending, None)?;
+        executor.follow_external_redirect(head.clone(), destination)?;
+        pending.interception = Some(executor);
+    }
+    Ok(true)
 }
 
 pub(crate) fn prepare_navigation_redirect(
     conn: &mut CdpConnection,
     mut pending: PendingFetchNavigation,
-    executor: moli_core::network::NavigationInterception,
-    completed_observations: NetworkObservationJournal,
-) -> RedirectNavigation {
+    completed_observations: Option<&NetworkObservationJournal>,
+) -> NavigationResponseHop {
     if !pending
         .document_navigation_token
         .as_ref()
@@ -528,13 +535,17 @@ pub(crate) fn prepare_navigation_redirect(
             conn.accepts_pending_document_navigation(&pending.navigation.target_owner, token)
         })
     {
-        return RedirectNavigation::Superseded;
+        return NavigationResponseHop::Ready(PreparedFetchNavigationResponse::Superseded);
     }
     let Some((id, _)) = conn.allocate_pending_subresource_fetch_request_ids_for_owner(
         &pending.navigation.protocol_scope(),
     ) else {
-        return RedirectNavigation::Superseded;
+        return NavigationResponseHop::Ready(PreparedFetchNavigationResponse::Superseded);
     };
+    let executor = pending
+        .interception
+        .take()
+        .expect("followed redirect owns its loader");
     let hop = executor.request();
     let (redirect, previous_redirects) = hop
         .redirect_chain()
@@ -543,15 +554,17 @@ pub(crate) fn prepare_navigation_redirect(
     // Publish the completed hop while this workflow still owns it. The next
     // request can be cancelled or fulfilled without an HTTP exchange.
     let mut events = Vec::new();
-    network::emit_completed_fetch_navigation_hop_background_events(
-        conn,
-        &mut events,
-        &pending.navigation,
-        pending.request_cookie_report.as_ref(),
-        previous_redirects,
-        redirect,
-        &completed_observations,
-    );
+    if let Some(observations) = completed_observations {
+        network::emit_completed_fetch_navigation_hop_background_events(
+            conn,
+            &mut events,
+            &pending.navigation,
+            pending.request_cookie_report.as_ref(),
+            previous_redirects,
+            redirect,
+            observations,
+        );
+    }
     pending.navigation.update_request_snapshot(hop);
     pending.navigation.redirect_chain = hop.redirect_chain().to_vec();
     pending.url_overridden = false;
@@ -569,6 +582,7 @@ pub(crate) fn prepare_navigation_redirect(
         redirect,
         pending.request_cookie_report.as_ref(),
     );
+    pending.interception = Some(executor);
     pending.navigation.announced_redirects = pending.navigation.redirect_chain.len();
     let mut plan = CommandOutputPlan::default();
     plan.extend_background_events(events);
@@ -586,9 +600,8 @@ pub(crate) fn prepare_navigation_redirect(
                 Some(pending.navigation.frame_id.clone()),
             );
         }
-        return RedirectNavigation::Continue(Box::new((pending, executor)));
+        return NavigationResponseHop::Follow(Box::new(pending));
     }
-    pending.interception = Some(executor);
     let owner = pending.navigation.protocol_scope();
     let event = super::request_paused_background_event(
         pending.interception_session_id.as_deref(),
@@ -598,7 +611,7 @@ pub(crate) fn prepare_navigation_redirect(
         .register_pending_fetch_navigation_request_for_owner(&owner, pending)
         .is_none()
     {
-        return RedirectNavigation::Superseded;
+        return NavigationResponseHop::Ready(PreparedFetchNavigationResponse::Superseded);
     }
     plan.push_background_event(event);
     if let Some(sender) = conn.background_event_sender() {
@@ -607,7 +620,7 @@ pub(crate) fn prepare_navigation_redirect(
         }
         plan = crate::domains::command_output::CommandOutputPlan::default();
     }
-    RedirectNavigation::Paused(Box::new(plan))
+    NavigationResponseHop::Ready(PreparedFetchNavigationResponse::Transferred(plan))
 }
 
 pub(super) fn observe_navigation_request_cookies(

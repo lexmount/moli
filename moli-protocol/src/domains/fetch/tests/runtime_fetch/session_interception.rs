@@ -1230,6 +1230,18 @@ async fn response_body_stream_taken_requires_replacement_before_bidi_response_ha
         -32602,
         "Unable to continue request as is after body is taken",
     );
+    ctx.process_async(json!({
+        "id": 35_969,
+        "method": "Fetch.fulfillRequest",
+        "sessionId": "SID-1",
+        "params": { "requestId": cdp_request_id, "responseCode": 200 }
+    }))
+    .await;
+    ctx.expect_error(
+        35_969,
+        -32602,
+        "Unable to continue request as is after body is taken",
+    );
     assert!(
         !ctx.sent.iter().any(|message| {
             message["method"] == json!("Fetch.requestPaused")
