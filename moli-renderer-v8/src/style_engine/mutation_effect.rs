@@ -87,12 +87,15 @@ impl StyleMutationEffect {
                 | "border"
                 | "slot"
                 | "type"
-        ) || moli_selector::attribute_affects_presentational_hints(
-            host,
-            *element,
-            namespace.as_deref(),
-            name,
-        )
+        ) || (namespace.is_none()
+            && matches!(name.as_str(), "alt" | "title")
+            && host.is_html_element_named(*element, "img"))
+            || moli_selector::attribute_affects_presentational_hints(
+                host,
+                *element,
+                namespace.as_deref(),
+                name,
+            )
     }
 
     pub(crate) fn affects_native_layout(&self, host: &DomHost) -> bool {

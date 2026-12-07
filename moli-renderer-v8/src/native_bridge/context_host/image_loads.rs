@@ -326,43 +326,6 @@ impl PageScriptHost {
         pending_image_load_terminal_followup(pending)
     }
 
-    pub(crate) fn complete_pending_image_load_network_request_if_matches(
-        &mut self,
-        image_handle: DomHandle,
-        id: ImageLoadEventId,
-        internal_id: u64,
-        successful: bool,
-    ) -> Option<RendererPageImageLoadEventKind> {
-        let pending = self.pending_image_load_event_mut(image_handle)?;
-        if pending.id != id
-            || pending.network_state != PendingImageLoadNetworkState::Pending(internal_id)
-        {
-            tracing::debug!(
-                image = image_handle.index(),
-                sequence = id.get(),
-                internal_id,
-                successful,
-                "ignored stale image network terminal"
-            );
-            return None;
-        }
-        let _ = self.retire_image_resource_for_element(image_handle);
-        let pending = self.pending_image_load_event_mut(image_handle)?;
-        pending.network_state = if successful {
-            PendingImageLoadNetworkState::Ready(PendingImageLoadTerminalSource::Network)
-        } else {
-            PendingImageLoadNetworkState::Failed(PendingImageLoadTerminalSource::Network)
-        };
-        tracing::debug!(
-            image = image_handle.index(),
-            sequence = id.get(),
-            internal_id,
-            successful,
-            "applied image network terminal to lifecycle sequence"
-        );
-        pending_image_load_terminal_followup(pending)
-    }
-
     pub(crate) fn pending_image_load_terminal_followup_if_ready(
         &mut self,
         image_handle: DomHandle,

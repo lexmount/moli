@@ -20,7 +20,7 @@ use crate::{
     LayoutWorld, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
     form::form_control_context,
     replaced::ReplacedContext,
-    style::LayoutOverflowMode,
+    style::{ImageFallbackStyles, LayoutOverflowMode},
     text_is_ignorable_in_anonymous_run,
     world::{ViewportDefiningBox, ViewportScrollPolicy},
 };
@@ -31,6 +31,8 @@ use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 pub(crate) use retained::{
     can_retain_root, refresh_relayout_scope, select_relayout_scope, update_layout_world,
 };
+
+mod image_fallback;
 
 /// Constructs a complete pass-local CSS box tree from a borrowed source view.
 pub fn build_layout_world<S, R>(
@@ -183,14 +185,14 @@ where
                 format!("view root must be an element, got {source_kind:?}"),
             ));
         }
-        let root_semantics = self.validated_element_semantics(source_root, source_kind)?;
+        let mut root_semantics = self.validated_element_semantics(source_root, source_kind)?;
         self.source_root = Some(source_root);
         self.root_is_html = root_semantics.is_html_element("html");
         let Some(root_styles) = self.styles.element_styles(source_root)? else {
             return Err(LayoutError::MissingRootStyle { source_label });
         };
         let (mut root_style, root_before, root_after) = root_styles.into_parts();
-        let root_metrics = self.source.replaced_metrics(source_root);
+        let mut root_metrics = self.source.replaced_metrics(source_root);
         if root_semantics.is_hidden_input()
             || (root_style.display() == LayoutDisplay::Contents
                 && root_semantics.display_contents_is_none())
@@ -199,6 +201,11 @@ where
             // Preserve that internal carrier but give it the correct no-box
             // used display and never construct source descendants.
             root_style.force_display_none();
+        }
+        let root_fallback =
+            self.prepare_image_fallback(source_root, &mut root_semantics, &mut root_style)?;
+        if root_fallback.is_some() {
+            root_metrics = None;
         }
         root_style.apply_principal_box_semantics(&root_semantics);
         let root_kind = principal_kind(&root_semantics, &root_style);
@@ -235,14 +242,25 @@ where
                 .child_box_policy(root_semantics.is_replaced(), root_style.display())
                 != ChildBoxPolicy::None)
         {
-            self.populate_root(
-                &mut world,
-                root_box,
-                source_root,
-                &root_style,
-                root_before,
-                root_after,
-            )?;
+            if let Some(fallback) = root_fallback {
+                self.populate_image_fallback(
+                    &mut world,
+                    root_box,
+                    source_root,
+                    &root_style,
+                    fallback,
+                    (root_before, root_after),
+                )?;
+            } else {
+                self.populate_root(
+                    &mut world,
+                    root_box,
+                    source_root,
+                    &root_style,
+                    root_before,
+                    root_after,
+                )?;
+            }
         }
 
         let construction_finished = profile_started.map(|_| std::time::Instant::now());
@@ -517,7 +535,7 @@ where
             .map(|id| &world.boxes[id])
             .filter(|old| !stream.restore_item_styles || !old.style.display().is_inline_level());
         let listbox_scope = stream.listbox_children.map(|(scope, _)| scope);
-        let (semantics, styles) =
+        let (mut semantics, styles) =
             self.resolve_element_input(node, previous_style, listbox_scope)?;
         let styles = match styles {
             LayoutElementStyleUpdate::Unchanged => {
@@ -532,6 +550,8 @@ where
         };
         let (mut style, before, after) = styles.into_parts();
         self.record_viewport_body_candidate(node, &semantics, &style);
+        let participation = BoxParticipation::classify(&semantics, &style);
+        let fallback = self.prepare_image_fallback(node, &mut semantics, &mut style)?;
         style.apply_principal_box_semantics(&semantics);
         if listbox_scope.is_some()
             && matches!(
@@ -549,7 +569,7 @@ where
         }
         let listbox_children =
             listbox_scope.map(|scope| (scope.descendants(semantics.category), semantics.category));
-        match BoxParticipation::classify(&semantics, &style) {
+        match participation {
             BoxParticipation::Suppressed => Ok(()),
             BoxParticipation::Transparent => {
                 let first = children.boxes.len();
@@ -612,6 +632,7 @@ where
                     before,
                     after,
                     listbox_children,
+                    fallback,
                     previous,
                     children,
                 )
@@ -628,6 +649,7 @@ where
         before: Option<ResolvedLayoutPseudoStyle>,
         after: Option<ResolvedLayoutPseudoStyle>,
         listbox_children: Option<(LayoutListboxScope, LayoutElementCategory)>,
+        fallback: Option<ImageFallbackStyles>,
         previous: Option<LayoutBoxId>,
         children: &mut ChildBoxes,
     ) -> Result<(), LayoutError> {
@@ -663,6 +685,10 @@ where
 
         let roots = if let Some(style) = listbox_style {
             self.build_listbox(world, id, node, &style)?;
+            vec![id]
+        } else if let Some(fallback) = fallback {
+            let style = world.boxes[id].style.clone();
+            self.populate_image_fallback(world, id, node, &style, fallback, (before, after))?;
             vec![id]
         } else if policy == ChildBoxPolicy::None {
             vec![id]

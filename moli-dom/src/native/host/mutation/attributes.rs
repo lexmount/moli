@@ -75,6 +75,7 @@ impl DomHost {
                 )
             }
             "canvas" => matches!(name, "width" | "height"),
+            "img" if namespace.is_none() && matches!(name, "alt" | "title") => true,
             "img" | "source" => {
                 matches!(
                     name,
