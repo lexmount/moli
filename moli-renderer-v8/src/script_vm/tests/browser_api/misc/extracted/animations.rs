@@ -540,3 +540,29 @@ fn css_animation_interfaces_have_realm_local_constructors_and_exposure() {
 "#).unwrap(), "passed", "{url}");
     }
 }
+
+#[test]
+fn document_timeline_constructor_applies_a_finite_origin_time() {
+    let mut vm = new_parsed_test_vm("https://custom-timeline.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const offset = new DocumentTimeline({originTime: 30000});
+  const time = offset.currentTime;
+  const documentTime = document.timeline.currentTime;
+  let rejected = false;
+  try { new DocumentTimeline({originTime: Infinity}); }
+  catch (error) { rejected = error instanceof TypeError; }
+  return JSON.stringify([
+    offset instanceof AnimationTimeline,
+    Math.abs(documentTime - time - 30000) < 1000,
+    new Animation(null, offset).timeline === offset,
+    rejected
+  ]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true,true]");
+}
