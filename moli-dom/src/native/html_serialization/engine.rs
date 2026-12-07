@@ -75,6 +75,7 @@ pub(in crate::native) struct HtmlSerializationOptions<'a> {
     // whose owner Document has different scripting state from the outer tree.
     pub scripting_enabled_for_node: &'a dyn Fn(NativeNodeId) -> bool,
     pub shadow_root_provider: Option<&'a dyn HtmlShadowRootProvider<'a>>,
+    pub element_registry_attribute: Option<&'a dyn Fn(NativeNodeId) -> bool>,
     pub policy: Option<&'a dyn HtmlSerializationPolicy>,
     pub embedded_documents: Option<&'a dyn HtmlEmbeddedDocumentProvider>,
     pub max_bytes: Option<usize>,
@@ -89,6 +90,7 @@ impl<'a> HtmlSerializationOptions<'a> {
             target,
             scripting_enabled_for_node,
             shadow_root_provider: None,
+            element_registry_attribute: None,
             policy: None,
             embedded_documents: None,
             max_bytes: None,
@@ -595,6 +597,7 @@ struct HtmlSerializer<'dom, 'sink, S, const EMBEDDED: bool, const POLICY: bool> 
     dom: &'dom NativeDom,
     scripting_enabled_for_node: &'dom dyn Fn(NativeNodeId) -> bool,
     shadow_root_provider: Option<&'dom dyn HtmlShadowRootProvider<'dom>>,
+    element_registry_attribute: Option<&'dom dyn Fn(NativeNodeId) -> bool>,
     policy: Option<&'dom dyn HtmlSerializationPolicy>,
     filtering: bool,
     insertion: Option<HtmlSerializationInsertion<'dom>>,
@@ -721,6 +724,12 @@ impl<'dom, S: HtmlSerializationSink, const EMBEDDED: bool, const POLICY: bool>
                     self.out.push_str(" is=\"");
                     self.out.attribute_dom_string(name);
                     self.out.push('"');
+                }
+                if self
+                    .element_registry_attribute
+                    .is_some_and(|policy| policy(id))
+                {
+                    self.out.push_str(" customelementregistry=\"\"");
                 }
                 // Filtering happens before lookup; excluded ancestors never
                 // consult frame/shadow providers or build derived child output.
@@ -971,6 +980,7 @@ fn serialize_html_in_mode<
         dom,
         scripting_enabled_for_node: options.scripting_enabled_for_node,
         shadow_root_provider: options.shadow_root_provider,
+        element_registry_attribute: options.element_registry_attribute,
         policy: options.policy,
         filtering: POLICY && options.policy.is_some_and(|p| p.has_filters()),
         insertion: options
@@ -1126,12 +1136,8 @@ pub(super) fn serialize_html_with_stored_scripting_state(
 pub(in crate::native) fn serialize_html_utf16<'a>(
     dom: &'a NativeDom,
     node_id: NativeNodeId,
-    target: HtmlSerializationTarget,
-    scripting: &'a dyn Fn(NativeNodeId) -> bool,
-    provider: Option<&'a dyn HtmlShadowRootProvider<'a>>,
+    options: HtmlSerializationOptions<'a>,
 ) -> Result<Option<Vec<u16>>, HtmlSerializationError> {
-    let mut options = HtmlSerializationOptions::new(target, scripting);
-    options.shadow_root_provider = provider;
     let mut output = Vec::new();
     let found = serialize_html_into_sink(dom, node_id, options, &mut output)?;
     Ok(found.then_some(output))
