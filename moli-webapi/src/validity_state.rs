@@ -2,6 +2,7 @@
 
 use crate::interfaces as web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
+use moli_webidl as webidl;
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::ValidityState, data_properties, enumerable)]
@@ -19,18 +20,29 @@ pub struct ValidityStateDeclaration {
     pub valid: bool,
 }
 
-#[derive(WebApiObject)]
+#[derive(Default, WebApiObject, webidl::WebIdlDictionary)]
+#[webidl(prefix = "ValidityStateFlags")]
 #[webapi(interface = web_api_interfaces::ValidityState, data_properties, enumerable)]
 pub struct ValidityStateFlagsUpdateDeclaration {
+    #[webidl(default = false)]
     pub value_missing: bool,
+    #[webidl(default = false)]
     pub type_mismatch: bool,
+    #[webidl(default = false)]
     pub pattern_mismatch: bool,
+    #[webidl(default = false)]
     pub too_long: bool,
+    #[webidl(default = false)]
     pub too_short: bool,
+    #[webidl(default = false)]
     pub range_underflow: bool,
+    #[webidl(default = false)]
     pub range_overflow: bool,
+    #[webidl(default = false)]
     pub step_mismatch: bool,
+    #[webidl(default = false)]
     pub bad_input: bool,
+    #[webidl(default = false)]
     pub custom_error: bool,
 }
 
