@@ -394,15 +394,40 @@ pub fn get_element_computed_label_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
 ) -> AutomationCommand {
+    get_element_computed_accessibility_command(
+        context,
+        object_id.into(),
+        "function(bindings) { return bindings.computedLabel(this); }",
+        RendererWebDriverScriptBindings::ClassicComputedLabel,
+    )
+}
+
+pub fn get_element_computed_role_command(
+    context: &ClassicDevToolsCommandContext,
+    object_id: impl Into<String>,
+) -> AutomationCommand {
+    get_element_computed_accessibility_command(
+        context,
+        object_id.into(),
+        "function(bindings) { return bindings.computedRole(this); }",
+        RendererWebDriverScriptBindings::ClassicComputedRole,
+    )
+}
+
+fn get_element_computed_accessibility_command(
+    context: &ClassicDevToolsCommandContext,
+    object_id: String,
+    function: &str,
+    bindings: RendererWebDriverScriptBindings,
+) -> AutomationCommand {
     AutomationCommand::CallFunctionWithNativeBindings(
         DevToolsCallFunctionCommand {
             context: context.command_context(),
             realm_id: None,
             world_name: None,
-            object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
+            object_id: Some(DevToolsRemoteHandleId::from(object_id)),
             this_parameter: None,
-            function_declaration: "function(bindings) { return bindings.computedLabel(this); }"
-                .to_owned(),
+            function_declaration: function.to_owned(),
             arguments: Vec::new(),
             await_promise: false,
             user_gesture: false,
@@ -413,31 +438,8 @@ pub fn get_element_computed_label_command(
             materialize_bidi_script_result: false,
             serialization_options: None,
         },
-        RendererWebDriverScriptBindings::ClassicComputedLabel,
+        bindings,
     )
-}
-
-pub fn get_element_computed_role_command(
-    context: &ClassicDevToolsCommandContext,
-    object_id: impl Into<String>,
-) -> AutomationCommand {
-    AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
-        context: context.command_context(),
-        realm_id: None,
-        world_name: None,
-        object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
-        this_parameter: None,
-        function_declaration: CLASSIC_COMPUTED_ROLE_FUNCTION.to_owned(),
-        arguments: Vec::new(),
-        await_promise: false,
-        user_gesture: false,
-        webdriver_bidi_file_prompt_handler: None,
-        result_ownership: DevToolsResultOwnership::None,
-        object_group: None,
-        preserve_remote_metadata: false,
-        materialize_bidi_script_result: false,
-        serialization_options: None,
-    })
 }
 
 pub fn get_element_shadow_root_command(
@@ -1043,67 +1045,6 @@ const CLASSIC_CLEAR_ELEMENT_FUNCTION: &str = r#"function() {
     element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     element.dispatchEvent(new Event('change', { bubbles: true }));
     return { status: 'success' };
-}"#;
-
-const CLASSIC_COMPUTED_ROLE_FUNCTION: &str = r#"function() {
-    if (!this || this.nodeType !== Node.ELEMENT_NODE || !this.isConnected) {
-        throw new Error('__moli_webdriver_classic_stale_element_reference__');
-    }
-
-    const explicitRole = String(this.getAttribute('role') || '').trim().split(/\s+/)[0];
-    if (explicitRole) {
-        return explicitRole.toLowerCase();
-    }
-
-    const localName = String(this.localName || '').toLowerCase();
-    switch (localName) {
-        case 'article':
-            return 'article';
-        case 'button':
-            return 'button';
-        case 'h1':
-        case 'h2':
-        case 'h3':
-        case 'h4':
-        case 'h5':
-        case 'h6':
-            return 'heading';
-        case 'a':
-            return this.hasAttribute('href') ? 'link' : 'generic';
-        case 'img':
-            return 'img';
-        case 'select':
-            return this.multiple ? 'listbox' : 'combobox';
-        case 'textarea':
-            return 'textbox';
-        case 'input': {
-            const type = String(this.type || 'text').toLowerCase();
-            switch (type) {
-                case 'button':
-                case 'reset':
-                case 'submit':
-                    return 'button';
-                case 'checkbox':
-                    return 'checkbox';
-                case 'radio':
-                    return 'radio';
-                case 'range':
-                    return 'slider';
-                case 'search':
-                    return 'searchbox';
-                case 'email':
-                case 'tel':
-                case 'text':
-                case 'url':
-                case 'password':
-                    return 'textbox';
-                default:
-                    return 'generic';
-            }
-        }
-        default:
-            return 'generic';
-    }
 }"#;
 
 const CLASSIC_IS_DISPLAYED_FUNCTION: &str = r#"function() {

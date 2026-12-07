@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 
 use super::ax_projection::{AxIgnoredReason, AxTreeProjection};
 use super::ax_properties::{ax_name, ax_properties, ax_value};
-use super::ax_roles::ordered_list_item_index;
+use super::ax_roles::{AxRole, ax_role, ordered_list_item_index};
 use super::{AccessibilityInput, AccessibilityNode, AccessibilityNodeId};
 
 /// The semantic traversal requested by one synchronous AX command.
@@ -52,6 +52,35 @@ pub fn computed_accessible_name(
     // compatibility alias used by the inspector's AX tree.
     projection.allow_legacy_labelledby_attribute = false;
     ax_name(document, &mut projection, node).ok()
+}
+
+pub fn computed_accessible_role(
+    document: &DomHost,
+    input: &mut AccessibilityInput<'_>,
+    node_id: NodeId,
+) -> Option<&'static str> {
+    let node = document.node(node_id)?;
+    let element = node.as_element()?;
+    let role = ax_role(document.dom(), node);
+    let role_name = match role {
+        AxRole::NamedRegion => {
+            let name = computed_accessible_name(document, input, node_id).unwrap_or_default();
+            role.with_name(&name)
+        }
+        _ => role.for_name(),
+    };
+    Some(match role_name {
+        "Iframe" | "LineBreak" => "generic",
+        // Classic WebDriver exposes the implicit HTML img role as "img".
+        "image"
+            if element.is_html_element("img")
+                && !element.has_attribute_ns("", "role")
+                && element.internals_content_attribute("role").is_none() =>
+        {
+            "img"
+        }
+        role => role,
+    })
 }
 
 fn build_nodes<T: From<AccessibilityNode>>(

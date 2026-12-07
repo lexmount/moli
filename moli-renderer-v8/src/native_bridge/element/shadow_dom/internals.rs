@@ -34,7 +34,7 @@ use super::super::super::{
 };
 use super::super::form_associated_form_owner;
 use super::super::forms::{dispatch_invalid_event, form_control_is_effectively_disabled};
-use super::super::reflection::property_dom_string_value;
+use super::super::reflection::property_dom_string_utf16_value;
 use super::super::{
     AriaElementReferenceValue, aria_cached_frozen_element_array, aria_element_reference_array_values,
     aria_element_reference_handle_for_owner, aria_element_reference_is_singular,
@@ -74,65 +74,65 @@ struct ElementInternalsCorePrototypeDeclaration {
 struct ElementInternalsAccessibilityPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
         data = v8str(scope, "role")
     )]
     role: (),
     #[webapi(
         accessor_property = "ariaAtomic",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaAtomic")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-atomic")
     )]
     aria_atomic: (),
     #[webapi(
         accessor_property = "ariaAutoComplete",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaAutoComplete")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-autocomplete")
     )]
     aria_auto_complete: (),
     #[webapi(
         accessor_property = "ariaBrailleLabel",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaBrailleLabel")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-braillelabel")
     )]
     aria_braille_label: (),
     #[webapi(
         accessor_property = "ariaBrailleRoleDescription",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaBrailleRoleDescription")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-brailleroledescription")
     )]
     aria_braille_role_description: (),
     #[webapi(
         accessor_property = "ariaBusy",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaBusy")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-busy")
     )]
     aria_busy: (),
     #[webapi(
         accessor_property = "ariaChecked",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaChecked")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-checked")
     )]
     aria_checked: (),
     #[webapi(
         accessor_property = "ariaColCount",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaColCount")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-colcount")
     )]
     aria_col_count: (),
     #[webapi(
         accessor_property = "ariaColIndex",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaColIndex")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-colindex")
     )]
     aria_col_index: (),
     #[webapi(
@@ -144,16 +144,16 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_col_index_text: (),
     #[webapi(
         accessor_property = "ariaColSpan",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaColSpan")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-colspan")
     )]
     aria_col_span: (),
     #[webapi(
         accessor_property = "ariaCurrent",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaCurrent")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-current")
     )]
     aria_current: (),
     #[webapi(
@@ -165,156 +165,156 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_description: (),
     #[webapi(
         accessor_property = "ariaDisabled",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaDisabled")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-disabled")
     )]
     aria_disabled: (),
     #[webapi(
         accessor_property = "ariaExpanded",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaExpanded")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-expanded")
     )]
     aria_expanded: (),
     #[webapi(
         accessor_property = "ariaHasPopup",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaHasPopup")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-haspopup")
     )]
     aria_has_popup: (),
     #[webapi(
         accessor_property = "ariaHidden",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaHidden")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-hidden")
     )]
     aria_hidden: (),
     #[webapi(
         accessor_property = "ariaInvalid",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaInvalid")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-invalid")
     )]
     aria_invalid: (),
     #[webapi(
         accessor_property = "ariaKeyShortcuts",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaKeyShortcuts")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-keyshortcuts")
     )]
     aria_key_shortcuts: (),
     #[webapi(
         accessor_property = "ariaLabel",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaLabel")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-label")
     )]
     aria_label: (),
     #[webapi(
         accessor_property = "ariaLevel",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaLevel")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-level")
     )]
     aria_level: (),
     #[webapi(
         accessor_property = "ariaLive",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaLive")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-live")
     )]
     aria_live: (),
     #[webapi(
         accessor_property = "ariaModal",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaModal")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-modal")
     )]
     aria_modal: (),
     #[webapi(
         accessor_property = "ariaMultiLine",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaMultiLine")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-multiline")
     )]
     aria_multi_line: (),
     #[webapi(
         accessor_property = "ariaMultiSelectable",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaMultiSelectable")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-multiselectable")
     )]
     aria_multi_selectable: (),
     #[webapi(
         accessor_property = "ariaOrientation",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaOrientation")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-orientation")
     )]
     aria_orientation: (),
     #[webapi(
         accessor_property = "ariaPlaceholder",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaPlaceholder")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-placeholder")
     )]
     aria_placeholder: (),
     #[webapi(
         accessor_property = "ariaPosInSet",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaPosInSet")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-posinset")
     )]
     aria_pos_in_set: (),
     #[webapi(
         accessor_property = "ariaPressed",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaPressed")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-pressed")
     )]
     aria_pressed: (),
     #[webapi(
         accessor_property = "ariaReadOnly",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaReadOnly")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-readonly")
     )]
     aria_read_only: (),
     #[webapi(
         accessor_property = "ariaRelevant",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRelevant")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-relevant")
     )]
     aria_relevant: (),
     #[webapi(
         accessor_property = "ariaRequired",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRequired")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-required")
     )]
     aria_required: (),
     #[webapi(
         accessor_property = "ariaRoleDescription",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRoleDescription")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-roledescription")
     )]
     aria_role_description: (),
     #[webapi(
         accessor_property = "ariaRowCount",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRowCount")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-rowcount")
     )]
     aria_row_count: (),
     #[webapi(
         accessor_property = "ariaRowIndex",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRowIndex")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-rowindex")
     )]
     aria_row_index: (),
     #[webapi(
@@ -326,58 +326,58 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
     aria_row_index_text: (),
     #[webapi(
         accessor_property = "ariaRowSpan",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaRowSpan")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-rowspan")
     )]
     aria_row_span: (),
     #[webapi(
         accessor_property = "ariaSelected",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaSelected")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-selected")
     )]
     aria_selected: (),
     #[webapi(
         accessor_property = "ariaSetSize",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaSetSize")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-setsize")
     )]
     aria_set_size: (),
     #[webapi(
         accessor_property = "ariaSort",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaSort")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-sort")
     )]
     aria_sort: (),
     #[webapi(
         accessor_property = "ariaValueMax",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaValueMax")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-valuemax")
     )]
     aria_value_max: (),
     #[webapi(
         accessor_property = "ariaValueMin",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaValueMin")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-valuemin")
     )]
     aria_value_min: (),
     #[webapi(
         accessor_property = "ariaValueNow",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaValueNow")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-valuenow")
     )]
     aria_value_now: (),
     #[webapi(
         accessor_property = "ariaValueText",
-        getter = element_internals_value_getter_callback,
-        setter = element_internals_value_setter_callback,
-        data = v8str(scope, "ariaValueText")
+        getter = element_internals_content_attribute_getter,
+        setter = element_internals_content_attribute_setter,
+        data = v8str(scope, "aria-valuetext")
     )]
     aria_value_text: (),
     #[webapi(
@@ -596,6 +596,14 @@ fn internals_target<'s>(
     internals: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     get_private_object(scope, internals, ELEMENT_INTERNALS_TARGET_SLOT)
+}
+
+fn internals_target_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    internals: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let target = internals_target(scope, internals)?;
+    node_runtime_and_handle_from_object_or_detached(scope, target).ok()
 }
 
 pub(crate) fn element_internals_form_value_for_target<'s>(
@@ -985,31 +993,47 @@ fn element_internals_value_getter_callback<'s>(
     }
 }
 
-fn element_internals_value_setter_callback<'s>(
+fn element_internals_content_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(slot) = element_internals_value_slot(scope, args.data()) else {
-        rv.set_undefined();
-        return;
-    };
-    let argument = args.get(0);
-    if argument.is_null_or_undefined() {
-        let value = v8::null(scope);
-        set_private_value(scope, args.this(), &slot, value.into());
-        rv.set_undefined();
-        return;
+    let attribute = args.data().to_rust_string_lossy(scope);
+    let value = internals_target_handle(scope, args.this())
+        .and_then(|(runtime, handle)| unsafe { &*runtime }.dom_host().element(handle))
+        .and_then(|element| element.internals_content_attribute(&attribute));
+    if let Some(value) = value.and_then(|value| v8_string_from_dom_string_value(scope, value)) {
+        rv.set(value.into());
+    } else {
+        rv.set_null();
     }
-    let Some(value) =
-        property_dom_string_value(scope, argument, "ElementInternals", "ARIA reflection")
-    else {
-        return;
+}
+
+fn element_internals_content_attribute_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let argument = args.get(0);
+    let value = if argument.is_null_or_undefined() {
+        None
+    } else {
+        let Some(units) =
+            property_dom_string_utf16_value(scope, argument, "ElementInternals", "ARIA reflection")
+        else {
+            return;
+        };
+        Some(DomStringValue::from_utf16(&units))
     };
-    let Some(value) = v8_string(scope, &value) else {
-        return;
-    };
-    set_private_value(scope, args.this(), &slot, value.into());
+    let attribute = args.data().to_rust_string_lossy(scope);
+    if let Some((runtime, handle)) = internals_target_handle(scope, args.this())
+        && let Some(element) = unsafe { &mut *runtime }
+            .dom_host_mut()
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+    {
+        element.set_internals_content_attribute(&attribute, value);
+    }
     rv.set_undefined();
 }
 
@@ -1092,12 +1116,7 @@ fn element_internals_labelled_by_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(target) = internals_target(scope, args.this()) else {
-        rv.set_null();
-        return;
-    };
-    let Ok((runtime_ptr, owner)) = node_runtime_and_handle_from_object_or_detached(scope, target)
-    else {
+    let Some((runtime_ptr, owner)) = internals_target_handle(scope, args.this()) else {
         rv.set_null();
         return;
     };
@@ -1151,9 +1170,7 @@ fn element_internals_labelled_by_setter<'s>(
                 .collect(),
         )
     };
-    if let Some(target) = internals_target(scope, args.this())
-        && let Ok((runtime, owner)) = node_runtime_and_handle_from_object_or_detached(scope, target)
-    {
+    if let Some((runtime, owner)) = internals_target_handle(scope, args.this()) {
         unsafe { &mut *runtime }
             .dom_host_mut()
             .set_internals_labelled_by(owner, references);

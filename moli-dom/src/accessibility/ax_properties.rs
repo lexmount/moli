@@ -213,7 +213,7 @@ fn ax_element_name(
         return Ok(AxName::alternative(value));
     }
 
-    if let Some(aria_label) = element.attribute_ns("", "aria-label") {
+    if let Some(aria_label) = element.effective_aria_attribute("aria-label") {
         let aria_label = normalize_ax_whitespace(aria_label);
         if !aria_label.is_empty() {
             return Ok(AxName::alternative(aria_label));
