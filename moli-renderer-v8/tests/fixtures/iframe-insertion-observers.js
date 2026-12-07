@@ -7,6 +7,8 @@
     ['numeric-query', owner => 1 in owner, false],
     ['numeric-descriptor', owner => Object.getOwnPropertyDescriptor(owner, '1') === undefined, true],
     ['numeric-enumeration', owner => Object.getOwnPropertyNames(owner).includes('1'), false],
+    ['content-window', (_owner, second) => second.contentWindow === null, true],
+    ['content-document', (_owner, second) => second.contentDocument === null, true],
   ];
   for (const realm of ['main', 'child']) {
     const parent = realm === 'child' ? document.createElement('iframe') : null;
@@ -32,7 +34,7 @@
           secondLoadedBeforeRead: secondLoaded,
         };
         try {
-          observation.value = observe(owner);
+          observation.value = observe(owner, second);
         } catch (error) {
           observation.error = String(error.stack || error);
         }

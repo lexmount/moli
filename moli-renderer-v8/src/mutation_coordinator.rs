@@ -15,17 +15,23 @@ pub(super) struct MutationCoordinator;
 
 pub(super) struct MutationCoordinatorApplyResult {
     pub(super) changed: bool,
-    pub(super) runtime_script_start_candidates: Vec<RuntimeScriptStartCandidate>,
+    pub(super) post_connection_steps: Vec<RuntimePostConnectionStep>,
 }
 
 #[derive(Debug)]
-pub(super) struct RuntimeScriptStartCandidate {
-    node: NativeNodeId,
+pub(super) enum RuntimePostConnectionStep {
+    Script(NativeNodeId),
+    Frame {
+        host: NativeNodeId,
+        document: NativeNodeId,
+    },
 }
 
-impl RuntimeScriptStartCandidate {
-    pub(super) fn into_node(self) -> NativeNodeId {
-        self.node
+impl RuntimePostConnectionStep {
+    fn handle(&self) -> NativeNodeId {
+        match *self {
+            Self::Script(node) | Self::Frame { host: node, .. } => node,
+        }
     }
 }
 
@@ -167,7 +173,7 @@ impl MutationCoordinator {
         if !effects.did_change() {
             return MutationCoordinatorApplyResult {
                 changed: false,
-                runtime_script_start_candidates: Vec::new(),
+                post_connection_steps: Vec::new(),
             };
         }
         if options.source == DomMutationSource::JsDomApi {
@@ -258,7 +264,7 @@ impl MutationCoordinator {
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         let script_start_started = cpu_profile_enabled.then(Instant::now);
-        let mut runtime_script_start_candidates = Vec::new();
+        let mut post_connection_steps = Vec::new();
         for request in script_start_requests {
             if request.clears_force_async {
                 let _ = dom_host.set_script_force_async(request.handle, false);
@@ -266,7 +272,34 @@ impl MutationCoordinator {
             if let Some(candidate) =
                 self.collect_connected_script_start_candidate(dom_host, request.handle)
             {
-                runtime_script_start_candidates.push(candidate);
+                post_connection_steps.push(candidate);
+            }
+        }
+        if !post_connection_steps.is_empty() {
+            let script_count = post_connection_steps.len();
+            for &root in effects.tree().connected_roots() {
+                let frame_hosts = dom_host
+                    .child_browsing_context_host_candidate_handles_in_subtree_in_document_order(
+                        root,
+                    );
+                for host in frame_hosts {
+                    if (dom_host.is_html_element_named(host, "iframe")
+                        || dom_host.is_html_element_named(host, "frame"))
+                        && let Some(document) = dom_host.owner_document_handle(host)
+                    {
+                        post_connection_steps
+                            .push(RuntimePostConnectionStep::Frame { host, document });
+                    }
+                }
+            }
+            if post_connection_steps.len() != script_count {
+                post_connection_steps.sort_by(|left, right| {
+                    dom_host.compare_handles_in_shadow_including_tree_order(
+                        left.handle(),
+                        right.handle(),
+                    )
+                });
+                post_connection_steps.dedup_by_key(|step| step.handle());
             }
         }
         let script_start_us = script_start_started
@@ -312,7 +345,7 @@ impl MutationCoordinator {
 
         MutationCoordinatorApplyResult {
             changed: true,
-            runtime_script_start_candidates,
+            post_connection_steps,
         }
     }
 
@@ -363,11 +396,11 @@ impl MutationCoordinator {
         &mut self,
         dom_host: &DomHost,
         node: NativeNodeId,
-    ) -> Option<RuntimeScriptStartCandidate> {
+    ) -> Option<RuntimePostConnectionStep> {
         dom_host
             .node(node)
             .is_some_and(crate::dom::native::Node::is_script_element)
-            .then_some(RuntimeScriptStartCandidate { node })
+            .then_some(RuntimePostConnectionStep::Script(node))
     }
 }
 

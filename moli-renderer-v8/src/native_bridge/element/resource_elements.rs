@@ -1343,8 +1343,11 @@ fn frame_owner_content_document<'s>(
         return None;
     }
     let runtime = unsafe { &*runtime_ptr };
+    // A connected owner can precede its post-connection initialization.
+    // Property reads only project an already-created child context.
     if iframe_uses_detached_content_cache(runtime, handle)
         || !runtime.dom_host().is_connected(handle)
+        || !runtime.child_browsing_context_is_live(handle)
     {
         return None;
     }
@@ -1377,6 +1380,7 @@ pub(super) fn frame_owner_content_window_getter_function<'s>(
     let runtime = unsafe { &*runtime_ptr };
     if iframe_uses_detached_content_cache(runtime, handle)
         || !runtime.dom_host().is_connected(handle)
+        || !runtime.child_browsing_context_is_live(handle)
     {
         rv.set_null();
         return;
