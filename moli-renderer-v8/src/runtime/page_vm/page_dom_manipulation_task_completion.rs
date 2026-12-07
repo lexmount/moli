@@ -47,6 +47,15 @@ impl PageVm {
             PageDomManipulationTurnAction::FileEntryFileCallback(action) => {
                 action.into_page_task_completion()
             }
+            PageDomManipulationTurnAction::ImageDecodeRejection {
+                rejected: dispatched,
+            } => {
+                if dispatched {
+                    PageTaskCompletion::CallbackCompletion
+                } else {
+                    PageTaskCompletion::NoCompletion
+                }
+            }
             PageDomManipulationTurnAction::ImageLoadEvent(action) => {
                 action.into_page_task_completion()
             }

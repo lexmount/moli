@@ -76,6 +76,14 @@ impl ScriptVm {
             use crate::native_bridge::WindowDocumentOwner;
 
             let previous = WindowDocumentOwner::Frame(retired_owner);
+            let context_host = self._context_host.clone();
+            let image_decode_retirement = self
+                .with_default_context_scope(move |scope, _host_ptr| {
+                    Ok(context_host
+                        .borrow_mut()
+                        .retire_image_decode_requests_for_document_owner(scope, retired_owner))
+                })
+                .unwrap_or_default();
             let document_preserved = transition.current_owner().is_some_and(|current| {
                 self._context_host
                     .borrow()
@@ -189,14 +197,6 @@ impl ScriptVm {
             } else {
                 0
             };
-            let context_host = self._context_host.clone();
-            let image_decode_retirement = self
-                .with_default_context_scope(move |scope, _host_ptr| {
-                    Ok(context_host
-                        .borrow_mut()
-                        .retire_image_decode_requests_for_document_owner(scope, retired_owner))
-                })
-                .unwrap_or_default();
             let dynamic_import_retirement = if execution_context_retired {
                 self.document_runtime
                     .retire_native_dynamic_module_import_execution_context(execution_context_owner)
@@ -278,6 +278,7 @@ impl ScriptVm {
                 retired_websocket_count,
                 retired_isolated_world_count,
                 rebound_isolated_world_count,
+                queued_image_decode_rejection_count = image_decode_retirement.queued_count(),
                 rejected_image_decode_count = image_decode_retirement.rejected_count(),
                 dropped_image_decode_context_count =
                     image_decode_retirement.dropped_context_count(),

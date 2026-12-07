@@ -54,6 +54,13 @@ impl PageVm {
             RendererPageDomManipulationTask::ImageLoadEvent(task) => self
                 .apply_selected_page_image_load_event_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::ImageLoadEvent)),
+            RendererPageDomManipulationTask::ImageDecodeRejection { root_document, id } => {
+                let rejected = root_document == self.document_lifecycle.identity().document
+                    && self.vm_mut().apply_retired_image_decode_rejection(id)?;
+                Ok(PageDomManipulationTurnOutcome::new(
+                    PageDomManipulationTurnAction::ImageDecodeRejection { rejected },
+                ))
+            }
             RendererPageDomManipulationTask::SvgUseEvent(task) => {
                 let dispatched = task.root_document == self.document_lifecycle.identity().document
                     && self.vm_mut().apply_svg_use_event(task)?;

@@ -568,11 +568,16 @@ struct PendingImageDecodeRequest {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ImageDecodeRetirementOutcome {
+    queued_count: usize,
     rejected_count: usize,
     dropped_context_count: usize,
 }
 
 impl ImageDecodeRetirementOutcome {
+    pub(crate) fn queued_count(self) -> usize {
+        self.queued_count
+    }
+
     pub(crate) fn rejected_count(self) -> usize {
         self.rejected_count
     }
@@ -1071,6 +1076,7 @@ pub(crate) struct PageScriptHost {
     svg_use_resources: svg_use::SvgUseResources,
     next_image_decode_id: u64,
     pending_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
+    retired_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
     resource_timing_buffers: SharedResourceTimingBufferRegistry,
     pending_font_face_loads: HashMap<u64, font_face_loads::PendingFontFaceLoad>,
     next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId,
