@@ -107,6 +107,29 @@ fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
 }
 
 #[test]
+fn element_get_animations_sorts_script_animations_by_creation() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-creation-order.test/",
+        "<!doctype html><body><div></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const target = document.querySelector('div');
+            const first = new Animation(new KeyframeEffect(target, [], 10_000));
+            const second = new Animation(new KeyframeEffect(target, [], 10_000));
+            second.play();
+            first.play();
+            const list = target.getAnimations();
+            JSON.stringify([list.length, list[0] === first, list[1] === second]);
+            "#,
+        )
+        .unwrap(),
+        "[2,true,true]",
+    );
+}
+
+#[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-registry.test/",
