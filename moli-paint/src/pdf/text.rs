@@ -189,6 +189,19 @@ impl<'a> GlyphGeometry<'a> {
             * Affine::skew(-self.skew as f64, 0.0);
         matrix.transform_rect_bbox(bounds.inflate(self.ink_outset, self.ink_outset))
     }
+
+    fn native_glyph_bounds(&self, glyph: &PaintGlyph, ink: GlyphInkBounds, matrix: Affine) -> Rect {
+        let id = skrifa::GlyphId::new(glyph.id);
+        match ink {
+            GlyphInkBounds::Bounds { bounds, .. } => bounds,
+            GlyphInkBounds::Empty => self.map_bounds(self.advance_bounds(id), glyph, matrix),
+            GlyphInkBounds::Unavailable => {
+                let guard = f64::from(self.font_size) * 2.0;
+                let bounds = Rect::new(-guard, -guard, guard, guard).union(self.advance_bounds(id));
+                self.map_bounds(bounds, glyph, matrix)
+            }
+        }
+    }
 }
 
 fn normalized_coords(run: &PaintGlyphRun) -> Vec<NormalizedCoord> {
@@ -301,6 +314,32 @@ pub(super) fn ink_bounds(
     // Geometric ink excludes device sampling. Keep an antialiasing guard;
     // hinting itself is already included by the prepared-glyph query.
     Ok(bounds.map_or(Rect::ZERO, |bounds| bounds.inflate(1.0, 1.0)))
+}
+
+/// Bound native text with the same geometry used for cluster visibility,
+/// including whitespace, stroke and native color glyph fallbacks.
+pub(super) fn native_run_bounds(
+    snapshot: &PaintSnapshot,
+    run: &PaintGlyphRun,
+    cache: &mut GlyphMeasurer,
+) -> Option<Rect> {
+    let stroke = visible_stroke(run);
+    if run.glyphs.is_empty() || run.font_size <= 0.0 || (run.color.alpha <= 0.0 && stroke.is_none())
+    {
+        return Some(Rect::ZERO);
+    }
+    let coords = normalized_coords(run);
+    let geometry = GlyphGeometry::new(snapshot, run, &coords, stroke, false, cache).ok()?;
+    let matrix = crate::geometry::to_backend_transform(run.transform);
+    let mut bounds: Option<Rect> = None;
+    for (glyph, ink) in run.glyphs.iter().zip(geometry.ink.iter().copied()) {
+        let glyph_bounds = geometry.native_glyph_bounds(glyph, ink, matrix);
+        if !glyph_bounds.is_finite() {
+            return None;
+        }
+        bounds = Some(bounds.map_or(glyph_bounds, |bounds| bounds.union(glyph_bounds)));
+    }
+    bounds
 }
 
 // Parley exports post-avar normalized coordinates; Krilla takes design-space
@@ -495,21 +534,7 @@ pub(super) fn draw(
         }
         let mut bounds: Option<Rect> = None;
         for (glyph, ink) in run.glyphs[start..end].iter().zip(&geometry.ink[start..end]) {
-            let id = skrifa::GlyphId::new(glyph.id);
-            let local = match *ink {
-                GlyphInkBounds::Bounds { bounds, .. } => bounds,
-                GlyphInkBounds::Empty => {
-                    geometry.map_bounds(geometry.advance_bounds(id), glyph, matrix)
-                }
-                GlyphInkBounds::Unavailable => {
-                    let guard = f64::from(font_size) * 2.0;
-                    geometry.map_bounds(
-                        Rect::new(-guard, -guard, guard, guard).union(geometry.advance_bounds(id)),
-                        glyph,
-                        matrix,
-                    )
-                }
-            };
+            let local = geometry.native_glyph_bounds(glyph, *ink, matrix);
             bounds = Some(bounds.map_or(local, |bounds| bounds.union(local)));
         }
         let bounds = bounds.unwrap().intersect(clip);

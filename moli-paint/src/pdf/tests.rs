@@ -149,6 +149,42 @@ fn pagination_and_ranges_do_not_duplicate_or_leak_text() {
         Err(PdfError::PageRangeExceeded)
     ));
 }
+
+#[test]
+fn page_index_preserves_paint_order_and_enclosing_scopes() {
+    let mut snapshot = snapshot();
+    let clip = |y, height| PaintFragment::PushClip {
+        shape: PaintShape::Rect(PaintRect::new(0.0, y, 300.0, height)),
+        transform: PaintTransform2D::IDENTITY,
+    };
+    snapshot.push_fragment(clip(0.0, 600.0));
+    let bottom = text(&mut snapshot, "Bottom", 380.0, false);
+    snapshot.push_fragment(PaintFragment::GlyphRun(bottom));
+    snapshot.push_fragment(clip(0.0, 100.0));
+    let top = text(&mut snapshot, "Top", 40.0, false);
+    snapshot.push_fragment(PaintFragment::GlyphRun(top));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let scopes = primitives::scope_ends(&snapshot.fragments).unwrap();
+    let mut index = primitives::paint_index(
+        &snapshot,
+        &snapshot.fragments,
+        &scopes,
+        300.0,
+        600.0,
+        &mut Default::default(),
+    );
+    assert_eq!(
+        index.advance(0.0..300.0).collect::<Vec<_>>(),
+        [0, 2, 3, 4, 5]
+    );
+    assert_eq!(index.advance(300.0..600.0).collect::<Vec<_>>(), [0, 1, 5]);
+    let pdf = document(&snapshot, &options());
+    assert_eq!(extracted(&pdf, &[1]), "Top");
+    assert_eq!(extracted(&pdf, &[2]), "Bottom");
+}
+
 #[test]
 fn selected_page_of_a_large_document_preserves_text() {
     let mut snapshot =

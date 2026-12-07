@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use anyrender::{Paint, Scene, recording::RenderCommand};
 use krilla::{
@@ -15,7 +15,7 @@ use moli_layout::{
 };
 use peniko::kurbo::{Affine, PathEl, Rect, Shape};
 
-use super::{PdfError, PdfPages, text::FontCache};
+use super::{PdfError, PdfPages, index::PageIndex, text::FontCache};
 
 const EFFECT_RASTER_SCALE: f32 = 2.0;
 
@@ -142,6 +142,76 @@ pub(super) fn scope_ends(fragments: &[PaintFragment]) -> Result<Vec<(usize, bool
     Ok(scopes)
 }
 
+pub(super) fn paint_index(
+    snapshot: &PaintSnapshot,
+    fragments: &[PaintFragment],
+    scopes: &[(usize, bool)],
+    width: f64,
+    bottom: f64,
+    glyphs: &mut anyrender_vello_cpu::GlyphMeasurer,
+) -> PageIndex {
+    let mut entries = Vec::new();
+    let mut stack: Vec<(usize, Option<Range<f64>>)> = Vec::new();
+    let mut next = 0;
+    while next < fragments.len() {
+        let index = next;
+        next += 1;
+        let fragment = &fragments[index];
+        if hidden_layer(fragment) {
+            next = scopes[index].0 + 1;
+            continue;
+        }
+        let band = if scopes[index].1 {
+            // Raster groups consume their full substream and can move or
+            // expand ink. Leave their culling to the raster fallback.
+            next = scopes[index].0 + 1;
+            f64::NEG_INFINITY..f64::INFINITY
+        } else {
+            let bounds = match fragment {
+                PaintFragment::PushClip { .. } | PaintFragment::PushLayer { .. } => {
+                    stack.push((index, None));
+                    continue;
+                }
+                PaintFragment::PopLayer => {
+                    let (start, band) = stack.pop().expect("validated paint scopes");
+                    let Some(band) = band else { continue };
+                    entries.push((start, band.clone()));
+                    entries.push((index, band.clone()));
+                    if let Some((_, parent)) = stack.last_mut() {
+                        include_band(parent, band);
+                    }
+                    continue;
+                }
+                PaintFragment::GlyphRun(run) => {
+                    super::text::native_run_bounds(snapshot, run, glyphs)
+                }
+                _ => primitive_bounds(snapshot, fragment, width.max(bottom))
+                    .map(|(rect, pad)| rect.inflate(pad, pad)),
+            };
+            bounds.map_or(f64::NEG_INFINITY..f64::INFINITY, |rect| rect.y0..rect.y1)
+        };
+        if let Some((_, parent)) = stack.last_mut() {
+            include_band(parent, band.clone());
+        }
+        entries.push((index, band));
+    }
+    PageIndex::new(entries)
+}
+
+fn include_band(parent: &mut Option<Range<f64>>, band: Range<f64>) {
+    if let Some(parent) = parent {
+        parent.start = parent.start.min(band.start);
+        parent.end = parent.end.max(band.end);
+    } else {
+        *parent = Some(band);
+    }
+}
+
+fn hidden_layer(fragment: &PaintFragment) -> bool {
+    matches!(fragment, PaintFragment::PushLayer { opacity, filter, .. }
+        if *opacity <= 0.0 || matches!(filter, Some(moli_layout::PaintFilter::Opacity(value)) if *value <= 0.0))
+}
+
 pub(super) struct PdfPainter<'a, 's> {
     pub surface: &'a mut Surface<'s>,
     snapshot: &'a PaintSnapshot,
@@ -201,14 +271,16 @@ impl<'a, 's> PdfPainter<'a, 's> {
         &mut self,
         fragments: &[PaintFragment],
         scopes: &[(usize, bool)],
+        indices: impl Iterator<Item = usize>,
     ) -> Result<(), PdfError> {
-        let mut i = 0;
-        while i < fragments.len() {
+        let mut next = 0;
+        for i in indices {
+            if i < next {
+                continue;
+            }
             let fragment = &fragments[i];
-            if matches!(fragment, PaintFragment::PushLayer { opacity, filter, .. }
-                if *opacity <= 0.0 || matches!(filter, Some(moli_layout::PaintFilter::Opacity(value)) if *value <= 0.0))
-            {
-                i = scopes[i].0 + 1;
+            if hidden_layer(fragment) {
+                next = scopes[i].0 + 1;
                 continue;
             }
             if scopes[i].1 {
@@ -216,11 +288,10 @@ impl<'a, 's> PdfPainter<'a, 's> {
                 if self.rasterize(&fragments[i..=end])? {
                     self.effect_text(&fragments[i..=end])?;
                 }
-                i = end + 1;
+                next = end + 1;
                 continue;
             }
             if self.outside_page(fragment) {
-                i += 1;
                 continue;
             }
             match fragment {
@@ -267,7 +338,6 @@ impl<'a, 's> PdfPainter<'a, 's> {
                 PaintFragment::Image(image) => {
                     let Some(destination) = self.snapshot.pixel_grid().snap_rect(image.destination)
                     else {
-                        i += 1;
                         continue;
                     };
                     let resource = self.snapshot.image(image.image).expect("validated image");
@@ -305,54 +375,19 @@ impl<'a, 's> PdfPainter<'a, 's> {
                     }
                 }
             }
-            i += 1;
         }
         Ok(())
     }
     fn outside_page(&self, fragment: &PaintFragment) -> bool {
-        let (rect, matrix) = match fragment {
-            PaintFragment::Fill {
-                shape: PaintShape::Rect(rect) | PaintShape::RoundedRect { rect, .. },
-                transform,
-                ..
-            } => (*rect, *transform),
-            PaintFragment::Border {
-                rect, transform, ..
-            }
-            | PaintFragment::Image(PaintImage {
-                destination: rect,
-                transform,
-                ..
-            }) => {
-                let Some(rect) = self.snapshot.pixel_grid().snap_rect(*rect) else {
-                    return false;
-                };
-                (rect, *transform)
-            }
-            _ => return false,
-        };
-        let Some(rect) = crate::geometry::to_backend_rect(rect) else {
+        let Some((bounds, padding)) = primitive_bounds(
+            self.snapshot,
+            fragment,
+            self.source.y1.abs().max(self.source.x1.abs()),
+        ) else {
             return false;
         };
-        let matrix = crate::geometry::to_backend_transform(matrix);
-        let bounds = matrix.transform_rect_bbox(rect);
-        // Allow for antialiasing and the conversion to PDF's f32 coordinates.
-        // Include the operands so a large translation cannot hide rounding error.
-        let [a, b, c, d, x, y] = matrix.as_coeffs();
-        let max_x = rect.x0.abs().max(rect.x1.abs());
-        let max_y = rect.y0.abs().max(rect.y1.abs());
-        let rounding = (a.abs().max(b.abs()) * max_x
-            + c.abs().max(d.abs()) * max_y
-            + x.abs().max(y.abs())
-            + self.source.y1.abs().max(self.source.x1.abs()))
-            * f64::from(f32::EPSILON)
-            * 4.0;
-        let page = self.source.inflate(1.0 + rounding, 1.0 + rounding);
-        bounds.is_finite()
-            && (bounds.x1 < page.x0
-                || bounds.x0 > page.x1
-                || bounds.y1 < page.y0
-                || bounds.y0 > page.y1)
+        let page = self.source.inflate(padding, padding);
+        bounds.x1 < page.x0 || bounds.x0 > page.x1 || bounds.y1 < page.y0 || bounds.y0 > page.y1
     }
     fn push_clip(&mut self, shape: &moli_layout::PaintShape, matrix: PaintTransform2D) {
         self.clip_shapes.push(PaintFragment::PushClip {
@@ -574,6 +609,43 @@ impl<'a, 's> PdfPainter<'a, 's> {
         Ok(true)
     }
 }
+fn primitive_bounds(
+    snapshot: &PaintSnapshot,
+    fragment: &PaintFragment,
+    page_extent: f64,
+) -> Option<(Rect, f64)> {
+    let (rect, matrix) = match fragment {
+        PaintFragment::Fill {
+            shape: PaintShape::Rect(rect) | PaintShape::RoundedRect { rect, .. },
+            transform,
+            ..
+        } => (*rect, *transform),
+        PaintFragment::Border {
+            rect, transform, ..
+        }
+        | PaintFragment::Image(PaintImage {
+            destination: rect,
+            transform,
+            ..
+        }) => (snapshot.pixel_grid().snap_rect(*rect)?, *transform),
+        _ => return None,
+    };
+    let rect = crate::geometry::to_backend_rect(rect)?;
+    let matrix = crate::geometry::to_backend_transform(matrix);
+    let bounds = matrix.transform_rect_bbox(rect);
+    // Include the operands so a large translation cannot hide rounding error.
+    let [a, b, c, d, x, y] = matrix.as_coeffs();
+    let max_x = rect.x0.abs().max(rect.x1.abs());
+    let max_y = rect.y0.abs().max(rect.y1.abs());
+    let rounding = (a.abs().max(b.abs()) * max_x
+        + c.abs().max(d.abs()) * max_y
+        + x.abs().max(y.abs())
+        + page_extent)
+        * f64::from(f32::EPSILON)
+        * 4.0;
+    bounds.is_finite().then_some((bounds, 1.0 + rounding))
+}
+
 fn fragment_bounds(
     snapshot: &PaintSnapshot,
     fragment: &PaintFragment,
