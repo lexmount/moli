@@ -169,6 +169,53 @@ fn stylesheet_checkpoint_marker(page_vm: &mut PageVm, marker: &str) -> anyhow::R
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn insertion_scripts_observe_ready_stylesheets_before_the_link_event() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let document_url = Url::parse("https://example.com/stylesheet-post-connection").unwrap();
+        let (mut page_vm, _resource_source, mut wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+        let href = "data:text/css,article%7Bcolor:red%7D";
+        complete_stylesheet_preload_for_cache_hit(&mut page_vm, &mut wake_rx, &loader, href)
+            .await?;
+
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"
+globalThis.styleObservations = [];
+globalThis.dataStylesheet = document.createElement("link");
+dataStylesheet.rel = "stylesheet";
+dataStylesheet.href = "data:text/css,article%7Bcolor:red%7D";
+dataStylesheet.addEventListener("load", () => styleObservations.push("load"));
+const script = document.createElement("script");
+script.textContent = `styleObservations.push(dataStylesheet.sheet?.cssRules.length ?? "missing")`;
+document.body.append(script, dataStylesheet);
+JSON.stringify(styleObservations)
+"#,
+            )?,
+            "[1]",
+        );
+
+        let event = take_next_link_element_event_task_for_test(&mut page_vm)
+            .expect("the ready stylesheet should queue its load event");
+        page_vm
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                crate::page_task_queue::RendererPageDomManipulationTask::ConnectedStyleEvent(event),
+                &loader,
+            )
+            .await?;
+        assert_eq!(
+            page_vm.vm_mut().eval("JSON.stringify(styleObservations)")?,
+            r#"[1,"load"]"#,
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("stylesheet post-connection test should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn completed_data_preload_settles_new_stylesheet_client_synchronously() {
     run_page_vm_async_test(async move {
         let loader =

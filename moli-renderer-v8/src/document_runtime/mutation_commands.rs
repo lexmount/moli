@@ -1949,10 +1949,6 @@ pub(super) fn finish_runtime_mutation_effects(
 
     runtime.finish_meta_refresh_mutation_candidates(scope, host_ptr, meta_refresh_candidates);
 
-    for candidate in runtime_script_start_candidates {
-        finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
-    }
-
     for popover in removed_open_popovers {
         // Native tree mutation already cleared the open state.
         unsafe { &mut *host_ptr }.take_popover_focus_restore_target(popover);
@@ -1985,6 +1981,12 @@ pub(super) fn finish_runtime_mutation_effects(
             .pending_connected_style_load_prime_result
             .extend(prime_result);
     }
+
+    // Synchronous script execution observes the stylesheets prepared by this insertion.
+    for candidate in runtime_script_start_candidates {
+        finish_runtime_script_start_candidate(runtime, scope, host_ptr, candidate);
+    }
+
     changed
 }
 
