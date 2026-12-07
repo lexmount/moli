@@ -198,6 +198,70 @@ fn custom_property_cycle_uses_nested_fallback_default() {
 
     assert_eq!(result, "||13px");
 }
+
+#[test]
+fn custom_property_rollback_resolves_the_selected_declarations_dependencies() {
+    let mut vm = new_storage_html_test_vm("https://css-custom-property-rollback.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.documentElement.style.setProperty('--origin', 'from-parent');
+  const sheet = document.head.appendChild(document.createElement('style'));
+  sheet.textContent = `
+    @layer base, middle, top;
+    @property --length {
+      syntax: '<length>';
+      inherits: false;
+      initial-value: 1px;
+    }
+    @layer base {
+      #target {
+        --layered: var(--source);
+        --cycle: var(--peer);
+        --origin: from-author;
+        --length: 2em;
+      }
+    }
+    @layer middle {
+      #target {
+        --layered: var(--missing, revert-layer);
+        --environment: from-middle;
+      }
+    }
+    @layer top {
+      #target {
+        font-size: 20px;
+        --source: from-base;
+        --layered: var(--missing, revert-layer);
+        --observed: var(--layered);
+        --cycle: var(--missing, revert-layer);
+        --peer: var(--cycle);
+        --cycle-result: var(--cycle, out-of-cycle);
+        --environment: env(no-such-environment-variable, revert-layer);
+        --origin: var(--missing, revert);
+        --literal: var(--missing, revert-layer payload);
+        --length: var(--missing, revert-layer);
+      }
+    }`;
+  const target = document.body.appendChild(document.createElement('div'));
+  target.id = 'target';
+  const style = getComputedStyle(target);
+  return ['--layered', '--observed', '--cycle', '--peer', '--cycle-result',
+    '--environment', '--origin', '--literal', '--length']
+    .map(name => style.getPropertyValue(name).trim()).join('|');
+})()
+"#,
+        )
+        .expect("custom property rollback should evaluate");
+
+    assert_eq!(
+        result,
+        "from-base|from-base|||out-of-cycle|from-middle|from-parent|revert-layer payload|40px"
+    );
+}
+
 #[test]
 fn custom_property_var_ident_function_resolves_and_falls_back() {
     let mut vm = new_storage_test_vm("https://css-custom-property-var-ident.test/");
