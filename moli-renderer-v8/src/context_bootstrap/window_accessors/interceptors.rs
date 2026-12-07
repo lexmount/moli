@@ -17,14 +17,13 @@ fn window_indexed_child_handle<'s>(
     index: u32,
 ) -> Option<(*mut PageScriptHost, DomHandle, OwnerDispatchScope)> {
     let host_ptr = window_host_ptr(scope, holder)?;
-    let host = unsafe { &mut *host_ptr };
+    let host = unsafe { &*host_ptr };
     let owner = window_current_dispatch_scope(scope, holder, host)?;
+    // Insertion admits children in order. A lookup in an earlier frame's
+    // load handler must only observe the contexts admitted so far.
     let handle = if let Some(parent) = owner.child_window() {
-        let document = host.child_browsing_context_document_handle(parent)?;
-        host.sync_child_browsing_context_subtree(scope, document);
         host.child_browsing_context_child_frame_handle_by_index(parent, index as usize)
     } else {
-        host.sync_child_browsing_context_subtree(scope, host.document_handle());
         host.child_browsing_context_handle_by_index(index as usize)
     }?;
     Some((host_ptr, handle, owner))
@@ -114,19 +113,15 @@ pub(in crate::context_bootstrap) fn window_indexed_property_enumerator<'s>(
         rv.set(v8::Array::new(scope, 0));
         return;
     };
-    let host = unsafe { &mut *host_ptr };
+    let host = unsafe { &*host_ptr };
     let Some(owner) = window_current_dispatch_scope(scope, holder, host) else {
         rv.set(v8::Array::new(scope, 0));
         return;
     };
     let count = if let Some(parent) = owner.child_window() {
-        if let Some(document) = host.child_browsing_context_document_handle(parent) {
-            host.sync_child_browsing_context_subtree(scope, document);
-        }
         host.child_browsing_context_child_frame_handles(parent)
             .len()
     } else {
-        host.sync_child_browsing_context_subtree(scope, host.document_handle());
         host.child_browsing_context_count()
     };
     let array = serialize_v8_iter_array(scope, (0..count).map(|index| index as u32))

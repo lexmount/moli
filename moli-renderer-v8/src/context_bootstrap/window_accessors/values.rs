@@ -66,6 +66,14 @@ pub(crate) fn window_length_value<'s>(
     {
         let host = unsafe { &mut *host };
         match owner.child_window() {
+            Some(handle)
+                if host
+                    .child_browsing_context_document_handle(handle)
+                    .is_some() =>
+            {
+                host.child_browsing_context_child_frame_handles(handle)
+                    .len()
+            }
             Some(handle) => host.child_browsing_context_child_frame_count(handle),
             None => host.child_browsing_context_count(),
         }
