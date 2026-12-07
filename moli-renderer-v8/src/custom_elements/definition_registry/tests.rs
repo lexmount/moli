@@ -56,22 +56,32 @@ fn registry_data_shares_definitions_and_promises_without_sharing_native_handles(
 
     let pending_handle = DomHandle::new(9);
     let wrapper = v8::Object::new(scope);
+    let owner = crate::native_bridge::NativeDomHostId::default();
+    let id = crate::custom_elements::construction::CustomElementConstructionId {
+        owner,
+        handle: pending_handle,
+    };
+    let registry_key = CustomElementRegistryKey::global(owner);
+    let definition = crate::custom_elements::upgrade_eligibility::UpgradeDefinition {
+        registry_key,
+        name: "x-shared".into(),
+        definition: registry.definition("x-shared").unwrap(),
+    };
     source.begin_construction(
         scope,
-        crate::native_bridge::NativeDomHostId::default(),
+        id,
         constructor,
         wrapper,
-        pending_handle,
-        "x-shared",
+        &definition,
+        crate::custom_elements::CustomElementRegistryAssociation::Registry(registry_key),
     );
     assert_eq!(
-        source.pending_constructor_interface(scope, constructor),
+        source
+            .pending_html_constructor(scope, constructor)
+            .map(|pending| pending.interface),
         Some("HTMLElement")
     );
-    assert_eq!(
-        target.pending_constructor_interface(scope, constructor),
-        None
-    );
+    assert_eq!(target.pending_html_constructor(scope, constructor), None);
     source.mark_failed_construction_handle(pending_handle);
     assert!(!target.is_failed_construction_handle(pending_handle));
 

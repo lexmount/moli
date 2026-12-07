@@ -44,13 +44,13 @@ impl CustomElementRegistryBindings {
             .find(|view| view.matches(scope, constructor))
     }
 
-    pub(crate) fn pending_constructor_interface(
+    pub(crate) fn pending_html_constructor(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         constructor: v8::Local<'_, v8::Function>,
-    ) -> Option<&'static str> {
+    ) -> Option<super::PendingHtmlConstructor> {
         self.pending_construction(scope, constructor)
-            .map(|view| view.html_interface())
+            .map(|view| view.html_constructor())
     }
 
     pub(crate) fn take_pending_construction<'s>(

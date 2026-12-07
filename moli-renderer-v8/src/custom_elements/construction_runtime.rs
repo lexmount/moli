@@ -1,3 +1,4 @@
+use super::construction::CustomElementConstructionId;
 use super::construction_failure::ConstructionFailure;
 use super::construction_fallback::failed_custom_element_construction_fallback;
 use super::construction_invocation::{
@@ -43,15 +44,18 @@ pub(super) fn create_custom_element_for_registry_key<'s>(
     let wrapper = unsafe { &mut *host_ptr }
         .native_bridge_mut()
         .wrap_handle(scope, host_ptr, handle)?;
-    let construction_owner = unsafe { &*host_ptr }.custom_element_registry_owner_id();
+    let id = CustomElementConstructionId {
+        owner: unsafe { &*host_ptr }.custom_element_registry_owner_id(),
+        handle,
+    };
     unsafe { &mut *host_ptr }
         .custom_elements_mut_for_registry_key(registry_key)
         .begin_create_element_construction(
             scope,
-            construction_owner,
+            id,
             constructor,
             wrapper,
-            handle,
+            registry_key,
             definition_name,
         );
 
