@@ -231,6 +231,35 @@ globalThis.nativeReceiver = document.implementation.createHTMLDocument('').creat
 }
 
 #[test]
+fn document_text_factory_preserves_dom_string_utf16() {
+    let mut vm = new_storage_html_test_vm("https://text-factory-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const docs = [document, document.implementation.createHTMLDocument(''),
+    document.implementation.createDocument(null, 'root', null)];
+  return JSON.stringify(docs.map(doc => {
+    let conversions = 0;
+    const left = doc.createTextNode({toString() {conversions++; return '\ud83d';}});
+    const right = doc.createTextNode('\ude00!');
+    const parent = (doc.body || doc.documentElement).appendChild(doc.createElement('p'));
+    parent.append(left, right);
+    return [conversions === 1, left.ownerDocument === doc && right.ownerDocument === doc,
+      left.data === '\ud83d' && right.nodeValue === '\ude00!', left.length === 1,
+      left.wholeText === '😀!' && right.wholeText === '😀!'];
+  }));
+})()
+"#,
+        )
+        .expect("Document.createTextNode should preserve DOMString code units");
+    assert_eq!(
+        result,
+        "[[true,true,true,true,true],[true,true,true,true,true],[true,true,true,true,true]]"
+    );
+}
+
+#[test]
 fn dom_receiver_templates_whole_text_preserves_cdata_and_utf16() {
     let mut vm = new_parsed_test_vm(
         "https://dom-receiver-whole-text.test/",

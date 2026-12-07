@@ -10,7 +10,7 @@ mod state;
 pub(crate) use character_data::build_detached_cdata_section_object;
 pub(in crate::native_bridge::document) use character_data::{
     build_detached_comment_object, build_detached_processing_instruction_object,
-    build_detached_text_object,
+    build_detached_text_object, build_detached_text_object_with_value,
 };
 pub(in crate::native_bridge::document) use documents::{
     build_detached_document_clone_shell, build_detached_document_object,

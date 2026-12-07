@@ -8,8 +8,8 @@ use crate::webidl;
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Document.createTextNode")]
 struct DetachedDocumentCreateTextNodeArgs {
-    #[webidl(index = 1, required)]
-    data: String,
+    #[webidl(index = 1, required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -55,7 +55,11 @@ pub(in crate::native_bridge) fn bridge_detached_create_text_callback<'s>(
     else {
         return;
     };
-    match build_detached_text_object(scope, document, &parsed.data) {
+    match build_detached_text_object_with_value(
+        scope,
+        document,
+        crate::dom::native::DomStringValue::from_utf16(&parsed.data.0),
+    ) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }
