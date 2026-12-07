@@ -413,8 +413,18 @@ for (const [name, sources] of cases) {
   const context = new OfflineAudioContext(2, 64, rate);
   const analyserOnly = name === 'analyser-only';
   const sink = analyserOnly ? context.createAnalyser() : context.destination;
-  const signalAt = frame => sources.reduce((sum, [start, stop = Infinity]) =>
-    frame >= start && frame < stop ? sum + Math.sin(2 * Math.PI * frequency * (frame - start) / rate) : sum, 0);
+  const matchesSignal = (sample, frame) => {
+    let active = 0, expected = 0;
+    for (const [start, stop = Infinity] of sources) {
+      if (frame >= start && frame < stop) {
+        active++;
+        expected += Math.sin(2 * Math.PI * frequency * (frame - start) / rate);
+      }
+    }
+    // At 8192 Hz the sine table has 2048 samples. Its interpolation error
+    // accumulates across sources, while frames outside the schedule stay zero.
+    return active ? Math.abs(sample - expected) < active * 2e-6 : sample === 0;
+  };
   for (const [start, stop] of sources) {
     const oscillator = context.createOscillator();
     oscillator.channelCount = 4;
@@ -428,14 +438,13 @@ for (const [name, sources] of cases) {
     let correct = [0, 1].every(channel => {
       const samples = buffer.getChannelData(channel);
       return samples.length === 64 && samples.every((sample, frame) =>
-        Math.abs(sample - (analyserOnly ? 0 : signalAt(frame))) < 1e-6
-      );
+        analyserOnly ? sample === 0 : matchesSignal(sample, frame));
     });
     if (analyserOnly) {
       sink.fftSize = 64;
       const waveform = new Float32Array(64);
       sink.getFloatTimeDomainData(waveform);
-      correct &&= waveform.every((sample, frame) => Math.abs(sample - signalAt(frame + 64)) < 1e-6);
+      correct &&= waveform.every((sample, frame) => matchesSignal(sample, frame + 64));
     }
     audioSchedules.push([name, correct]);
   });
@@ -601,6 +610,39 @@ fn offline_audio_finishes_the_last_quantum_and_trims_destination_pcm() {
     assert_eq!(
         vm.eval("JSON.stringify(offlineTail)").unwrap(),
         "[true,true,true,true,true,true]"
+    );
+}
+
+#[test]
+fn offline_audio_compressor_negotiates_input_separately_from_its_stereo_output() {
+    let mut vm = new_storage_test_vm("https://offline-audio-compressor-channels.test/");
+    vm.exec(
+        r#"
+(async () => {
+  async function render(explicit) {
+    const ctx = new OfflineAudioContext(2, 256, 8192);
+    const oscillator = ctx.createOscillator(), compressor = ctx.createDynamicsCompressor();
+    ctx.destination.channelInterpretation = 'discrete';
+    compressor.channelInterpretation = 'discrete';
+    if (explicit) compressor.channelCountMode = 'explicit';
+    oscillator.connect(compressor).connect(ctx.destination);
+    oscillator.start();
+    const buffer = await ctx.startRendering();
+    const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+    return [
+      left.some(sample => sample !== 0),
+      right.every((sample, i) => sample === (explicit ? 0 : left[i])),
+    ];
+  }
+  globalThis.compressorChannels = [await render(false), await render(true)];
+})();
+"#,
+        None,
+    )
+    .expect("offline compressor should output stereo");
+    assert_eq!(
+        vm.eval("JSON.stringify(compressorChannels)").unwrap(),
+        "[[true,true],[true,true]]"
     );
 }
 

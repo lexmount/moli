@@ -44,11 +44,18 @@ impl Param {
         self.current_value = self.value;
     }
 
-    fn at(&mut self, frame: usize) -> f64 {
+    fn at(&mut self, frame: usize) -> f32 {
         if !self.k_rate {
             self.advance_to(frame);
         }
-        f64::from(self.value)
+        self.value
+    }
+
+    fn next_change(&mut self) -> Option<usize> {
+        if self.k_rate {
+            return None;
+        }
+        self.events.peek().map(|&(frame, _)| frame)
     }
 
     fn current_value(&self) -> f32 {

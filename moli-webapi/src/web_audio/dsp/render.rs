@@ -1,4 +1,4 @@
-use super::{Compressor, MAX_FFT_SIZE, Oscillator};
+use super::{Compressor, MAX_FFT_SIZE, Oscillator, Waveform, oscillator::WaveTables};
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
@@ -70,6 +70,12 @@ impl RenderFrames {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ChannelWidths {
+    input: usize,
+    output: usize,
+}
+
 pub(in crate::web_audio) fn render(
     mut nodes: Vec<Node>,
     destination: usize,
@@ -80,6 +86,7 @@ pub(in crate::web_audio) fn render(
     let output_samples = frames
         .output
         .saturating_mul(nodes[destination].channels.count);
+    let mut wave_tables = WaveTables::new(rate);
     let (active, widths) = prepare(
         &mut nodes,
         &order,
@@ -87,10 +94,11 @@ pub(in crate::web_audio) fn render(
         output_samples,
         frames.processing,
         rate,
+        &wave_tables,
     )?;
     let byte_length = frames.output * SAMPLE_BYTES;
-    let mut channels = Vec::with_capacity(widths[destination]);
-    for _ in 0..widths[destination] {
+    let mut channels = Vec::with_capacity(widths[destination].output);
+    for _ in 0..widths[destination].output {
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(byte_length)
@@ -102,7 +110,7 @@ pub(in crate::web_audio) fn render(
     let mut buffers: Vec<Vec<[f32; BLOCK]>> = active
         .iter()
         .zip(&widths)
-        .map(|(&active, &width)| vec![[0.0; BLOCK]; if active { width } else { 0 }])
+        .map(|(&active, width)| vec![[0.0; BLOCK]; if active { width.output } else { 0 }])
         .collect();
     let history_length = frames.processing.min(MAX_FFT_SIZE);
     let history_start = frames.processing - history_length;
@@ -125,6 +133,7 @@ pub(in crate::web_audio) fn render(
         let end = start + block_length;
         for &id in &order {
             let node = &mut nodes[id];
+            let input_width = widths[id].input;
             for channel in &mut buffers[id] {
                 channel[..block_length].fill(0.0);
             }
@@ -132,7 +141,12 @@ pub(in crate::web_audio) fn render(
                 let [source, target] = buffers
                     .get_disjoint_mut([input, id])
                     .expect("active nodes must form a directed acyclic graph");
-                mix(source, target, block_length, node.channels.speakers);
+                mix(
+                    source,
+                    &mut target[..input_width],
+                    block_length,
+                    node.channels.speakers,
+                );
             }
             let buffer = &mut buffers[id];
             match &mut node.processor {
@@ -140,13 +154,16 @@ pub(in crate::web_audio) fn render(
                     if quantum_offset == 0 {
                         oscillator.begin_quantum(start);
                     }
-                    oscillator.render(start, &mut buffer[0][..block_length], rate);
+                    oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
                 }
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
                         compressor.begin_quantum(start);
                     }
-                    compressor.render(block_length, buffer, rate);
+                    compressor.render(block_length, &mut buffer[..input_width], rate);
+                    if let (1, [left, right]) = (input_width, buffer.as_mut_slice()) {
+                        right[..block_length].copy_from_slice(&left[..block_length]);
+                    }
                 }
                 Processor::Analyser if end > history_start => {
                     let mut mono = [[0.0; BLOCK]];
@@ -206,9 +223,17 @@ fn prepare(
     output_samples: usize,
     processing_length: usize,
     rate: f64,
-) -> Result<(Vec<bool>, Vec<usize>), RenderError> {
+    wave_tables: &WaveTables,
+) -> Result<(Vec<bool>, Vec<ChannelWidths>), RenderError> {
     let mut active = vec![false; nodes.len()];
-    let mut widths = vec![1; nodes.len()];
+    let mut widths = vec![
+        ChannelWidths {
+            input: 1,
+            output: 1
+        };
+        nodes.len()
+    ];
+    let mut waveforms = [false; Waveform::COUNT];
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
     for &id in order {
@@ -220,10 +245,10 @@ fn prepare(
         let input_width = node
             .inputs
             .iter()
-            .map(|&input| widths[input])
+            .map(|&input| widths[input].output)
             .max()
             .unwrap_or(1);
-        let channels = match node.processor {
+        let input = match node.processor {
             Processor::Oscillator(_) | Processor::Silent => 1,
             _ => match node.channels.mode {
                 ChannelMode::Max => input_width,
@@ -231,7 +256,13 @@ fn prepare(
                 ChannelMode::Explicit => node.channels.count,
             },
         };
-        widths[id] = channels;
+        // The compressor has a stereo output even when its input is mono.
+        let output = if matches!(node.processor, Processor::Compressor(_)) {
+            2
+        } else {
+            input
+        };
+        widths[id] = ChannelWidths { input, output };
         // Connected silence still affects mixing format. Prune those edges
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|&input| active[input]);
@@ -243,17 +274,22 @@ fn prepare(
         if !active[id] {
             continue;
         }
-        storage_samples = storage_samples.saturating_add(channels * BLOCK);
+        storage_samples = storage_samples.saturating_add(output * BLOCK);
         let retained = match &node.processor {
             Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
-            Processor::Compressor(_) => channels * Compressor::delay_frames(rate),
-            Processor::Oscillator(oscillator) => oscillator.max_table_samples(),
+            Processor::Compressor(_) => input * Compressor::delay_frames(rate),
+            Processor::Oscillator(oscillator) => {
+                waveforms[oscillator.waveform() as usize] = true;
+                0
+            }
             _ => 0,
         };
         storage_samples = storage_samples.saturating_add(retained);
-        work_per_frame =
-            work_per_frame.saturating_add(channels.saturating_mul(1 + node.inputs.len()));
+        work_per_frame = work_per_frame
+            .saturating_add(output)
+            .saturating_add(input.saturating_mul(node.inputs.len()));
     }
+    storage_samples = storage_samples.saturating_add(wave_tables.max_samples(waveforms));
     if storage_samples > MAX_PCM_BYTES / size_of::<f32>()
         || processing_length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
     {
@@ -425,10 +461,23 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
-        let (active, widths) = prepare(&mut nodes, &[1, 2, 3, 0], &[false; 4], 0, 128, 8192.0)
-            .ok()
-            .expect("small graph should fit within the renderer budget");
-        assert_eq!(widths, [2, 1, 1, 2]);
+        let (active, widths) = prepare(
+            &mut nodes,
+            &[1, 2, 3, 0],
+            &[false; 4],
+            0,
+            128,
+            8192.0,
+            &WaveTables::new(8192.0),
+        )
+        .ok()
+        .expect("small graph should fit within the renderer budget");
+        assert!(
+            widths
+                .into_iter()
+                .map(|width| width.output)
+                .eq([2, 1, 1, 2])
+        );
         assert_eq!(active, [true, true, false, false]);
         assert_eq!(nodes[0].inputs, [1]);
     }
