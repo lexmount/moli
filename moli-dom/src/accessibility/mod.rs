@@ -13,7 +13,7 @@ pub use ax_styles::{
 
 pub use ax_tree::{
     AccessibilityRequest, accessibility_nodes_for_document, accessibility_payloads_for_document,
-    computed_accessible_name,
+    computed_accessible_name, computed_accessible_role,
 };
 
 #[cfg(test)]

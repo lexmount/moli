@@ -1,10 +1,13 @@
 use anyhow::{Context as _, Result, anyhow, ensure};
+use moli_dom::accessibility::{
+    AccessibilityInput, computed_accessible_name, computed_accessible_role,
+};
 use moli_page_types::RendererWebDriverScriptBindings;
 use moli_webapi_declare::WebApiObject;
 
 use crate::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
-    dom::NodeId,
+    dom::{NodeId, native::DomHost},
     native_bridge::node_runtime_and_handle_from_object_or_detached,
     script_execution::{call_function, execute_compiled_script},
     util::{
@@ -16,9 +19,11 @@ const WEBDRIVER_SCRIPT_FACTORY: &str = "__moliWebDriverScriptFactory";
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
-struct ClassicComputedLabelBindings {
+struct ClassicAccessibilityBindings {
     #[webapi(method = "computedLabel", callback = host_computed_label_callback)]
     computed_label: (),
+    #[webapi(method = "computedRole", callback = host_computed_role_callback)]
+    computed_role: (),
 }
 
 #[derive(Default, WebApiObject)]
@@ -50,8 +55,9 @@ pub(crate) fn webdriver_script_bindings<'s>(
     bindings: RendererWebDriverScriptBindings,
 ) -> Result<v8::Local<'s, v8::Object>> {
     let object = match bindings {
-        RendererWebDriverScriptBindings::ClassicComputedLabel => {
-            ClassicComputedLabelBindings::default().bind(scope)
+        RendererWebDriverScriptBindings::ClassicComputedLabel
+        | RendererWebDriverScriptBindings::ClassicComputedRole => {
+            ClassicAccessibilityBindings::default().bind(scope)
         }
         RendererWebDriverScriptBindings::ClassicResult => {
             ClassicResultBindings::default().bind(scope)
@@ -64,7 +70,11 @@ pub(crate) fn webdriver_script_bindings<'s>(
         object.set_prototype(scope, null.into()) == Some(true),
         "failed to initialize the private WebDriver bindings object"
     );
-    if bindings == RendererWebDriverScriptBindings::ClassicComputedLabel {
+    if matches!(
+        bindings,
+        RendererWebDriverScriptBindings::ClassicComputedLabel
+            | RendererWebDriverScriptBindings::ClassicComputedRole
+    ) {
         return Ok(object);
     }
     let global = scope.get_current_context().global(scope);
@@ -89,9 +99,27 @@ pub(crate) fn webdriver_script_bindings<'s>(
 fn host_computed_label_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = v8::Local::<v8::Object>::try_from(args.get(0))
+    host_computed_accessibility_value(scope, args.get(0), rv, computed_accessible_name, "");
+}
+
+fn host_computed_role_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    host_computed_accessibility_value(scope, args.get(0), rv, computed_accessible_role, "generic");
+}
+
+fn host_computed_accessibility_value<'s, T: AsRef<str>>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+    compute: impl FnOnce(&DomHost, &mut AccessibilityInput<'_>, NodeId) -> Option<T>,
+    fallback: &str,
+) {
+    let result = v8::Local::<v8::Object>::try_from(element)
         .ok()
         .and_then(|object| {
             let (host, handle) =
@@ -101,20 +129,17 @@ fn host_computed_label_callback<'s>(
             if !host.dom_host().is_connected_to_document(handle) {
                 return None;
             }
-            Some(
-                host.with_accessibility_input(handle, |document, input| {
-                    moli_dom::accessibility::computed_accessible_name(document, input, handle)
-                })
-                .unwrap_or_default(),
-            )
+            Some(host.with_accessibility_input(handle, |document, input| {
+                compute(document, input, handle)
+            }))
         });
-    let Some(name) = result else {
+    let Some(result) = result else {
         let message = v8str(scope, "__moli_webdriver_classic_stale_element_reference__");
         let exception = v8::Exception::error(scope, message);
         scope.throw_exception(exception);
         return;
     };
-    if let Some(value) = v8_string(scope, &name) {
+    if let Some(value) = v8_string(scope, result.as_ref().map_or(fallback, AsRef::as_ref)) {
         rv.set(value.into());
     }
 }
