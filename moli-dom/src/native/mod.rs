@@ -33,7 +33,7 @@ pub use host::{
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
     DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTreeMutationEffects,
-    LayoutUpdateScope, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
+    LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
     StylesheetCandidateTreeScopeSnapshots,
 };
 pub use host::{

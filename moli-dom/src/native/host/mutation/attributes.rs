@@ -945,14 +945,20 @@ mod tests {
         host.note_tracked_scroll_target(canvas);
         assert_eq!(
             host.tracked_layout_targets(document),
-            Some(vec![(container, true), (canvas, true)])
+            Some(vec![
+                (container, LayoutTargetChange::Scroll),
+                (canvas, LayoutTargetChange::Scroll),
+            ])
         );
 
         assert!(host.set_attribute(canvas, "width", "42"));
         host.note_tracked_scroll_target(canvas);
         assert_eq!(
             host.tracked_layout_targets(document),
-            Some(vec![(container, true), (canvas, false)])
+            Some(vec![
+                (container, LayoutTargetChange::Scroll),
+                (canvas, LayoutTargetChange::Node),
+            ])
         );
     }
 

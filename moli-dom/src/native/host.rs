@@ -46,8 +46,8 @@ pub use self::mutation::{
     ScriptPrepareTriggerKind,
 };
 
-pub use self::layout_tracking::LayoutUpdateScope;
 use self::layout_tracking::{LayoutInputChange, TrackedLayoutChanges};
+pub use self::layout_tracking::{LayoutTargetChange, LayoutUpdateScope};
 use self::query_index::ElementQueryIndex;
 use self::types::{
     CachedConnectedShadowRoots, CachedLiveCollection, LiveCollectionCacheKey,

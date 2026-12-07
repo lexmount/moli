@@ -840,6 +840,72 @@ async fn realtime_foreign_object_reuses_clean_css_layout_after_mutation() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_foreign_object_contents_reparenting_matches_fresh_layout() {
+    run_page_vm_async_test(async move {
+        use crate::layout_renderer::reused_foreign_object_css_sources;
+
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/foreign-object-contents.html")?,
+        );
+        let viewport = moli_layout::PaintViewport::new(180, 110, 1.0);
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: viewport.css_width,
+            inner_height: viewport.css_height,
+            device_pixel_ratio: f64::from(viewport.device_pixel_ratio),
+            ..Default::default()
+        }))?;
+        let vm = page.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r#"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<svg width="180" height="110" style="display:block">
+              <foreignObject x="10" y="5" width="160" height="90">
+                <div>
+                  <div id="small" style="display:contents;font:10px/1 monospace;color:red">
+                    <div id="moved"><span style="display:contents"><span id="leaf"
+                        style="display:block;width:4em;height:1em;background:currentColor">text</span></span></div>
+                  </div>
+                  <div style="height:5px"></div>
+                  <div id="large" style="display:contents;font:20px/1 monospace;color:blue"></div>
+                  <div id="stable" style="width:14px;height:7px;background:green"></div>
+                </div>
+              </foreignObject>
+            </svg>`;
+            const [small, large, moved, leaf, stable] = ['small', 'large', 'moved', 'leaf', 'stable']
+                .map(id => document.getElementById(id));
+            const measure = () => {
+                const {y, width, height} = leaf.getBoundingClientRect();
+                return JSON.stringify([small.getClientRects().length, large.getClientRects().length,
+                    y, width, height, stable.getBoundingClientRect().top]);
+            };
+        "#)?;
+        assert_eq!(vm.eval("measure()")?, "[0,0,5,40,10,20]");
+        let reuse_before = reused_foreign_object_css_sources();
+        let retained_geometry = vm.eval("large.append(moved); measure()")?;
+        assert_eq!(retained_geometry, "[0,0,10,80,20,30]");
+        assert!(reused_foreign_object_css_sources() > reuse_before);
+        let retained = vm.screenshot_layout_snapshot(viewport)?.unwrap();
+
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        host.borrow().reset_document_layout_state();
+        let fresh = vm.screenshot_layout_snapshot(viewport)?.unwrap();
+        assert_eq!(vm.eval("measure()")?, retained_geometry);
+
+        let retained = moli_paint::raster_snapshot(&retained)?;
+        let fresh = moli_paint::raster_snapshot(&fresh)?;
+        assert!(retained.rgba == fresh.rgba, "retained pixels differ from fresh layout");
+        let pixel = ((25 * retained.width + 75) * 4) as usize;
+        assert_eq!(retained.rgba[pixel..pixel + 4], [0, 0, 255, 255]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("a subtree moved between transparent wrappers uses the new inherited style");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn foreign_object_cssom_and_programmatic_scroll_use_the_embedded_boxes() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
