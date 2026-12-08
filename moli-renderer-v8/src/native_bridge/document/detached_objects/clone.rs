@@ -823,7 +823,8 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
     if let Some(attr) = AttrReference::from_object(scope, node) {
         return attr.clone_into_document(scope, document);
     }
-    match clone_node_type(scope, node)? {
+    let node_type = clone_node_type(scope, node)?;
+    let cloned = match node_type {
         1 => {
             let CloneElementMetadata {
                 namespace,
@@ -1055,5 +1056,15 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
             Some(cloned)
         }
         _ => None,
+    }?;
+    if matches!(node_type, 3 | 4 | 7 | 8)
+        && let Ok((source_runtime, source)) =
+            node_runtime_and_handle_from_object_or_detached(scope, node)
+        && let Ok((clone_runtime, copy)) =
+            node_runtime_and_handle_from_object_or_detached(scope, cloned)
+        && source_runtime == clone_runtime
+    {
+        unsafe { &mut *clone_runtime }.copy_character_data_utf16(source, copy);
     }
+    Some(cloned)
 }

@@ -1562,6 +1562,24 @@ impl PageScriptHost {
         changed
     }
 
+    pub(crate) fn copy_character_data_utf16_for_clones(
+        &mut self,
+        sources: &HashMap<DomHandle, DomHandle>,
+    ) {
+        if self.character_data_utf16_overrides.is_empty() {
+            return;
+        }
+        for (&copy, &source) in sources {
+            self.copy_character_data_utf16(source, copy);
+        }
+    }
+
+    pub(crate) fn copy_character_data_utf16(&mut self, source: DomHandle, copy: DomHandle) {
+        if let Some(value) = self.character_data_utf16_overrides.get(&source).cloned() {
+            self.character_data_utf16_overrides.insert(copy, value);
+        }
+    }
+
     pub(crate) fn split_text(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
