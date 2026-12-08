@@ -98,10 +98,12 @@ pub(super) struct RealtimeFrameState {
     // Realtime-only metadata for an active burst. Idle/canceled/retired work
     // drops the cadence without creating a persistent wake-up source.
     last_deadline: Option<Instant>,
+    last_opportunity: Option<Instant>,
     max_fps: Option<u32>,
     #[cfg(feature = "molio")]
     display_clock: Option<ViewportDisplayClock>,
     source_requested: bool,
+    video_frame_requested: bool,
     #[cfg(test)]
     now_for_test: Option<Instant>,
     #[cfg(test)]
@@ -136,7 +138,16 @@ impl RealtimeFrameState {
         let max_fps = self
             .max_fps
             .unwrap_or(moli_page_types::DEFAULT_REALTIME_MAX_FPS);
-        next_frame_deadline(self.last_deadline, now, realtime_frame_interval(max_fps))
+        let interval = realtime_frame_interval(max_fps);
+        if self.video_frame_requested && self.last_deadline.is_none() {
+            // The media clock already paces decoded frames. At the start of
+            // a burst, wait only for the remaining frame-rate budget.
+            return self
+                .last_opportunity
+                .zip(interval)
+                .map_or(now, |(last, interval)| now.max(last + interval));
+        }
+        next_frame_deadline(self.last_deadline, now, interval)
     }
 
     pub(super) fn is_idle(&self) -> bool {
@@ -175,6 +186,11 @@ impl RealtimeFrameState {
         self.publish_display_tick_request();
     }
 
+    fn clear_source_requests(&mut self) {
+        self.source_requested = false;
+        self.video_frame_requested = false;
+    }
+
     pub(super) fn retire_document(&mut self) {
         // Do not reuse ids across document.open(), or a stale claimed task
         // could retire the replacement's payload during discard.
@@ -184,7 +200,8 @@ impl RealtimeFrameState {
             self.phase = FramePhase::Idle;
         }
         self.clear_cadence();
-        self.source_requested = false;
+        self.last_opportunity = None;
+        self.clear_source_requests();
         #[cfg(test)]
         self.completed_for_test.take();
     }
@@ -284,6 +301,19 @@ impl PageScriptHost {
     /// Source commits register semantic demand; the stable Page source owns
     /// deadline residence. This neither computes layout nor calls page JS.
     pub(crate) fn request_realtime_rendering_opportunity(&self) {
+        self.request_realtime_source_frame(false);
+    }
+
+    #[cfg(all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    pub(crate) fn request_realtime_video_frame(&self) {
+        self.request_realtime_source_frame(true);
+    }
+
+    fn request_realtime_source_frame(&self, video_frame: bool) {
         let Some(state) = &self.realtime_layout_state else {
             return;
         };
@@ -293,6 +323,7 @@ impl PageScriptHost {
                 running.sample_all_intersections = true;
                 running.source_changed = true;
             }
+            frame.video_frame_requested |= video_frame;
             std::mem::replace(&mut frame.source_requested, true)
         };
         if !already_requested {
@@ -525,6 +556,9 @@ impl PageScriptHost {
             frame.clear_cadence();
             anyhow::bail!("rendering root changed before its batch");
         }
+        if scheduled.sample_all_intersections {
+            frame.last_opportunity = Some(frame.sampled_now());
+        }
         #[cfg(feature = "molio")]
         if scheduled.sample_all_intersections
             && let Some(clock) = &mut frame.display_clock
@@ -606,7 +640,7 @@ impl PageScriptHost {
             .expect("Realtime frame")
             .frame
             .borrow_mut()
-            .source_requested = false;
+            .clear_source_requests();
         // The shared freshness gate also publishes an empty result when the
         // root was removed, retiring the previous geometry and computation.
         self.ensure_current_screen_layout(LayoutFlushReason::RenderingOpportunity)?;
@@ -650,7 +684,7 @@ impl PageScriptHost {
             {
                 // Retain uncalled callbacks but require new explicit demand
                 // after a fatal layout/checkpoint/watchdog failure.
-                frame.source_requested = false;
+                frame.clear_source_requests();
                 frame.clear_cadence();
                 return;
             }
@@ -702,6 +736,28 @@ mod tests {
             next_frame_deadline(Some(now), now, realtime_frame_interval(0)),
             now
         );
+    }
+
+    #[test]
+    fn ready_video_uses_only_the_remaining_frame_budget_after_idle() {
+        let last = Instant::now();
+        let now = last + Duration::from_millis(10);
+        let period = realtime_frame_interval(60).unwrap();
+        let mut frame = RealtimeFrameState {
+            last_opportunity: Some(last),
+            max_fps: Some(60),
+            now_for_test: Some(now),
+            source_requested: true,
+            video_frame_requested: true,
+            ..Default::default()
+        };
+        assert_eq!(frame.next_frame_deadline(), last + period);
+        let next = now + period;
+        frame.now_for_test = Some(next);
+        assert_eq!(frame.next_frame_deadline(), next);
+
+        frame.clear_source_requests();
+        assert_eq!(frame.next_frame_deadline(), next + period);
     }
 
     #[cfg(feature = "molio")]
