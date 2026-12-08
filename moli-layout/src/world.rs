@@ -1019,7 +1019,7 @@ where
 
     /// Drop inputs that are only needed for painting and report whether the
     /// publication can still paint using its retained layout and live assets.
-    pub(crate) fn release_paint_storage(&mut self) -> bool {
+    pub(crate) fn release_paint_storage(&mut self, retain_published_paint: bool) -> bool {
         let mut paint_inputs_survive = self.collapsed_table_borders.is_empty();
         self.collapsed_table_borders = HashMap::new();
         if let Some(numeric) = &mut self.inline_numeric_reuse {
@@ -1037,6 +1037,25 @@ where
             .relayout_boundaries
             .as_ref()
             .is_some_and(|layouts| !layouts.is_empty());
+        // Generated fallback content can introduce atomic boxes and floats
+        // into an IFC. Keep their accepted placement in the publication even
+        // when those lines are ineligible for numeric reuse.
+        let mut fallback_ancestors = HashSet::new();
+        if retain_published_paint && paint_inputs_survive && !preserve_accepted_geometry {
+            for (id, layout_box) in self.boxes.keyed() {
+                if layout_box.anonymous_reason != Some(LayoutAnonymousReason::ImageFallbackContent)
+                {
+                    continue;
+                }
+                let mut ancestor = Some(id);
+                while let Some(id) = ancestor {
+                    if !fallback_ancestors.insert(id) {
+                        break;
+                    }
+                    ancestor = self.boxes[id].parent;
+                }
+            }
+        }
         for (id, layout_box) in self.boxes.keyed_mut() {
             let had_final_lines = layout_box
                 .inline_layout
@@ -1045,12 +1064,13 @@ where
             if self.retained_inline_fonts.is_none() {
                 layout_box.inline_layout = None;
             } else if let Some(context) = &mut layout_box.inline_layout {
-                let preserve_numeric = preserve_accepted_geometry
+                let preserve_lines = preserve_accepted_geometry
+                    || fallback_ancestors.contains(&id)
                     || self
                         .inline_numeric_reuse
                         .as_ref()
                         .is_some_and(|numeric| numeric.contains(id));
-                context.prepare_for_retention(preserve_numeric);
+                context.prepare_for_retention(preserve_lines);
             }
             if had_final_lines {
                 paint_inputs_survive &= layout_box
@@ -1059,7 +1079,11 @@ where
                     .is_some_and(|context| context.laid_out.is_some());
             }
             layout_box.table_measure_cache = None;
-            if layout_box.replaced_image.take().is_some() {
+            // The anonymous broken-image icon is immutable shared artwork.
+            // Its retained reference lets paint recover it without a DOM source.
+            if layout_box.anonymous_reason != Some(LayoutAnonymousReason::ImageFallbackContent)
+                && layout_box.replaced_image.take().is_some()
+            {
                 paint_inputs_survive &= layout_box.has_live_replaced_image();
             }
         }

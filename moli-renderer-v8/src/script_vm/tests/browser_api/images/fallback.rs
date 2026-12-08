@@ -99,6 +99,55 @@ async fn blocked_opaque_image_has_fallback_dimensions_in_error_handler() {
 }
 
 #[tokio::test]
+async fn csp_blocked_images_show_icon_and_alt_in_realtime() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut page =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-fallback.test/", &loader);
+    page.set_layout_policy(LayoutPolicy::Realtime);
+    page.set_response_content_security_policies(&["img-src 'none'".to_owned()]);
+    page.eval(
+        r#"
+        document.body.style.cssText = 'font:16px monospace;line-height:20px';
+        globalThis.blockedDimensions = {};
+        for (const [id, alt] of [['icon', null], ['label', 'abc']]) {
+            const image = new Image();
+            if (alt !== null) image.alt = alt;
+            image.onerror = () => {
+                blockedDimensions[id] = [
+                    image.width, image.height, image.naturalWidth, image.naturalHeight
+                ];
+            };
+            image.src = '/blocked.png';
+            document.body.append(image);
+        }
+        "#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        run_next_image_event_task(&mut page, &loader, "CSP-blocked image error").await;
+    }
+
+    assert_eq!(
+        page.eval("blockedDimensions.icon.join('|')").unwrap(),
+        "16|16|0|0"
+    );
+    assert_eq!(
+        page.eval("blockedDimensions.label[0] > 16 && blockedDimensions.label.slice(1).join('|') === '20|0|0'")
+            .unwrap(),
+        "true"
+    );
+    let snapshot = fallback_snapshot(&mut page);
+    assert!(has_broken_image_icon(&snapshot));
+    assert!(
+        snapshot
+            .fragments
+            .iter()
+            .any(|fragment| { matches!(fragment, moli_layout::PaintFragment::GlyphRun(_)) })
+    );
+}
+
+#[tokio::test]
 async fn image_dimension_ratio_hint_survives_css_sizing_and_ignores_relative_attributes() {
     assert_image_fallback_fixture(
         include_str!("../../../../../tests/fixtures/image-fallback-ratio-setup.js"),

@@ -437,19 +437,18 @@ impl super::PageScriptHost {
         self.image_resources.intrinsic_dimensions(element)
     }
 
-    pub(crate) fn complete_pending_image_load_local_response_if_matches(
+    pub(crate) fn complete_pending_image_load_local_result_if_matches(
         &mut self,
         element: DomHandle,
         sequence: super::ImageLoadEventId,
-        descriptor: Option<ImageResponseDescriptor>,
-        encoded: ParkableImage,
+        response: Option<(ImageResponseDescriptor, ParkableImage)>,
     ) -> ImageResponseCompletion {
         self.complete_pending_image_result_if_matches(
             element,
             sequence,
             None,
             super::PendingImageLoadTerminalSource::Local,
-            descriptor.map(|descriptor| (descriptor, encoded)),
+            response,
         )
     }
 
@@ -503,7 +502,10 @@ impl super::PageScriptHost {
             super::PendingImageLoadNetworkState::Unbound,
             super::PendingImageLoadNetworkState::Pending,
         );
-        if pending.id() != sequence || pending.network_state != expected_state {
+        if pending.id() != sequence
+            || pending.network_state != expected_state
+            || !self.pending_image_load_event_is_current(element, pending)
+        {
             tracing::debug!(
                 image = element.index(),
                 sequence = sequence.get(),

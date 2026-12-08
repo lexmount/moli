@@ -238,12 +238,14 @@ fn queue_image_load_event(
     let terminated = scope.is_execution_terminating()
         || (allow_deferred_lazy && V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope));
     if blocked_by_csp || terminated {
-        let followup = runtime.complete_pending_image_load_local_resource_if_matches(
+        let completion =
+            runtime.complete_pending_image_load_local_result_if_matches(handle, pending.id(), None);
+        queue_image_load_terminal_followup_if_ready(
+            runtime_ptr,
             handle,
             pending.id(),
-            false,
+            completion.followup(),
         );
-        queue_image_load_terminal_followup_if_ready(runtime_ptr, handle, pending.id(), followup);
         if !terminated {
             let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         }
@@ -274,11 +276,8 @@ fn queue_image_load_event(
     match start {
         Ok(crate::network_host::ImageElementResourceFetchStart::Pending) => {}
         Ok(crate::network_host::ImageElementResourceFetchStart::PolicySkipped) => {
-            let followup = runtime.complete_pending_image_load_local_resource_if_matches(
-                handle,
-                pending.id(),
-                true,
-            );
+            let followup =
+                runtime.complete_pending_image_load_policy_skip_if_matches(handle, pending.id());
             queue_image_load_terminal_followup_if_ready(
                 runtime_ptr,
                 handle,
@@ -290,11 +289,10 @@ fn queue_image_load_event(
             descriptor,
             encoded,
         }) => {
-            let completion = runtime.complete_pending_image_load_local_response_if_matches(
+            let completion = runtime.complete_pending_image_load_local_result_if_matches(
                 handle,
                 pending.id(),
-                descriptor,
-                encoded,
+                descriptor.map(|descriptor| (descriptor, encoded)),
             );
             queue_image_load_terminal_followup_if_ready(
                 runtime_ptr,
@@ -310,16 +308,16 @@ fn queue_image_load_event(
                 %error,
                 "image resource selection failed"
             );
-            let followup = runtime.complete_pending_image_load_local_resource_if_matches(
+            let completion = runtime.complete_pending_image_load_local_result_if_matches(
                 handle,
                 pending.id(),
-                false,
+                None,
             );
             queue_image_load_terminal_followup_if_ready(
                 runtime_ptr,
                 handle,
                 pending.id(),
-                followup,
+                completion.followup(),
             );
         }
     }

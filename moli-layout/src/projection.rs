@@ -290,7 +290,7 @@ where
                 }
             }
             paint
-        } else if world.release_paint_storage() {
+        } else if world.release_paint_storage(reuse_published_paint) {
             paint
         } else {
             None

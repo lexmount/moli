@@ -278,28 +278,26 @@ impl PageScriptHost {
         true
     }
 
-    pub(crate) fn complete_pending_image_load_local_resource_if_matches(
+    pub(crate) fn complete_pending_image_load_policy_skip_if_matches(
         &mut self,
         image_handle: DomHandle,
         id: ImageLoadEventId,
-        successful: bool,
     ) -> Option<RendererPageImageLoadEventKind> {
-        let pending = self.pending_image_load_event_mut(image_handle)?;
-        if pending.id != id || pending.network_state != PendingImageLoadNetworkState::Unbound {
+        let pending = self.pending_image_load_event(image_handle)?;
+        if pending.id != id
+            || pending.network_state != PendingImageLoadNetworkState::Unbound
+            || !self.pending_image_load_event_is_current(image_handle, pending)
+        {
             return None;
         }
         let _ = self.retire_image_resource_for_element(image_handle);
         let pending = self.pending_image_load_event_mut(image_handle)?;
-        pending.network_state = if successful {
-            PendingImageLoadNetworkState::Ready(PendingImageLoadTerminalSource::Local)
-        } else {
-            PendingImageLoadNetworkState::Failed(PendingImageLoadTerminalSource::Local)
-        };
+        pending.network_state =
+            PendingImageLoadNetworkState::Ready(PendingImageLoadTerminalSource::Local);
         tracing::debug!(
             image = image_handle.index(),
             sequence = id.get(),
-            successful,
-            "completed local or policy image resource"
+            "completed policy-skipped image resource"
         );
         pending_image_load_terminal_followup(pending)
     }

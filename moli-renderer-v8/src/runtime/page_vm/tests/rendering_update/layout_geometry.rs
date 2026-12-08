@@ -1096,6 +1096,43 @@ document.body.innerHTML = `<div id=stage>
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_block_ratio_minimum_uses_the_intrinsically_constrained_width() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/inline-aspect-ratio.html")?,
+        );
+        page.vm_mut().eval(
+            r#"
+            document.head.innerHTML = `<style>
+                .probe { display:inline-block; aspect-ratio:4; line-height:0; font-size:0 }
+                .probe span { display:inline-block; width:40px; height:20px }
+            </style>`;
+            document.body.innerHTML =
+                '<div id=min class=probe style="width:40px;min-width:max-content"><span></span><wbr><span></span></div>' +
+                '<div id=max class=probe style="width:80px;max-width:min-content"><span></span><wbr><span></span></div>';
+            "#,
+        )?;
+        page.vm_mut().sync_live_document_style_sources();
+        page.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(240, 120, 1.0))?
+            .expect("inline-block fixture must publish layout");
+        let sizes = page.vm_mut().eval(
+            r#"JSON.stringify(['min', 'max'].map(id => {
+                const {width, height} = document.getElementById(id).getBoundingClientRect();
+                return [width, height];
+            }))"#,
+        )?;
+        assert_eq!(sizes, "[[80,20],[40,40]]");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("intrinsic width constraints must apply before the ratio height minimum");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn intrinsic_width_keywords_match_chromium_across_formatting_contexts() {
     run_page_vm_async_test(async move {
         let loader =

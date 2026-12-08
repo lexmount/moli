@@ -188,8 +188,8 @@ impl LayoutPassRequest {
         self.retain_screen_paint
     }
 
-    /// Keep the paint order of reusable geometry when its other paint inputs
-    /// already survive layout retention. No paint resources are kept for this.
+    /// Keep enough accepted layout and paint order to repaint the publication
+    /// using live resources and shared browser artwork.
     pub const fn with_published_paint(mut self, retain: bool) -> Self {
         self.retain_published_paint = retain;
         self
@@ -425,7 +425,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         if let Some(paint) = self.paint.take()
             && paint.retains_resources()
         {
-            self.world.release_paint_storage();
+            self.world.release_paint_storage(false);
             self.world.inline_svg_layouts.get_mut().discard_paint();
         }
     }
