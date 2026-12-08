@@ -522,6 +522,78 @@ fn fixture_certificates_work_with_explicit_ca_files() {
     }
 }
 
+#[test]
+fn non_ascii_ca_path_works_for_origin_and_https_proxy() {
+    let fixtures = tempfile::tempdir().unwrap();
+    let directory = fixtures.path().join("中文目录 é 🔒");
+    fs::create_dir(&directory).unwrap();
+    let certificate = rcgen::generate_simple_self_signed(vec!["fixture.test".to_owned()]).unwrap();
+    let ca = directory.join("证书.pem");
+    fs::write(&ca, certificate.cert.pem()).unwrap();
+    fs::write(directory.join("server.der"), certificate.cert.der()).unwrap();
+    fs::write(
+        directory.join("server.key"),
+        certificate.key_pair.serialize_der(),
+    )
+    .unwrap();
+
+    let other = rcgen::generate_simple_self_signed(vec!["fixture.test".to_owned()]).unwrap();
+    let wrong_ca = directory.join("其它证书.pem");
+    fs::write(&wrong_ca, other.cert.pem()).unwrap();
+    let missing_ca = directory.join("missing.pem");
+
+    for proxy in [false, true] {
+        for (ca_cert, verify, succeeds) in [
+            (&ca, true, true),
+            (&wrong_ca, true, false),
+            (&missing_ca, false, true),
+        ] {
+            let config = CurlTlsConfig {
+                ca_cert: Some(ca_cert.clone()),
+                verify,
+                ..CurlTlsConfig::default()
+            };
+            let (port, server) = server(&directory, "server", false);
+            let mut easy = Easy2::new(Response::default());
+            easy.timeout(DEADLINE).unwrap();
+            let endpoint = format!("https://fixture.test:{port}");
+            let mut resolve = List::new();
+            resolve
+                .append(&format!("fixture.test:{port}:127.0.0.1"))
+                .unwrap();
+            easy.resolve(resolve).unwrap();
+            if proxy {
+                easy.url("http://target.invalid/resource").unwrap();
+                easy.proxy(&endpoint).unwrap();
+                easy.noproxy("").unwrap();
+                config.configure_https_proxy(&mut easy).unwrap();
+            } else {
+                easy.url(&endpoint).unwrap();
+                easy.proxy("").unwrap();
+                config.configure(&mut easy, false).unwrap();
+            }
+
+            let result = easy.perform();
+            let status = easy.response_code().unwrap();
+            let body = std::mem::take(&mut easy.get_mut().body);
+            drop(easy);
+            let server_result = server.join().unwrap();
+            if succeeds {
+                result.unwrap_or_else(|error| panic!("proxy={proxy}, CA={ca_cert:?}: {error}"));
+                server_result.unwrap();
+                assert_eq!(status, 200);
+                assert_eq!(body, b"ok");
+            } else {
+                assert_eq!(
+                    result.unwrap_err().code(),
+                    curl_sys::CURLE_PEER_FAILED_VERIFICATION,
+                    "proxy={proxy}, CA={ca_cert:?}",
+                );
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn fixture_certificates_work_with_apple_verifier() {

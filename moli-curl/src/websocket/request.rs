@@ -79,8 +79,10 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
     easy.signal(false)?;
     easy.ws_connect_only(true)?;
     easy.ws_options(WsOptions::new().no_auto_pong(true))?;
-    // The caller selects the client identity carried by this connection request.
-    request.tls.configure(&mut easy, true)?;
+    if url.scheme() == "wss" {
+        // The caller selects the client identity carried by this connection request.
+        request.tls.configure(&mut easy, true)?;
+    }
     easy.proxy(request.proxy.as_deref().unwrap_or(""))?;
     if request.proxy.as_deref().is_some_and(proxy_uses_https_tls) {
         request.tls.configure_https_proxy(&mut easy)?;

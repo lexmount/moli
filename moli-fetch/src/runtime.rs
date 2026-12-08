@@ -3854,6 +3854,32 @@ mod tests {
     }
 
     #[test]
+    fn plaintext_http_ignores_missing_ca_file() {
+        let missing_ca = std::env::temp_dir()
+            .join(format!("moli-fetch-missing-ca-{}", std::process::id()))
+            .join("missing.pem");
+        assert!(!missing_ca.exists());
+        let mut config = FetchConfig::default();
+        config.set_tls_credentials(Some(missing_ca), None, None, None);
+        let request = Request::get("http://example.test/").unwrap();
+        let mut easy = Easy2::new(FetchTransferHandler::new_buffered(ResponseCollector::new(
+            None,
+        )));
+
+        configure_easy(
+            &mut easy,
+            &config,
+            &crate::proxy::HttpProxyRoute::Direct,
+            &request,
+            &request.url,
+            None,
+            RequestHttpVersion::Http1Only,
+            None,
+        )
+        .expect("plain HTTP should ignore the TLS CA file");
+    }
+
+    #[test]
     fn http2_fallback_policy_only_replays_safe_initial_attempts() {
         let http2_error = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_HTTP2))
             .context("curl request failed");

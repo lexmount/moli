@@ -604,12 +604,13 @@ pub(crate) fn configure_easy(
     easy.accept_encoding("")
         .context("failed to enable curl response decompression")?;
 
-    // TLS client identities are Fetch credentials. Check each redirect target;
-    // curl also uses the client certificate configuration to match reusable
-    // connections, keeping authenticated and anonymous requests separate.
-    config
-        .tls_config()
-        .configure(easy, request.allows_credentials_for_url(request_url))?;
+    if request_url.scheme() == "https" {
+        // TLS client identities are Fetch credentials. Apply the credentials
+        // policy for this redirect target before curl matches reusable connections.
+        config
+            .tls_config()
+            .configure(easy, request.allows_credentials_for_url(request_url))?;
+    }
     easy.useragent(request.browser_identity(config).user_agent())
         .context("failed to set curl user-agent")?;
     easy.url(request_url.as_str())
