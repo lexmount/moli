@@ -5,21 +5,28 @@
     try { await callback(); rows.push({name, pass: true}); }
     catch (error) { rows.push({name, pass: false, message: String(error)}); }
   };
-  const rejected = async context => {
-    let error; try { await context.startRendering(); } catch (value) { error = value; }
-    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'active channel routing requires a real processing backend');
-    assert(context.state === 'suspended', 'failure does not commit rendering state');
+  const bufferSource = (context, values) => {
+    const source = context.createBufferSource();
+    source.buffer = context.createBuffer(values.length, context.length, context.sampleRate);
+    values.forEach((value, channel) => source.buffer.getChannelData(channel).fill(value));
+    return source;
   };
   for (const factory of ['createChannelMerger', 'createChannelSplitter']) {
     for (const automaticPull of [false, true]) {
       await check(factory + '/active input/' + automaticPull, async () => {
-        const context = new OfflineAudioContext(1, 32, 8000), source = context.createOscillator(), node = context[factory](3), analyser = context.createAnalyser();
-        source.connect(node); node.connect(analyser, factory === 'createChannelSplitter' ? 2 : 0);
+        const context = new OfflineAudioContext(1, 32, 8000);
+        const source = bufferSource(context, [1, 3]);
+        const splitter = factory === 'createChannelSplitter';
+        const node = context[factory](splitter ? 3 : 1), analyser = context.createAnalyser();
+        source.connect(node);
+        node.connect(analyser, splitter ? 1 : 0);
         if (!automaticPull) analyser.connect(context.destination);
-        node.__moliAudioNodeNeedsProcessingBackend = false; source.start();
-        await rejected(context);
+        source.start();
+        const rendered = await context.startRendering();
+        const expected = automaticPull ? 0 : splitter ? 3 : 2;
+        assert(rendered.getChannelData(0).every(sample => sample === expected), 'selected port renders the expected PCM');
         const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
-        assert(bins.every(value => value === -Infinity), 'failure does not commit analyser snapshots');
+        assert(bins.some(Number.isFinite), 'analyser receives signal on the selected port');
       });
     }
     await check(factory + '/future source is silence', async () => {
@@ -35,31 +42,75 @@
       assert(buffer.getChannelData(0).some(value => value !== 0), 'disconnected router does not block another graph');
     });
   }
-  await check('merger/selective input disconnect and retry', async () => {
-    const context = new OfflineAudioContext(1, 32, 8000), source = context.createOscillator(), merger = context.createChannelMerger(3);
-    source.connect(merger, 0, 0); source.connect(merger, 0, 1); source.connect(merger, 0, 1);
-    merger.connect(context.destination); source.start(); source.disconnect(merger, 0, 0);
-    await rejected(context);
+  await check('merger/sum deduplicated connections on the selected input', async () => {
+    const context = new OfflineAudioContext(4, 32, 8000);
+    const source = bufferSource(context, [2, 6]), mono = bufferSource(context, [1]);
+    const merger = context.createChannelMerger(4);
+    source.connect(merger, 0, 1);
+    source.connect(merger, 0, 3);
+    source.connect(merger, 0, 3);
+    mono.connect(merger, 0, 3);
     source.disconnect(merger, 0, 1);
-    const buffer = await context.startRendering();
-    assert(buffer.getChannelData(0).every(value => value === 0), 'removing the final deduplicated connection permits silent retry');
+    merger.connect(context.destination);
+    source.start();
+    mono.start();
+    const rendered = await context.startRendering();
+    for (let channel = 0; channel < 4; ++channel) {
+      assert(rendered.getChannelData(channel).every(sample => sample === (channel === 3 ? 5 : 0)), 'merger channel ' + channel);
+    }
   });
-  await check('splitter/selective output disconnect and retry', async () => {
-    const context = new OfflineAudioContext(1, 32, 8000), source = context.createOscillator(), splitter = context.createChannelSplitter(3);
-    source.connect(splitter); splitter.connect(context.destination, 0); splitter.connect(context.destination, 2);
-    source.start(); splitter.disconnect(0);
-    await rejected(context);
-    splitter.disconnect(2);
-    const buffer = await context.startRendering();
-    assert(buffer.getChannelData(0).every(value => value === 0), 'only the requested output was disconnected');
+  await check('splitter/selective output disconnect', async () => {
+    const context = new OfflineAudioContext(1, 32, 8000);
+    const source = bufferSource(context, [1, 2]), splitter = context.createChannelSplitter(3);
+    source.connect(splitter);
+    for (let port = 0; port < 3; ++port) splitter.connect(context.destination, port);
+    splitter.disconnect(0);
+    source.start();
+    const rendered = await context.startRendering();
+    assert(rendered.getChannelData(0).every(value => value === 2), 'remaining ports carry the second channel and silence');
   });
   await check('splitter/automatic pull survives another port removal', async () => {
-    const context = new OfflineAudioContext(1, 32, 8000), source = context.createOscillator(), splitter = context.createChannelSplitter(3), analyser = context.createAnalyser();
-    source.connect(splitter); splitter.connect(analyser, 0); splitter.connect(analyser, 2); source.start();
-    splitter.disconnect(analyser, 0); await rejected(context);
-    splitter.disconnect(analyser, 2);
-    const buffer = await context.startRendering();
-    assert(buffer.getChannelData(0).every(value => value === 0), 'automatic pull ends after the last incoming connection');
+    const context = new OfflineAudioContext(1, 32, 8000);
+    const source = bufferSource(context, [1, 2]), splitter = context.createChannelSplitter(3), analyser = context.createAnalyser();
+    source.connect(splitter);
+    splitter.connect(analyser, 0);
+    splitter.connect(analyser, 1);
+    splitter.disconnect(analyser, 0);
+    source.start();
+    await context.startRendering();
+    const bins = new Float32Array(analyser.frequencyBinCount);
+    analyser.getFloatFrequencyData(bins);
+    assert(bins.some(Number.isFinite), 'remaining port feeds the automatically pulled analyser');
+  });
+  await check('merger/channel count follows scheduled input activity', async () => {
+    const quantum = 128;
+    const context = new OfflineAudioContext(2, 3 * quantum, 8192);
+    const constant = new ConstantSourceNode(context, {offset: 1});
+    const scheduled = new ConstantSourceNode(context, {offset: 0});
+    const merger = context.createChannelMerger(2), analyser = context.createAnalyser();
+    analyser.channelInterpretation = 'discrete';
+    constant.connect(analyser);
+    scheduled.connect(merger, 0, 1);
+    merger.connect(analyser).connect(context.destination);
+    constant.start();
+    scheduled.start(quantum / context.sampleRate);
+    scheduled.stop(2 * quantum / context.sampleRate);
+    const rendered = await context.startRendering();
+    assert(rendered.getChannelData(0).every(sample => sample === 1), 'constant stays in the first channel');
+    assert(rendered.getChannelData(1).every((sample, frame) => sample === (frame < quantum || frame >= 2 * quantum ? 1 : 0)), 'the zero-valued source still makes the merger active');
+  });
+  await check('active channel routing still rejects unsupported downstream nodes', async () => {
+    const context = new OfflineAudioContext(1, 32, 8000);
+    const source = bufferSource(context, [1]), merger = context.createChannelMerger(1);
+    const unsupported = context.createGain(), analyser = context.createAnalyser();
+    source.connect(merger).connect(unsupported).connect(analyser).connect(context.destination);
+    source.start();
+    let error; try { await context.startRendering(); } catch (value) { error = value; }
+    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported node rejects active input');
+    assert(context.state === 'suspended', 'failure preserves the rendering state');
+    const bins = new Float32Array(analyser.frequencyBinCount);
+    analyser.getFloatFrequencyData(bins);
+    assert(bins.every(sample => sample === -Infinity), 'failure preserves analyser snapshots');
   });
   globalThis.__nodeReplacementResults = {rows, passed: rows.filter(row => row.pass).length, total: rows.length, failures: rows.filter(row => !row.pass)};
   return rows.every(row => row.pass);

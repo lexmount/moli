@@ -101,6 +101,10 @@ impl Oscillator {
         }
     }
 
+    pub(super) fn is_playing(&self, start: usize, end: usize) -> bool {
+        self.first < end && self.end > start
+    }
+
     pub(super) fn parameter_values(&self) -> [f32; 2] {
         self.parameters.each_ref().map(Param::current_value)
     }
