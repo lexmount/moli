@@ -72,7 +72,6 @@ css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.ht
 css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
 css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
-css/css-counter-styles/counter-style-at-rule/speak-as-syntax.html
 css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
 css/css-easing/linear-timing-functions-syntax.html
 css/css-easing/step-timing-functions-syntax.html
