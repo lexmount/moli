@@ -1,9 +1,13 @@
-use super::{Compressor, ConstantSource, MAX_FFT_SIZE, Oscillator, Param, Waveform, oscillator::WaveTables};
+use super::{
+    BufferSource, Compressor, ConstantSource, MAX_FFT_SIZE, Oscillator, Param, Waveform,
+    oscillator::WaveTables,
+};
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
 // amount of sample processing a single offline render can request.
 pub const MAX_PCM_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_PCM_SAMPLES: usize = MAX_PCM_BYTES / SAMPLE_BYTES;
 const MAX_SAMPLE_OPERATIONS: usize = 128 * 1024 * 1024;
 const SAMPLE_BYTES: usize = size_of::<f32>();
 
@@ -25,6 +29,7 @@ pub enum Processor {
     Gain(Box<Param>),
     Oscillator(Box<Oscillator>),
     ConstantSource(Box<ConstantSource>),
+    BufferSource(Box<BufferSource>),
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
     Analyser,
@@ -44,6 +49,10 @@ pub enum Observation {
     Gain(f32),
     OscillatorParameters([f32; 2]),
     ConstantSourceOffset(f32),
+    BufferSource {
+        parameters: Option<[f32; 2]>,
+        ended_at: Option<usize>,
+    },
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -86,6 +95,34 @@ struct ChannelWidths {
     output: usize,
 }
 
+impl Node {
+    fn channel_widths(&self, input_width: usize) -> ChannelWidths {
+        let input = match self.processor {
+            Processor::Oscillator(_)
+            | Processor::ConstantSource(_)
+            | Processor::BufferSource(_)
+            | Processor::Silent => 1,
+            _ => match self.channels.mode {
+                ChannelMode::Max => input_width,
+                ChannelMode::ClampedMax => input_width.min(self.channels.count),
+                ChannelMode::Explicit => self.channels.count,
+            },
+        };
+        let output = match &self.processor {
+            Processor::BufferSource(source) => source.channel_count(),
+            Processor::Compressor(_) => 2,
+            _ => input,
+        };
+        ChannelWidths { input, output }
+    }
+}
+
+struct Prepared {
+    active: Vec<bool>,
+    widths: Vec<ChannelWidths>,
+    silent_input_widths: Vec<usize>,
+}
+
 pub fn render(
     mut nodes: Vec<Node>,
     destination: usize,
@@ -97,7 +134,11 @@ pub fn render(
         .output
         .saturating_mul(nodes[destination].channels.count);
     let mut wave_tables = WaveTables::new(rate);
-    let (active, widths) = prepare(
+    let Prepared {
+        active,
+        mut widths,
+        silent_input_widths,
+    } = prepare(
         &mut nodes,
         &order,
         &cyclic,
@@ -117,6 +158,9 @@ pub fn render(
         channels.push(bytes);
     }
     let order: Vec<_> = order.into_iter().filter(|&id| active[id]).collect();
+    let dynamic_channels = nodes.iter().any(|node| {
+        matches!(&node.processor, Processor::BufferSource(source) if source.channel_count() > 1)
+    });
     let mut buffers: Vec<Vec<[f32; BLOCK]>> = active
         .iter()
         .zip(&widths)
@@ -143,8 +187,23 @@ pub fn render(
         let end = start + block_length;
         for &id in &order {
             let node = &mut nodes[id];
+            if quantum_offset == 0 {
+                if let Processor::BufferSource(source) = &mut node.processor {
+                    widths[id].output = source.begin_quantum(start, start + frames.quantum);
+                } else if dynamic_channels {
+                    let input_width = node
+                        .inputs
+                        .iter()
+                        .map(|&input| widths[input].output)
+                        .max()
+                        .unwrap_or(1)
+                        .max(silent_input_widths[id]);
+                    widths[id] = node.channel_widths(input_width);
+                }
+            }
             let input_width = widths[id].input;
-            for channel in &mut buffers[id] {
+            let output_width = widths[id].output;
+            for channel in &mut buffers[id][..output_width] {
                 channel[..block_length].fill(0.0);
             }
             for &input in &node.inputs {
@@ -152,13 +211,13 @@ pub fn render(
                     .get_disjoint_mut([input, id])
                     .expect("active nodes must form a directed acyclic graph");
                 mix(
-                    source,
+                    &source[..widths[input].output],
                     &mut target[..input_width],
                     block_length,
                     node.channels.speakers,
                 );
             }
-            let buffer = &mut buffers[id];
+            let buffer = &mut buffers[id][..output_width];
             match &mut node.processor {
                 Processor::Gain(gain) => {
                     if quantum_offset == 0 {
@@ -178,14 +237,15 @@ pub fn render(
                     }
                     source.render(start, &mut buffer[0][..block_length]);
                 }
+                Processor::BufferSource(source) => source.render(start, block_length, buffer),
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
                         compressor.begin_quantum(start);
                     }
-                    compressor.render(block_length, &mut buffer[..input_width], rate);
-                    if let (1, [left, right]) = (input_width, buffer.as_mut_slice()) {
+                    if let (1, [left, right]) = (input_width, &mut *buffer) {
                         right[..block_length].copy_from_slice(&left[..block_length]);
                     }
+                    compressor.render(block_length, buffer, rate);
                 }
                 Processor::WaveShaper(shaper) => {
                     shaper.render(block_length, input_width, buffer);
@@ -232,6 +292,13 @@ pub fn render(
             Processor::ConstantSource(source) if active[id] => {
                 Some((id, Observation::ConstantSourceOffset(source.offset())))
             }
+            Processor::BufferSource(source) => Some((
+                id,
+                Observation::BufferSource {
+                    parameters: active[id].then(|| source.parameter_values()),
+                    ended_at: source.ended_at(frames.processing),
+                },
+            )),
             Processor::Compressor(compressor) if active[id] => Some((
                 id,
                 Observation::Compressor {
@@ -256,7 +323,7 @@ fn prepare(
     processing_length: usize,
     rate: f64,
     wave_tables: &WaveTables,
-) -> Result<(Vec<bool>, Vec<ChannelWidths>), RenderError> {
+) -> Result<Prepared, RenderError> {
     let mut active = vec![false; nodes.len()];
     let mut widths = vec![
         ChannelWidths {
@@ -265,6 +332,7 @@ fn prepare(
         };
         nodes.len()
     ];
+    let mut silent_input_widths = vec![1; nodes.len()];
     let mut waveforms = [false; Waveform::COUNT];
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
@@ -280,26 +348,19 @@ fn prepare(
             .map(|&input| widths[input].output)
             .max()
             .unwrap_or(1);
-        let input = match node.processor {
-            Processor::Oscillator(_) | Processor::ConstantSource(_) | Processor::Silent => 1,
-            _ => match node.channels.mode {
-                ChannelMode::Max => input_width,
-                ChannelMode::ClampedMax => input_width.min(node.channels.count),
-                ChannelMode::Explicit => node.channels.count,
-            },
-        };
-        // The compressor has a stereo output even when its input is mono.
-        let output = if matches!(node.processor, Processor::Compressor(_)) {
-            2
-        } else {
-            input
-        };
+        let ChannelWidths { input, output } = node.channel_widths(input_width);
         widths[id] = ChannelWidths { input, output };
         // Connected silence still affects mixing format. Prune those edges
         // once widths have been negotiated, so only budgeted edges are mixed.
-        node.inputs.retain(|&input| active[input]);
-        active[id] = match node.processor {
+        node.inputs.retain(|&input| {
+            if !active[input] {
+                silent_input_widths[id] = silent_input_widths[id].max(widths[input].output);
+            }
+            active[input]
+        });
+        active[id] = match &node.processor {
             Processor::Oscillator(_) | Processor::ConstantSource(_) => true,
+            Processor::BufferSource(source) => source.generates_signal(),
             Processor::Silent | Processor::Unsupported { .. } => false,
             Processor::WaveShaper(ref shaper) => {
                 shaper.generates_signal() || !node.inputs.is_empty()
@@ -318,6 +379,7 @@ fn prepare(
                 shaper.storage_samples(output)
             }
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
+            Processor::BufferSource(source) => source.sample_count(),
             Processor::Oscillator(oscillator) => {
                 waveforms[oscillator.waveform() as usize] = true;
                 0
@@ -337,12 +399,16 @@ fn prepare(
             .saturating_add(input.saturating_mul(node.inputs.len()));
     }
     storage_samples = storage_samples.saturating_add(wave_tables.max_samples(waveforms));
-    if storage_samples > MAX_PCM_BYTES / size_of::<f32>()
+    if storage_samples > MAX_PCM_SAMPLES
         || processing_length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
     {
         return Err(RenderError::Capacity);
     }
-    Ok((active, widths))
+    Ok(Prepared {
+        active,
+        widths,
+        silent_input_widths,
+    })
 }
 
 fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderError> {
@@ -373,8 +439,9 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         for &input in &node.inputs {
             outputs[input].push(id);
         }
-        match node.processor {
+        match &node.processor {
             Processor::Oscillator(_) | Processor::ConstantSource(_) => signals.push(id),
+            Processor::BufferSource(source) if source.generates_signal() => signals.push(id),
             Processor::Unsupported {
                 generates_signal: true,
             } => return Err(RenderError::Unsupported),
@@ -522,7 +589,7 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
-        let (active, widths) = prepare(
+        let Prepared { active, widths, .. } = prepare(
             &mut nodes,
             &[1, 2, 3, 0],
             &[false; 4],

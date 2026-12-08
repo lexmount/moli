@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
-const SCHEDULED_CONSTANT_SOURCES: &str = "__moliOfflineAudioScheduledConstantSources";
+const SCHEDULED_SOURCES: &str = "__moliOfflineAudioScheduledSources";
 const DESTINATION: &str = "__moliAudioContextDestination";
 const INPUTS: &str = "__moliAudioNodeInputs";
 const OUTPUTS: &str = "__moliAudioNodeOutputs";
@@ -390,13 +390,14 @@ pub fn start_source<'s>(
         return false;
     }
     set_web_audio_number_slot(scope, node, START_TIME, when);
-    if web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
+    if (web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
+        || web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node))
         && let Some(context) = web_audio_object_slot(scope, node, CONTEXT)
         && web_api_interfaces::OfflineAudioContext::is_instance(scope, context)
         && get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_none()
     {
         // A scheduled source can finish even without an audio connection.
-        append_object(scope, context, SCHEDULED_CONSTANT_SOURCES, node);
+        append_object(scope, context, SCHEDULED_SOURCES, node);
     }
     true
 }
@@ -435,12 +436,7 @@ pub fn render_offline<'s>(
 ) -> Option<OfflineRender<'s>> {
     let length = web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)? as usize;
     let Some(frames) = dsp::RenderFrames::new(length, quantum) else {
-        throw_dom_exception(
-            scope,
-            "NotSupportedError",
-            9,
-            "The requested offline audio render is too large.",
-        );
+        throw_render_error(scope, dsp::RenderError::Capacity);
         return None;
     };
     let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)?;
@@ -450,6 +446,13 @@ pub fn render_offline<'s>(
     let destination = web_audio_object_slot(scope, context, DESTINATION)?;
     let mut objects_by_id = vec![destination];
     let mut ids = HashMap::from([(destination, 0)]);
+    let scheduled_sources = objects(scope, context, SCHEDULED_SOURCES);
+    for &source in &scheduled_sources {
+        if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, source) {
+            ids.insert(source, objects_by_id.len());
+            objects_by_id.push(source);
+        }
+    }
     for analyser in objects(scope, context, ANALYSERS) {
         // Analyser nodes can be pulled even without an output connection.
         if objects(scope, analyser, OUTPUTS).is_empty() {
@@ -458,7 +461,8 @@ pub fn render_offline<'s>(
         }
     }
     let mut graph = Vec::new();
-    let mut remaining_curve_samples = dsp::MAX_PCM_BYTES / size_of::<f32>();
+    let mut remaining_samples =
+        dsp::MAX_PCM_SAMPLES.saturating_sub(length.saturating_mul(channels));
     while let Some(&node) = objects_by_id.get(graph.len()) {
         let is_destination = node == destination;
         let inputs = input_nodes(scope, node)
@@ -471,40 +475,28 @@ pub fn render_offline<'s>(
                 })
             })
             .collect();
+        let processor = if is_destination {
+            dsp::Processor::Destination
+        } else {
+            match processor(scope, node, processing_length, rate, &mut remaining_samples) {
+                Ok(processor) => processor,
+                Err(error) => {
+                    throw_render_error(scope, error);
+                    return None;
+                }
+            }
+        };
         graph.push(dsp::Node {
             inputs,
             channels: node::render_channels(scope, node, is_destination.then_some(channels)),
-            processor: if is_destination {
-                dsp::Processor::Destination
-            } else if web_api_interfaces::WaveShaperNode::is_instance(scope, node) {
-                let Ok(shaper) =
-                    wave_shaper::render_shaper(scope, node, &mut remaining_curve_samples)
-                else {
-                    throw_dom_exception(
-                        scope,
-                        "NotSupportedError",
-                        9,
-                        "The requested offline audio render is too large.",
-                    );
-                    return None;
-                };
-                dsp::Processor::WaveShaper(Box::new(shaper))
-            } else {
-                processor(scope, node, processing_length, rate)
-            },
+            processor,
         });
     }
 
     let rendered = match dsp::render(graph, 0, frames, rate) {
         Ok(rendered) => rendered,
         Err(error) => {
-            let message = match error {
-                dsp::RenderError::Unsupported => {
-                    "Offline PCM rendering for this audio graph is not implemented."
-                }
-                dsp::RenderError::Capacity => "The requested offline audio render is too large.",
-            };
-            throw_dom_exception(scope, "NotSupportedError", 9, message);
+            throw_render_error(scope, error);
             return None;
         }
     };
@@ -515,6 +507,7 @@ pub fn render_offline<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     let buffer = buffer::rendered(scope, length, rate, rendered.channels);
     let mut observations = Vec::new();
+    let mut ended_buffers = HashMap::new();
     for (id, observation) in rendered.observations {
         let node = objects_by_id[id];
         match observation {
@@ -534,6 +527,18 @@ pub fn render_offline<'s>(
                 let offset = source::constant_source_offset(scope, node);
                 stage_parameters(scope, &mut observations, [offset], [value]);
             }
+            dsp::Observation::BufferSource {
+                parameters,
+                ended_at,
+            } => {
+                if let Some(values) = parameters {
+                    let parameters = source::buffer_source_parameters(scope, node);
+                    stage_parameters(scope, &mut observations, parameters, values);
+                }
+                if let Some(frame) = ended_at {
+                    ended_buffers.insert(node, frame as f64 / rate);
+                }
+            }
             dsp::Observation::Compressor {
                 reduction,
                 parameters: values,
@@ -546,36 +551,35 @@ pub fn render_offline<'s>(
         }
     }
 
-    Some(OfflineRender {
-        buffer,
-        observations: v8::Array::new_with_elements(scope, &observations),
-        ended_sources: take_ended_constant_sources(scope, context, processing_length, rate),
-    })
-}
-
-fn take_ended_constant_sources<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    processing_length: usize,
-    rate: f64,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    let sources = objects(scope, context, SCHEDULED_CONSTANT_SOURCES);
-    set_private_value(
-        scope,
-        context,
-        SCHEDULED_CONSTANT_SOURCES,
-        v8::undefined(scope).into(),
-    );
-    let mut ended: Vec<_> = sources
+    let undefined = v8::undefined(scope);
+    set_private_value(scope, context, SCHEDULED_SOURCES, undefined.into());
+    let mut ended: Vec<_> = scheduled_sources
         .into_iter()
         .filter_map(|source| {
+            if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, source) {
+                return ended_buffers.remove(&source).map(|time| (time, source));
+            }
             let stop = web_audio_number_slot(scope, source, STOP_TIME)?;
             (stop.is_finite() && dsp::first_frame(stop, rate) <= processing_length)
                 .then_some((stop, source))
         })
         .collect();
-    ended.sort_by(|(a, _), (b, _)| a.partial_cmp(b).expect("finite stop time"));
-    ended.into_iter().map(|(_, source)| source).collect()
+    ended.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    Some(OfflineRender {
+        buffer,
+        observations: v8::Array::new_with_elements(scope, &observations),
+        ended_sources: ended.into_iter().map(|(_, source)| source).collect(),
+    })
+}
+
+fn throw_render_error(scope: &mut v8::PinScope<'_, '_>, error: dsp::RenderError) {
+    let message = match error {
+        dsp::RenderError::Unsupported => {
+            "Offline PCM rendering for this audio graph is not implemented."
+        }
+        dsp::RenderError::Capacity => "The requested offline audio render is too large.",
+    };
+    throw_dom_exception(scope, "NotSupportedError", 9, message);
 }
 
 fn processor<'s>(
@@ -583,67 +587,89 @@ fn processor<'s>(
     node: v8::Local<'s, v8::Object>,
     processing_length: usize,
     rate: f64,
-) -> dsp::Processor {
+    remaining_samples: &mut usize,
+) -> Result<dsp::Processor, dsp::RenderError> {
     if get_private_value(scope, node, UNSUPPORTED_GENERATOR)
         .is_some_and(|value| value.boolean_value(scope))
     {
-        return dsp::Processor::Unsupported {
+        return Ok(dsp::Processor::Unsupported {
             generates_signal: true,
-        };
+        });
     }
     if get_private_value(scope, node, UNSUPPORTED_PROCESSOR)
         .is_some_and(|value| value.boolean_value(scope))
     {
-        return dsp::Processor::Unsupported {
+        return Ok(dsp::Processor::Unsupported {
             generates_signal: false,
-        };
+        });
+    }
+    if web_api_interfaces::WaveShaperNode::is_instance(scope, node) {
+        let shaper = wave_shaper::render_shaper(scope, node, remaining_samples)?;
+        return Ok(dsp::Processor::WaveShaper(Box::new(shaper)));
     }
     if web_api_interfaces::IIRFilterNode::is_instance(scope, node) {
-        return dsp::Processor::Iir(Box::new(iir::render_filter(scope, node)));
+        return Ok(dsp::Processor::Iir(Box::new(iir::render_filter(scope, node))));
     }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
+        if start.is_finite() && web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node)
+        {
+            let schedule = dsp::BufferSourceSchedule::new(start, stop, rate);
+            let source = source::render_buffer_source(
+                scope,
+                node,
+                schedule,
+                processing_length,
+                rate,
+                remaining_samples,
+            )?;
+            return Ok(dsp::Processor::BufferSource(Box::new(source)));
+        }
         let first = dsp::first_frame(start, rate);
         let end = dsp::first_frame(stop, rate);
         if first >= end.min(processing_length) {
-            return dsp::Processor::Silent;
+            return Ok(dsp::Processor::Silent);
         }
         if web_api_interfaces::ConstantSourceNode::is_instance(scope, node) {
             let offset = source::constant_source_offset(scope, node);
-            return dsp::Processor::ConstantSource(Box::new(dsp::ConstantSource::new(
-                audio_param::render_value(scope, offset, rate),
-                first,
-                end,
+            return Ok(dsp::Processor::ConstantSource(Box::new(
+                dsp::ConstantSource::new(
+                    audio_param::render_value(scope, offset, rate),
+                    first,
+                    end,
+                ),
             )));
         }
-        if source::needs_rendering_backend(scope, node) {
-            return dsp::Processor::Unsupported {
+        if oscillator::needs_rendering_backend(scope, node) {
+            return Ok(dsp::Processor::Unsupported {
                 generates_signal: true,
-            };
+            });
         }
-        return if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
-            dsp::Processor::Oscillator(Box::new(oscillator::render_oscillator(
-                scope, node, start, stop, rate,
-            )))
-        } else {
-            dsp::Processor::Silent
-        };
+        return Ok(
+            if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
+                dsp::Processor::Oscillator(Box::new(oscillator::render_oscillator(
+                    scope, node, start, stop, rate,
+                )))
+            } else {
+                dsp::Processor::Silent
+            },
+        );
     }
     if web_api_interfaces::GainNode::is_instance(scope, node) {
         let parameter = gain::gain_parameter(scope, node);
         return dsp::Processor::Gain(Box::new(audio_param::render_value(scope, parameter, rate)));
     }
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
-        return dsp::Processor::Compressor(Box::new(compressor::render_compressor(
-            scope, node, rate,
+        return Ok(dsp::Processor::Compressor(Box::new(
+            compressor::render_compressor(scope, node, rate),
         )));
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
-        return dsp::Processor::Analyser;
+        return Ok(dsp::Processor::Analyser);
     }
-    dsp::Processor::Unsupported {
+    Ok(dsp::Processor::Unsupported {
         generates_signal: false,
-    }
+    })
 }
 
 fn stage_parameters<'s, const N: usize>(

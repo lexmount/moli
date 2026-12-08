@@ -2,6 +2,7 @@
 //! rendering, and publishes output only after the graph has completed.
 
 mod biquad;
+mod buffer_source;
 mod compressor;
 mod constant_source;
 mod fft;
@@ -12,6 +13,7 @@ mod render;
 mod wave_shaper;
 
 pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
+pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
 pub use constant_source::ConstantSource;
 pub use fft::spectrum;
@@ -22,8 +24,8 @@ pub use iir::{
 pub use oscillator::{Oscillator, Waveform};
 pub use param::{AutomationEvent, AutomationKind, Param};
 pub use render::{
-    ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,
-    render,
+    ChannelMode, Channels, MAX_PCM_SAMPLES, Node, Observation, Processor, RenderError,
+    RenderFrames, Rendered, render,
 };
 
 pub use render::MAX_PCM_BYTES;

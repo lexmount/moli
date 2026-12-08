@@ -6,6 +6,7 @@ use crate::event_target::simple_object_event_set_handler;
 const BUFFER: &str = "__moliBufferSourceBuffer";
 const BUFFER_SET: &str = "__moliBufferSourceBufferSet";
 const ACQUIRED_BUFFER: &str = "__moliBufferSourceAcquiredBuffer";
+const ACQUIRED_SAMPLE_RATE: &str = "__moliBufferSourceAcquiredSampleRate";
 const PLAYBACK_RATE: &str = "__moliBufferSourcePlaybackRate";
 const DETUNE: &str = "__moliBufferSourceDetune";
 const LOOP: &str = "__moliBufferSourceLoop";
@@ -367,16 +368,19 @@ fn buffer_setter<'s>(
         );
         return;
     }
-    if let Some(buffer) = value {
+    if value.is_some() {
         set_private_value(
             scope,
             node,
             BUFFER_SET,
             v8::Boolean::new(scope, true).into(),
         );
-        if graph::source_started(scope, node) {
-            let content = buffer::acquire(scope, buffer);
-            set_private_value(scope, node, ACQUIRED_BUFFER, content.into());
+    }
+    if graph::source_started(scope, node) {
+        if let Some(buffer) = value {
+            acquire_buffer(scope, node, buffer);
+        } else {
+            set_private_value(scope, node, ACQUIRED_BUFFER, v8::undefined(scope).into());
         }
     }
     set_private_value(
@@ -509,9 +513,19 @@ fn record_buffer_start<'s>(
     set_web_audio_number_slot(scope, node, START_OFFSET, offset);
     set_web_audio_number_slot(scope, node, START_DURATION, duration);
     if let Some(buffer) = web_audio_object_slot(scope, node, BUFFER) {
-        let content = buffer::acquire(scope, buffer);
-        set_private_value(scope, node, ACQUIRED_BUFFER, content.into());
+        acquire_buffer(scope, node, buffer);
     }
+}
+
+fn acquire_buffer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    buffer: v8::Local<'s, v8::Object>,
+) {
+    let rate = buffer::sample_rate(scope, buffer);
+    let content = buffer::acquire(scope, buffer);
+    set_web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE, rate);
+    set_private_value(scope, node, ACQUIRED_BUFFER, content.into());
 }
 
 fn onended_getter<'s>(
@@ -532,17 +546,77 @@ fn onended_setter<'s>(
     simple_object_event_set_handler(scope, args.this(), "ended", ONENDED, args.get(0));
 }
 
-pub fn needs_rendering_backend<'s>(
+pub(super) fn render_buffer_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-) -> bool {
-    if oscillator::needs_rendering_backend(scope, node) {
-        return true;
+    schedule: dsp::BufferSourceSchedule,
+    frames: usize,
+    context_rate: f64,
+    remaining_samples: &mut usize,
+) -> Result<dsp::BufferSource, dsp::RenderError> {
+    let sample_rate =
+        web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE).unwrap_or(context_rate);
+    let offset = web_audio_number_slot(scope, node, START_OFFSET).unwrap_or(0.0);
+    let duration = web_audio_number_slot(scope, node, START_DURATION).unwrap_or(f64::INFINITY);
+    let loop_points = get_private_value(scope, node, LOOP)
+        .is_some_and(|value| value.boolean_value(scope))
+        .then(|| {
+            (
+                web_audio_number_slot(scope, node, LOOP_START).unwrap_or(0.0),
+                web_audio_number_slot(scope, node, LOOP_END).unwrap_or(0.0),
+            )
+        });
+    let mut samples = Vec::new();
+    if duration > 0.0
+        && schedule.overlaps(frames)
+        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
+    {
+        samples.reserve_exact(channels.length() as usize);
+        for index in 0..channels.length() {
+            let channel = channels
+                .get_index(scope, index)
+                .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
+                .expect("Acquired AudioBuffer channel");
+            let store = channel.get_backing_store();
+            let (bytes, _) = store.as_chunks::<{ size_of::<f32>() }>();
+            *remaining_samples = remaining_samples
+                .checked_sub(bytes.len())
+                .ok_or(dsp::RenderError::Capacity)?;
+            let mut channel = Vec::new();
+            channel
+                .try_reserve_exact(bytes.len())
+                .map_err(|_| dsp::RenderError::Capacity)?;
+            channel.extend(
+                bytes
+                    .iter()
+                    .map(|sample| f32::from_ne_bytes(std::array::from_fn(|i| sample[i].get()))),
+            );
+            samples.push(channel);
+        }
     }
-    web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node)
-        && web_audio_number_slot(scope, node, START_DURATION) != Some(0.0)
-        && (web_audio_object_slot(scope, node, BUFFER).is_some()
-            || web_audio_object_slot(scope, node, ACQUIRED_BUFFER).is_some())
+    let parameters = buffer_source_parameters(scope, node)
+        .map(|parameter| audio_param::render_value(scope, parameter, context_rate));
+    Ok(dsp::BufferSource::new(
+        samples,
+        parameters,
+        dsp::BufferSourceOptions {
+            schedule,
+            sample_rate,
+            context_rate,
+            offset,
+            duration,
+            loop_points,
+        },
+    ))
+}
+
+pub(super) fn buffer_source_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> [v8::Local<'s, v8::Object>; 2] {
+    [PLAYBACK_RATE, DETUNE].map(|slot| {
+        web_audio_object_slot(scope, node, slot).expect("AudioBufferSourceNode parameter")
+    })
 }
 
 pub(super) fn constant_source_offset<'s>(
