@@ -300,8 +300,6 @@ impl BrowserRequestMetadata {
 pub enum BrowserNavigationRequestKind {
     #[default]
     Navigate,
-    /// A URL entered in the browser UI, without a document initiator.
-    AddressBar,
     Reload,
 }
 

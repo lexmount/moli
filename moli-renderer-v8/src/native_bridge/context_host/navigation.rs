@@ -63,6 +63,8 @@ pub(crate) struct PendingLocationNavigation {
     pub(crate) request_body: Option<bytes::Bytes>,
     pub(crate) request_headers: Vec<(String, String)>,
     pub(crate) browser_navigation_kind: BrowserNavigationRequestKind,
+    #[cfg(feature = "molio")]
+    pub(crate) from_address_bar: bool,
     pub(crate) navigation_initiator: Option<crate::runtime::RendererNavigationInitiator>,
     pub(crate) initial_document_environment:
         Option<crate::runtime::RendererCapturedDocumentEnvironment>,
@@ -75,10 +77,13 @@ pub(crate) struct PendingLocationNavigation {
     pub(crate) web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
 }
 
-pub(crate) struct LocationNavigationSource {
-    pub(crate) initiator: crate::runtime::RendererNavigationInitiator,
-    pub(crate) initial_document_environment:
-        Option<crate::runtime::RendererCapturedDocumentEnvironment>,
+pub(crate) enum LocationNavigationSource {
+    Document {
+        initiator: crate::runtime::RendererNavigationInitiator,
+        initial_document_environment: Option<crate::runtime::RendererCapturedDocumentEnvironment>,
+    },
+    #[cfg(feature = "molio")]
+    AddressBar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +118,7 @@ impl PageScriptHost {
             return None;
         }
         let context = loader.fetch_context();
-        Some(LocationNavigationSource {
+        Some(LocationNavigationSource::Document {
             initiator: crate::runtime::RendererNavigationInitiator::new(
                 context.document_url().clone(),
                 context.request_origin(),
@@ -205,10 +210,15 @@ impl PageScriptHost {
         let handoff = self.top_level_navigation_handoff_tx.next_handoff();
         let reserved_service_worker_client =
             self.pending_reserved_service_worker_top_level_client_for_navigation(&url);
-        let (navigation_initiator, initial_document_environment) = source
-            .map_or((None, None), |source| {
-                (Some(source.initiator), source.initial_document_environment)
-            });
+        #[cfg(feature = "molio")]
+        let from_address_bar = matches!(source, Some(LocationNavigationSource::AddressBar));
+        let (navigation_initiator, initial_document_environment) = match source {
+            Some(LocationNavigationSource::Document {
+                initiator,
+                initial_document_environment,
+            }) => (Some(initiator), initial_document_environment),
+            _ => (None, None),
+        };
         self.pending_top_level_navigation = Some(PendingTopLevelNavigation::Location(Box::new(
             PendingLocationNavigation {
                 handoff,
@@ -222,6 +232,8 @@ impl PageScriptHost {
                 request_body,
                 request_headers,
                 browser_navigation_kind,
+                #[cfg(feature = "molio")]
+                from_address_bar,
                 navigation_initiator,
                 initial_document_environment,
                 entry_seed,
@@ -256,6 +268,8 @@ impl PageScriptHost {
                 request_body: None,
                 request_headers: Vec::new(),
                 browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
+                #[cfg(feature = "molio")]
+                from_address_bar: false,
                 navigation_initiator: None,
                 initial_document_environment: None,
                 entry_seed: None,

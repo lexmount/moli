@@ -92,7 +92,7 @@ impl LoadedFollowedLocationNavigation {
 
 pub(super) async fn load_followed_location_navigation(
     loader: &ResourceRequestClient,
-    initiator_url: Url,
+    initiator_url: Option<Url>,
     url: Url,
     request_method: String,
     request_body: Option<bytes::Bytes>,
@@ -144,7 +144,7 @@ pub(super) async fn load_followed_location_navigation(
         });
     }
     let request = build_followed_location_navigation_request(
-        &initiator_url,
+        initiator_url.as_ref(),
         &url,
         &request_method,
         request_body,
@@ -583,7 +583,7 @@ fn external_raw_document_body_from_materialized_response(
 }
 
 fn build_followed_location_navigation_request(
-    initiator_url: &Url,
+    initiator_url: Option<&Url>,
     url: &Url,
     request_method: &str,
     request_body: Option<bytes::Bytes>,
@@ -595,20 +595,25 @@ fn build_followed_location_navigation_request(
         let request = request
             .with_top_level_navigation_cookie_context()
             .with_browser_navigation_kind(browser_navigation_kind);
-        if browser_navigation_kind == BrowserNavigationRequestKind::AddressBar {
-            request
-                .with_request_origin(moli_url::WebOrigin::Opaque)
-                .without_inferred_referrer()
-        } else if let Some(initiator) = initiator {
+        if let Some(initiator) = initiator {
             initiator
                 .authorize_file_navigation(request)
                 .with_initiator_url(initiator.url())
                 .with_request_origin(initiator.origin())
                 .with_subresource_request_metadata(initiator.request_metadata())
-        } else {
+        } else if let Some(initiator_url) = initiator_url {
             request
                 .with_initiator_url(initiator_url)
                 .with_request_origin(moli_url::WebOrigin::from_url(initiator_url))
+        } else {
+            let request = request
+                .with_request_origin(moli_url::WebOrigin::Opaque)
+                .without_inferred_referrer();
+            #[cfg(feature = "molio")]
+            let request = request.with_cookie_context(
+                moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(request_method),
+            );
+            request
         }
     })
 }
@@ -679,7 +684,9 @@ impl PageVmFollowedNavigationRequest {
         loader: ResourceRequestClient,
         cancel: FetchCancelHandle,
     ) -> impl Future<Output = Result<LoadedFollowedLocationNavigation>> + use<> {
-        let initiator_url = self.initiator_url.clone();
+        let initiator_url = Some(self.initiator_url.clone());
+        #[cfg(feature = "molio")]
+        let initiator_url = initiator_url.filter(|_| !self.pending.from_address_bar);
         let url = self.pending.url.clone();
         let method = self.pending.request_method.clone();
         let body = self.pending.request_body.clone();
@@ -1794,7 +1801,7 @@ mod tests {
         let target_url = Url::parse("https://example.com/path/index.html?from=challenge").unwrap();
 
         let request = build_followed_location_navigation_request(
-            &initiator_url,
+            Some(&initiator_url),
             &target_url,
             "GET",
             None,
@@ -1838,7 +1845,7 @@ mod tests {
         let target_url = initiator_url.clone();
 
         let request = build_followed_location_navigation_request(
-            &initiator_url,
+            Some(&initiator_url),
             &target_url,
             "GET",
             None,
@@ -1869,7 +1876,7 @@ mod tests {
         let body = bytes::Bytes::from_static(b"answer=42");
 
         let request = build_followed_location_navigation_request(
-            &initiator_url,
+            Some(&initiator_url),
             &target_url,
             "POST",
             Some(body.clone()),
@@ -1900,7 +1907,7 @@ mod tests {
         for method in ["HEAD", "POST"] {
             let result = load_followed_location_navigation(
                 &loader,
-                initiator.clone(),
+                Some(initiator.clone()),
                 Url::parse("blob:https://navigation.test/unregistered").unwrap(),
                 method.to_owned(),
                 None,
@@ -1920,7 +1927,7 @@ mod tests {
         }
         let data = load_followed_location_navigation(
             &loader,
-            initiator,
+            Some(initiator),
             Url::parse("data:text/html,<p>payload</p>").unwrap(),
             "POST".to_owned(),
             Some(bytes::Bytes::from_static(b"upload")),

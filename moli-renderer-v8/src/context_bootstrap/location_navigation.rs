@@ -59,7 +59,8 @@ pub(crate) enum LocationNavigationKind {
 struct LocationNavigationOptions<'s> {
     source_element: Option<v8::Local<'s, v8::Object>>,
     user_initiated: bool,
-    browser_initiated: bool,
+    #[cfg(feature = "molio")]
+    from_address_bar: bool,
     dispatch_child_navigate_event_for_all_kinds: bool,
     force_exact_same_document_navigation: bool,
 }
@@ -228,7 +229,6 @@ pub(crate) fn queue_related_popup_navigation<'s>(
         current_url.as_str(),
         target,
         kind,
-        BrowserNavigationRequestKind::Navigate,
         navigate_event,
         Some(navigation_source),
     );
@@ -259,7 +259,7 @@ pub(crate) fn navigate_top_level_from_browser(
         kind,
         target,
         LocationNavigationOptions {
-            browser_initiated: true,
+            from_address_bar: true,
             ..Default::default()
         },
     );
@@ -400,7 +400,8 @@ fn navigate_location_object_with_options<'s>(
     let LocationNavigationOptions {
         source_element,
         user_initiated,
-        browser_initiated,
+        #[cfg(feature = "molio")]
+        from_address_bar,
         dispatch_child_navigate_event_for_all_kinds,
         force_exact_same_document_navigation,
     } = options;
@@ -439,18 +440,15 @@ fn navigate_location_object_with_options<'s>(
             return;
         }
     };
-    let request_kind = match kind {
-        LocationNavigationKind::Reload => BrowserNavigationRequestKind::Reload,
-        _ if browser_initiated && matches!(resolved.scheme(), "http" | "https") => {
-            BrowserNavigationRequestKind::AddressBar
-        }
-        _ => BrowserNavigationRequestKind::Navigate,
-    };
     // Freeze the incumbent Document before navigation events can run script.
-    // An address-bar request has no initiating Document.
-    let navigation_source = match request_kind {
-        BrowserNavigationRequestKind::AddressBar => None,
-        BrowserNavigationRequestKind::Reload if resolved.scheme() != "file" => None,
+    let navigation_source = match kind {
+        #[cfg(feature = "molio")]
+        LocationNavigationKind::Assign
+            if from_address_bar && matches!(resolved.scheme(), "http" | "https") =>
+        {
+            Some(LocationNavigationSource::AddressBar)
+        }
+        LocationNavigationKind::Reload if resolved.scheme() != "file" => None,
         _ => capture_location_navigation_source(scope, owner, &resolved),
     };
     if resolved.scheme() == "javascript" {
@@ -728,10 +726,11 @@ fn navigate_location_object_with_options<'s>(
     };
     if let Some(handle) = child_handle {
         let file_source = if resolved.scheme() == "file" {
-            let Some(source) = navigation_source else {
+            let Some(LocationNavigationSource::Document { initiator, .. }) = navigation_source
+            else {
                 return;
             };
-            Some(source.initiator)
+            Some(initiator)
         } else {
             None
         };
@@ -802,7 +801,6 @@ fn navigate_location_object_with_options<'s>(
         &current_href,
         resolved,
         kind,
-        request_kind,
         Some(LocationNavigateEvent {
             source_element,
             user_initiated,
@@ -825,7 +823,6 @@ fn navigate_top_level_cross_document_location<'s>(
     current_href: &str,
     resolved: url::Url,
     kind: LocationNavigationKind,
-    request_kind: BrowserNavigationRequestKind,
     navigate_event: Option<LocationNavigateEvent<'s>>,
     navigation_source: Option<LocationNavigationSource>,
 ) {
@@ -909,7 +906,11 @@ fn navigate_top_level_cross_document_location<'s>(
     unsafe { &mut *host_ptr }.record_pending_location_navigation_with_kind(
         resolved,
         entry_seed,
-        request_kind,
+        if matches!(kind, LocationNavigationKind::Reload) {
+            BrowserNavigationRequestKind::Reload
+        } else {
+            BrowserNavigationRequestKind::Navigate
+        },
         navigation_source,
     );
 }
@@ -1019,7 +1020,7 @@ fn capture_location_navigation_source<'s>(
         policy,
         target_sandbox,
     ) {
-        Ok(initial_document_environment) => Some(LocationNavigationSource {
+        Ok(initial_document_environment) => Some(LocationNavigationSource::Document {
             initiator,
             initial_document_environment,
         }),

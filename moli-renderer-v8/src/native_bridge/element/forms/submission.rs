@@ -1076,7 +1076,7 @@ fn submit_post_form_to_top_level_browsing_context(
         vec![("Content-Type".to_owned(), content_type)],
         None,
         moli_fetch::BrowserNavigationRequestKind::Navigate,
-        Some(crate::native_bridge::LocationNavigationSource {
+        Some(crate::native_bridge::LocationNavigationSource::Document {
             initiator,
             initial_document_environment: None,
         }),
