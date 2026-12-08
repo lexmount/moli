@@ -2134,9 +2134,10 @@ impl ScriptVm {
     ) -> bool {
         if self.current_main_world().is_none() {
             let host_ptr = (*self._context_host).as_ptr();
-            if ready.load_event_binding().is_some_and(|binding| {
-                !unsafe { &*host_ptr }.main_style_load_event_is_current(binding)
-            }) {
+            if ready
+                .load_event_binding()
+                .is_some_and(|binding| !unsafe { &*host_ptr }.style_load_event_is_current(binding))
+            {
                 return false;
             }
             let has_handler = ["onload", "onerror"].into_iter().any(|name| {
@@ -2152,9 +2153,10 @@ impl ScriptVm {
             }
         }
         self.with_main_world_document_scope(|scope, host_ptr, document_runtime| {
-            if ready.load_event_binding().is_some_and(|binding| {
-                !unsafe { &*host_ptr }.main_style_load_event_is_current(binding)
-            }) {
+            if ready
+                .load_event_binding()
+                .is_some_and(|binding| !unsafe { &*host_ptr }.style_load_event_is_current(binding))
+            {
                 return Ok(false);
             }
             Ok(document_runtime.dispatch_pending_style_load(scope, host_ptr, ready))

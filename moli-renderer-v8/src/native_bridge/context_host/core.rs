@@ -427,7 +427,6 @@ impl PageScriptHost {
             inert_document_execution_contexts: None,
             frame_parser_classic_scripts: FrameParserClassicScriptRunnerStore::default(),
             frame_parser_deferred_script_order: FrameParserDeferredScriptOrderStore::default(),
-            frame_document_stylesheets: FrameDocumentStylesheetStore::default(),
             child_document_script_schedulers: FrameDocumentScriptSchedulerStore::default(),
             child_document_parsers: ChildDocumentParserStore::default(),
             child_window_proxy_records: ChildWindowProxyRecords::default(),

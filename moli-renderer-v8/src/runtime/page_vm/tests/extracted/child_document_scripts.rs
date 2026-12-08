@@ -629,7 +629,7 @@ held.type = 'text/css';
                 .await;
                 assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "true");
                 css.release.send(true).unwrap();
-                apply_held_import_completion(&mut page_vm).await?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
                 assert!(!page_vm.vm_mut().document_runtime.has_pending_style_loads());
                 assert!(
                     !page_vm
@@ -698,7 +698,7 @@ globalThis.styleEvents = [];
                         .expect("the child must request the replacement import before the original completes")
                         .unwrap();
                     original.release.send(true).unwrap();
-                    apply_held_import_completion(&mut page_vm).await?;
+                    apply_stylesheet_networking_task(&mut page_vm).await?;
                     assert_eq!(page_vm.run_next_child_frame_task_source_for_semantic_test().await, None);
                     assert_eq!(page_vm.vm_mut().eval("ranChildScript")?, "false");
                     assert!(!page_vm.run_exact_selected_page_task_for_test(
@@ -710,7 +710,7 @@ globalThis.styleEvents = [];
                     original.release.send(true).unwrap();
                     "/held.css"
                 };
-                apply_held_import_completion(&mut page_vm).await?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
                 run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                     &mut page_vm,
                     ChildFrameSemanticTurnKind::DocumentScriptReady,
@@ -761,16 +761,6 @@ testFrame.srcdoc = `<head>
     )
     .await;
     run_expected_child_realm_materialization_for_wait(page_vm, "child style import").await;
-    Ok(())
-}
-
-async fn apply_held_import_completion(page_vm: &mut PageVm) -> anyhow::Result<()> {
-    let completion = take_child_stylesheet_test_completion(page_vm).await;
-    assert!(matches!(
-        completion.terminal(),
-        RendererPageResourceTerminal::ChildBlockingStylesheet { .. }
-    ));
-    page_vm.apply_selected_page_resource_completion_turn(completion)?;
     Ok(())
 }
 
@@ -829,7 +819,7 @@ globalThis.linkEvents = [];
                 tokio::time::timeout(Duration::from_secs(10), replacement.request)
                     .await.expect("the replacement stylesheet must be requested").unwrap();
                 original.release.send(true).unwrap();
-                apply_held_import_completion(&mut page_vm).await?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
                 assert_eq!(
                     page_vm.vm_mut().eval("testFrame.contentDocument.getElementById('held').sheet === null")?,
                     "true",
@@ -847,7 +837,7 @@ globalThis.linkEvents = [];
                 "/replacement.css"
             } else {
                 original.release.send(true).unwrap();
-                apply_held_import_completion(&mut page_vm).await?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
                 "/held.css"
             };
             let event = PageSelectedTaskTestSelector::DomManipulation(
@@ -914,24 +904,6 @@ async fn page_vm_child_parser_late_stylesheet_owners_retry_failed_responses() {
 async fn page_vm_child_parser_late_stylesheet_owners_reuse_fresh_responses_through_fetch() {
     for imports in [false, true] {
         child_parser_late_stylesheet_owner(imports, "max-age=3600", false).await;
-    }
-}
-
-async fn take_child_stylesheet_test_completion(
-    page_vm: &mut PageVm,
-) -> RendererPageResourceCompletion {
-    let queue = page_vm.page_resource_completion_queue();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        if let Some((_, completion)) = queue.pop_front() {
-            return completion;
-        }
-        tokio::time::timeout_at(
-            deadline,
-            page_vm.page_task_queue.wait_for_page_runtime_wake(),
-        )
-        .await
-        .expect("child stylesheet fixture must publish its completion");
     }
 }
 
@@ -1033,30 +1005,22 @@ async fn child_parser_late_stylesheet_owner(
             ).await;
             run_expected_child_realm_materialization_for_wait(&mut page_vm, "shared CSS realm").await;
 
-            let mut css = None;
-            let mut script = None;
-            for _ in 0..2 {
-                let completion = take_child_stylesheet_test_completion(&mut page_vm).await;
-                match completion.terminal() {
-                    RendererPageResourceTerminal::ChildBlockingStylesheet { .. } => css = Some(completion),
-                    RendererPageResourceTerminal::ChildClassicScript { .. } => script = Some(completion),
-                    other => panic!("unexpected shared stylesheet completion: {other:?}"),
-                }
-            }
             // Apply the CSS terminal while the parser is still stopped at hold.js.
             // The matching owner therefore cannot have joined before completion.
-            page_vm.apply_selected_page_resource_completion_turn(css.expect("CSS completion"))?;
+            apply_stylesheet_networking_task(&mut page_vm).await?;
+            dispatch_stylesheet_event(&mut page_vm, &loader, imports).await?;
             assert_eq!(page_vm.vm_mut().eval("__sharedStylesheetEvents.join('|')")?, "");
-            page_vm.apply_selected_page_resource_completion_turn(script.expect("script completion"))?;
+            tokio::time::timeout(Duration::from_secs(2), wait_for_typed_page_resource_completion(&mut page_vm)).await?;
+            let script = run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
+            assert_eq!(script.action.source(), RendererOwnerResourceActivitySource::ChildClassicScript);
             run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                 &mut page_vm, ChildFrameSemanticTurnKind::DocumentScriptReady, "release hold.js",
             ).await;
             assert_eq!(page_vm.vm_mut().eval("__sharedStylesheetEvents.join('|')")?, "hold");
             // Even a cache hit must enter Fetch and deliver its own completion
             // before the new matching owner can release the following script.
-            let later_css = take_child_stylesheet_test_completion(&mut page_vm).await;
-            assert!(matches!(later_css.terminal(), RendererPageResourceTerminal::ChildBlockingStylesheet { .. }));
-            page_vm.apply_selected_page_resource_completion_turn(later_css)?;
+            apply_stylesheet_networking_task(&mut page_vm).await?;
+            dispatch_stylesheet_event(&mut page_vm, &loader, imports).await?;
             run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                 &mut page_vm, ChildFrameSemanticTurnKind::DocumentScriptReady, "later stylesheet owner script",
             ).await;
@@ -1115,17 +1079,7 @@ async fn child_parser_link_completion_after_mutation(mutation: &'static str) {
 
             // Keep the old terminal out of the selected dispatcher until after
             // the element has changed. No wall-clock delay establishes order.
-            let queue = page_vm.page_resource_completion_queue();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            let old = loop {
-                if let Some((_, completion)) = queue.pop_front() {
-                    break completion;
-                }
-                tokio::time::timeout_at(deadline, wake_rx.recv()).await
-                    .expect("old stylesheet terminal must arrive")
-                    .expect("stylesheet owner wake route must stay open");
-            };
-            assert!(matches!(old.terminal(), RendererPageResourceTerminal::ChildBlockingStylesheet { .. }));
+            let old = take_stylesheet_networking_task(&mut page_vm).await;
             let action = match mutation {
                 "href" => "theme.href = 'data:text/css,:root%7B--new-sheet:current;%7D';",
                 "same-url" => "const original = theme.href; theme.href = 'data:text/css,:root%7B--new-sheet:current;%7D'; theme.href = original;",
@@ -1151,7 +1105,8 @@ async fn child_parser_link_completion_after_mutation(mutation: &'static str) {
                 }
                 assert_eq!(page_vm.vm_mut().eval("getComputedStyle(__staleFrame.contentDocument.documentElement).getPropertyValue('--new-sheet').trim()")?, "current");
             }
-            page_vm.apply_selected_page_resource_completion_turn(old)?;
+            let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(old)?;
+            assert_eq!(outcome.action.target_effect, PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner);
             assert_eq!(page_vm.vm_mut().eval("getComputedStyle(__staleFrame.contentDocument.documentElement).getPropertyValue('--old-sheet').trim()")?,
                 if mutation == "media" { "stale" } else { "" },
                 "only the element's current stylesheet processing can install a terminal: {mutation}");
@@ -1257,39 +1212,15 @@ async fn child_parser_stylesheet_media(media: &'static str, imports: bool, block
                     "HostLoad must not bypass a stylesheet-blocked parser"
                 );
 
-                let page_resource_queue = page_vm.page_resource_completion_queue();
-                let completion_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-                while !page_resource_queue.has_ready_completion() {
-                    tokio::time::timeout_at(
-                        completion_deadline,
-                        page_vm.page_task_queue.wait_for_page_runtime_wake(),
-                    )
-                    .await
-                    .expect("child stylesheet completion should arrive");
-                }
-                let (_, queued_completion) = page_resource_queue
-                    .pop_front()
-                    .expect("child stylesheet completion should remain queued");
-                let completion_owner = queued_completion.owner();
-                let completion = match queued_completion.into_terminal() {
-                    RendererPageResourceTerminal::ChildBlockingStylesheet { completion } => {
-                        completion
-                    }
-                    other => panic!("expected child stylesheet completion, got {other:?}"),
-                };
-                let root_document = page_vm.document_lifecycle.identity().document;
-                let completion = page_vm
-                    .apply_selected_page_resource_completion_turn(
-                        RendererPageResourceCompletion::child_blocking_stylesheet(
-                            root_document,
-                            completion,
-                        ),
-                    )?;
-                assert_eq!(completion.action.owner, completion_owner);
+                let terminal = take_stylesheet_networking_task(&mut page_vm).await;
+                let owner = terminal.owner();
+                let completion = page_vm.apply_selected_page_stylesheet_networking_turn(terminal)?;
+                assert_eq!(completion.action.owner, owner);
                 let events_after_completion = page_vm
                     .vm_mut()
                     .eval("__childParserStylesheetEvents.join('|')")?;
 
+                dispatch_stylesheet_event(&mut page_vm, &loader, imports).await?;
                 let mut followup_sources = Vec::new();
                 if blocks_scripts {
                 followup_sources.push(
@@ -1363,16 +1294,8 @@ async fn child_parser_stylesheet_media(media: &'static str, imports: bool, block
 
         assert_eq!(navigation_source, ChildFrameSemanticTurnKind::NavigationCommit);
         assert_eq!(
-            completion.action.source(),
-            RendererOwnerResourceActivitySource::ChildBlockingStylesheet
-        );
-        assert_eq!(
-            completion.action.document_effect,
-            PageResourceCompletionDocumentEffect::AppliedToCurrentOwner
-        );
-        assert_eq!(
-            completion.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            completion.action.target_effect,
+            PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner,
         );
         assert_eq!(
             events_after_completion, if blocks_scripts { "" } else { "script::loading" },

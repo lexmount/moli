@@ -55,6 +55,8 @@ impl PageVm {
                 // replacement parser.
                 if applied_to_current_owner
                     && completion_owner_is_still_current
+                    && self.vm().current_main_document_task_owner()
+                        == Some(completion_owner.document_owner())
                     && self
                         .vm()
                         .document_runtime

@@ -1496,30 +1496,6 @@ pub(super) struct ChildClassicScriptLoadCompletion {
 }
 
 #[derive(Debug)]
-pub(super) struct ChildBlockingStylesheetLoadCompletion {
-    pub(super) child_handle: NativeNodeId,
-    pub(super) owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    pub(super) signature: crate::DocumentBlockingStylesheetSignature,
-    pub(super) load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
-    pub(super) graph: std::sync::Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
-    pub(super) csp_violations: Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation>,
-}
-
-impl ChildBlockingStylesheetLoadCompletion {
-    pub(super) fn request_initiator_type(
-        &self,
-        request_url: &Url,
-    ) -> SubresourceRequestInitiatorType {
-        if matches!(&self.signature, crate::DocumentBlockingStylesheetSignature::Link { url, .. } if url == request_url)
-        {
-            SubresourceRequestInitiatorType::Parser
-        } else {
-            SubresourceRequestInitiatorType::Css
-        }
-    }
-}
-
-#[derive(Debug)]
 pub(super) struct ChildParserModuleRootFetchCompletion {
     target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
     request_id: crate::frame_owner_model::FrameRequestId,

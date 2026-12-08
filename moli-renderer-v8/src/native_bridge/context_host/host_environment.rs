@@ -347,10 +347,7 @@ impl PageScriptHost {
         Some(successful)
     }
 
-    pub(in crate::native_bridge::context_host) fn install_owner_live_stylesheet(
-        &mut self,
-        owner: DomHandle,
-    ) {
+    pub(crate) fn install_owner_live_stylesheet(&mut self, owner: DomHandle) {
         let dom_host: *const crate::dom::native::DomHost = self.dom_host();
         if self
             .style_engine
@@ -1209,19 +1206,14 @@ impl PageScriptHost {
             self.request_realtime_rendering_opportunity();
             let canceled_load_event_bindings =
                 unsafe { &mut *self.document_runtime }.invalidate_style_related_state(owner);
-            for binding in canceled_load_event_bindings {
-                let settled = self.settle_main_style_load_event(binding);
-                tracing::debug!(
-                    owner = ?binding.owner(),
-                    element = ?binding.element(),
-                    load_delay_token = ?binding.load_delay_token(),
-                    ?settled,
-                    "settled invalidated connected-style lease at CSSOM commit"
-                );
-            }
+            let changed_documents =
+                self.settle_revoked_stylesheet_loads(canceled_load_event_bindings);
             let host_ptr = self as *mut Self;
             unsafe { &mut *self.document_runtime }
                 .apply_inline_cssom_source_change_after_invalidation(host_ptr, owner);
+            for document in changed_documents {
+                self.stylesheet_blockers_changed(document, true);
+            }
             return true;
         }
         if self.style_engine.refresh_linked_live_stylesheet_with_host(

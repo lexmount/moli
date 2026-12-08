@@ -37,15 +37,35 @@ pub(crate) enum RendererPageStylesheetCompletion {
 pub(crate) struct RendererPageStylesheetNetworkingTask {
     owner: RendererPageStylesheetTaskOwner,
     completion: RendererPageStylesheetCompletion,
+    csp_violations: Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation>,
 }
 
 impl RendererPageStylesheetNetworkingTask {
+    #[cfg(test)]
+    pub(crate) fn live_import_for_test(
+        root: RendererDocumentToken,
+        document: FrameDocumentTaskOwner,
+        completion: LiveStylesheetImportLoadCompletion,
+    ) -> Self {
+        Self {
+            owner: RendererPageStylesheetTaskOwner::new(root, document),
+            completion: RendererPageStylesheetCompletion::LiveImport(completion),
+            csp_violations: Vec::new(),
+        }
+    }
+
     pub(crate) const fn owner(&self) -> RendererPageStylesheetTaskOwner {
         self.owner
     }
 
     pub(crate) fn into_completion(self) -> RendererPageStylesheetCompletion {
         self.completion
+    }
+
+    pub(crate) fn take_csp_violations(
+        &mut self,
+    ) -> Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation> {
+        std::mem::take(&mut self.csp_violations)
     }
 }
 
@@ -76,7 +96,7 @@ pub(crate) struct RendererPageStylesheetTaskRouteClosed;
 
 /// PageVm-stamped route pair for the two normative task-source classes used by
 /// stylesheet processing. It becomes useful only after it is bound to an exact
-/// main-Document epoch.
+/// Document epoch.
 #[derive(Clone, Debug)]
 pub(crate) struct RendererPageStylesheetTaskSender {
     networking: RendererPageNetworkingRoute,
@@ -108,7 +128,7 @@ impl RendererPageStylesheetTaskSender {
     }
 }
 
-/// Producer bound to one exact main Document.
+/// Producer bound to one exact Document in the Page.
 ///
 /// Async fetches clone this value at start. Rebinding the current Document
 /// therefore cannot retarget an already-running fetch to its replacement.
@@ -133,23 +153,17 @@ impl RendererPageStylesheetTaskProducer {
         self.send_networking_completion(RendererPageStylesheetCompletion::Connected(completion))
     }
 
-    pub(crate) fn send_linked_import_completion(
-        &self,
-        completion: LinkedStylesheetImportGraphCompletion,
-    ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
-        self.send_networking_completion(RendererPageStylesheetCompletion::LinkedImport(completion))
-    }
-
-    pub(crate) fn send_live_import_completion(
-        &self,
-        completion: LiveStylesheetImportLoadCompletion,
-    ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
-        self.send_networking_completion(RendererPageStylesheetCompletion::LiveImport(completion))
-    }
-
     fn send_networking_completion(
         &self,
         completion: RendererPageStylesheetCompletion,
+    ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
+        self.send_networking_completion_with_csp(completion, Vec::new())
+    }
+
+    pub(crate) fn send_networking_completion_with_csp(
+        &self,
+        completion: RendererPageStylesheetCompletion,
+        csp_violations: Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation>,
     ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
         self.sender
             .networking
@@ -157,6 +171,7 @@ impl RendererPageStylesheetTaskProducer {
                 RendererPageStylesheetNetworkingTask {
                     owner: self.owner,
                     completion,
+                    csp_violations,
                 },
             ))
             .map_err(|_| RendererPageStylesheetTaskRouteClosed)

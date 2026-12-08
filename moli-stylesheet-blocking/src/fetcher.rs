@@ -301,6 +301,15 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
         false
     }
 
+    /// An owner-specific route can take the completion before it reaches the
+    /// store's default publisher.
+    fn publish_completion(
+        &self,
+        completion: crate::StylesheetCompletion,
+    ) -> Option<crate::StylesheetCompletion> {
+        Some(completion)
+    }
+
     fn spawn_stylesheet_task(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>);
 
     fn fetch_stylesheet_resource(
@@ -365,16 +374,19 @@ pub struct StylesheetFetchIdentity(usize);
 
 #[derive(Debug)]
 struct StylesheetFetchRequest {
+    resource_cache_scope: u64,
     document_url: Url,
     key: StylesheetResourceKey,
     options: StylesheetFetchOptions,
     start_unix_millis: f64,
+    transport_finished: AtomicBool,
     terminal: OnceLock<Arc<StylesheetFetchTerminal>>,
     physical_observation_emitted: AtomicBool,
 }
 
 impl StylesheetFetch {
     pub(crate) fn new(
+        resource_cache_scope: u64,
         document_url: Url,
         request_url: Url,
         options: StylesheetFetchOptions,
@@ -382,10 +394,12 @@ impl StylesheetFetch {
     ) -> Self {
         let key = options.resource_key(request_url);
         Self(Arc::new(StylesheetFetchRequest {
+            resource_cache_scope,
             document_url,
             key,
             options,
             start_unix_millis,
+            transport_finished: AtomicBool::new(false),
             terminal: OnceLock::new(),
             physical_observation_emitted: AtomicBool::new(false),
         }))
@@ -401,6 +415,24 @@ impl StylesheetFetch {
 
     pub fn document_url(&self) -> &Url {
         &self.0.document_url
+    }
+
+    pub fn resource_cache_scope(&self) -> u64 {
+        self.0.resource_cache_scope
+    }
+
+    /// A link can keep its physical load shareable while its imports are
+    /// fetching, even after the root response has been published.
+    pub fn mark_transport_pending(&self) {
+        self.0.transport_finished.store(false, Ordering::Release);
+    }
+
+    pub fn mark_transport_finished(&self) {
+        self.0.transport_finished.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn transport_is_finished(&self) -> bool {
+        self.0.transport_finished.load(Ordering::Acquire)
     }
 
     pub(crate) fn request_url(&self) -> &Url {

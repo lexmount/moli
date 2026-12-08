@@ -1,8 +1,7 @@
 use crate::module_script_continuation::MainParserDeferredClassicSourceLoadCompletion;
 use crate::runtime::{RendererDocumentToken, RendererOwnerResourceActivitySource};
 use crate::types::{
-    AsyncSubresourceFetchEvent, ChildBlockingStylesheetLoadCompletion,
-    ChildClassicScriptLoadCompletion, ChildDocumentLoadCompletion,
+    AsyncSubresourceFetchEvent, ChildClassicScriptLoadCompletion, ChildDocumentLoadCompletion,
     ChildDynamicImportFetchCompletion, ChildModuleDependencyFetchCompletion,
     ChildModulepreloadFetchCompletion, ChildParserModuleRootFetchCompletion,
     DocumentWriteExternalScriptLoadCompletion, PopupClassicScriptLoadCompletion,
@@ -42,9 +41,6 @@ pub(crate) enum RendererPageResourceTerminal {
     },
     ChildClassicScript {
         completion: ChildClassicScriptLoadCompletion,
-    },
-    ChildBlockingStylesheet {
-        completion: ChildBlockingStylesheetLoadCompletion,
     },
     ChildParserModuleRootFetch {
         completion: Box<ChildParserModuleRootFetchCompletion>,
@@ -159,16 +155,6 @@ impl RendererPageResourceCompletion {
             terminal: RendererPageResourceTerminal::AsyncSubresource {
                 event: Box::new(event),
             },
-        }
-    }
-
-    pub(crate) fn child_blocking_stylesheet(
-        root_document: RendererDocumentToken,
-        completion: ChildBlockingStylesheetLoadCompletion,
-    ) -> Self {
-        Self {
-            root_document,
-            terminal: RendererPageResourceTerminal::ChildBlockingStylesheet { completion },
         }
     }
 
@@ -317,13 +303,6 @@ impl RendererPageResourceCompletion {
                     completion.owner,
                 )
             }
-            RendererPageResourceTerminal::ChildBlockingStylesheet { completion } => {
-                RendererPageResourceCompletionOwner::child_document(
-                    self.root_document,
-                    completion.child_handle,
-                    completion.owner,
-                )
-            }
             RendererPageResourceTerminal::ChildParserModuleRootFetch { completion } => {
                 RendererPageResourceCompletionOwner::child_module_fetch(
                     self.root_document,
@@ -394,9 +373,6 @@ impl RendererPageResourceCompletion {
             }
             RendererPageResourceTerminal::ChildClassicScript { .. } => {
                 RendererOwnerResourceActivitySource::ChildClassicScript
-            }
-            RendererPageResourceTerminal::ChildBlockingStylesheet { .. } => {
-                RendererOwnerResourceActivitySource::ChildBlockingStylesheet
             }
             RendererPageResourceTerminal::ChildParserModuleRootFetch { .. }
             | RendererPageResourceTerminal::ChildModuleDependencyFetch { .. }

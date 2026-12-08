@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use crate::frame_owner_model::MainDocumentStyleLoadEventBinding;
+use crate::frame_owner_model::DocumentStyleLoadEventBinding;
 use crate::module_runtime::NativeModulepreloadLinkClient;
 
 use super::{ConnectedLoadOperation, DomHandle, LinkStyleState};
@@ -70,6 +70,10 @@ pub(in crate::document_runtime) struct StylesheetOwnerRuntimeStates {
 }
 
 impl StylesheetOwnerRuntimeStates {
+    pub(super) fn owners(&self) -> impl Iterator<Item = DomHandle> + '_ {
+        self.by_owner.keys().copied()
+    }
+
     pub(in crate::document_runtime) fn install_pending_operation(
         &mut self,
         operation: Arc<ConnectedLoadOperation>,
@@ -283,7 +287,6 @@ impl StylesheetOwnerRuntimeStates {
         self.remove_owner_if_empty(owner);
     }
 
-    #[cfg(test)]
     pub(in crate::document_runtime) fn remove_owner(&mut self, owner: DomHandle) {
         self.by_owner.remove(&owner);
     }
@@ -329,7 +332,7 @@ impl StylesheetOwnerRuntimeStates {
     pub(in crate::document_runtime) fn cancelable_load_event_bindings(
         &self,
         owner: DomHandle,
-    ) -> Vec<MainDocumentStyleLoadEventBinding> {
+    ) -> Vec<DocumentStyleLoadEventBinding> {
         let Some(state) = self.by_owner.get(&owner) else {
             return Vec::new();
         };

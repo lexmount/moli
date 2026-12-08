@@ -183,16 +183,39 @@ impl DocumentRuntime {
         let client_id = host.service_worker_client_id_for_subresource_owner(scope);
         let service_worker =
             loader.service_worker_context(host.browser_context_runtime(), client_id);
-        crate::stylesheet_blocking::RendererStylesheetFetcher::new(loader, Some(service_worker))
-            .with_quirks_mode(
-                host.dom_host()
-                    .owner_document_handle(owner)
-                    .and_then(|document| host.dom_host().node(document))
-                    .and_then(Node::as_document)
-                    .map(|document| document.quirks_mode())
-                    .unwrap_or(style::context::QuirksMode::NoQuirks),
-            )
-            .with_request_initiator_type(request_initiator_type)
+        let fetcher = crate::stylesheet_blocking::RendererStylesheetFetcher::new(
+            loader,
+            Some(service_worker),
+        )
+        .with_quirks_mode(
+            host.dom_host()
+                .owner_document_handle(owner)
+                .and_then(|document| host.dom_host().node(document))
+                .and_then(Node::as_document)
+                .map(|document| document.quirks_mode())
+                .unwrap_or(style::context::QuirksMode::NoQuirks),
+        )
+        .with_request_initiator_type(request_initiator_type);
+        if let crate::native_bridge::OwnerDispatchScope::Child(child) = scope
+            && let Some(owner) = host.current_child_document_task_owner(child)
+            && let Some(csp) = host.stylesheet_fetch_csp_context_for_owner(scope)
+        {
+            return fetcher.with_csp_context(csp).with_child_task_producer(
+                self.stylesheet_lifecycle.task_sender.bind_producer(owner),
+            );
+        }
+        fetcher
+    }
+
+    pub(super) fn stylesheet_completion_producer(
+        &self,
+        fetcher: &crate::stylesheet_blocking::RendererStylesheetFetcher,
+    ) -> crate::page_task_queue::RendererPageStylesheetTaskProducer {
+        fetcher
+            .child_task_producer()
+            .or(self.stylesheet_lifecycle.task_producer.as_ref())
+            .expect("stylesheet processing requires a bound Page task producer")
+            .clone()
     }
 
     pub(super) fn speculative_stylesheet_fetcher(
@@ -241,7 +264,9 @@ impl DocumentRuntime {
         self.pending_devtools_dom_mutations.extend(mutations);
     }
     pub(crate) fn has_all_blocking_stylesheets_resolved(&self) -> bool {
-        !self.stylesheet_lifecycle.fetches.has_any_pending_entries()
+        self.pending_stylesheet_operations_for_document(self.document_handle())
+            .next()
+            .is_none()
     }
 
     pub(crate) fn open_document(&mut self) {

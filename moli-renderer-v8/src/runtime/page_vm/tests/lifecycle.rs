@@ -3386,63 +3386,17 @@ document.body.appendChild(replacementFrame);
                     );
                     assert!(page_vm.vm_mut().take_network_output().is_empty());
 
-                    let request_url = Url::parse("https://old-document.test/child.css").unwrap();
-                    let graph = Arc::new(
-                        crate::stylesheet_blocking::StylesheetImportGraphFetchResult::new(
-                            false,
-                            vec![crate::stylesheet_blocking::StylesheetImportNetworkResult::new(
-                                request_url.clone(),
-                                0.0,
-                                crate::stylesheet_blocking::StylesheetFetchTerminal::network_error(
-                                    "retired child stylesheet failed",
-                                ),
-                            )],
-                        ),
+                    let task = RendererPageStylesheetNetworkingTask::live_import_for_test(
+                        old_root_document,
+                        old_child_owner,
+                        crate::document_runtime::LiveStylesheetImportLoadCompletion::for_test(Vec::new()),
                     );
-                    queue.enqueue_local_for_test(
-                        RendererPageResourceCompletion::child_blocking_stylesheet(
-                            old_root_document,
-                            ChildBlockingStylesheetLoadCompletion {
-                                csp_violations: Vec::new(),
-                                load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId(1),
-                                child_handle: old_child_handle,
-                                owner: old_child_owner,
-                                signature: crate::DocumentBlockingStylesheetSignature::Link {
-                                    url: request_url,
-                                    options: Default::default(),
-                                },
-                                graph,
-                            },
-                        ),
-                    );
-                    let child_outcome = page_vm
-                        .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
-                        .expect("late old child terminal should consume one bounded turn");
+                    let stylesheet_owner = task.owner();
+                    let child_outcome = page_vm.apply_selected_page_stylesheet_networking_turn(task)?;
+                    assert_eq!(child_outcome.action.owner, stylesheet_owner);
                     assert_eq!(
-                        child_outcome.action,
-                        PageResourceCompletionTurnAction {
-                            source: RendererOwnerResourceActivitySource::ChildBlockingStylesheet,
-                            owner: RendererPageResourceCompletionOwner::child_document(
-                                old_root_document,
-                                old_child_handle,
-                                old_child_owner,
-                            ),
-                            document_effect:
-                                PageResourceCompletionDocumentEffect::DiscardedStaleOwner {
-                                    current_owner: Some(
-                                        RendererPageResourceCompletionOwner::child_document(
-                                            replacement_root_document,
-                                            replacement_child_handle,
-                                            replacement_child_owner,
-                                        ),
-                                    ),
-                                },
-                            body_activity:
-                                PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
-                            post_checkpoint_effect:
-                                PageResourceCompletionPostCheckpointEffect::None,
-                            output_effect: PageResourceCompletionOutputEffect::None,
-                        }
+                        child_outcome.action.target_effect,
+                        PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner,
                     );
                     assert_eq!(
                         page_vm.vm().subresource_activity_epoch(),

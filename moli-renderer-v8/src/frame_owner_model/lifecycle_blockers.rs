@@ -198,7 +198,6 @@ mod tests {
     fn invalidation_settles_every_resource_kind_without_a_new_gate_transition() {
         let reasons = [
             DocumentLoadDelayReason::AsyncClassicScript,
-            DocumentLoadDelayReason::BlockingStylesheet,
             DocumentLoadDelayReason::StylesheetSubresource,
             DocumentLoadDelayReason::ParserDeferredScript,
             DocumentLoadDelayReason::AsyncModuleScript,

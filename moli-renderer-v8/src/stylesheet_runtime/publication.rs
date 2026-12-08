@@ -2,7 +2,7 @@
 
 use super::{
     DocumentRuntime, PageScriptHost, StylesheetLinkClientTerminal,
-    blocking_import_graph::ReadyBlockingStyleImportGraph,
+    blocking_import_graph::ReadyStyleImportGraph,
 };
 use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
@@ -16,7 +16,7 @@ use std::collections::HashSet;
 pub(crate) struct ReadyStylesheetPublication {
     network_results: Vec<ConnectedLoadNetworkResult>,
     client_terminals: Vec<StylesheetLinkClientTerminal>,
-    blocking_import_graphs: Vec<ReadyBlockingStyleImportGraph>,
+    ready_import_graphs: Vec<ReadyStyleImportGraph>,
 }
 
 impl DocumentRuntime {
@@ -40,17 +40,17 @@ impl DocumentRuntime {
         self.drain_blocking_stylesheet_completions();
         let network_results = self.take_ready_stylesheet_network_results();
         let client_terminals = self.take_ready_stylesheet_link_client_terminals();
-        let blocking_import_graphs = self.take_ready_blocking_style_import_graphs();
+        let ready_import_graphs = self.take_ready_style_import_graphs();
         if network_results.is_empty()
             && client_terminals.is_empty()
-            && blocking_import_graphs.is_empty()
+            && ready_import_graphs.is_empty()
         {
             return None;
         }
         Some(ReadyStylesheetPublication {
             network_results,
             client_terminals,
-            blocking_import_graphs,
+            ready_import_graphs,
         })
     }
 
@@ -60,7 +60,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
     ) {
         if let Some(publication) = self.take_ready_stylesheet_publication() {
-            self.publish_stylesheet_results_in_current_scope(scope, host_ptr, publication);
+            self.publish_stylesheet_results_in_current_scope(scope, host_ptr, None, publication);
         }
     }
 
@@ -80,12 +80,13 @@ impl DocumentRuntime {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
+        network_owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
         publication: ReadyStylesheetPublication,
     ) {
         let ReadyStylesheetPublication {
             network_results: results,
             client_terminals,
-            blocking_import_graphs,
+            ready_import_graphs,
         } = publication;
         let optional_resource_fetch_mask = self.current_document_resource_loader().map_or(
             crate::protocol_types::OptionalResourceFetchMask::NONE,
@@ -207,6 +208,9 @@ impl DocumentRuntime {
                 // current document after its exact owner/root authority was
                 // revoked.
                 if has_stylesheet_install_authority && validated_response.is_some() {
+                    let document = source_owners
+                        .first()
+                        .and_then(|owner| host.dom_host().owner_document_handle(*owner));
                     for resource in
                         crate::css_resource_urls::stylesheet_load_blocking_font_resources(
                             &stylesheet_text,
@@ -214,13 +218,15 @@ impl DocumentRuntime {
                             optional_resource_fetch_mask,
                         )
                     {
-                        let Some(binding) =
-                            host.accept_current_main_stylesheet_subresource_load_delay()
-                        else {
+                        let Some(binding) = document.and_then(|document| {
+                            host.accept_current_stylesheet_subresource_load_delay_for_document(
+                                document,
+                            )
+                        }) else {
                             tracing::debug!(
                                 url = ?resource.request_url(),
                                 kind = ?resource.kind(),
-                                "skipping stylesheet subresource for stale main document owner"
+                                "skipping stylesheet subresource for a retired document"
                             );
                             continue;
                         };
@@ -237,7 +243,7 @@ impl DocumentRuntime {
         for parsed in parsed_responses {
             parsed.discard();
         }
-        for blocking_import_graph in blocking_import_graphs {
+        for blocking_import_graph in ready_import_graphs {
             let (source, roots, graph) = blocking_import_graph.into_parts();
             let mut successful = graph.successful();
             let expected_root_count = roots.len();
@@ -251,7 +257,10 @@ impl DocumentRuntime {
             successful &= !roots.is_empty() && roots.len() == expected_root_count;
             let responses =
                 crate::document_runtime::live_stylesheet_import_responses(graph.as_ref());
-            if !roots.is_empty() {
+            if let Some(document) = roots
+                .first()
+                .and_then(|root| host.dom_host().owner_document_handle(root.owner))
+            {
                 for response in &responses {
                     if !response.successful {
                         continue;
@@ -263,8 +272,10 @@ impl DocumentRuntime {
                             optional_resource_fetch_mask,
                         )
                     {
-                        let Some(binding) =
-                            host.accept_current_main_stylesheet_subresource_load_delay()
+                        let Some(binding) = host
+                            .accept_current_stylesheet_subresource_load_delay_for_document(
+                                document,
+                            )
                         else {
                             continue;
                         };
@@ -273,14 +284,13 @@ impl DocumentRuntime {
                 }
             }
             for root in roots {
-                match host.install_and_refresh_live_stylesheet_import_graph(root, &responses) {
-                    Some(graph_successful) => {
-                        successful &= graph_successful;
-                    }
-                    None => successful = false,
-                }
+                // The fetch graph decides load/error. CSSOM can drop cyclic
+                // edges even when every admitted import loaded successfully.
+                successful &= host
+                    .install_and_refresh_live_stylesheet_import_graph(root, &responses)
+                    .is_some();
             }
-            self.complete_ready_blocking_style_import_graph(source, successful, graph);
+            self.complete_ready_style_import_graph(source, successful, graph);
         }
         self.settle_stylesheet_link_clients_in_current_scope(scope, host_ptr, client_terminals);
         self.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
@@ -289,7 +299,11 @@ impl DocumentRuntime {
             host_ptr,
             css_subresources,
         );
-        if !performance_entries.is_empty() {
+        if let Some(owner) = network_owner
+            && host.current_main_document_task_owner() != Some(owner)
+        {
+            host.record_stylesheet_resource_timing_for_child(scope, owner, performance_entries);
+        } else if !performance_entries.is_empty() {
             // A borrowed document.write method can enter from another realm.
             // Resource Timing belongs to the Window that owns these fetches.
             let context = unsafe { &*host_ptr }

@@ -31,13 +31,13 @@ use crate::runtime::{
 use crate::types::{
     AsyncSubresourceFetchCompletion, AsyncSubresourceFetchEvent,
     AsyncSubresourceFetchResponseFilter, AsyncSubresourceFetchResult,
-    ChildBlockingStylesheetLoadCompletion, ChildClassicScriptLoadCompletion,
-    ChildDocumentLoadCompletion, ChildModuleDependencyFetchCompletion,
-    ChildModulepreloadFetchCompletion, ChildParserModuleRootFetchCompletion, NetworkBodySourceId,
-    PendingSubresourceAuthInfo, PendingSubresourceAuthState, PendingSubresourceContinuation,
-    PendingSubresourceContinueEvent, PendingSubresourceFetchState, PendingSubresourceResponseInfo,
-    PendingSubresourceResponseState, PopupClassicScriptLoadCompletion, PopupDocumentLoadCompletion,
-    RunningSubresourceFetchState, StreamingSubresourceFetchState, SubresourceNetworkRequestHandle,
+    ChildClassicScriptLoadCompletion, ChildDocumentLoadCompletion,
+    ChildModuleDependencyFetchCompletion, ChildModulepreloadFetchCompletion,
+    ChildParserModuleRootFetchCompletion, NetworkBodySourceId, PendingSubresourceAuthInfo,
+    PendingSubresourceAuthState, PendingSubresourceContinuation, PendingSubresourceContinueEvent,
+    PendingSubresourceFetchState, PendingSubresourceResponseInfo, PendingSubresourceResponseState,
+    PopupClassicScriptLoadCompletion, PopupDocumentLoadCompletion, RunningSubresourceFetchState,
+    StreamingSubresourceFetchState, SubresourceNetworkRequestHandle,
     SubresourceRequestInitiatorType, SubresourceResourceType, SubresourceResponseBody,
 };
 use crate::util::v8_string;

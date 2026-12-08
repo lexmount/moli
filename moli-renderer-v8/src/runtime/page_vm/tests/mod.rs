@@ -33,8 +33,9 @@ use crate::page_resource_completion::{
 };
 use crate::page_task_queue::{
     PageMainDocumentRuntimeActionKind, PageMainDocumentRuntimeTargetEffect,
-    PageModulepreloadStartDocumentEffect, PageTask, RendererPageModulepreloadStartOwner,
-    RendererPageNetworkingSource,
+    PageModulepreloadStartDocumentEffect, PageStylesheetNetworkingTargetEffect, PageTask,
+    RendererPageModulepreloadStartOwner, RendererPageNetworkingSource,
+    RendererPageStylesheetNetworkingTask,
 };
 use crate::page_task_queue::{PostParseLifecycleWork, PostParsePageOwnedWork};
 use crate::parser::HtmlParser;
@@ -49,14 +50,14 @@ use crate::runtime::{
 };
 use crate::script_vm::{PostParseLifecycleAdvance, PostParseLifecycleCompletionAction};
 use crate::types::{
-    ChildBlockingStylesheetLoadCompletion, ChildClassicScriptLoadCompletion,
-    ChildDynamicImportFetchCompletion, ChildModuleDependencyFetchCompletion,
-    ChildModulepreloadFetchCompletion, ChildParserModuleRootFetchCompletion,
-    ModuleGraphFetchCompletion, ModuleGraphFetchOrdering, ModuleGraphFetchRequester, ScriptKind,
-    ScriptMode, ScriptNetworkOutput, ScriptNetworkOutputItem, ScriptObservableOutput,
-    ScriptObservableOutputItem, ScriptRun, ScriptRunOutcome, ScriptSkipReason, ScriptSourceKind,
-    SubresourceBodyFinishedResult, SubresourceNetworkRecord, SubresourceRequestInitiatorType,
-    WebSocketLifecycleEvent, WebSocketNetworkEvent,
+    ChildClassicScriptLoadCompletion, ChildDynamicImportFetchCompletion,
+    ChildModuleDependencyFetchCompletion, ChildModulepreloadFetchCompletion,
+    ChildParserModuleRootFetchCompletion, ModuleGraphFetchCompletion, ModuleGraphFetchOrdering,
+    ModuleGraphFetchRequester, ScriptKind, ScriptMode, ScriptNetworkOutput,
+    ScriptNetworkOutputItem, ScriptObservableOutput, ScriptObservableOutputItem, ScriptRun,
+    ScriptRunOutcome, ScriptSkipReason, ScriptSourceKind, SubresourceBodyFinishedResult,
+    SubresourceNetworkRecord, SubresourceRequestInitiatorType, WebSocketLifecycleEvent,
+    WebSocketNetworkEvent,
 };
 use crate::types::{SubresourceNetworkOutcome, SubresourceResourceType};
 use moli_fetch::FetchConfig;
@@ -195,6 +196,53 @@ fn has_ready_runtime_script_continuation_for_test(page_vm: &PageVm) -> bool {
 
 pub(super) fn test_page_vm() -> PageVm {
     test_page_vm_with_config(FetchConfig::default(), Vec::new())
+}
+
+async fn take_stylesheet_networking_task(
+    page_vm: &mut PageVm,
+) -> RendererPageStylesheetNetworkingTask {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(task) = page_vm.take_stylesheet_networking_body_task_for_test() {
+            return task;
+        }
+        tokio::time::timeout_at(
+            deadline,
+            page_vm.page_task_queue.wait_for_page_runtime_wake(),
+        )
+        .await
+        .expect("stylesheet Networking task should arrive");
+    }
+}
+
+async fn apply_stylesheet_networking_task(page_vm: &mut PageVm) -> anyhow::Result<()> {
+    let task = take_stylesheet_networking_task(page_vm).await;
+    let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(task)?;
+    assert_eq!(
+        outcome.action.target_effect,
+        PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner
+    );
+    Ok(())
+}
+
+async fn dispatch_stylesheet_event(
+    page_vm: &mut PageVm,
+    loader: &crate::network::ResourceRequestClient,
+    inline: bool,
+) -> anyhow::Result<()> {
+    let selector = if inline {
+        PageSelectedTaskTestSelector::StyleElementEvent
+    } else {
+        PageSelectedTaskTestSelector::DomManipulation(
+            PageDomManipulationTestFamily::ConnectedStyleEvent,
+        )
+    };
+    assert!(
+        page_vm
+            .run_exact_selected_page_task_for_test(selector, loader)
+            .await?
+    );
+    Ok(())
 }
 
 async fn park_current_document_websocket_for_test(

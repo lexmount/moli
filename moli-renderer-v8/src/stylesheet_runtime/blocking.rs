@@ -169,11 +169,7 @@ impl DocumentRuntime {
             self.note_discovered_document_owned_stylesheet_inputs(inputs.iter());
         loop {
             self.drain_blocking_stylesheet_completions();
-            if !self
-                .stylesheet_lifecycle
-                .fetches
-                .blocks_script(&self.dom_host, target_node_id)
-            {
+            if !self.main_stylesheets_block_script(&self.dom_host, target_node_id) {
                 return completed_clients;
             }
             if !self
@@ -237,9 +233,8 @@ impl DocumentRuntime {
         }
         self.drain_blocking_stylesheet_completions();
         while self
-            .stylesheet_lifecycle
-            .fetches
-            .blocks_on_signatures(signatures.iter())
+            .pending_stylesheet_operations_for_document(self.document_handle())
+            .any(|operation| signatures.contains(operation.signature()))
         {
             let arrived = self
                 .stylesheet_lifecycle
@@ -260,9 +255,20 @@ impl DocumentRuntime {
     ) -> bool {
         self.note_discovered_blocking_stylesheets(document);
         self.drain_blocking_stylesheet_completions();
+        self.main_stylesheets_block_script(document, node_id)
+    }
+
+    pub(in crate::document_runtime) fn main_stylesheets_block_script(
+        &self,
+        document: &(impl StylesheetBlockingReadView + ?Sized),
+        node_id: NodeId,
+    ) -> bool {
+        let resource_scope = self
+            .current_document_resource_loader()
+            .map(|loader| loader.identity().value());
         self.stylesheet_lifecycle
             .fetches
-            .blocks_script(document, node_id)
+            .blocks_script_in_scope(document, node_id, resource_scope)
     }
 
     #[cfg(test)]
@@ -272,9 +278,8 @@ impl DocumentRuntime {
     ) -> bool {
         let signatures = signatures.into_iter().cloned().collect::<Vec<_>>();
         self.drain_blocking_stylesheet_completions();
-        self.stylesheet_lifecycle
-            .fetches
-            .blocks_on_signatures(signatures.iter())
+        self.pending_stylesheet_operations_for_document(self.document_handle())
+            .any(|operation| signatures.contains(operation.signature()))
     }
 
     /// Whether a parser-owned script must still wait for one of the blocking
@@ -289,15 +294,15 @@ impl DocumentRuntime {
         if signatures.is_empty() {
             return false;
         }
-        self.stylesheet_lifecycle
-            .fetches
-            .blocks_on_signatures(signatures.iter())
+        self.pending_stylesheet_operations_for_document(self.document_handle())
+            .any(|operation| signatures.contains(operation.signature()))
             || self
                 .stylesheet_lifecycle
                 .owner_states
                 .link_states()
                 .any(|(owner, state)| {
-                    state.blocks_parser_scripts()
+                    self.dom_host.owner_document_handle(owner) == Some(self.document_handle())
+                        && state.blocks_parser_scripts()
                         && self
                             .stylesheet_lifecycle
                             .fetches
@@ -344,21 +349,42 @@ impl DocumentRuntime {
     }
 
     pub(super) fn parser_blocking_stylesheet_release_is_ready(&self) -> bool {
-        !self.stylesheet_lifecycle.fetches.has_any_pending_entries()
-            && !self.has_pending_parser_blocking_link()
+        self.parser_blocking_stylesheets_ready_for_document(self.document_handle())
     }
 
-    fn has_pending_parser_blocking_link(&self) -> bool {
+    pub(in crate::document_runtime) fn pending_stylesheet_operations_for_document(
+        &self,
+        document: DomHandle,
+    ) -> impl Iterator<Item = &crate::stylesheet_blocking::StylesheetBlockingOperation> {
         self.stylesheet_lifecycle
-            .owner_states
-            .link_states()
-            .any(|(owner, state)| {
-                state.blocks_parser_scripts()
-                    && self.stylesheet_lifecycle.fetches.owns_blocking_link_fetch(
-                        NodeId::new(owner.index()),
-                        state.active_load().fetch(),
-                    )
+            .fetches
+            .pending_operations()
+            .filter(move |operation| {
+                self.dom_host
+                    .owner_document_handle(DomHandle::new(operation.node_id().index()))
+                    == Some(document)
             })
+    }
+
+    pub(crate) fn parser_blocking_stylesheets_ready_for_document(
+        &self,
+        document: DomHandle,
+    ) -> bool {
+        self.pending_stylesheet_operations_for_document(document)
+            .next()
+            .is_none()
+            && !self
+                .stylesheet_lifecycle
+                .owner_states
+                .link_states()
+                .any(|(owner, state)| {
+                    self.dom_host.owner_document_handle(owner) == Some(document)
+                        && state.blocks_parser_scripts()
+                        && self.stylesheet_lifecycle.fetches.owns_blocking_link_fetch(
+                            NodeId::new(owner.index()),
+                            state.active_load().fetch(),
+                        )
+                })
     }
 
     pub(super) fn request_parser_if_stylesheet_blockers_released(&self, had_pending_blocker: bool) {

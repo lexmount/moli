@@ -36,6 +36,7 @@ pub(crate) struct RendererStylesheetFetcher {
     link_preload: bool,
     poll_data_url_on_admission: bool,
     csp_context: Option<crate::content_security_policy::StylesheetFetchCspContext>,
+    child_task_producer: Option<crate::page_task_queue::RendererPageStylesheetTaskProducer>,
     request_initiator_type: SubresourceRequestInitiatorType,
     quirks_mode: style::context::QuirksMode,
 }
@@ -83,6 +84,7 @@ impl RendererStylesheetFetcher {
             link_preload: false,
             poll_data_url_on_admission: false,
             csp_context: None,
+            child_task_producer: None,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             quirks_mode: style::context::QuirksMode::NoQuirks,
         }
@@ -101,6 +103,7 @@ impl RendererStylesheetFetcher {
             link_preload,
             poll_data_url_on_admission: false,
             csp_context: None,
+            child_task_producer: None,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             quirks_mode: style::context::QuirksMode::NoQuirks,
         }
@@ -124,6 +127,27 @@ impl RendererStylesheetFetcher {
     ) -> Option<&crate::content_security_policy::StylesheetFetchCspContext> {
         self.csp_context.as_ref()
     }
+
+    pub(crate) fn with_child_task_producer(
+        mut self,
+        producer: crate::page_task_queue::RendererPageStylesheetTaskProducer,
+    ) -> Self {
+        self.child_task_producer = Some(producer);
+        self
+    }
+
+    pub(crate) fn child_task_producer(
+        &self,
+    ) -> Option<&crate::page_task_queue::RendererPageStylesheetTaskProducer> {
+        self.child_task_producer.as_ref()
+    }
+
+    pub(crate) fn take_csp_violations(
+        &self,
+    ) -> Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation> {
+        self.csp_context()
+            .map_or_else(Vec::new, |context| context.take_violations())
+    }
 }
 
 impl StylesheetFetcher for RendererStylesheetFetcher {
@@ -131,11 +155,22 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         self.loader.identity().value()
     }
     fn reuse_completed_stylesheets(&self) -> bool {
-        !self
-            .loader
-            .request_client()
-            .page_network_policy()
-            .cache_disabled()
+        self.child_task_producer.is_none()
+            && !self
+                .loader
+                .request_client()
+                .page_network_policy()
+                .cache_disabled()
+    }
+    fn publish_completion(&self, completion: StylesheetCompletion) -> Option<StylesheetCompletion> {
+        let Some(producer) = self.child_task_producer() else {
+            return Some(completion);
+        };
+        let _ = producer.send_networking_completion_with_csp(
+            crate::page_task_queue::RendererPageStylesheetCompletion::Blocking(completion),
+            self.take_csp_violations(),
+        );
+        None
     }
     fn should_poll_data_url_on_admission(&self) -> bool {
         self.poll_data_url_on_admission

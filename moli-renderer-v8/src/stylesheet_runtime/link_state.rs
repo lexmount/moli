@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::frame_owner_model::MainDocumentStyleLoadEventBinding;
+use crate::frame_owner_model::DocumentStyleLoadEventBinding;
 
 use super::load::StylesheetLinkClient;
 
@@ -101,9 +101,7 @@ impl LinkStyleState {
         self.event_phase != LinkLoadEventPhase::Dispatched
     }
 
-    pub(super) fn cancelable_load_event_binding(
-        &self,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
+    pub(super) fn cancelable_load_event_binding(&self) -> Option<DocumentStyleLoadEventBinding> {
         (self.event_phase == LinkLoadEventPhase::WaitingForCompletion)
             .then(|| self.active_load.load_event_binding())
             .flatten()

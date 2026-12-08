@@ -74,7 +74,7 @@ impl PageScriptHost {
         &mut self,
         document_owner: FrameDocumentOwner,
     ) {
-        if self.frame_document_stylesheets.has_pending(document_owner) {
+        if self.child_document_has_script_blocking_stylesheets(document_owner) {
             return;
         }
         let Some((child_handle, owner)) = self
@@ -97,10 +97,15 @@ impl PageScriptHost {
                     realm.realm_id(),
                 );
             }
-        } else if !self.requeue_child_scripts_after_stylesheets(document_owner)
-            && !self.queue_current_child_parser_blocking_script_if_ready(child_handle)
-        {
-            self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner);
+        } else {
+            self.admit_runnable_child_document_script_tasks();
+            if !self.child_parser_blocking_classic_is_queued(owner)
+                && !self.queue_current_child_parser_blocking_script_if_ready(child_handle)
+                && !self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner)
+                && !self.queue_child_document_domcontentloaded_if_ready(child_handle, owner)
+            {
+                self.queue_child_document_complete_lifecycle_if_ready(child_handle);
+            }
         }
     }
 

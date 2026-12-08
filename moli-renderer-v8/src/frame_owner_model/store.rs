@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use super::ids::FrameOwnerIdAllocator;
 use super::lifecycle_tasks::{
     ChildDocumentAsyncClassicScriptLoadDelay, DocumentLinkEventOwner,
-    FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
-    FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
-    FrameDocumentLifecycleAction, FrameDocumentMediaLoadDelayBinding,
-    MainDocumentCompleteLifecycleAction, MainDocumentDomContentLoadedLifecycleAction,
-    MainDocumentImageLoadDelayBinding, MainDocumentInteractiveLifecycleAction,
-    MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
-    MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
-    MainDocumentStyleLoadEventBinding, StylesheetSubresourceLoadDelayBinding,
+    DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
+    FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentImageLoadEventBinding,
+    FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
+    FrameDocumentMediaLoadDelayBinding, MainDocumentCompleteLifecycleAction,
+    MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
+    MainDocumentInteractiveLifecycleAction, MainDocumentMediaLoadDelayBinding,
+    MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
+    MainDocumentScriptLoadDelayRelease, StylesheetSubresourceLoadDelayBinding,
 };
 use super::load_event_gate::{DocumentLoadDelaySettlement, DocumentLoadGateRelease};
 use super::module_clients::{
@@ -2749,18 +2749,6 @@ impl FrameOwnerStore {
             .then_some(ChildDocumentAsyncClassicScriptLoadDelay::AlreadyUnblocked)
     }
 
-    pub(crate) fn acquire_current_child_blocking_stylesheet_load_delay(
-        &mut self,
-        child_handle: DomHandle,
-        owner: FrameDocumentTaskOwner,
-    ) -> Option<DocumentLoadDelayTokenId> {
-        self.acquire_current_child_document_load_delay(
-            child_handle,
-            owner,
-            DocumentLoadDelayReason::BlockingStylesheet,
-        )
-    }
-
     pub(crate) fn acquire_current_child_parser_deferred_script_load_delay(
         &mut self,
         child_handle: DomHandle,
@@ -2844,12 +2832,12 @@ impl FrameOwnerStore {
         }
     }
 
-    pub(crate) fn accept_current_main_style_load_event(
+    pub(crate) fn accept_current_style_load_event(
         &mut self,
         owner: FrameDocumentTaskOwner,
         element: DomHandle,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
-        if !self.main_document_task_owner_is_current(owner) {
+    ) -> Option<DocumentStyleLoadEventBinding> {
+        if !self.document_task_owner_is_current(owner) {
             return None;
         }
         let load_delay_token =
@@ -2863,7 +2851,7 @@ impl FrameOwnerStore {
         {
             return None;
         }
-        Some(MainDocumentStyleLoadEventBinding::new(
+        Some(DocumentStyleLoadEventBinding::new(
             owner,
             element,
             load_delay_token,
@@ -2879,18 +2867,18 @@ impl FrameOwnerStore {
             .then(|| DocumentLinkEventOwner::new(owner, element))
     }
 
-    pub(crate) fn main_style_load_event_is_current(
+    pub(crate) fn style_load_event_is_current(
         &self,
-        binding: MainDocumentStyleLoadEventBinding,
+        binding: DocumentStyleLoadEventBinding,
     ) -> bool {
-        self.main_document_task_owner_is_current(binding.owner())
+        self.document_task_owner_is_current(binding.owner())
     }
 
-    pub(crate) fn settle_main_style_load_event(
+    pub(crate) fn settle_style_load_event(
         &mut self,
-        binding: MainDocumentStyleLoadEventBinding,
+        binding: DocumentStyleLoadEventBinding,
     ) -> DocumentLoadDelaySettlement {
-        if !self.main_style_load_event_is_current(binding) {
+        if !self.style_load_event_is_current(binding) {
             return DocumentLoadDelaySettlement::NotOwned;
         }
         let Some(token) = binding.load_delay_token() else {
@@ -3302,15 +3290,6 @@ impl FrameOwnerStore {
         token: DocumentLoadDelayTokenId,
     ) -> bool {
         self.release_document_load_delay(owner, token, DocumentLoadDelayReason::AsyncClassicScript)
-            .settled()
-    }
-
-    pub(crate) fn release_blocking_stylesheet_load_delay(
-        &mut self,
-        owner: FrameDocumentTaskOwner,
-        token: DocumentLoadDelayTokenId,
-    ) -> bool {
-        self.release_document_load_delay(owner, token, DocumentLoadDelayReason::BlockingStylesheet)
             .settled()
     }
 

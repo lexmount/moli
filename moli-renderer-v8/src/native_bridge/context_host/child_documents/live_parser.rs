@@ -137,7 +137,12 @@ impl<'a, 'scope, 'pin> ChildFrameLiveParserOwner<'a, 'scope, 'pin> {
 
 impl LiveDocumentParserOwner for ChildFrameLiveParserOwner<'_, '_, '_> {}
 
-impl StylesheetBlockingReadView for ChildFrameLiveParserOwner<'_, '_, '_> {
+struct ChildStylesheetReadView<'a> {
+    host: &'a PageScriptHost,
+    child_document_handle: DomHandle,
+}
+
+impl StylesheetBlockingReadView for ChildStylesheetReadView<'_> {
     fn media_query_matches(&self, media: &str) -> bool {
         self.host
             .media_query_matches_for_document(self.child_document_handle, media)
@@ -231,9 +236,10 @@ impl ParserMutationEffectConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
 
             // Admit the resource while this parser element is inserted/finished,
             // before a later meta can become policy for an earlier request.
-            let (_, affected_documents) = self
-                .host
-                .revoke_changed_child_parser_stylesheets(effects.stylesheet_owners().changes());
+            let view = ChildStylesheetReadView {
+                host: self.host,
+                child_document_handle: self.child_document_handle,
+            };
             let stylesheet_inputs = effects
                 .stylesheet_owners()
                 .changes()
@@ -241,22 +247,13 @@ impl ParserMutationEffectConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
                 .filter(|change| self.host.dom_host().is_connected(change.owner()))
                 .filter_map(|change| {
                     crate::stylesheet_blocking::document_owned_stylesheet_discovery_input_for_node(
-                        self,
+                        &view,
                         crate::dom::NodeId::new(change.owner().index()),
                     )
                 })
                 .collect::<Vec<_>>();
-            if !stylesheet_inputs.is_empty()
-                && let Some(child) = self
-                    .host
-                    .child_browsing_context_host_for_document_handle(self.child_document_handle)
-                && let Some(owner) = self.host.current_child_document_task_owner(child)
-            {
-                self.host
-                    .accept_child_parser_stylesheet_inputs(child, owner, stylesheet_inputs);
-            }
             self.host
-                .queue_child_parsers_after_stylesheet_changes(affected_documents);
+                .accept_child_parser_stylesheet_inputs(self.scope, &stylesheet_inputs);
         }
     }
 
@@ -652,47 +649,32 @@ enum ScriptDisposition {
 }
 
 impl PageScriptHost {
-    /// Refresh stylesheet subscriptions before making the child parser runnable.
-    /// Eligibility is read after the DOM and its stylesheet policy are up to date.
-    pub(crate) fn reconcile_child_parser_stylesheet_owner_changes(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        changes: &[DomStylesheetOwnerChange],
-    ) {
-        let (owners, affected_documents) = self.revoke_changed_child_parser_stylesheets(changes);
-        for stylesheet in owners {
-            let Some(document) = self.dom_host().owner_document_handle(stylesheet) else {
-                continue;
-            };
-            let Some(child_handle) = self.child_browsing_context_host_for_document_handle(document)
-            else {
-                continue;
-            };
-            let Some(owner) = self.current_child_document_task_owner(child_handle) else {
-                continue;
-            };
-            let document_owner = owner.document_owner();
-            if !self.dom_host().is_connected(stylesheet)
-                || !(affected_documents.contains(&document_owner)
-                    || self.child_document_parsers.contains(document_owner)
-                    || self
-                        .frame_parser_deferred_script_order
-                        .head(document_owner)
-                        .is_some())
-            {
-                continue;
-            }
-            let view = ChildFrameLiveParserOwner::new(self, scope, document);
-            let input =
-                crate::stylesheet_blocking::document_owned_stylesheet_discovery_input_for_node(
-                    &view,
-                    crate::dom::NodeId::new(stylesheet.index()),
-                );
-            if let Some(input) = input {
-                self.accept_child_parser_stylesheet_inputs(child_handle, owner, vec![input]);
-            }
+    pub(crate) fn child_parser_stylesheet_input_after_mutation(
+        &self,
+        stylesheet: DomHandle,
+    ) -> Option<crate::stylesheet_blocking::DocumentOwnedStylesheetDiscoveryInput> {
+        let document = self.dom_host().owner_document_handle(stylesheet)?;
+        let child = self.child_browsing_context_host_for_document_handle(document)?;
+        let owner = self
+            .current_child_document_task_owner(child)?
+            .document_owner();
+        if !self.dom_host().is_connected(stylesheet)
+            || !(self.child_document_parsers.contains(owner)
+                || self
+                    .frame_parser_deferred_script_order
+                    .head(owner)
+                    .is_some())
+        {
+            return None;
         }
-        self.queue_child_parsers_after_stylesheet_changes(affected_documents);
+        let view = ChildStylesheetReadView {
+            host: self,
+            child_document_handle: document,
+        };
+        crate::stylesheet_blocking::document_owned_stylesheet_discovery_input_for_node(
+            &view,
+            crate::dom::NodeId::new(stylesheet.index()),
+        )
     }
 
     fn suspend_live_child_parser(parser: &mut DocumentParserSession, cause: ParserSuspensionCause) {
@@ -783,6 +765,7 @@ impl PageScriptHost {
             // resources discovered by the outer step before parking it too.
             let discovery_signals = parser.take_discovery_signals();
             self.queue_live_child_parser_discovery_signals(
+                scope,
                 child_handle,
                 document_handle,
                 discovery_signals,
@@ -820,7 +803,9 @@ impl PageScriptHost {
                     let remains_blocked = self
                         .frame_owner_store
                         .current_child_document_owner(child_handle)
-                        .is_some_and(|owner| self.frame_document_stylesheets.has_pending(owner));
+                        .is_some_and(|owner| {
+                            self.child_document_has_script_blocking_stylesheets(owner)
+                        });
                     if remains_blocked {
                         Self::suspend_live_child_parser(
                             parser,
@@ -897,8 +882,7 @@ impl PageScriptHost {
                 let waits_for_stylesheets = self
                     .current_child_document_task_owner(child_handle)
                     .is_some_and(|owner| {
-                        self.frame_document_stylesheets
-                            .has_pending(owner.document_owner())
+                        self.child_document_has_script_blocking_stylesheets(owner.document_owner())
                     });
                 let queued = self.push_child_parser_classic_script_for_current_document(
                     child_handle,
@@ -1117,6 +1101,7 @@ impl PageScriptHost {
             parser.finish(&mut owner)
         };
         self.queue_live_child_parser_discovery_signals(
+            scope,
             child_handle,
             document_handle,
             finish_signals.discovery_signals,
@@ -1160,6 +1145,7 @@ impl PageScriptHost {
 
     fn queue_live_child_parser_discovery_signals(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         child_handle: DomHandle,
         document_handle: DomHandle,
         discovery_signals: crate::live_document_parser::LiveDocumentParserDiscoverySignals,
@@ -1178,22 +1164,7 @@ impl PageScriptHost {
                 "child live parser emitted document-owned discovery signals"
             );
         }
-        if let Some(owner) = self
-            .frame_owner_store
-            .current_child_document_task_owner(child_handle)
-        {
-            let accepted_stylesheet_count =
-                self.accept_child_parser_stylesheet_inputs(child_handle, owner, stylesheet_inputs);
-            if accepted_stylesheet_count != 0 {
-                tracing::debug!(
-                    child_handle = ?child_handle,
-                    document_handle = ?document_handle,
-                    owner = ?owner,
-                    accepted_stylesheet_count,
-                    "child live parser discovery installed document-owned stylesheet readiness"
-                );
-            }
-        }
+        self.accept_child_parser_stylesheet_inputs(scope, &stylesheet_inputs);
         self.queue_child_parser_discovered_modulepreload_links(
             child_handle,
             document_handle,
@@ -1409,6 +1380,7 @@ impl PageScriptHost {
                 return false;
             }
             self.queue_live_child_parser_discovery_signals(
+                scope,
                 child_handle,
                 document_handle,
                 insertion.take_discovery_signals(),
@@ -1466,7 +1438,7 @@ impl PageScriptHost {
                     );
                 }
                 LiveDocumentParserStepOutcome::BlockingStylesheetPause(pause) => {
-                    if self.frame_document_stylesheets.has_pending(owner) {
+                    if self.child_document_has_script_blocking_stylesheets(owner) {
                         insertion.suspend(ParserSuspensionCause::ParserCreatedStylesheet {
                             owner: pause.node_id,
                         });

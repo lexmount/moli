@@ -926,7 +926,10 @@ async fn child_imports_keep_redirect_aliases_in_sibling_branches() -> Result<()>
                         true,
                     ),
                 )
-                .await??;
+                .await
+                .with_context(|| {
+                    format!("{scenario}/{owner}/{kind}: stylesheet load did not fire")
+                })??;
                 let result: serde_json::Value = serde_json::from_str(
                     result["value"]
                         .as_str()
@@ -1023,6 +1026,69 @@ async fn child_imports_check_redirect_siblings_under_their_own_csp() -> Result<(
             assert_eq!(count, 1, "{mode}, {name}: {result}");
         }
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_data_stylesheet_settles_during_insertion_and_reports_child_csp() -> Result<()> {
+    let server = ChildImportServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.origin).await?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        page.evaluate_runtime_expression_with_await_async(
+            r#"(async () => {
+  const frame = document.createElement('iframe');
+  const loaded = new Promise(resolve => frame.onload = resolve);
+  frame.srcdoc = '<!doctype html><body>Child stylesheet</body>';
+  document.body.append(frame);
+  await loaded;
+
+  const doc = frame.contentDocument;
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'data:text/css,:root%7B--child-data:ready%7D';
+  let linkEvent = null;
+  const styled = new Promise(resolve => {
+    link.onload = link.onerror = event => { linkEvent = event.type; resolve(); };
+  });
+  doc.head.append(link);
+  const immediate = [
+    frame.contentWindow.getComputedStyle(doc.documentElement).getPropertyValue('--child-data').trim(),
+    linkEvent,
+  ];
+  await styled;
+
+  const meta = doc.createElement('meta');
+  meta.httpEquiv = 'Content-Security-Policy';
+  meta.content = "style-src 'self'";
+  doc.head.append(meta);
+  const violation = new Promise(resolve => {
+    doc.addEventListener('securitypolicyviolation', event => resolve(event.effectiveDirective), { once: true });
+  });
+  const blocked = doc.createElement('link');
+  blocked.rel = 'stylesheet';
+  blocked.href = 'data:text/css,:root%7B--blocked-data:red%7D';
+  const blockedEvent = new Promise(resolve => {
+    blocked.onload = blocked.onerror = event => resolve(event.type);
+  });
+  doc.head.append(blocked);
+  return JSON.stringify([immediate, linkEvent, ...await Promise.all([blockedEvent, violation])]);
+})()"#,
+            true,
+        ),
+    )
+    .await
+    .context("child data stylesheet events did not settle")??;
+    let result: serde_json::Value = serde_json::from_str(
+        result["value"]
+            .as_str()
+            .context("child data stylesheet result")?,
+    )?;
+    assert_eq!(
+        result,
+        serde_json::json!([["ready", null], "load", "error", "style-src-elem"])
+    );
     Ok(())
 }
 

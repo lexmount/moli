@@ -83,20 +83,20 @@ impl MainDocumentScriptLoadDelayLease {
     }
 }
 
-/// Exact main-document ownership for a connected `<style>`/`<link>` load or
+/// Exact Document ownership for a connected `<style>`/`<link>` load or
 /// error event.
 ///
 /// Stylesheet processing may retain the token across its network load.
 /// `modulepreload` never uses this type; it retains only
 /// [`DocumentLinkEventOwner`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MainDocumentStyleLoadEventBinding {
+pub(crate) struct DocumentStyleLoadEventBinding {
     owner: FrameDocumentTaskOwner,
     element: DomHandle,
     load_delay_token: Option<DocumentLoadDelayTokenId>,
 }
 
-impl MainDocumentStyleLoadEventBinding {
+impl DocumentStyleLoadEventBinding {
     pub(super) fn new(
         owner: FrameDocumentTaskOwner,
         element: DomHandle,

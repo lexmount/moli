@@ -4,10 +4,11 @@ use crate::{
         DocumentScriptReadyActionDispatchRoute, DocumentScriptReadyDispatchOwnerMismatch,
         FrameDocumentClassicScriptSchedulerWork, FrameDocumentReadyActionRoute,
         FrameDocumentScriptReadyWork, FrameDocumentScriptSchedulerStore,
-        FrameParserDeferredScriptKind,
+        FrameParserDeferredScriptKind, FrameParserDeferredScriptOrderStore,
     },
     frame_owner_model::{
-        FrameDocumentOwner, FrameDocumentRealmBoundScriptWork, FrameDocumentScriptReadyTaskWork,
+        FrameDocumentClassicScriptScheduling, FrameDocumentOwner,
+        FrameDocumentRealmBoundScriptWork, FrameDocumentScriptReadyTaskWork,
         FrameDocumentScriptWorkAdmission, FrameDocumentTaskOwner, FrameDocumentUnboundScriptWork,
     },
     page_task_queue::{
@@ -19,7 +20,6 @@ use crate::{
 struct PendingChildDocumentScriptReadyTask {
     target: RendererPageChildDocumentScriptReadyTarget,
     work: FrameDocumentScriptReadyTaskWork,
-    waiting_for_stylesheets: bool,
 }
 
 /// PageVm-local payload residence for scheduler-visible child script tasks.
@@ -63,11 +63,7 @@ impl ChildDocumentScriptReadyTaskLedger {
     ) {
         let replaced = self.pending.insert(
             target.task_id(),
-            PendingChildDocumentScriptReadyTask {
-                target,
-                work,
-                waiting_for_stylesheets: false,
-            },
+            PendingChildDocumentScriptReadyTask { target, work },
         );
         debug_assert!(replaced.is_none(), "fresh child script id must be unique");
     }
@@ -131,9 +127,9 @@ impl ChildDocumentScriptReadyTaskLedger {
     }
 
     fn has_queued_task_for_owner(&self, owner: FrameDocumentTaskOwner) -> bool {
-        self.pending.values().any(|pending| {
-            !pending.waiting_for_stylesheets && pending.target.document_owner() == owner
-        })
+        self.pending
+            .values()
+            .any(|pending| pending.target.document_owner() == owner)
     }
 }
 
@@ -240,10 +236,13 @@ impl PageScriptHost {
         let mut admitted = 0;
         loop {
             let frame_owner_store = &self.frame_owner_store;
+            let deferred_order = &self.frame_parser_deferred_script_order;
+            let documents = &self.child_browsing_context_document_handles;
+            let runtime = unsafe { &*self.document_runtime };
             let dispatch = self
                 .child_document_script_schedulers
                 .take_next_ready_dispatch_matching::<FrameDocumentReadyActionRoute>(
-                    |document_owner| {
+                    |document_owner, work| {
                         let Some(owner) = frame_owner_store
                             .current_document_task_owner_for_document_owner(document_owner)
                         else {
@@ -252,6 +251,15 @@ impl PageScriptHost {
                         frame_owner_store
                             .current_materialized_realm_id_for_document_task_owner(owner)
                             .is_some()
+                            && !(script_waits_for_stylesheets(deferred_order, document_owner, work)
+                                && frame_owner_store
+                                    .current_child_document_task_target(document_owner)
+                                    .and_then(|(child, _)| documents.get(&child))
+                                    .is_some_and(|document| {
+                                        !runtime.parser_blocking_stylesheets_ready_for_document(
+                                            *document,
+                                        )
+                                    }))
                     },
                 );
             let Some(dispatch) = dispatch else {
@@ -309,6 +317,33 @@ impl PageScriptHost {
             .has_queued_task_for_owner(owner)
     }
 
+    pub(in crate::native_bridge::context_host) fn child_parser_blocking_classic_is_queued(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> bool {
+        self.child_document_script_ready_tasks
+            .pending
+            .values()
+            .any(|entry| {
+                entry.target.document_owner() == owner
+                    && match &entry.work {
+                        FrameDocumentScriptReadyTaskWork::Scheduler(
+                            FrameDocumentScriptReadyWork::ParserClassicReady(work),
+                        ) => {
+                            work.target().scheduling()
+                                == FrameDocumentClassicScriptScheduling::ParserBlocking
+                        }
+                        FrameDocumentScriptReadyTaskWork::Scheduler(
+                            FrameDocumentScriptReadyWork::ParserClassicSourceFailed(work),
+                        ) => {
+                            work.target().scheduling()
+                                == FrameDocumentClassicScriptScheduling::ParserBlocking
+                        }
+                        _ => false,
+                    }
+            })
+    }
+
     pub(crate) fn take_pending_child_document_script_ready_task(
         &mut self,
         target: RendererPageChildDocumentScriptReadyTarget,
@@ -321,77 +356,37 @@ impl PageScriptHost {
         target: RendererPageChildDocumentScriptReadyTarget,
     ) -> bool {
         let document_owner = target.document_owner().document_owner();
-        if !self.frame_document_stylesheets.has_pending(document_owner) {
+        if !self.child_document_has_script_blocking_stylesheets(document_owner) {
             return false;
         }
         let Some(pending) = self
             .child_document_script_ready_tasks
-            .pending
-            .get_mut(&target.task_id())
+            .pending(target.task_id())
         else {
             return false;
         };
-        if pending.target != target {
+        let FrameDocumentScriptReadyTaskWork::Scheduler(work) = &pending.work else {
             return false;
-        }
-        let waits_for_stylesheets = match &pending.work {
-            FrameDocumentScriptReadyTaskWork::Scheduler(
-                FrameDocumentScriptReadyWork::ParserClassicReady(_)
-                | FrameDocumentScriptReadyWork::ParserClassicSourceFailed(_),
-            ) => true,
-            FrameDocumentScriptReadyTaskWork::Scheduler(
-                FrameDocumentScriptReadyWork::ModuleScriptGraphReady(_)
-                | FrameDocumentScriptReadyWork::ModuleScriptGraphFailed(_),
-            ) => self
-                .frame_parser_deferred_script_order
-                .in_flight_head(document_owner)
-                .is_some_and(|head| {
-                    head.kind() == FrameParserDeferredScriptKind::Module
-                        && head.key().script_node_id() == pending.work.route().script_handle()
-                }),
-            _ => false,
         };
-        if waits_for_stylesheets {
-            // The Page turn was selected, so keep its exact payload until the
-            // replacement stylesheet releases the current Document blocker.
-            pending.waiting_for_stylesheets = true;
-        }
-        waits_for_stylesheets
-    }
-
-    pub(in crate::native_bridge::context_host) fn requeue_child_scripts_after_stylesheets(
-        &mut self,
-        owner: FrameDocumentOwner,
-    ) -> bool {
-        if self.frame_document_stylesheets.has_pending(owner) {
+        if pending.target != target
+            || !script_waits_for_stylesheets(
+                &self.frame_parser_deferred_script_order,
+                document_owner,
+                work,
+            )
+        {
             return false;
         }
-        let targets = self
-            .child_document_script_ready_tasks
-            .pending
-            .values_mut()
-            .filter(|pending| {
-                pending.waiting_for_stylesheets
-                    && pending.target.document_owner().document_owner() == owner
-            })
-            .map(|pending| {
-                pending.waiting_for_stylesheets = false;
-                pending.target
-            })
-            .collect::<Vec<_>>();
-        let mut queued = false;
-        for target in targets {
-            if self
-                .page_child_frame_task_sender()
-                .send_document_script_ready(target)
-                .is_ok()
-            {
-                queued = true;
-            } else {
-                self.discard_pending_child_document_script_ready_task(target.task_id());
-            }
-        }
-        queued
+        let Some(FrameDocumentScriptReadyTaskWork::Scheduler(work)) =
+            self.child_document_script_ready_tasks.remove_exact(target)
+        else {
+            unreachable!("the selected scheduler payload was checked above");
+        };
+        // A stylesheet was admitted after publication. Give the action back
+        // to its runner, where the normal admission gate will select it again.
+        self.child_document_script_schedulers
+            .return_ready_work(document_owner, work);
+        true
     }
 
     pub(crate) fn discard_pending_child_document_script_ready_task(
@@ -547,6 +542,25 @@ impl PageScriptHost {
                 let _ = self.drop_child_javascript_url_document_script(&work);
             }
         }
+    }
+}
+
+fn script_waits_for_stylesheets(
+    deferred_order: &FrameParserDeferredScriptOrderStore,
+    owner: FrameDocumentOwner,
+    work: &FrameDocumentScriptReadyWork,
+) -> bool {
+    match work {
+        FrameDocumentScriptReadyWork::ParserClassicReady(_)
+        | FrameDocumentScriptReadyWork::ParserClassicSourceFailed(_) => true,
+        FrameDocumentScriptReadyWork::ModuleScriptGraphReady(_)
+        | FrameDocumentScriptReadyWork::ModuleScriptGraphFailed(_) => {
+            deferred_order.in_flight_head(owner).is_some_and(|head| {
+                head.kind() == FrameParserDeferredScriptKind::Module
+                    && head.key().script_node_id() == work.dispatch_route().script_handle()
+            })
+        }
+        _ => false,
     }
 }
 

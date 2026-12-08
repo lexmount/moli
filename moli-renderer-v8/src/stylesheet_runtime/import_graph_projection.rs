@@ -11,15 +11,17 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
     document_url: Url,
     urls: Vec<Url>,
     source_owners: Vec<DomHandle>,
+    linked_root: Option<&crate::stylesheet_blocking::StylesheetFetch>,
 ) -> (
     Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
     Vec<ConnectedLoadNetworkResult>,
 ) {
     let graph = Arc::new(
-        super::import_graph::fetch_complete_stylesheet_import_graph(
+        super::import_graph::fetch_stylesheet_import_graph(
             stylesheet_fetcher,
-            document_url.clone(),
+            document_url,
             urls,
+            linked_root,
         )
         .await,
     );

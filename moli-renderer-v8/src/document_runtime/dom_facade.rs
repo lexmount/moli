@@ -724,11 +724,19 @@ impl DocumentRuntime {
             return;
         }
         plan.clear_shadow_root_adopted_style_sheets(scope, host_ptr);
-        let runtime = unsafe { &mut *host_ptr };
-        runtime.apply_stylesheet_owner_changes(stylesheet_owner_changes);
-        runtime.reconcile_child_parser_stylesheet_owner_changes(scope, stylesheet_owner_changes);
-        runtime.migrate_inline_style_metadata_in_subtree(handle);
-        runtime.note_style_subtree_context_change(handle);
+        unsafe { &mut *host_ptr }.apply_stylesheet_owner_changes(stylesheet_owner_changes);
+        let mut result =
+            self.prime_stylesheet_owner_runtime_changes(host_ptr, stylesheet_owner_changes);
+        self.settle_stylesheet_link_clients_in_current_scope(
+            scope,
+            host_ptr,
+            result.take_completed_stylesheet_clients(),
+        );
+        self.pending_connected_style_load_prime_result
+            .extend(result);
+        let host = unsafe { &mut *host_ptr };
+        host.migrate_inline_style_metadata_in_subtree(handle);
+        host.note_style_subtree_context_change(handle);
     }
 
     fn queue_image_loads_after_owner_document_change(

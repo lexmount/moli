@@ -104,8 +104,7 @@ use stylesheet_runtime::{ConnectedLinkReadinessFetchOptions, ConnectedLoadParame
 pub(crate) use stylesheet_runtime::{
     ConnectedLoadCompletion, ConnectedLoadOperation, LinkedStylesheetImportGraphCompletion,
     LiveStylesheetImportLoadCompletion, StylesheetImportCompletionAuthority,
-    fetch_complete_stylesheet_import_graph, fetch_complete_stylesheet_import_graph_from_root,
-    live_stylesheet_import_responses,
+    fetch_complete_stylesheet_import_graph, live_stylesheet_import_responses,
 };
 pub(crate) use stylesheet_runtime::{
     ConnectedStyleEventElementKind, ConnectedStyleLoadEventAdmission, ConnectedStyleLoadEventPlan,
@@ -327,12 +326,13 @@ struct StylesheetLinkPromotionTrace {
     total_elapsed_us: u128,
 }
 
+/// Owns stylesheet processing for the Page's Documents. Physical reuse uses
+/// the committed loader scope, and Page tasks carry the exact Document owner.
 struct StylesheetLifecycleState {
     pending_connected_loads: VecDeque<Arc<QueuedConnectedStyleLoad>>,
     /// Synthetic ready events used only by low-level ordering tests.
     ///
-    /// Async stylesheet work never enters this queue; it always publishes a
-    /// typed DOM-manipulation task through `task_producer`.
+    /// Async stylesheet work uses the Page's typed task sources.
     #[cfg(test)]
     injected_ready_connected_loads: VecDeque<ReadyConnectedStyleLoad>,
     /// Owners already processed through a connected mutation before the
@@ -3479,7 +3479,7 @@ mod tests {
             preload_load_parameters(request_url.clone()),
             None,
             Some(
-                crate::frame_owner_model::MainDocumentStyleLoadEventBinding::unowned_for_document_runtime_test(
+                crate::frame_owner_model::DocumentStyleLoadEventBinding::unowned_for_document_runtime_test(
                     link,
                 ),
             ),
@@ -3547,7 +3547,6 @@ mod tests {
                 source: super::stylesheet_runtime::InlineStyleImportSource::new(Arc::clone(
                     &inline_source,
                 )),
-                urls: vec![request_url.clone()],
                 roots: Vec::new(),
             },
         ] {
@@ -3646,7 +3645,6 @@ mod tests {
             ConnectedStyleEventElementKind::Style,
             ConnectedLoadParameters::StyleImports {
                 source: super::stylesheet_runtime::InlineStyleImportSource::new(source),
-                urls: vec![request_url.clone()],
                 roots: Vec::new(),
             },
             None,
@@ -3705,7 +3703,6 @@ mod tests {
                 ConnectedStyleEventElementKind::Style,
                 ConnectedLoadParameters::StyleImports {
                     source: super::stylesheet_runtime::InlineStyleImportSource::new(source),
-                    urls: vec![request_url.clone()],
                     roots: Vec::new(),
                 },
                 None,

@@ -28,17 +28,18 @@ pub(in crate::document_runtime) enum ConnectedStyleImportReadiness {
 struct ConnectedNetworkStyleImportGraph {
     pending_urls: VecDeque<Url>,
     requested_identities: HashSet<Url>,
-    root_response_identity: Option<Url>,
 }
 
 impl ConnectedNetworkStyleImportGraph {
-    fn new(root: Option<&crate::stylesheet_blocking::StylesheetImportNetworkResult>) -> Self {
+    fn new(root: Option<(&Url, &Url)>) -> Self {
         Self {
-            // A linked root is an ancestor of every branch, unlike imported
-            // redirect targets, which can be valid dependencies of siblings.
-            root_response_identity: root
-                .and_then(|result| result.terminal().ready_response())
-                .map(|response| import_url_identity(&response.final_url)),
+            // Both linked root URLs are ancestors of every branch. An import's
+            // redirect target can still be a valid request of a sibling.
+            requested_identities: root
+                .into_iter()
+                .flat_map(|(request, response)| [request, response])
+                .map(import_url_identity)
+                .collect(),
             ..Self::default()
         }
     }
@@ -46,9 +47,7 @@ impl ConnectedNetworkStyleImportGraph {
     fn extend(&mut self, urls: impl IntoIterator<Item = Url>) {
         for url in urls {
             let identity = import_url_identity(&url);
-            if self.root_response_identity.as_ref() != Some(&identity)
-                && self.requested_identities.insert(identity)
-            {
+            if self.requested_identities.insert(identity) {
                 self.pending_urls.push_back(url);
             }
         }
@@ -97,40 +96,40 @@ pub(crate) fn fetch_complete_stylesheet_import_graph(
     fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, urls, None)
 }
 
-/// Continue from a root fetched with its link-specific request options. Keep
-/// its request identity separate from the response's redirect/parser base.
-pub(crate) fn fetch_complete_stylesheet_import_graph_from_root(
-    stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
-    document_url: Url,
-    root: crate::stylesheet_blocking::StylesheetImportNetworkResult,
-) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
-    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, Vec::new(), Some(root))
+pub(super) fn stylesheet_import_readiness(
+    check_csp: bool,
+    urls: Vec<Url>,
+) -> ConnectedStyleImportReadiness {
+    // A policy-bearing graph must admit data: imports through CSP before
+    // decoding them. Preserve refusals so CSSOM cannot reconstruct the body.
+    if check_csp && !urls.is_empty() {
+        ConnectedStyleImportReadiness::Pending(urls)
+    } else {
+        connected_style_import_readiness(urls)
+    }
 }
 
-fn fetch_stylesheet_import_graph(
+pub(super) fn fetch_stylesheet_import_graph(
     stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
     document_url: Url,
     urls: Vec<Url>,
-    root: Option<crate::stylesheet_blocking::StylesheetImportNetworkResult>,
+    root: Option<&crate::stylesheet_blocking::StylesheetFetch>,
 ) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
-    // A policy-bearing graph must admit data: imports before decoding them,
-    // just like network imports. Keep them in the result so CSSOM cannot later
-    // reconstruct the body of a refused local import.
-    let check_data_imports = stylesheet_fetcher.csp_context().is_some();
-    let readiness = move |urls: Vec<Url>| {
-        if check_data_imports && !urls.is_empty() {
-            ConnectedStyleImportReadiness::Pending(urls)
-        } else {
-            connected_style_import_readiness(urls)
-        }
-    };
-    let (mut successful, urls) = match readiness(urls) {
-        ConnectedStyleImportReadiness::Ready(successful) => (successful, Vec::new()),
-        ConnectedStyleImportReadiness::Pending(urls) => (true, urls),
-    };
+    let (mut successful, urls) =
+        match stylesheet_import_readiness(stylesheet_fetcher.csp_context().is_some(), urls) {
+            ConnectedStyleImportReadiness::Ready(successful) => (successful, Vec::new()),
+            ConnectedStyleImportReadiness::Pending(urls) => (true, urls),
+        };
     let mut network_results = Vec::new();
-    let mut import_graph = ConnectedNetworkStyleImportGraph::new(root.as_ref());
-    let mut pending_results: Vec<_> = root.into_iter().collect();
+    let root_terminal = root.and_then(|fetch| fetch.terminal());
+    let root_urls = root
+        .zip(root_terminal.as_ref())
+        .and_then(|(fetch, terminal)| {
+            terminal
+                .ready_response()
+                .map(|response| (fetch.key().request_url(), &response.final_url))
+        });
+    let mut import_graph = ConnectedNetworkStyleImportGraph::new(root_urls);
     import_graph.extend(urls);
     let mut data_expansions = 0;
     // Prepare the initial requests before yielding to the parser. Descendants
@@ -142,13 +141,16 @@ fn fetch_stylesheet_import_graph(
         &mut data_expansions,
     );
     async move {
-        pending_results.extend(join_all(initial_requests).await);
+        let mut pending_results = join_all(initial_requests).await;
         while !pending_results.is_empty() {
             for mut result in std::mem::take(&mut pending_results) {
                 successful &= result.terminal().is_ready();
                 let imports =
                     import_graph.response_imports(&mut result, stylesheet_fetcher.quirks_mode());
-                match readiness(imports) {
+                match stylesheet_import_readiness(
+                    stylesheet_fetcher.csp_context().is_some(),
+                    imports,
+                ) {
                     ConnectedStyleImportReadiness::Ready(nested_successful) => {
                         successful &= nested_successful;
                     }
@@ -447,7 +449,9 @@ mod tests {
                 true,
             ),
         );
-        let mut graph = ConnectedNetworkStyleImportGraph::new(Some(&root));
+        let response_url = &root.terminal().ready_response().unwrap().final_url;
+        let mut graph =
+            ConnectedNetworkStyleImportGraph::new(Some((root.request_url(), response_url)));
         let imports = graph.response_imports(&mut root, QuirksMode::NoQuirks);
         assert_eq!(
             imports,
