@@ -17,8 +17,10 @@
         };
         const host = doc.createElement('div');
         const shadow = host.attachShadow({mode: 'open', customElementRegistry: registry});
-        const existing = doc.createElement(name);
-        shadow.append(existing);
+        shadow.innerHTML = `<${name}></${name}>`;
+        const existing = shadow.firstElementChild;
+        const documentElement = doc.createElement(name);
+        shadow.append(documentElement);
         doc.body.append(host);
         registry.define(name, Constructor);
         let created;
@@ -27,6 +29,9 @@
         catch (error) { exception = error.name; }
         rows.push({case: `${registryRealm}-registry-${superRealm}-super`,
           upgraded: existing instanceof Constructor,
+          parsedRegistry: existing.customElementRegistry === registry,
+          documentRegistryPreserved: documentElement.customElementRegistry === doc.customElementRegistry,
+          documentElementUpgraded: documentElement instanceof Constructor,
           created: created instanceof Constructor,
           existingOwner: existing.ownerDocument === doc,
           createdOwner: created?.ownerDocument === doc,
