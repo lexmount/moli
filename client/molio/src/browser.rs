@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     App, Context, Entity, FontWeight, MouseButton, Render, ScrollHandle, SharedString,
@@ -271,6 +271,8 @@ impl BrowserWindow {
         self.next_id += 1;
         let mut state = connection.state.clone();
         let mut frames = connection.viewport.subscribe();
+        let mut visual_revision = connection.viewport.visual_revision();
+        let viewport = Arc::downgrade(&connection.viewport);
         cx.spawn_in(window, async move |view, cx| {
             loop {
                 let update = state.borrow_and_update().clone();
@@ -293,13 +295,21 @@ impl BrowserWindow {
         cx.spawn_in(window, async move |view, cx| {
             while frames.changed().await.is_ok() {
                 let _ = frames.borrow_and_update();
+                let Some(revision) = viewport.upgrade().map(|output| output.visual_revision())
+                else {
+                    break;
+                };
+                let redraw = revision != visual_revision;
+                visual_revision = revision;
                 if cx
                     .update(|window, cx| {
                         view.update(cx, |browser, cx| {
                             if browser.active == id {
                                 browser.surface.update(cx, |surface, cx| {
                                     surface.request_display_tick(window, cx);
-                                    cx.notify();
+                                    if redraw {
+                                        cx.notify();
+                                    }
                                 });
                             }
                         })

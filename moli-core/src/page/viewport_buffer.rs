@@ -182,17 +182,20 @@ struct OutputState {
     frame: Option<ReadyFrame>,
     cursor: Option<RendererViewportCursor>,
     display_tick_request: Option<u64>,
+    visual_revision: u64,
 }
 
 impl OutputState {
     fn advance_binding(&mut self) -> bool {
         self.binding += 1;
-        let cleared =
-            self.frame.is_some() || self.cursor.is_some() || self.display_tick_request.is_some();
-        self.frame = None;
-        self.cursor = None;
-        self.display_tick_request = None;
-        cleared
+        let frame = self.frame.take();
+        let cursor = self.cursor.take();
+        let tick = self.display_tick_request.take();
+        let visual_changed = frame.is_some() || cursor.is_some();
+        if visual_changed {
+            self.visual_revision += 1;
+        }
+        visual_changed || tick.is_some()
     }
 }
 
@@ -221,6 +224,11 @@ impl ViewportOutput {
 
     pub fn cursor(&self) -> Option<RendererViewportCursor> {
         self.state.lock().cursor
+    }
+
+    /// The revision of the published frame and cursor state.
+    pub fn visual_revision(&self) -> u64 {
+        self.state.lock().visual_revision
     }
 
     pub fn display_tick_request(&self) -> Option<u64> {
@@ -273,6 +281,7 @@ impl ViewportOutput {
         let mut state = self.state.lock();
         if state.binding == binding && state.cursor != cursor {
             state.cursor = cursor;
+            state.visual_revision += 1;
             drop(state);
             self.changes.send_replace(());
         }
@@ -291,6 +300,7 @@ impl ViewportOutput {
         let mut state = self.state.lock();
         if state.binding == binding && (state.frame.is_some() || frame.is_some()) {
             state.frame = frame;
+            state.visual_revision += 1;
             drop(state);
             self.changes.send_replace(());
         }
@@ -492,6 +502,64 @@ async fn rasterize_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_tick_requests_wake_without_invalidating_the_visual_output() {
+        use moli_renderer_v8::{
+            PageId, RendererDocumentToken, RendererFrameToken, RendererLifecycleEpoch,
+            RendererViewportCursorKind,
+        };
+
+        let output = ViewportOutput::default();
+        let mut changes = output.subscribe();
+        let initial_revision = output.visual_revision();
+        let binding = output.bind(Some(1));
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        assert_eq!(output.visual_revision(), initial_revision);
+
+        let page_id = PageId::new_for_testing(1);
+        let document = RendererDocumentLifecycleIdentity {
+            frame: RendererFrameToken { page_id },
+            document: RendererDocumentToken::new_for_testing(page_id, 1),
+            epoch: RendererLifecycleEpoch(1),
+        };
+        output.publish_cursor(
+            binding,
+            Some(RendererViewportCursor {
+                document,
+                viewport_revision: 1,
+                kind: RendererViewportCursorKind::Pointer,
+            }),
+        );
+        let cursor_revision = output.visual_revision();
+        assert_ne!(cursor_revision, initial_revision);
+        output.publish_display_tick_request(binding, None);
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        assert_eq!(output.visual_revision(), cursor_revision);
+
+        output.publish(
+            binding,
+            Some(ReadyFrame {
+                document,
+                viewport_revision: 1,
+                sequence: 1,
+                layout: raster_buffer_layout(1., 1., 1.).unwrap(),
+                pixels: None,
+            }),
+        );
+        let frame_revision = output.visual_revision();
+        assert_ne!(frame_revision, cursor_revision);
+        output.publish_display_tick_request(binding, Some(1));
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        assert_eq!(output.visual_revision(), frame_revision);
+
+        output.unbind(binding);
+        assert!(changes.has_changed().unwrap());
+        assert_ne!(output.visual_revision(), frame_revision);
+    }
 
     #[test]
     fn viewport_damage_checks_all_versions_of_a_stale_slot() {
