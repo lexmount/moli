@@ -2438,3 +2438,34 @@ fn child_document_write_constructs_predefined_custom_elements_without_a_body() {
         assert_eq!(result[method], expected, "document.{method}");
     }
 }
+
+#[test]
+fn custom_element_internals_validity_updates_retained_form_styles() {
+    let mut vm = new_storage_html_test_vm("https://custom-validity-style.test/");
+    let result = vm.eval(r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = 'x-invalid-example,fieldset,form{color:black} x-invalid-example:valid{color:green} :is(x-invalid-example,fieldset,form):invalid{color:red}';
+  const form=document.body.appendChild(document.createElement('form'));
+  const fieldset=form.appendChild(document.createElement('fieldset'));
+  const child=fieldset.appendChild(document.createElement('x-invalid-example'));
+  const read=()=>[child,fieldset,form].map(e=>getComputedStyle(e).color);
+  const out=[read()];
+  class Example extends HTMLElement {
+    static formAssociated=true;
+    constructor(){super(); this.control=this.attachInternals();this.control.setValidity({valueMissing:true},'Required');}
+  }
+  customElements.define('x-invalid-example', Example);
+  out.push(read());
+  child.control.setValidity({});
+  out.push(read());
+  child.control.setValidity({valueMissing:true},'Required');
+  out.push(read());
+  return JSON.stringify(out);
+})()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        r#"[["rgb(0, 0, 0)","rgb(0, 0, 0)","rgb(0, 0, 0)"],["rgb(255, 0, 0)","rgb(255, 0, 0)","rgb(255, 0, 0)"],["rgb(0, 128, 0)","rgb(0, 0, 0)","rgb(0, 0, 0)"],["rgb(255, 0, 0)","rgb(255, 0, 0)","rgb(255, 0, 0)"]]"#,
+    );
+}

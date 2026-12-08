@@ -303,6 +303,22 @@ impl Element {
         self.find_attribute_ns(namespace, local_name).is_some()
     }
 
+    pub fn internals_form_invalid(&self) -> Option<bool> {
+        self.rare_data.internals_form_invalid()
+    }
+
+    pub fn form_associated_custom_element_invalid(&self) -> Option<bool> {
+        if self.custom_element_state() == CustomElementState::Custom {
+            self.internals_form_invalid()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn set_internals_form_invalid(&mut self, invalid: bool) -> bool {
+        self.rare_data.set_internals_form_invalid(invalid)
+    }
+
     pub fn custom_element_state(&self) -> CustomElementState {
         self.rare_data.custom_element_state()
     }
