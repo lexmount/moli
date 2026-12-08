@@ -117,7 +117,7 @@ pub(crate) enum StylesheetBlockingResource {
 pub(crate) struct StylesheetImportKey {
     pub(crate) resource_scope: u64,
     pub(crate) document_url: Url,
-    pub(crate) urls: Vec<Url>,
+    pub(crate) url_identities: Vec<Url>,
 }
 
 #[derive(Debug)]

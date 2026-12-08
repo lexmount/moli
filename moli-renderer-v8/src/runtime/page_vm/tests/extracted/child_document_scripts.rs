@@ -486,6 +486,92 @@ async fn page_vm_child_parser_style_contents_rebind_the_import_blocker() {
 }
 
 #[tokio::test]
+async fn page_vm_child_parser_duplicate_stylesheet_imports_keep_blocking() {
+    child_parser_duplicates_held_import("/held.css", "/held.css").await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_stylesheet_import_fragments_share_the_held_request() {
+    child_parser_duplicates_held_import("/held.css#one", "/held.css#two").await;
+}
+
+async fn child_parser_duplicates_held_import(first: &'static str, second: &'static str) {
+    run_page_vm_async_test(async move {
+        let (url, mut gates, server) = hold_child_responses(&["/held.css"]).await;
+        let HeldChildResponse { request, release } = gates.pop().unwrap();
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
+        let local_executor = page_vm.local_executor.clone();
+
+        local_executor
+            .run(async move {
+                start_child_with_held_stylesheet(&mut page_vm, HELD_INLINE_STYLESHEET).await?;
+                tokio::time::timeout(Duration::from_secs(10), request)
+                    .await
+                    .expect("the original import must be pending")
+                    .unwrap();
+                assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
+
+                page_vm.vm_mut().eval(&format!(
+                    r#"
+globalThis.styleEvents = [];
+{{
+  const held = testFrame.contentDocument.getElementById('held');
+  held.addEventListener('load', () => styleEvents.push('load'));
+  held.addEventListener('error', () => styleEvents.push('error'));
+  held.textContent = '@import url({first}); @import url({second});';
+}}
+"#
+                ))?;
+                assert_eq!(
+                    page_vm
+                        .run_next_child_frame_task_source_for_semantic_test()
+                        .await,
+                    None
+                );
+                assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
+                assert_eq!(page_vm.vm_mut().eval("styleEvents.length")?, "0");
+
+                release.send(true).unwrap();
+                apply_stylesheet_networking_task(&mut page_vm).await?;
+                run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                    &mut page_vm,
+                    ChildFrameSemanticTurnKind::DocumentScriptReady,
+                    "run the child script after the shared import completes",
+                )
+                .await;
+                assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
+                assert_eq!(page_vm.vm_mut().eval("importSeenByScript")?, "/held.css");
+                assert_eq!(
+                    page_vm.vm_mut().eval(
+                        r#"
+Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule =>
+  rule.styleSheet?.cssRules[0]?.style.getPropertyValue('--held-import').trim()
+).join('|')
+"#
+                    )?,
+                    "/held.css|/held.css"
+                );
+                dispatch_stylesheet_event(&mut page_vm, &loader, true).await?;
+                assert!(
+                    !page_vm
+                        .run_exact_selected_page_task_for_test(
+                            PageSelectedTaskTestSelector::StyleElementEvent,
+                            &loader,
+                        )
+                        .await?
+                );
+                assert_eq!(page_vm.vm_mut().eval("styleEvents.join(',')")?, "load");
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(server.finish().await, ["/held.css"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn page_vm_child_parser_style_ignores_nested_rules_before_an_import() {
     child_parser_reprocesses_held_import(
         "const span = held.ownerDocument.createElement('span'); span.textContent = 'body { color: red; }'; held.prepend(span);",

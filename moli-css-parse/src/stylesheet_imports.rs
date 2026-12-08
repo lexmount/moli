@@ -151,6 +151,13 @@ pub fn native_stylesheet_import_rules(
         })
 }
 
+/// Resource identity shared by stylesheet imports whose URLs differ only by a fragment.
+pub fn stylesheet_import_url_identity(url: &Url) -> Url {
+    let mut identity = url.clone();
+    identity.set_fragment(None);
+    identity
+}
+
 /// Discover requests from Stylo's top-level import rules. Keep the first URL
 /// for each fragment-independent fetch identity in source order.
 pub fn stylesheet_imports_from_native_with_stylo(stylesheet: &Stylesheet) -> StylesheetImports {
@@ -174,9 +181,7 @@ pub fn stylesheet_imports_from_native_with_stylo(stylesheet: &Stylesheet) -> Sty
         if matches!(rule.stylesheet, ImportSheet::Refused) {
             continue;
         }
-        let mut identity = url.as_ref().clone();
-        identity.set_fragment(None);
-        if identities.insert(identity) {
+        if identities.insert(stylesheet_import_url_identity(url.as_ref())) {
             imports.urls.push(url.as_ref().clone());
         }
     }

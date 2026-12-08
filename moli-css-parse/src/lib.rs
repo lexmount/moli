@@ -62,8 +62,8 @@ pub use style::moli_declaration_block::{
 pub use stylesheet_imports::{
     StylesheetImportPlaceholderLoader, StylesheetImports,
     clone_detached_stylesheet_contents_with_stylo, native_stylesheet_import_rules,
-    parse_detached_author_stylesheet_with_stylo, stylesheet_import_urls_with_stylo,
-    stylesheet_imports_from_native_with_stylo,
+    parse_detached_author_stylesheet_with_stylo, stylesheet_import_url_identity,
+    stylesheet_import_urls_with_stylo, stylesheet_imports_from_native_with_stylo,
 };
 pub use stylo_prefs::ensure_stylo_browser_compat_prefs;
 pub use stylo_stylesheet::parse_stylesheet_without_import_loader;

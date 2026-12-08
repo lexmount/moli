@@ -4,6 +4,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use moli_css_parse::stylesheet_import_url_identity;
 use moli_dom::NodeId;
 use moli_owner_queue::OwnerTaskSource;
 use url::Url;
@@ -122,8 +123,12 @@ impl StylesheetBlockingState {
         fetcher: &F,
         document_url: &Url,
         node_id: NodeId,
-        urls: Vec<Url>,
+        mut urls: Vec<Url>,
     ) -> StylesheetBlockingOperation {
+        // The live graph reports each CSSOM rule. Keep the first URL for each
+        // request identity, in the same order as parser discovery.
+        let mut identities = HashSet::new();
+        urls.retain(|url| identities.insert(stylesheet_import_url_identity(url)));
         self.admit_stylesheet_operation(
             fetcher,
             document_url,
@@ -188,7 +193,8 @@ impl StylesheetBlockingState {
         let key = StylesheetImportKey {
             resource_scope: fetcher.resource_cache_scope(),
             document_url: operation.document_url().clone(),
-            urls: urls.to_vec(),
+            // Reprocessing can replace the first rule with a fragment variant.
+            url_identities: urls.iter().map(stylesheet_import_url_identity).collect(),
         };
         if let Some(fetch) = self.pending_import_fetches.get(&key)
             && !fetch.finished.load(Ordering::Acquire)
@@ -201,32 +207,21 @@ impl StylesheetBlockingState {
             finished: Default::default(),
         });
         self.pending_import_fetches.insert(key, fetch.clone());
-        self.spawn_style_import_operation(fetcher.clone(), operation, fetch.clone());
-        fetch
-    }
-
-    fn spawn_style_import_operation<F>(
-        &self,
-        fetcher: F,
-        operation: &StylesheetBlockingOperation,
-        fetch: Arc<StylesheetImportFetch>,
-    ) where
-        F: StylesheetFetcher,
-    {
+        // Fetch and report the original URLs from the first admission.
+        let graph =
+            fetcher.fetch_stylesheet_import_graph(operation.document_url().clone(), urls.to_vec());
         let operation = operation.clone();
-        let graph = fetcher.fetch_stylesheet_import_graph(
-            operation.document_url().clone(),
-            fetch.key.urls.clone(),
-        );
-        self.spawn_stylesheet_completion(&fetcher, async move {
+        let completed_fetch = fetch.clone();
+        self.spawn_stylesheet_completion(fetcher, async move {
             let graph = graph.await;
-            fetch.finished.store(true, Ordering::Release);
+            completed_fetch.finished.store(true, Ordering::Release);
             StylesheetCompletion::style_imports(StylesheetImportCompletion {
                 operation,
-                fetch,
+                fetch: completed_fetch,
                 graph,
             })
         });
+        fetch
     }
 
     fn spawn_stylesheet_completion<F: StylesheetFetcher>(
