@@ -160,25 +160,30 @@ impl<'a> QueryElement<'a> {
         !self.matches_validity_pseudo()
     }
 
-    pub(super) fn has_invalid_descendant(self) -> bool {
+    fn has_invalid_form_control(self) -> bool {
+        if self.element().is_html_element("form") {
+            return self
+                .host
+                .resolve_live_collection(self.handle, "formControls", None, false)
+                .unwrap_or_default()
+                .into_iter()
+                .any(|handle| self.is_invalid_form_control(handle));
+        }
         let mut stack = self.host.child_handles(self.handle).collect::<Vec<_>>();
         while let Some(handle) = stack.pop() {
             stack.extend(self.host.child_handles(handle));
             if self.host.node(handle).is_some_and(Node::is_element)
-                && (QueryElement {
-                    host: self.host,
-                    handle,
-                    shared_lock: self.shared_lock,
-                    style_data: self.style_data,
-                    atom_cache: self.atom_cache,
-                    validity_states: self.validity_states,
-                })
-                .is_locally_invalid()
+                && self.is_invalid_form_control(handle)
             {
                 return true;
             }
         }
         false
+    }
+
+    fn is_invalid_form_control(self, handle: NodeId) -> bool {
+        let control = Self { handle, ..self };
+        control.is_constraint_validation_candidate() && control.is_locally_invalid()
     }
 
     pub(super) fn is_invalid(self) -> bool {
@@ -191,10 +196,14 @@ impl<'a> QueryElement<'a> {
         if self.is_locally_invalid() {
             return true;
         }
-        matches!(self.element().local_name(), "form" | "fieldset") && self.has_invalid_descendant()
+        matches!(self.element().local_name(), "form" | "fieldset")
+            && self.has_invalid_form_control()
     }
 
     fn is_locally_invalid(self) -> bool {
+        if self.element().is_form_associated_custom_element() {
+            return !self.element().internals_form_validity().valid();
+        }
         if self.is_readonly_barred_from_constraint_validation() {
             return false;
         }
@@ -317,6 +326,10 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn matches_read_write_pseudo(self) -> bool {
+        if self.element().is_form_associated_custom_element() {
+            // The author controls whether a custom element is editable.
+            return self.is_editable();
+        }
         if self.matches_disabled_pseudo() {
             return false;
         }
@@ -390,6 +403,12 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn is_constraint_validation_candidate(self) -> bool {
+        if self.element().is_form_associated_custom_element() {
+            return self
+                .host
+                .dom()
+                .form_associated_custom_element_will_validate(self.handle);
+        }
         if self.matches_disabled_pseudo() || self.is_readonly_barred_from_constraint_validation() {
             return false;
         }

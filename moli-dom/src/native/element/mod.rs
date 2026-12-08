@@ -35,8 +35,8 @@ use super::node::{NativeNodeId, Node};
 use super::{DomStringValue, NativeDom};
 use crate::custom_elements::is_valid_custom_element_name;
 use crate::forms::{
-    ButtonTypeState, InputType, InputValueSanitizationContext, is_valid_number_input_value,
-    sanitize_input_dom_string_for_type_with_context,
+    ButtonTypeState, FormControlValidity, InputType, InputValueSanitizationContext,
+    is_valid_number_input_value, sanitize_input_dom_string_for_type_with_context,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -424,6 +424,19 @@ impl Element {
 
     pub fn custom_element_state(&self) -> CustomElementState {
         self.rare_data.custom_element_state()
+    }
+
+    pub fn is_form_associated_custom_element(&self) -> bool {
+        self.custom_element_state() == CustomElementState::Custom
+            && self.rare_data.internals_form_validity().is_some()
+    }
+
+    pub fn internals_form_validity(&self) -> FormControlValidity {
+        self.rare_data.internals_form_validity().unwrap_or_default()
+    }
+
+    pub(super) fn set_internals_form_validity(&mut self, validity: FormControlValidity) -> bool {
+        self.rare_data.set_internals_form_validity(validity)
     }
 
     pub fn keeps_custom_element_registry_null(&self) -> bool {
