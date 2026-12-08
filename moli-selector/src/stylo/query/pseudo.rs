@@ -5,8 +5,7 @@ use crate::{
     dom::{
         NodeId,
         forms::{
-            InputType, form_control_type_supports_intrinsic_validation, input_range_overflow,
-            input_range_underflow, parse_input_numeric_value,
+            InputType, input_range_overflow, input_range_underflow, parse_input_numeric_value,
         },
         native::{DomHost, Element, Node},
     },
@@ -225,50 +224,11 @@ impl<'a> QueryElement<'a> {
         if self.element().is_form_associated_custom_element() {
             return !self.element().internals_form_validity().valid();
         }
-        if !self.element().custom_validation_message().is_empty() {
-            return true;
-        }
-        match self.element().local_name() {
-            "form" | "fieldset" => false,
-            "select" => {
-                if !self.element().has_attribute("required") {
-                    return false;
-                }
-                self.select_suffers_required_value_missing()
-            }
-            "input" | "textarea" => {
-                if self.matches_range_underflow_pseudo() || self.matches_range_overflow_pseudo() {
-                    return true;
-                }
-                if self.matches_required_pseudo() {
-                    let ty = self.input_type();
-                    if ty.is_checkable() {
-                        return !self.element().checked();
-                    }
-                    return self.element().input_value().is_empty();
-                }
-                self.element().local_name() == "input"
-                    && self.input_type() == InputType::Number
-                    && !self.element().input_value().is_empty()
-                    && parse_input_numeric_value(InputType::Number, &self.element().input_value())
-                        .is_none()
-            }
-            _ => false,
-        }
+        !self.host.builtin_form_control_validity(self.handle).valid()
     }
 
     pub(super) fn input_type(self) -> InputType {
         self.element().input_type()
-    }
-
-    pub(super) fn select_suffers_required_value_missing(self) -> bool {
-        let selected_options = self.host.select_selected_option_elements(self.handle);
-        if selected_options.is_empty() {
-            return true;
-        }
-        selected_options.len() == 1
-            && self.host.dom().select_placeholder_label_option(self.handle)
-                == Some(selected_options[0])
     }
 
     pub(super) fn is_disableable_element(self) -> bool {
@@ -397,23 +357,7 @@ impl<'a> QueryElement<'a> {
                 .dom()
                 .form_associated_custom_element_will_validate(self.handle);
         }
-        if self.matches_disabled_pseudo() || self.is_readonly_barred_from_constraint_validation() {
-            return false;
-        }
-        form_control_type_supports_intrinsic_validation(
-            self.element().local_name(),
-            self.element()
-                .is_html_input()
-                .then(|| self.element().input_type()),
-            self.host.button_is_submit_button(self.handle),
-        ) && !self.host.form_control_has_datalist_ancestor(self.handle)
-    }
-
-    pub(super) fn is_readonly_barred_from_constraint_validation(self) -> bool {
-        if !self.element().has_attribute("readonly") {
-            return false;
-        }
-        matches!(self.element().local_name(), "input" | "textarea")
+        self.host.builtin_form_control_will_validate(self.handle)
     }
 
     pub(super) fn matches_validity_pseudo(self) -> bool {

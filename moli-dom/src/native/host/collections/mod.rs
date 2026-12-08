@@ -3,6 +3,7 @@ use super::*;
 mod form;
 mod live;
 mod table;
+mod validity;
 
 impl DomHost {
     pub fn collect_matching_elements(
