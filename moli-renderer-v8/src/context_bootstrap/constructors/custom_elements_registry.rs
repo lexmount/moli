@@ -190,6 +190,17 @@ pub(in crate::context_bootstrap) fn custom_elements_define_callback<'s>(
             return;
         }
     };
+    if matches!(
+        registry_key.kind(),
+        custom_elements::CustomElementRegistryKind::ChildDocument(_)
+    ) && unsafe { &*host_ptr }
+        .custom_elements_for_registry_key(registry_key)
+        .is_some_and(|store| store.is_document_retired())
+    {
+        // A retained registry may define names after its Window has moved to
+        // a new Document. Only the current registry can affect that Document.
+        return;
+    }
     if disables_shadow {
         unsafe { &mut *host_ptr }
             .dom_host_mut()
@@ -205,18 +216,20 @@ pub(in crate::context_bootstrap) fn custom_elements_define_callback<'s>(
     }
     match registry_key.kind() {
         custom_elements::CustomElementRegistryKind::Global => {
-            custom_elements::upgrade_existing_definition_for_child(
+            custom_elements::upgrade_existing_definition_for_document(
                 scope,
                 host_ptr,
-                None,
+                unsafe { &*host_ptr }.dom_host().document_handle(),
+                registry_key,
                 &parsed.name,
             );
         }
-        custom_elements::CustomElementRegistryKind::Child(handle) => {
-            custom_elements::upgrade_existing_definition_for_child(
+        custom_elements::CustomElementRegistryKind::ChildDocument(document) => {
+            custom_elements::upgrade_existing_definition_for_document(
                 scope,
                 host_ptr,
-                Some(handle),
+                document,
+                registry_key,
                 &parsed.name,
             );
         }

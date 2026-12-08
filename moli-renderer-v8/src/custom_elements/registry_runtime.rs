@@ -1,4 +1,6 @@
-use super::{CustomElementRegistryAssociation, CustomElementRegistryKey};
+use super::{
+    CustomElementRegistryAssociation, CustomElementRegistryKey, CustomElementRegistryKind,
+};
 use crate::web_api_interfaces;
 use crate::{
     document_runtime::DomHandle,
@@ -9,8 +11,8 @@ use crate::{
     },
 };
 
-pub(super) const CUSTOM_ELEMENTS_REGISTRY_CHILD_HANDLE_SLOT: &str =
-    "__moliCustomElementsRegistryChildHandle";
+pub(super) const CUSTOM_ELEMENTS_REGISTRY_DOCUMENT_SLOT: &str =
+    "__moliCustomElementsRegistryDocument";
 const CUSTOM_ELEMENTS_REGISTRY_SCOPED_ID_SLOT: &str = "__moliCustomElementsRegistryScopedId";
 const CUSTOM_ELEMENTS_REGISTRY_OWNER_SLOT: &str = "__moliCustomElementsRegistryOwner";
 
@@ -70,6 +72,12 @@ pub(crate) fn bind_custom_elements_registry_data<'s>(
         || inactive_identity
     {
         data.retire();
+    } else if let CustomElementRegistryKind::ChildDocument(document) = key.kind()
+        && host
+            .child_browsing_context_host_for_document_handle(document)
+            .is_none()
+    {
+        data.retire_document();
     }
     let scope = &mut v8::ContextScope::new(scope, owner);
     data.bind_wrapper(scope, registry);
@@ -105,8 +113,13 @@ pub(crate) fn registry_store_key<'s>(
             u32::try_from(id).ok()?,
         ));
     }
-    if let Some(child_handle) = registry_child_window_handle(scope, registry) {
-        return Some(CustomElementRegistryKey::child(owner, child_handle));
+    if let Some(document) =
+        registry_u64_private_slot(scope, registry, CUSTOM_ELEMENTS_REGISTRY_DOCUMENT_SLOT)
+    {
+        return Some(CustomElementRegistryKey::child_document(
+            owner,
+            DomHandle::new(document as usize),
+        ));
     }
     Some(CustomElementRegistryKey::global(owner))
 }
@@ -139,14 +152,6 @@ pub(crate) fn registry_association_matches_document(
         return host.effective_custom_element_registry_association(document_handle) == association;
     }
     true
-}
-
-pub(crate) fn registry_child_window_handle<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    registry: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    registry_u64_private_slot(scope, registry, CUSTOM_ELEMENTS_REGISTRY_CHILD_HANDLE_SLOT)
-        .map(|index| DomHandle::new(index as usize))
 }
 
 fn registry_u64_private_slot<'s>(

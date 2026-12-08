@@ -174,19 +174,6 @@ impl PageScriptHost {
         )
     }
 
-    pub(in crate::native_bridge) fn replace_child_custom_elements_registry_for_document_commit(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        handle: DomHandle,
-    ) {
-        self.child_custom_elements.remove(&handle);
-        if let Some(window) = self.existing_child_browsing_context_window_wrapper(scope, handle) {
-            let _ = crate::custom_elements::rebind_materialized_child_custom_elements_registry(
-                scope, window, handle,
-            );
-        }
-    }
-
     fn install_live_child_document_from_snapshot(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -412,12 +399,9 @@ impl PageScriptHost {
                 if !preserve_window_event_state {
                     self.clear_child_window_event_listeners(handle);
                 }
-                self.replace_child_custom_elements_registry_for_document_commit(scope, handle);
             }
-            FrameLocalWindowOwnerTransition::Preserved { .. } => {
-                self.replace_child_custom_elements_registry_for_document_commit(scope, handle);
-            }
-            FrameLocalWindowOwnerTransition::Installed { .. } => {}
+            FrameLocalWindowOwnerTransition::Preserved { .. }
+            | FrameLocalWindowOwnerTransition::Installed { .. } => {}
             FrameLocalWindowOwnerTransition::Retired { .. } => {
                 unreachable!("a child document commit must install a current LocalWindow")
             }
@@ -488,6 +472,14 @@ impl PageScriptHost {
             owner_transition.local_window_owner_transition(),
             FrameLocalWindowOwnerTransition::Preserved { .. }
         ) {
+            if let Some(window) = self.existing_child_browsing_context_window_wrapper(scope, handle)
+            {
+                let _ = crate::custom_elements::rebind_materialized_child_custom_elements_registry(
+                    scope,
+                    window,
+                    document_handle,
+                );
+            }
             // Reusing the initial inner global still gives it the newly
             // committed Document's origin and mutable domain state.
             self.refresh_child_default_world_security_token(scope, handle);

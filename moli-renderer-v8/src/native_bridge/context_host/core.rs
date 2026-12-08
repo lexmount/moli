@@ -2259,19 +2259,20 @@ impl PageScriptHost {
                 extends_local_name,
             ));
         }
-        if let Some((child_handle, name, extends_local_name)) = self
+        if let Some((document, name, extends_local_name)) = self
             .child_custom_elements
             .iter()
-            .find_map(|(child_handle, store)| {
+            .filter(|(_, store)| !store.is_document_retired())
+            .find_map(|(document, store)| {
                 store
                     .definition_for_constructor(scope, constructor)
-                    .map(|(name, extends_local_name)| (*child_handle, name, extends_local_name))
+                    .map(|(name, extends_local_name)| (*document, name, extends_local_name))
             })
         {
             return Some((
-                CustomElementRegistryKey::child(
+                CustomElementRegistryKey::child_document(
                     self.custom_element_registry_owner_id(),
-                    child_handle,
+                    document,
                 ),
                 name,
                 extends_local_name,
@@ -2463,6 +2464,40 @@ impl PageScriptHost {
             .map(|(handle, association)| (*handle, *association))
     }
 
+    pub(in crate::native_bridge::context_host) fn retire_child_document_custom_elements(
+        &mut self,
+        document: DomHandle,
+    ) {
+        let key = CustomElementRegistryKey::child_document(
+            self.custom_element_registry_owner_id(),
+            document,
+        );
+        // The Document can still be observed after the frame changes owners.
+        // Its default association remains usable even when the realm has not
+        // yet materialized a registry wrapper.
+        self.custom_element_registry_associations
+            .entry(document)
+            .or_insert(CustomElementRegistryAssociation::Registry(key));
+        self.custom_element_registry_references_version.set(None);
+        if let Some(store) = self.child_custom_elements.get(&document) {
+            store.retire_document();
+        }
+    }
+
+    pub(in crate::native_bridge::context_host) fn compact_child_custom_element_registries(
+        &mut self,
+    ) {
+        let owner = self.custom_element_registry_owner_id();
+        let bindings = self.custom_element_registry_bindings.as_ref();
+        self.child_custom_elements.retain(|&document, store| {
+            !store.is_document_retired()
+                || bindings.is_some_and(|bindings| {
+                    bindings
+                        .has_live_wrapper(CustomElementRegistryKey::child_document(owner, document))
+                })
+        });
+    }
+
     pub(crate) fn clear_custom_element_registry_associations_for_child_context(
         &mut self,
         child_handle: DomHandle,
@@ -2484,7 +2519,9 @@ impl PageScriptHost {
                     association,
                     CustomElementRegistryAssociation::Registry(key)
                         if key.owner() == self.custom_element_registry_owner_id()
-                            && key.kind() == CustomElementRegistryKind::Child(child_handle)
+                            && document_handle.is_some_and(|document| {
+                                key.kind() == CustomElementRegistryKind::ChildDocument(document)
+                            })
                 );
                 let document_matches_child = document_handle.is_some_and(|document_handle| {
                     *associated_handle == document_handle
@@ -2639,13 +2676,16 @@ impl PageScriptHost {
         &self,
         document_handle: DomHandle,
     ) -> CustomElementRegistryAssociation {
-        if let Some(child_handle) =
-            self.child_browsing_context_host_for_document_handle(document_handle)
+        if self
+            .child_browsing_context_host_for_document_handle(document_handle)
+            .is_some()
         {
-            return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::child(
-                self.custom_element_registry_owner_id(),
-                child_handle,
-            ));
+            return CustomElementRegistryAssociation::Registry(
+                CustomElementRegistryKey::child_document(
+                    self.custom_element_registry_owner_id(),
+                    document_handle,
+                ),
+            );
         }
         if document_handle == self.dom_host().document_handle() {
             return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::global(
@@ -2718,10 +2758,10 @@ impl PageScriptHost {
             CustomElementRegistryKind::Global => {
                 crate::custom_elements::custom_elements_registry_for_current_realm(scope, None).ok()
             }
-            CustomElementRegistryKind::Child(handle) => {
+            CustomElementRegistryKind::ChildDocument(document) => {
                 crate::custom_elements::custom_elements_registry_for_current_realm(
                     scope,
-                    Some(handle),
+                    Some(document),
                 )
                 .ok()
             }
@@ -2769,7 +2809,9 @@ impl PageScriptHost {
         }
         match key.kind() {
             CustomElementRegistryKind::Global => Some(&self.custom_elements),
-            CustomElementRegistryKind::Child(handle) => self.child_custom_elements.get(&handle),
+            CustomElementRegistryKind::ChildDocument(document) => {
+                self.child_custom_elements.get(&document)
+            }
             CustomElementRegistryKind::Scoped(id) => self.scoped_custom_elements.get(&id),
         }
     }
@@ -2790,8 +2832,8 @@ impl PageScriptHost {
         }
         match key.kind() {
             CustomElementRegistryKind::Global => &mut self.custom_elements,
-            CustomElementRegistryKind::Child(handle) => {
-                self.child_custom_elements.entry(handle).or_default()
+            CustomElementRegistryKind::ChildDocument(document) => {
+                self.child_custom_elements.entry(document).or_default()
             }
             CustomElementRegistryKind::Scoped(id) => {
                 self.scoped_custom_elements.entry(id).or_default()
@@ -2870,18 +2912,18 @@ impl PageScriptHost {
                 self.custom_element_registry_owner_id(),
             ));
         }
-        if let Some(child_handle) =
-            self.child_custom_elements
-                .iter()
-                .find_map(|(child_handle, store)| {
-                    store
-                        .owns_custom_element_handle(handle)
-                        .then_some(*child_handle)
-                })
+        if let Some(document) = self
+            .child_custom_elements
+            .iter()
+            .find_map(|(document, store)| {
+                store
+                    .owns_custom_element_handle(handle)
+                    .then_some(*document)
+            })
         {
-            return Some(CustomElementRegistryKey::child(
+            return Some(CustomElementRegistryKey::child_document(
                 self.custom_element_registry_owner_id(),
-                child_handle,
+                document,
             ));
         }
         if let Some(scoped_id) =

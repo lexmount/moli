@@ -59,6 +59,11 @@ impl CustomElementRegistryData {
 
     pub(super) fn retire(&self) {
         self.retired.set(true);
+        self.retire_document();
+    }
+
+    pub(crate) fn retire_document(&self) {
+        self.document_retired.set(true);
         if let Some(roots) = self.roots.borrow_mut().as_mut() {
             roots.active = None;
         }
@@ -75,7 +80,7 @@ impl CustomElementRegistryData {
             .as_ref()
             .and_then(|roots| roots.anchor.to_local(scope))
             .expect("registry operations retain their receiver");
-        if !self.retired.get() {
+        if !self.document_retired.get() {
             let mut roots = self.roots.borrow_mut();
             let roots = roots.as_mut().expect("live registry has bound roots");
             roots

@@ -1,6 +1,5 @@
 use super::super::child_documents::ChildInitialEmptyDocumentInit;
 use super::*;
-use crate::custom_elements::{CustomElementRegistryAssociation, CustomElementRegistryKey};
 use crate::document_script_scheduler::FrameDocumentClassicScriptSchedulerWork;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -110,6 +109,7 @@ impl PageScriptHost {
         retired_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
         document_handle: DomHandle,
     ) {
+        self.retire_child_document_custom_elements(document_handle);
         #[cfg(feature = "devtools")]
         self.retire_wheel_scroll_targets(crate::native_bridge::WindowDocumentOwner::Frame(
             retired_owner,
@@ -174,6 +174,7 @@ impl PageScriptHost {
             self.retire_child_document_external_state(handle, owner, document_handle);
             return Some(document_handle);
         }
+        self.retire_child_document_custom_elements(document_handle);
         self.retire_image_state_for_document(document_handle);
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);
@@ -816,7 +817,6 @@ impl PageScriptHost {
                     self.disconnect_shared_worker_clients_for_child_context(handle);
                     self.clear_custom_element_registry_associations_for_child_context(handle);
                     self.clear_child_browsing_context_current_document(handle);
-                    self.child_custom_elements.remove(&handle);
                     let initialization = self.initialize_child_frame_with_initial_empty_document(
                         handle,
                         initial_empty_document_init.expect(
@@ -898,7 +898,6 @@ impl PageScriptHost {
                 None
             }
             None => {
-                let document_handle = self.child_browsing_context_document_handle(handle);
                 self.cancel_child_meta_refresh_navigation(handle);
                 self.clear_pending_child_document_loads_for_handle(handle);
                 self.unregister_service_worker_child_client(handle);
@@ -906,18 +905,6 @@ impl PageScriptHost {
                 self.remove_child_browsing_context_entry(handle);
                 self.detach_child_frame_owner_and_wake_parent(handle);
                 self.clear_live_child_window_proxy_records(handle);
-                if let Some(document_handle) = document_handle {
-                    self.set_custom_element_registry_association(
-                        document_handle,
-                        CustomElementRegistryAssociation::Registry(
-                            CustomElementRegistryKey::child(
-                                self.custom_element_registry_owner_id(),
-                                handle,
-                            ),
-                        ),
-                    );
-                }
-                self.child_custom_elements.remove(&handle);
                 self.clear_child_window_event_listeners(handle);
                 self.close_broadcast_channels_for_child_context(handle);
                 self.disconnect_shared_worker_clients_for_child_context(handle);
@@ -1195,7 +1182,6 @@ impl PageScriptHost {
             self.cancel_embedded_image_resource(handle);
             self.object_fallback_bootstraps.remove(&handle);
             self.embedded_content_csp_admissions.remove(&handle);
-            let document_handle_before_drop = self.child_browsing_context_document_handle(handle);
             let frame_id = self
                 .child_browsing_contexts
                 .get(&handle)
@@ -1217,19 +1203,6 @@ impl PageScriptHost {
             self.clear_child_browsing_context_current_document(handle);
             self.detach_child_frame_owner_and_wake_parent(handle);
             self.clear_live_child_window_proxy_records(handle);
-            // Registry associations belong to retained DOM nodes, not to the
-            // execution context being retired. Snapshot the document default
-            // before subsequent lookups can no longer infer it from the frame.
-            if let Some(document_handle) = document_handle_before_drop {
-                self.set_custom_element_registry_association(
-                    document_handle,
-                    CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::child(
-                        self.custom_element_registry_owner_id(),
-                        handle,
-                    )),
-                );
-            }
-            self.child_custom_elements.remove(&handle);
             self.clear_child_window_event_listeners(handle);
             self.close_broadcast_channels_for_child_context(handle);
             self.disconnect_shared_worker_clients_for_child_context(handle);
@@ -1317,25 +1290,6 @@ impl PageScriptHost {
         for handle in stale_shared_worker_client_handles {
             self.disconnect_shared_worker_clients_for_child_context(handle);
         }
-        let stale_registry_context_handles = self
-            .child_browsing_context_document_handles
-            .keys()
-            .chain(self.child_custom_elements.keys())
-            .copied()
-            .filter(|handle| !live_handles.contains(handle))
-            .collect::<HashSet<_>>();
-        for handle in stale_registry_context_handles {
-            let document_handle = self.child_browsing_context_document_handle(handle);
-            if let Some(document_handle) = document_handle {
-                self.set_custom_element_registry_association(
-                    document_handle,
-                    CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::child(
-                        self.custom_element_registry_owner_id(),
-                        handle,
-                    )),
-                );
-            }
-        }
         // Freeze outermost removals while parent ownership is still known.
         // Retiring their documents below can recursively clear nested entries.
         let stale_frame_ids = self
@@ -1384,8 +1338,7 @@ impl PageScriptHost {
         self.retain_live_child_window_proxy_records(&live_handles);
         self.child_browsing_context_document_handles
             .retain(|handle, _| live_handles.contains(handle));
-        self.child_custom_elements
-            .retain(|handle, _| live_handles.contains(handle));
+        self.compact_child_custom_element_registries();
         self.child_window_event_listeners
             .retain(|handle, _| live_handles.contains(handle));
         self.child_web_storage_opaque_context_nonces
