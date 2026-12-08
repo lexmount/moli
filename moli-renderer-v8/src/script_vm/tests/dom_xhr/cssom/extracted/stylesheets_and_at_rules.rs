@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn stylesheet_title_reads_the_actual_owner_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://stylesheet-title.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('style');
+  style.title = 'Initial';
+  style.textContent = 'b { color: red }';
+  document.head.appendChild(style);
+  const sheet = style.sheet;
+  const initial = sheet.title;
+  style.getAttribute = () => { throw new Error('must not use author method'); };
+  style.title = 'Renamed';
+  const renamed = sheet.title;
+  style.removeAttribute('title');
+  style.setAttributeNS('urn:example', 'remote:title', 'Foreign');
+  return JSON.stringify([initial, renamed, sheet.title, new CSSStyleSheet().title]);
+})()
+"#,
+        )
+        .expect("stylesheet titles should use the owner attribute");
+    assert_eq!(result, r#"["Initial","Renamed",null,null]"#);
+}
+
+#[test]
 fn stylesheet_link_as_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-stylesheet-link-as-reflection.test/");
     let result = vm
