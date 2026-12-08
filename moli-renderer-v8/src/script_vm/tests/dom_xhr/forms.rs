@@ -981,6 +981,44 @@ fn option_click_default_action_respects_disabled_optgroup_and_select() {
 }
 
 #[test]
+fn changing_form_id_lookup_reconciles_checked_radio_groups() {
+    let mut vm = new_storage_html_test_vm("https://radio-form-id.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.createElement('div');
+  document.body.append(box);
+  function exercise(markup, update) {
+    box.innerHTML = markup;
+    const [existing, incoming] = box.querySelectorAll('input');
+    const form = box.querySelector('form');
+    existing.checked = true;
+    incoming.checked = true;
+    const before = !incoming.form && existing.form === form && existing.checked && incoming.checked;
+    update(form, incoming);
+    return before && incoming.form === form && incoming.checked && !existing.checked;
+  }
+  const input = '<input type=radio name=g>';
+  const outside = '<input type=radio name=g form=target>';
+  return JSON.stringify([
+    exercise('<form id=former>' + input + '</form>' + outside, form => form.id = 'target'),
+    exercise('<div id=target></div><form id=target>' + input + '</form>' + outside,
+      () => box.firstChild.removeAttributeNS(null, 'id')),
+    exercise('<form id=former>' + input + '</form>' + outside,
+      (form, incoming) => {
+        incoming.setAttribute('form', 'newTarget');
+        form.setAttributeNS(null, 'id', 'newTarget');
+      }),
+  ]);
+})()
+"#,
+        )
+        .expect("radio groups should update when ID lookup finds a new form owner");
+    assert_eq!(result, "[true,true,true]");
+}
+
+#[test]
 fn detached_form_elements_collection_tracks_controls_and_owner_form() {
     let mut vm = new_storage_test_vm("https://detached-form-elements.test/path/page.html");
 
