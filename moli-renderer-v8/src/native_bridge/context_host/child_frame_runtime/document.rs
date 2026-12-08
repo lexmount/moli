@@ -53,7 +53,7 @@ impl PageScriptHost {
         let host_ptr = self as *mut PageScriptHost;
         // Removal callbacks still belong to the retiring Document even after
         // its frame element was disconnected. Refreshing the frame here would
-        // discard that owner before its unload listeners can run.
+        // discard that owner before its lifecycle listeners can run.
         self.native_bridge_mut()
             .wrap_handle(scope, host_ptr, document)
     }
@@ -666,8 +666,8 @@ impl PageScriptHost {
         }
         let document_url = unsafe { &*host_ptr }.document_url_for_handle(document_handle);
         let document_base_url = unsafe { &*host_ptr }.document_base_url_for_handle(document_handle);
-        // Validate the target owner before any unload callback is observable.
-        // Descendant unload handlers can run arbitrary script, including a
+        // Validate the target owner before dispatching descendant lifecycle events.
+        // Their handlers can run arbitrary script, including a
         // reentrant document.open(), so this admission snapshot must not be
         // committed after callbacks without being refreshed.
         unsafe { &mut *host_ptr }

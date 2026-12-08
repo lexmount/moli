@@ -195,7 +195,7 @@ async fn child_xml_document_stream_methods_reject_during_unload() -> Result<()> 
     )
     .await?;
     let rows = result.as_array().expect("XML unload markup calls");
-    let expected = ["beforeunload", "pagehide", "unload"]
+    let expected = ["beforeunload", "pagehide"]
         .into_iter()
         .flat_map(|event| {
             ["open", "write", "writeln", "close"].map(|method| {

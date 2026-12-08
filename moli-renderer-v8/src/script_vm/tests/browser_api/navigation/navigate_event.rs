@@ -146,7 +146,7 @@ fn canceled_post_form_navigation_aborts_signal_without_synthetic_timer() {
 }
 
 #[test]
-fn cross_document_unload_lifecycle_orders_pagehide_before_unload_without_timer() {
+fn cross_document_navigation_dispatches_pagehide_without_unload_or_timer() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 
     let lifecycle = vm
@@ -179,7 +179,7 @@ fn cross_document_unload_lifecycle_orders_pagehide_before_unload_without_timer()
 
     assert_eq!(
         lifecycle,
-        "beforeunload:true:true:false:true:true:message|pagehide:true:false:true:true:true|unload:true"
+        "beforeunload:true:true:false:true:true:message|pagehide:true:false:true:true:true"
     );
     assert!(
         !vm.has_ready_timeout(),

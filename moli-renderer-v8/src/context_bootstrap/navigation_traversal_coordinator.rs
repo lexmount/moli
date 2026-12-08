@@ -5,7 +5,6 @@ use super::navigation_entry::{history_entries, history_index, navigation_current
 use super::navigation_events::{
     NavigationDispatchOutcome, dispatch_beforeunload_for_runtime_owner,
     dispatch_navigation_traverse_event_with_outcome, dispatch_pagehide_for_runtime_owner,
-    dispatch_unload_for_runtime_owner,
 };
 use super::navigation_result::navigation_dom_exception;
 use super::navigation_seed::history_entry_seed_for_traversal;
@@ -473,11 +472,6 @@ fn commit(scope: &mut v8::PinScope<'_, '_>, admission: &PendingHistoryTraversalA
     }
     for participant in &cross_document {
         dispatch_pagehide_for_runtime_owner(scope, participant.owner);
-        if validate(scope, admission).is_none() {
-            abort(scope, admission, None);
-            return;
-        }
-        dispatch_unload_for_runtime_owner(scope, participant.owner);
         if validate(scope, admission).is_none() {
             abort(scope, admission, None);
             return;

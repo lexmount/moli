@@ -1729,15 +1729,15 @@ async fn root_set_document_content_unloads_descendant_frame_before_clearing_pare
                 addEventListener('beforeunload', () => __documentOpenFrameEvents.push('root-beforeunload'));
                 addEventListener('pagehide', () => __documentOpenFrameEvents.push('root-pagehide'));
                 addEventListener('unload', () => __documentOpenFrameEvents.push('root-unload'));
-                addEventListener('child-unload-probe', () => __documentOpenFrameEvents.push('root-probe'));
+                addEventListener('child-visibility-probe', () => __documentOpenFrameEvents.push('root-probe'));
                 const frame = document.querySelector('iframe');
                 frame.contentWindow.addEventListener('beforeunload', () => __documentOpenFrameEvents.push('child-beforeunload'));
                 frame.contentWindow.addEventListener('pagehide', () => __documentOpenFrameEvents.push('child-pagehide'));
-                frame.contentDocument.addEventListener('visibilitychange', () => __documentOpenFrameEvents.push('child-visibilitychange'));
-                frame.contentWindow.addEventListener('unload', () => {
-                    __documentOpenFrameEvents.push('child-unload');
-                    dispatchEvent(new Event('child-unload-probe'));
+                frame.contentDocument.addEventListener('visibilitychange', () => {
+                    __documentOpenFrameEvents.push('child-visibilitychange');
+                    dispatchEvent(new Event('child-visibility-probe'));
                 });
+                frame.contentWindow.addEventListener('unload', () => __documentOpenFrameEvents.push('child-unload'));
                 'ready';
             "#,
         )
@@ -1768,9 +1768,9 @@ async fn root_set_document_content_unloads_descendant_frame_before_clearing_pare
         )
         .await,
         json!(
-            r#"{"events":["child-pagehide","child-visibilitychange","child-unload","root-probe"],"frameCount":0}"#
+            r#"{"events":["child-pagehide","child-visibilitychange","root-probe"],"frameCount":0}"#
         ),
-        "Document::open unloads child frames, but does not unload the document being opened"
+        "Document::open dispatches descendant lifecycle events before clearing parent listeners"
     );
 }
 

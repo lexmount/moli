@@ -50,7 +50,7 @@ globalThis.__documentDomainLifetimeResult = null;
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(result["checks"], 48, "{result}");
+    assert_eq!(result["checks"], 42, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
     assert_eq!(same.finish_targets().await, ["/child.html"]);
     assert_eq!(

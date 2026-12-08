@@ -56,19 +56,21 @@ async ({sameURL, crossURL, replacementURL}) => {
   snapshot('loaded');
 
   const events = [];
-  for (const type of ['beforeunload', 'pagehide', 'unload']) {
+  for (const type of ['beforeunload', 'pagehide']) {
     listen.call(window, type, () => {
       events.push(type);
       snapshot(type);
     });
   }
+  listen.call(window, 'unload', () => events.push('unload'));
   let loaded = new Promise(resolve => { frame.onload = resolve; });
   frame.src = replacementURL;
   snapshot('pending committed navigation');
   await loaded;
-  for (const type of ['beforeunload', 'pagehide', 'unload']) {
+  for (const type of ['beforeunload', 'pagehide']) {
     check(type + ' ran', () => events.filter(event => event === type).length === 1);
   }
+  check('unload was skipped', () => !events.includes('unload'));
   check('new network Document has no domain override', () => frame.contentDocument === null);
   check('new network Window denies domain access', () => securityError(() => window.document));
 
