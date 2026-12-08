@@ -432,14 +432,6 @@ impl DocumentRuntime {
             .disarm_main_parser_deferred_scripts(owner);
     }
 
-    pub(crate) fn autofocus_processed(&self) -> bool {
-        self.autofocus_processed
-    }
-
-    pub(crate) fn mark_autofocus_processed(&mut self) {
-        self.autofocus_processed = true;
-    }
-
     pub(crate) fn note_dom_content_loaded_dispatched(&mut self) {
         self.dom_content_loaded_dispatched = true;
         self.clear_classic_defer_timer_schedule_ranges();

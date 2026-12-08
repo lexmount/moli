@@ -149,7 +149,9 @@ impl PageScriptHost {
         }
         match previous.network_state {
             PendingMediaLoadNetworkState::Unbound => return Some(sequence),
-            PendingMediaLoadNetworkState::Pending(_) | PendingMediaLoadNetworkState::Ready => {
+            PendingMediaLoadNetworkState::Pending(_)
+            | PendingMediaLoadNetworkState::Ready
+            | PendingMediaLoadNetworkState::PolicySkipped => {
                 return None;
             }
             PendingMediaLoadNetworkState::Failed
