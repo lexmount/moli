@@ -245,10 +245,7 @@ mod tests {
         let render = |samples, loop_points| {
             let mut source = BufferSource::new(
                 vec![samples],
-                [
-                    Param::new(1.0, Vec::new(), true),
-                    Param::new(0.0, Vec::new(), true),
-                ],
+                [Param::constant(1.0, true), Param::constant(0.0, true)],
                 BufferSourceOptions {
                     schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
                     sample_rate: 4000.0,
