@@ -88,6 +88,43 @@ pub(crate) fn adoption_plan_before_adoption(
     plan
 }
 
+impl CustomElementAdoptionPlan {
+    pub(crate) fn preserve_same_document_registries_before_insertion(
+        &mut self,
+        host: &PageScriptHost,
+        roots: &[DomHandle],
+        parent: DomHandle,
+        document: DomHandle,
+    ) {
+        if !host.has_explicit_custom_element_registry_associations() {
+            return;
+        }
+        let parent_registry = host.effective_custom_element_registry_association(parent);
+        if parent_registry == host.effective_custom_element_registry_association(document) {
+            return;
+        }
+        for &root in roots {
+            // The adoption plan already records explicit and inherited associations
+            // for roots that need preservation while leaving their original parent.
+            if !host.dom_host().node(root).is_some_and(Node::is_element)
+                || host.custom_element_registry_association(root).is_some()
+                || should_preserve_same_document_registry_association(host, root)
+            {
+                continue;
+            }
+            // A detached element can still be using its document registry.
+            // Keep it at the root so descendants that inherit it also keep it.
+            let association = host.effective_custom_element_registry_association(root);
+            if association != parent_registry {
+                self.registry_retargets.push(RegistryAssociationRetarget {
+                    handle: root,
+                    association,
+                });
+            }
+        }
+    }
+}
+
 fn registry_after_cross_document_adoption(
     host: &PageScriptHost,
     target: &DomAdoptionTarget,

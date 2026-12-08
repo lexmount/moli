@@ -125,6 +125,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            source_profile.source,
             TreeInsertionPlanOptions::insert(
                 None,
                 TreeInsertionSelectednessPolicy::CaptureAndRestore,
@@ -419,8 +420,13 @@ impl DocumentRuntime {
                 TreeInsertionSelectednessPolicy::CaptureAndRestore,
             )
         };
-        let insertion_plan =
-            self.tree_insertion_plan(parent, insertion_roots, host_ptr, insertion_options);
+        let insertion_plan = self.tree_insertion_plan(
+            parent,
+            insertion_roots,
+            host_ptr,
+            source_profile.source,
+            insertion_options,
+        );
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
         let (mut effects, prepublished_removals) = match self.tree_insertion_effects_for_roots(
             host_ptr,

@@ -893,6 +893,55 @@ fn custom_element_registry_associations_survive_tree_mutations_and_adoption() {
 }
 
 #[test]
+fn inserting_a_detached_subtree_preserves_its_registry_in_a_null_registry_shadow_root() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const iframe = document.body.appendChild(document.createElement("iframe"));
+              const frame = iframe.contentWindow;
+              const doc = iframe.contentDocument;
+              const host = doc.createElement("div");
+              const shadow = host.attachShadow({ mode: "open", customElementRegistry: null });
+              const name = "x-insertion-registry";
+              shadow.innerHTML = `<${name}></${name}>`;
+              const parsed = shadow.firstElementChild;
+
+              const direct = doc.createElement(name);
+              const descendant = doc.createElement(name);
+              const subtree = doc.createElement("section");
+              subtree.appendChild(descendant);
+              const fragment = doc.createDocumentFragment();
+              fragment.appendChild(subtree);
+
+              shadow.appendChild(direct);
+              shadow.insertBefore(fragment, direct);
+              const registry = frame.customElements;
+              class Preserved extends frame.HTMLElement {}
+              registry.define(name, Preserved);
+              doc.body.appendChild(host);
+
+              return JSON.stringify({
+                direct: direct.customElementRegistry === registry && direct instanceof Preserved,
+                descendant: descendant.customElementRegistry === registry &&
+                  descendant instanceof Preserved,
+                parsed: parsed.customElementRegistry === null && !(parsed instanceof Preserved),
+                shadow: shadow.customElementRegistry === null
+              });
+            })()
+            "#,
+        )
+        .expect("custom element registry preservation during insertion should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"direct":true,"descendant":true,"parsed":true,"shadow":true}"#,
+    );
+}
+
+#[test]
 fn queued_custom_element_upgrade_uses_definition_selected_before_adoption() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
 

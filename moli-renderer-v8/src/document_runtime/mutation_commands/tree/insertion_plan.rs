@@ -5,6 +5,7 @@ use super::{
     focus::TreeFocusRemovalPlan,
     live_ranges::LiveRangePreInsertPlan,
     node_iterators::NodeIteratorRemovalPlan,
+    policy::TreeMutationSideEffectSource,
     resources::{ImageRelevantMutationPlan, InsertionSubtreePlan},
 };
 use crate::{
@@ -118,6 +119,7 @@ impl DocumentRuntime {
         parent: DomHandle,
         insertion_roots: &'a [DomHandle],
         host_ptr: *mut PageScriptHost,
+        source: TreeMutationSideEffectSource,
         options: TreeInsertionPlanOptions,
     ) -> TreeInsertionPlan<'a> {
         let live_range_plan = if unsafe { &mut *host_ptr }
@@ -158,7 +160,8 @@ impl DocumentRuntime {
             None
         };
         let (source_elements, post_connection_steps) = self.tree_insertion_steps(insertion_roots);
-        let adoption = self.tree_adoption_plan_before_insert(host_ptr, insertion_roots, parent);
+        let adoption =
+            self.tree_adoption_plan_before_insert(host_ptr, insertion_roots, parent, source);
         let lifecycle_connected_roots_before_insert: Vec<DomHandle> = insertion_roots
             .iter()
             .copied()
