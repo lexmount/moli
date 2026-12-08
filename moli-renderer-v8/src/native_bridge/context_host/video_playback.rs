@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ use crate::page_task_queue::{
 };
 
 pub(super) const MAX_VIDEO_BYTES: usize = 128 * 1024 * 1024;
+const MAX_QUEUED_FRAMES: usize = 2;
+const PRESENTATION_TOLERANCE: f64 = 0.001;
 
 #[derive(Clone, Copy)]
 struct PlaybackClock {
@@ -37,16 +40,23 @@ pub(super) struct VideoPlayback {
     network_request: Option<u64>,
     metadata: Option<VideoMetadata>,
     shown: Option<VideoFrame>,
-    queued: Option<VideoFrame>,
+    queued: VecDeque<VideoFrame>,
     clock: Option<PlaybackClock>,
     position: f64,
     at_end: bool,
     drained: bool,
     seek: Option<(f64, u64)>,
-    task: Option<RendererPageMediaElementEventTaskId>,
-    timer: Option<tokio::task::AbortHandle>,
+    decode_task: Option<RendererPageMediaElementEventTaskId>,
+    presentation: Option<VideoPresentation>,
     play_promises: Vec<v8::Global<v8::PromiseResolver>>,
     last_timeupdate: Option<Instant>,
+    #[cfg(test)]
+    now_for_test: Option<Instant>,
+}
+
+struct VideoPresentation {
+    task: RendererPageMediaElementEventTaskId,
+    timer: tokio::task::AbortHandle,
 }
 
 pub(super) struct FragmentPlayback {
@@ -58,6 +68,7 @@ pub(super) struct FragmentPlayback {
     pub(super) audio: Option<AudioPlayback>,
     pub(super) duration: Option<f64>,
     pub(super) waiting: bool,
+    pub(super) end_of_stream: bool,
 }
 
 impl FragmentPlayback {
@@ -116,16 +127,18 @@ impl VideoPlayback {
             network_request: None,
             metadata: None,
             shown: None,
-            queued: None,
+            queued: VecDeque::new(),
             clock: None,
             position: 0.0,
             at_end: false,
             drained: false,
             seek: None,
-            task: None,
-            timer: None,
+            decode_task: None,
+            presentation: None,
             play_promises: Vec::new(),
             last_timeupdate: None,
+            #[cfg(test)]
+            now_for_test: None,
         }
     }
 
@@ -138,8 +151,20 @@ impl VideoPlayback {
 
     fn current_time(&self) -> f64 {
         let position = self.clock.map_or(self.position, |clock| {
-            clock.position + clock.anchor.elapsed().as_secs_f64() * clock.rate
+            clock.position + self.now().duration_since(clock.anchor).as_secs_f64() * clock.rate
         });
+        position.min(self.playback_limit())
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.now_for_test {
+            return now;
+        }
+        Instant::now()
+    }
+
+    fn playback_limit(&self) -> f64 {
         let mut end = self.duration().unwrap_or(f64::INFINITY);
         if let Some((_, buffered_end)) = self
             .fragment
@@ -148,13 +173,50 @@ impl VideoPlayback {
         {
             end = end.min((*buffered_end).max(self.position));
         }
-        position.min(end)
+        end
+    }
+
+    fn decoder_waiting(&self) -> bool {
+        self.fragment
+            .as_ref()
+            .is_some_and(|fragment| fragment.waiting)
+    }
+
+    fn presentation_deadline(&self) -> Option<f64> {
+        if let Some(frame) = self.queued.front() {
+            return Some(frame.timestamp);
+        }
+        let frame_end = || {
+            self.shown
+                .as_ref()
+                .map_or(self.position, |frame| frame.timestamp + frame.duration)
+        };
+        if self.drained {
+            Some(self.duration().unwrap_or_else(frame_end))
+        } else {
+            self.decoder_waiting()
+                .then(|| frame_end().min(self.playback_limit()))
+        }
+    }
+
+    fn take_due_frame(&mut self, position: f64) -> Option<VideoFrame> {
+        let mut frame = None;
+        // A delayed page turn can make several frames eligible. Publish only
+        // the latest one so the viewport does not repaint superseded frames.
+        while self
+            .queued
+            .front()
+            .is_some_and(|next| next.timestamp <= position + PRESENTATION_TOLERANCE)
+        {
+            frame = self.queued.pop_front();
+        }
+        frame
     }
 
     fn update_clock(&mut self, playing: bool, rate: f64) {
         self.position = self.current_time();
         self.clock = (playing && rate > 0.0).then(|| PlaybackClock {
-            anchor: Instant::now(),
+            anchor: self.now(),
             position: self.position,
             rate,
         });
@@ -180,8 +242,8 @@ impl Drop for VideoPlayback {
         {
             audio.set_clock(None);
         }
-        if let Some(timer) = self.timer.take() {
-            timer.abort();
+        if let Some(presentation) = self.presentation.take() {
+            presentation.timer.abort();
         }
     }
 }
@@ -299,8 +361,12 @@ impl PageScriptHost {
 
     fn remove_video_playback(&mut self, media: DomHandle) -> Option<VideoPlayback> {
         let mut video = self.video_playbacks.remove(&media)?;
-        if let Some(task) = video.task.take() {
+        if let Some(task) = video.decode_task.take() {
             self.media_element_events.remove(task);
+        }
+        if let Some(presentation) = video.presentation.take() {
+            presentation.timer.abort();
+            self.media_element_events.remove(presentation.task);
         }
         Some(video)
     }
@@ -322,7 +388,6 @@ impl PageScriptHost {
         media: DomHandle,
     ) -> Option<VideoUpdateTask> {
         let video = self.video_playbacks.get(&media)?;
-        debug_assert!(video.task.is_none());
         let slot = VideoUpdateSlot::default();
         let payload = PendingMediaElementEventPayload::VideoUpdate(PendingVideoUpdate {
             media,
@@ -330,7 +395,6 @@ impl PageScriptHost {
             slot: slot.clone(),
         });
         let (target, id) = self.prepare_media_element_event(scope, media, UPDATE_KIND, payload)?;
-        self.video_playbacks.get_mut(&media)?.task = Some(id);
         Some(VideoUpdateTask {
             target,
             id,
@@ -350,7 +414,7 @@ impl PageScriptHost {
     ) -> bool {
         if !self.pending_media_load_sequence_is_current(media, sequence)
             || !self.video_playbacks.get(&media).is_some_and(|video| {
-                video.sequence == sequence && video.worker.is_none() && video.task.is_none()
+                video.sequence == sequence && video.worker.is_none() && video.decode_task.is_none()
             })
         {
             return false;
@@ -360,6 +424,7 @@ impl PageScriptHost {
             return false;
         };
         let video = self.video_playbacks.get_mut(&media).expect("video target");
+        video.decode_task = Some(task.id);
         video.network_request = request;
         let open = if len > MAX_VIDEO_BYTES || at_limit {
             Err(anyhow::anyhow!("video decode resource limit exceeded"))
@@ -506,10 +571,11 @@ impl PageScriptHost {
         let Some(video) = self.video_playbacks.get_mut(&media) else {
             return;
         };
-        let awaiting_data = video
-            .fragment
-            .as_ref()
-            .is_some_and(|fragment| fragment.waiting);
+        let awaiting_data = video.decoder_waiting()
+            && video.queued.is_empty()
+            && video
+                .presentation_deadline()
+                .is_some_and(|end| video.current_time() + PRESENTATION_TOLERANCE >= end);
         video.update_clock(playing && video.metadata.is_some() && !awaiting_data, rate);
         self.pump_video(scope, media);
     }
@@ -556,7 +622,7 @@ impl PageScriptHost {
         video.position = time;
         video.at_end = false;
         video.drained = false;
-        video.queued = None;
+        video.queued.clear();
         video.seek = Some((time, token));
         self.pump_video(scope, media);
         true
@@ -564,12 +630,10 @@ impl PageScriptHost {
 
     fn cancel_video_timer(&mut self, media: DomHandle) {
         if let Some(video) = self.video_playbacks.get_mut(&media)
-            && let Some(timer) = video.timer.take()
+            && let Some(presentation) = video.presentation.take()
         {
-            timer.abort();
-            if let Some(task) = video.task.take() {
-                self.media_element_events.remove(task);
-            }
+            presentation.timer.abort();
+            self.media_element_events.remove(presentation.task);
         }
     }
 
@@ -577,57 +641,51 @@ impl PageScriptHost {
         let Some(video) = self.video_playbacks.get_mut(&media) else {
             return;
         };
-        if video.task.is_some() || video.worker.is_none() {
+        if video.worker.is_none() {
             return;
         }
-        if video.metadata.is_some()
-            && let Some((position, token)) = video.seek.take()
-        {
-            self.request_video_decode(scope, media, DecodeRequest::Seek(position), Some(token));
-            return;
-        }
-        if let Some(fragment) = &video.fragment {
-            if fragment.waiting {
+        if video.decode_task.is_none() {
+            if video.metadata.is_some()
+                && let Some((position, token)) = video.seek.take()
+            {
+                self.request_video_decode(scope, media, DecodeRequest::Seek(position), Some(token));
                 return;
             }
-            if video.metadata.is_none() {
+            if video.metadata.is_none() && video.fragment.is_some() && !video.decoder_waiting() {
                 self.request_video_decode(scope, media, DecodeRequest::NextFrame, None);
                 return;
             }
-        } else if video.metadata.is_none() {
-            return;
         }
         let Some(clock) = video.clock else { return };
-        let deadline = video
-            .queued
-            .as_ref()
-            .map(|frame| frame.timestamp)
-            .or_else(|| {
-                video.drained.then(|| {
-                    video
-                        .duration()
-                        .or_else(|| {
-                            video
-                                .shown
-                                .as_ref()
-                                .map(|frame| frame.timestamp + frame.duration)
-                        })
-                        .unwrap_or(video.position)
-                })
-            });
-        if let Some(deadline) = deadline {
+        let prefetch = video.decode_task.is_none()
+            && !video.drained
+            && !video.decoder_waiting()
+            && video.queued.len() < MAX_QUEUED_FRAMES;
+        if video.presentation.is_none()
+            && let Some(deadline) = video.presentation_deadline()
+        {
+            let now = tokio::time::Instant::now();
             let delay = ((deadline - video.current_time()) / clock.rate).clamp(0.0, 60.0);
+            let wake = now + Duration::from_secs_f64(delay);
             let Some(task) = self.prepare_video_update(scope, media) else {
                 return;
             };
+            let id = task.id;
             let timer = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+                if wake > tokio::time::Instant::now() {
+                    tokio::time::sleep_until(wake).await;
+                }
                 task.complete(VideoUpdate::Present);
             });
-            if let Some(video) = self.video_playbacks.get_mut(&media) {
-                video.timer = Some(timer.abort_handle());
-            }
-        } else {
+            self.video_playbacks
+                .get_mut(&media)
+                .expect("video target")
+                .presentation = Some(VideoPresentation {
+                task: id,
+                timer: timer.abort_handle(),
+            });
+        }
+        if prefetch {
             self.request_video_decode(scope, media, DecodeRequest::NextFrame, None);
         }
     }
@@ -642,7 +700,9 @@ impl PageScriptHost {
         let Some(task) = self.prepare_video_update(scope, media) else {
             return;
         };
-        let video = self.video_playbacks.get(&media).expect("video target");
+        let video = self.video_playbacks.get_mut(&media).expect("video target");
+        debug_assert!(video.decode_task.is_none());
+        video.decode_task = Some(task.id);
         let completion = task.clone();
         let result =
             video
@@ -686,20 +746,25 @@ pub(super) fn apply_video_update(
         return false;
     }
     let video = host.video_playbacks.get_mut(&media).expect("current video");
-    video.task = None;
-    video.timer = None;
+    if matches!(update, VideoUpdate::Decode { .. }) {
+        video.decode_task = None;
+    }
     match update {
         VideoUpdate::Decode {
             result: Ok(DecodeResult::Waiting),
             seek,
         } => {
-            if let Some(fragment) = &mut video.fragment {
-                fragment.waiting = true;
-                video.update_clock(false, 0.0);
+            if video.seek.is_none()
+                && let Some(fragment) = &mut video.fragment
+            {
+                // This decode may have finished before End. The next decode
+                // will run after End on the same worker and can drain it.
+                fragment.waiting = !fragment.end_of_stream;
             }
             if let Some(token) = seek {
                 let _ = host.queue_media_seek_completion(scope, media, token);
             }
+            host.pump_video(scope, media);
         }
         VideoUpdate::Decode { result, seek } if video.metadata.is_none() => {
             let network_request = video.network_request;
@@ -754,7 +819,9 @@ pub(super) fn apply_video_update(
                 }
             } else if video.seek.is_none() {
                 video.drained = frame.is_none();
-                video.queued = frame;
+                if let Some(frame) = frame {
+                    video.queued.push_back(frame);
+                }
             }
             host.pump_video(scope, media);
         }
@@ -767,7 +834,10 @@ pub(super) fn apply_video_update(
             host.set_media_seeking(media, false);
             dispatch_text_control_event(scope, host_ptr, media, "error");
         }
-        VideoUpdate::Present => present_video(scope, host_ptr, media),
+        VideoUpdate::Present => {
+            video.presentation = None;
+            present_video(scope, host_ptr, media);
+        }
     }
     true
 }
@@ -796,20 +866,18 @@ fn present_video(
     }
     let position = video.current_time();
     if video
-        .queued
-        .as_ref()
-        .is_some_and(|frame| frame.timestamp > position + 0.001)
+        .presentation_deadline()
+        .is_some_and(|deadline| deadline > position + PRESENTATION_TOLERANCE)
     {
         host.pump_video(scope, media);
         return;
     }
-    let frame = video.queued.take();
-    let ended = video.drained
-        && frame.is_none()
-        && video
-            .duration()
-            .is_none_or(|duration| position + 0.001 >= duration);
-    let now = Instant::now();
+    let frame = video.take_due_frame(position);
+    let ended = video.drained && frame.is_none();
+    if frame.is_none() && video.decoder_waiting() {
+        video.update_clock(false, 0.0);
+    }
+    let now = video.now();
     let timeupdate = ended
         || video
             .last_timeupdate
@@ -889,3 +957,6 @@ fn settle_play_promises(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

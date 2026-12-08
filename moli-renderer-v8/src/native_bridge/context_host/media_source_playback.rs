@@ -159,6 +159,7 @@ impl PageScriptHost {
             audio: None,
             duration: None,
             waiting: true,
+            end_of_stream: false,
         });
         bindings::attach(scope, local, media);
         ensure!(
@@ -319,6 +320,7 @@ impl PageScriptHost {
         let video = self.video_playbacks.get_mut(&media)?;
         video.worker.as_ref()?.end().ok()?;
         let fragment = video.fragment.as_mut()?;
+        fragment.end_of_stream = true;
         fragment.waiting = false;
         let duration = fragment.end_time();
         fragment.update_ranges(true);
