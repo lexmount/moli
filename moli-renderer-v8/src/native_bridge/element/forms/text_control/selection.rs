@@ -174,6 +174,7 @@ pub(crate) fn replace_text_control_selection(
         replacement_text,
         input_type,
         TextControlEditEvents::BeforeInputAndInput,
+        true,
     )
 }
 
@@ -204,6 +205,7 @@ pub(crate) fn replace_text_control_selection_for_insert_html(
             include_noop: multiline,
             caret_start: None,
         },
+        false,
     )
 }
 
@@ -214,6 +216,7 @@ pub(crate) fn replace_text_control_selection_with_input_event(
     replacement_text: &str,
     input_type: TextEditInputType,
     caret_start: Option<u32>,
+    user_initiated: bool,
 ) -> bool {
     replace_text_control_selection_with_events(
         scope,
@@ -225,6 +228,7 @@ pub(crate) fn replace_text_control_selection_with_input_event(
             include_noop: false,
             caret_start,
         },
+        user_initiated,
     )
 }
 
@@ -256,6 +260,7 @@ fn replace_text_control_selection_with_events(
     replacement_text: &str,
     input_type: TextEditInputType,
     events: TextControlEditEvents,
+    user_initiated: bool,
 ) -> bool {
     if !is_text_control(unsafe { &*runtime_ptr }, handle) {
         return false;
@@ -389,6 +394,11 @@ fn replace_text_control_selection_with_events(
     let runtime = unsafe { &mut *runtime_ptr };
     let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
     if changed {
+        if user_initiated {
+            runtime
+                .dom_host_mut()
+                .mark_text_control_user_validity_pending(handle);
+        }
         runtime.mark_text_control_change_pending(handle, &value);
     }
     let caret_start = match events {

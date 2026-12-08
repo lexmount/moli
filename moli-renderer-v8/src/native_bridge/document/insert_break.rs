@@ -85,6 +85,7 @@ pub(super) fn exec_command_insert_break(
                 "\n",
                 input_type,
                 None,
+                false,
             );
     }
     insert_break_in_editing_host(scope, runtime_ptr, document, handle, input_type)

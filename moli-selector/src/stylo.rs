@@ -29,7 +29,7 @@ pub fn stylo_flat_tree_heading_descendants(host: &DomHost, root: NodeId) -> Vec<
     query::flat_tree_heading_descendants(host, root)
 }
 
-/// Reports whether a DOM API selector contains `:valid` or `:invalid`,
+/// Reports whether a DOM API selector contains a constraint validity pseudo-class,
 /// including escaped names and pseudos nested inside functional selectors.
 pub fn dom_api_selector_uses_validity_pseudo(host: &DomHost, selector: &str) -> bool {
     let Ok(ParsedDomApiSelectorList::Parsed(selectors)) =
@@ -56,7 +56,12 @@ impl SelectorVisitor for ValidityPseudoVisitor {
     fn visit_simple_selector(&mut self, component: &Component<Self::Impl>) -> bool {
         self.found = matches!(
             component,
-            Component::NonTSPseudoClass(NonTSPseudoClass::Valid | NonTSPseudoClass::Invalid)
+            Component::NonTSPseudoClass(
+                NonTSPseudoClass::Valid
+                    | NonTSPseudoClass::Invalid
+                    | NonTSPseudoClass::UserValid
+                    | NonTSPseudoClass::UserInvalid
+            )
         );
         !self.found
     }

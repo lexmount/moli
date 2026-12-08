@@ -2824,6 +2824,124 @@ fn cloned_text_controls_preserve_user_edited_length_validity() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn user_validity_styles_follow_submission_reset_and_user_editing() {
+    let mut vm = new_parsed_test_vm(
+        "https://user-validity.test/",
+        r#"
+<!doctype html>
+<style>
+  #controls:has(:user-invalid) { --user-validity: invalid }
+  #controls:has(:user-valid) { --user-validity: valid }
+</style>
+<form id="owner"></form>
+<div id="controls"><input id="email" type="email" required form="owner"></div>
+"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.getElementById('owner');
+  const controls = document.getElementById('controls');
+  const email = document.getElementById('email');
+  const userStyle = () => getComputedStyle(controls).getPropertyValue('--user-validity').trim();
+  const initial = userStyle();
+  email.addEventListener('invalid', () => { email.dataset.invalid = email.matches(':user-invalid'); });
+  form.requestSubmit();
+  const invalid = userStyle();
+
+  email.value = 'invalid-email';
+  const mismatch = userStyle();
+  email.value = 'valid@example.com';
+  const valid = userStyle();
+  const cloneMatches = email.cloneNode().matches(':user-valid');
+  email.disabled = true;
+  const disabled = userStyle();
+  email.disabled = false;
+  const enabled = userStyle();
+
+  form.reset();
+  const reset = [userStyle(), email.value, email.matches(':user-invalid')];
+  email.focus();
+  document.execCommand('insertText', false, 'a');
+  email.blur();
+  const scripted = [email.value, userStyle()];
+  email.value = '';
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  document.body.append(checkbox);
+  checkbox.click();
+  email.focus();
+  email.addEventListener('input', () => { email.value = 'valid@example.com'; }, { once: true });
+  return JSON.stringify([initial, email.dataset.invalid, invalid, mismatch, valid, cloneMatches,
+    disabled, enabled, reset, scripted, checkbox.checked, checkbox.matches(':user-valid')]);
+})()
+"#,
+        )
+        .expect("user validity styles should update across form interactions");
+
+    assert_eq!(
+        result,
+        r#"["","true","invalid","invalid","valid",false,"","valid",["","",false],["a",""],true,false]"#
+    );
+
+    assert!(vm.insert_text_into_active_control("a").unwrap());
+    let style_after_edit = vm
+        .eval(
+            r#"
+(() => {
+  const controls = document.getElementById('controls');
+  const userStyle = () => getComputedStyle(controls).getPropertyValue('--user-validity').trim();
+  const editing = userStyle();
+  document.getElementById('email').blur();
+  return JSON.stringify([editing, userStyle()]);
+})()
+"#,
+        )
+        .expect("the user edit should affect the selector after blur");
+    assert_eq!(style_after_edit, r#"["","valid"]"#);
+}
+
+#[test]
+fn user_validity_marks_only_the_interacted_radio_until_submit() {
+    let mut vm = new_parsed_test_vm(
+        "https://user-validity.test/",
+        r#"<!doctype html>
+<form>
+  <input id="first" type="radio" name="choice">
+  <input id="second" type="radio" name="choice">
+  <input required>
+</form>"#,
+    );
+    vm.eval("document.getElementById('first').focus()")
+        .expect("the first radio should receive focus");
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .expect("space keydown should dispatch");
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .expect("space should activate the focused radio");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.getElementById('first');
+  const second = document.getElementById('second');
+  const state = () => [first.checked, second.checked,
+    first.matches(':user-valid'), second.matches(':user-valid')];
+  const afterActivation = state();
+  first.form.requestSubmit();
+  return JSON.stringify([afterActivation, state()]);
+})()
+"#,
+        )
+        .expect("radio validation states should be observable");
+    assert_eq!(result, "[[true,false,true,false],[true,false,true,true]]");
+}
+
 #[test]
 fn detached_input_and_textarea_track_dirty_state_for_form_reset() {
     let mut vm = new_storage_test_vm("https://detached-input-dirty-state.test/path/page.html");
