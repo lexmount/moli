@@ -5,8 +5,8 @@ use super::super::*;
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Text")]
 struct DetachedTextConstructorBridgeArgs {
-    #[webidl(required)]
-    data: String,
+    #[webidl(required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -45,7 +45,8 @@ pub(in crate::native_bridge) fn bridge_create_detached_text_callback<'a>(
     let Some(parsed) = webidl::parse_args::<DetachedTextConstructorBridgeArgs>(scope, &args) else {
         return;
     };
-    match build_detached_text_object(scope, document, &parsed.data) {
+    let data = crate::dom::native::DomStringValue::from_utf16(&parsed.data.0);
+    match build_detached_text_object(scope, document, data) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }
