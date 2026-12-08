@@ -238,13 +238,19 @@ impl StylesheetBlockingState {
         if *previous.key == key {
             return true;
         }
-        let requests = previous
+        let mut requests = previous
             .requests
             .lock()
             .clone()
             .expect("pending import graphs retain their transfers");
+        let previous_roots: HashSet<_> = previous.key.url_identities.iter().collect();
+        for identity in &key.url_identities {
+            if !previous_roots.contains(identity) {
+                requests.readmit_root(identity.clone());
+            }
+        }
         // Other owners may still be waiting for the original graph. This
-        // revision shares its transfers and completes for this owner only.
+        // revision completes for this owner only.
         let fetch =
             self.start_style_import_fetch(fetcher, operation, Arc::new(key), urls, requests);
         self.blocking_entries
