@@ -1136,3 +1136,45 @@ fn range_document_type_preflight_preserves_partial_contents_and_live_boundaries(
         "6"
     );
 }
+
+#[test]
+fn exec_command_typing_replaces_lone_preformatted_newlines() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-text-placeholders.test/",
+        "<!doctype html><div id='editor' contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("#editor");
+  editor.focus();
+  const selection = getSelection();
+  const cases = [];
+  for (const mode of ["pre", "pre-line", "pre-wrap", "break-spaces"]) {
+    editor.innerHTML = '<div><b class="format"></b></div>';
+    const block = editor.firstChild;
+    block.style.whiteSpace = mode;
+    const wrapper = block.firstChild;
+    const placeholder = document.createTextNode(mode === "pre-wrap" ? "\r\n" : "\n");
+    wrapper.appendChild(placeholder);
+    selection.collapse(placeholder, 0);
+    const empty = document.execCommand("insertText", false, "X")
+      && block.textContent === "X" && block.firstChild === wrapper
+      && selection.anchorNode === wrapper.firstChild && selection.anchorOffset === 1;
+
+    block.textContent = "other\n";
+    const meaningful = block.firstChild;
+    selection.collapse(meaningful, 5);
+    const keepNewline = document.execCommand("insertText", false, "X")
+      && block.firstChild === meaningful && block.textContent === "otherX\n"
+      && selection.anchorNode === meaningful && selection.anchorOffset === 6;
+    cases.push([empty, keepNewline]);
+  }
+  return JSON.stringify(cases);
+})()
+"##,
+        )
+        .expect("typing should replace empty preformatted line placeholders");
+    assert_eq!(result, "[[true,true],[true,true],[true,true],[true,true]]");
+}
