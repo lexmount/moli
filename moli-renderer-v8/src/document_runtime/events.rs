@@ -19,21 +19,26 @@ impl DocumentRuntime {
     pub(crate) fn clear_event_state_for_document_replacement(
         &mut self,
         document_handle: DomHandle,
-        clear_window: bool,
+        owner: Option<crate::native_bridge::OwnerDispatchScope>,
     ) -> std::collections::HashSet<crate::native_bridge::EventCallbackId> {
         // `Document::open()` clears the shadow-including current document tree,
         // the Document, and its Window. A node that was already detached is not
         // reached by that traversal and keeps its listeners.
         use crate::host::ListenerTarget;
-        let dom_host = &self.dom_host;
+        use crate::native_bridge::OwnerDispatchScope;
+        let subtree: std::collections::HashSet<_> = self
+            .dom_host
+            .shadow_including_subtree(document_handle)
+            .collect();
         self.events.clear_targets_matching(|target| match target {
-            ListenerTarget::Window => clear_window,
-            ListenerTarget::ChildWindow(..) | ListenerTarget::PopupWindow(_) => false,
-            ListenerTarget::Node(handle) => {
-                handle == document_handle
-                    || (dom_host.owner_document_handle(handle) == Some(document_handle)
-                        && dom_host.is_connected(handle))
+            ListenerTarget::Window => owner == Some(OwnerDispatchScope::Top),
+            ListenerTarget::ChildWindow(frame, _) => {
+                owner == Some(OwnerDispatchScope::Child(frame))
             }
+            ListenerTarget::PopupWindow(popup) => {
+                owner == Some(OwnerDispatchScope::LightweightPopup(popup.popup_id()))
+            }
+            ListenerTarget::Node(handle) => subtree.contains(&handle),
         })
     }
 

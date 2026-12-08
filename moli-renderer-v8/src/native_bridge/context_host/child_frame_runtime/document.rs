@@ -327,7 +327,10 @@ impl PageScriptHost {
                     }
                 }
             } else {
-                if host.ignores_destructive_writes(document) {
+                if host.ignores_destructive_writes(document)
+                    || !host
+                        .check_document_stream_open_origin(scope, OwnerDispatchScope::Child(frame))
+                {
                     return;
                 }
                 let Some(context) =
@@ -471,8 +474,11 @@ impl PageScriptHost {
                     ),
                 );
 
-                host.clear_child_window_event_listeners(child_handle);
-                host.clear_event_callbacks_for_document_replacement(document_handle, false);
+                host.clear_event_callbacks_for_document_replacement(
+                    scope,
+                    document_handle,
+                    Some(OwnerDispatchScope::Child(child_handle)),
+                );
                 for child in children {
                     let _ = remove_child_to_current_reaction_queue(
                         scope,

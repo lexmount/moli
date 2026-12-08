@@ -438,9 +438,6 @@ impl DocumentRuntime {
         document: DomHandle,
         input: &str,
     ) {
-        if !self.detached_document_write_streams.contains_key(&document) {
-            self.open_detached_document_write_stream(scope, host_ptr, document);
-        }
         let Some(stream) = self.detached_document_write_streams.remove(&document) else {
             return;
         };
@@ -479,6 +476,10 @@ impl DocumentRuntime {
         );
         unsafe { &mut *host_ptr }.resync_child_browsing_contexts(scope);
         self.run_pending_parser_post_step_runtime_work(scope, host_ptr);
+    }
+
+    pub(crate) fn detached_document_write_stream_is_open(&self, document: DomHandle) -> bool {
+        self.detached_document_write_streams.contains_key(&document)
     }
 
     pub(crate) fn close_detached_document_write_stream(
