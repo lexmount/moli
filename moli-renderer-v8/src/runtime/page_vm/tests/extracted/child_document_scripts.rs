@@ -487,15 +487,35 @@ async fn page_vm_child_parser_style_contents_rebind_the_import_blocker() {
 
 #[tokio::test]
 async fn page_vm_child_parser_duplicate_stylesheet_imports_keep_blocking() {
-    child_parser_duplicates_held_import("/held.css", "/held.css").await;
+    child_parser_edits_held_inline_stylesheet(
+        "held.textContent = '@import url(/held.css); @import url(/held.css);';",
+        "/held.css|/held.css",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn page_vm_child_parser_stylesheet_import_fragments_share_the_held_request() {
-    child_parser_duplicates_held_import("/held.css#one", "/held.css#two").await;
+    child_parser_edits_held_inline_stylesheet(
+        "held.textContent = '@import url(/held.css#one); @import url(/held.css#two);';",
+        "/held.css|/held.css",
+    )
+    .await;
 }
 
-async fn child_parser_duplicates_held_import(first: &'static str, second: &'static str) {
+#[tokio::test]
+async fn page_vm_child_parser_cssom_rule_insertion_keeps_stylesheet_import_blocking() {
+    child_parser_edits_held_inline_stylesheet(
+        "held.sheet.insertRule('body { color: red; }', 1);",
+        "/held.css|red",
+    )
+    .await;
+}
+
+async fn child_parser_edits_held_inline_stylesheet(
+    mutation: &'static str,
+    expected_rules: &'static str,
+) {
     run_page_vm_async_test(async move {
         let (url, mut gates, server) = hold_child_responses(&["/held.css"]).await;
         let HeldChildResponse { request, release } = gates.pop().unwrap();
@@ -519,7 +539,7 @@ globalThis.styleEvents = [];
   const held = testFrame.contentDocument.getElementById('held');
   held.addEventListener('load', () => styleEvents.push('load'));
   held.addEventListener('error', () => styleEvents.push('error'));
-  held.textContent = '@import url({first}); @import url({second});';
+  {mutation}
 }}
 "#
                 ))?;
@@ -546,11 +566,11 @@ globalThis.styleEvents = [];
                     page_vm.vm_mut().eval(
                         r#"
 Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule =>
-  rule.styleSheet?.cssRules[0]?.style.getPropertyValue('--held-import').trim()
+  rule.style?.color ?? rule.styleSheet?.cssRules[0]?.style.getPropertyValue('--held-import').trim()
 ).join('|')
 "#
                     )?,
-                    "/held.css|/held.css"
+                    expected_rules
                 );
                 dispatch_stylesheet_event(&mut page_vm, &loader, true).await?;
                 assert!(

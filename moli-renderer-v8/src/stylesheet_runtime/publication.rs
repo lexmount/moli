@@ -2,7 +2,7 @@
 
 use super::{
     DocumentRuntime, PageScriptHost, StylesheetLinkClientTerminal,
-    blocking_import_graph::ReadyStyleImportGraph,
+    blocking_import_graph::{ReadyStyleImportGraph, ReadyStyleImportGraphSource},
 };
 use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
@@ -249,9 +249,19 @@ impl DocumentRuntime {
             let expected_root_count = roots.len();
             let roots = roots
                 .into_iter()
-                .filter(|root| {
+                .filter_map(|root| {
+                    if matches!(&source, ReadyStyleImportGraphSource::Inline(_)) {
+                        // The current inline operation can survive edits to
+                        // ordinary rules. Bind its response to the current
+                        // contents once the owner's import graph still matches.
+                        let stylesheet = host.owner_live_stylesheet(root.owner)?;
+                        return root
+                            .matches_import_graph(&stylesheet)
+                            .then(|| ConnectedStyleImportRoot::new(root.owner, &stylesheet, None));
+                    }
                     host.live_stylesheet(root.stylesheet_id)
                         .is_some_and(|stylesheet| root.matches_stylesheet(&stylesheet))
+                        .then_some(root)
                 })
                 .collect::<Vec<_>>();
             successful &= !roots.is_empty() && roots.len() == expected_root_count;

@@ -743,7 +743,21 @@ fn document_write_stylesheet_before_source_executes_once_after_both_are_ready() 
 
 #[test]
 fn document_write_publishes_parser_inline_import_before_resuming_script() {
-    super::tests::run_phase_one_large_stack_test("document-write-inline-import", || {
+    assert_parser_publishes_inline_import_before_script(true, false);
+}
+
+#[test]
+fn main_parser_waits_for_network_import_inside_data_stylesheet() {
+    assert_parser_publishes_inline_import_before_script(false, true);
+}
+
+#[test]
+fn document_write_waits_for_network_import_inside_data_stylesheet() {
+    assert_parser_publishes_inline_import_before_script(true, true);
+}
+
+fn assert_parser_publishes_inline_import_before_script(document_write: bool, nested_data: bool) {
+    super::tests::run_phase_one_large_stack_test("parser-inline-import", move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -752,18 +766,31 @@ fn document_write_publishes_parser_inline_import_before_resuming_script() {
             let _js_runtime = crate::JsRuntime::initialize();
             let (css, release_css, css_server) =
                 spawn_gated_parser_resource("text/css", "html { color: green; }").await;
-            let html = format!(
-                r#"<!doctype html><html><head><script>
-document.write(`<style id="written-style" onload="globalThis.styleLoaded = true">@import url("{css}");</style>
+            let (import_url, nested_sheet) = if nested_data {
+                (format!("data:text/css,@import%20url({css});"), "?.cssRules[0]?.styleSheet")
+            } else {
+                (css.to_string(), "")
+            };
+            let markup = format!(
+                r#"<style id="parser-style" onload="globalThis.styleLoaded = true">@import url("{import_url}");</style>
 <script>
-const sheet = document.getElementById('written-style').sheet;
+const sheet = document.getElementById('parser-style').sheet.cssRules[0].styleSheet{nested_sheet};
+globalThis.importScriptRuns = (globalThis.importScriptRuns ?? 0) + 1;
 globalThis.importAtScript = JSON.stringify({{
-  color: sheet.cssRules[0].styleSheet?.cssRules[0]?.style.color,
+  color: sheet?.cssRules[0]?.style.color,
   loadDispatched: !!globalThis.styleLoaded
 }});
-<\/script>`);
-</script></head><body></body></html>"#,
+</script>"#,
             );
+            let head = if document_write {
+                format!(
+                    "<script>document.write(`{}`);</script>",
+                    markup.replace("</script>", "<\\/script>")
+                )
+            } else {
+                markup
+            };
+            let html = format!("<!doctype html><html><head>{head}</head><body></body></html>");
             let pending = start_standalone_parser_page(
                 PageId::new_for_testing(904),
                 html,
@@ -773,8 +800,8 @@ globalThis.importAtScript = JSON.stringify({{
             let document = &pending.runtime.page_vm.vm().document_runtime;
             let style = document
                 .dom_host()
-                .element_handle_by_id("written-style")
-                .expect("document.write parsed the style owner");
+                .element_handle_by_id("parser-style")
+                .expect("the parser admitted the style owner");
             assert_eq!(
                 document.pending_style_import_binding_for_test(style),
                 Some((1, true)),
@@ -789,10 +816,13 @@ globalThis.importAtScript = JSON.stringify({{
             let (outcome, _) =
                 resume_standalone_main_parser_continuation_if_ready(outcome, wake).await;
             let ParseTimePageVmCreationOutcome::ContinuePhaseTwo { page_vm, .. } = outcome else {
-                panic!("stylesheet completion should let document.write finish parsing");
+                panic!("stylesheet completion should let the parser finish");
             };
-            let result = evaluate_on_owner_local_task(page_vm, "globalThis.importAtScript").await;
-            assert_eq!(result["value"], r#"{"color":"green","loadDispatched":false}"#);
+            let result = evaluate_on_owner_local_task(
+                page_vm,
+                "[importScriptRuns, importAtScript].join('|')",
+            ).await;
+            assert_eq!(result["value"], r#"1|{"color":"green","loadDispatched":false}"#);
             css_server.await.unwrap();
         }));
     });
