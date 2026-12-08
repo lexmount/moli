@@ -15,8 +15,8 @@ struct DetachedDocumentCreateTextNodeArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Document.createComment")]
 struct DetachedDocumentCreateCommentArgs {
-    #[webidl(index = 1, required)]
-    data: String,
+    #[webidl(index = 1, required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -73,7 +73,11 @@ pub(in crate::native_bridge) fn bridge_detached_create_comment_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DetachedDocumentCreateCommentArgs>(scope, &args) else {
         return;
     };
-    match build_detached_comment_object(scope, document, &parsed.data) {
+    match build_detached_comment_object(
+        scope,
+        document,
+        moli_dom::native::DomStringValue::from_utf16(&parsed.data.0),
+    ) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }

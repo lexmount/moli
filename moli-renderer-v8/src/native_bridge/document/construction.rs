@@ -35,8 +35,8 @@ struct DocumentCreateTextNodeArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Document.createComment")]
 struct DocumentCreateCommentArgs {
-    #[webidl(required)]
-    data: String,
+    #[webidl(required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 #[derive(webidl::WebIdlArgs)]
