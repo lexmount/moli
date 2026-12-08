@@ -2,7 +2,7 @@ use crate::{
     css_style::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
         CssStyleDeclarationSetPropertyArgs, CssStyleEntry as StyleEntry,
-        canonical_style_property_name,
+        canonical_style_property_name, is_internal_mask_axis,
     },
     document_runtime::DomHandle,
     native_bridge::PageScriptHost,
@@ -57,7 +57,7 @@ pub(crate) fn style_set_property_callback<'s>(
     if !parsed.priority.is_empty() && !parsed.priority.eq_ignore_ascii_case("important") {
         return;
     }
-    if !supported_declared_property(&name) {
+    if is_internal_mask_axis(&name) || !supported_declared_property(&name) {
         return;
     }
     let priority = parsed.priority.eq_ignore_ascii_case("important");
@@ -302,6 +302,10 @@ pub(crate) fn style_remove_property_callback<'s>(
         return;
     }
     let name = canonical_style_property_name(&parsed.property);
+    if is_internal_mask_axis(&name) {
+        rv.set_empty_string();
+        return;
+    }
     let previous = style_property_value(unsafe { &*runtime_ptr }, handle, mode, &name);
     let previous = if name == "text-decoration"
         && cssom_text_decoration_line_value_is_compat(&style_property_value(

@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn cssom_uses_public_mask_axis_names() {
+    let mut vm = new_storage_test_vm("https://mask-axis-cssom.test/");
+    let result = vm.eval(
+        r#"
+(() => {
+  const element = document.createElement('div');
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('div {}');
+  return [element.style, sheet.cssRules[0].style].every(style => {
+    style.cssText = '-webkit-mask-position-x: 10px !important; --token: "mask-position-x: keep"; -webkit-mask-position-y: var(--y);';
+    const names = Array.from(style);
+    if (!names.includes('-webkit-mask-position-x') || !names.includes('-webkit-mask-position-y') ||
+        names.includes('mask-position-x') || names.includes('mask-position-y')) return false;
+    if (style.getPropertyValue('-webkit-mask-position-x') !== '10px' ||
+        style.getPropertyPriority('-webkit-mask-position-x') !== 'important' ||
+        style.getPropertyValue('mask-position-x') !== '' ||
+        !style.cssText.includes('--token: "mask-position-x: keep"')) return false;
+    style.setProperty('MASK-POSITION-X', '99px');
+    if (style.getPropertyPriority('mask-position-x') !== '' ||
+        style.removeProperty('mask-position-x') !== '' ||
+        style.getPropertyValue('-webkit-mask-position-x') !== '10px') return false;
+    style.setProperty('-webkit-mask-position-y', '30%');
+    return style.getPropertyValue('-webkit-mask-position-y') === '30%' &&
+      style.removeProperty('-webkit-mask-position-x') === '10px' &&
+      !Array.from(style).includes('-webkit-mask-position-x');
+  });
+})()
+"#,
+    ).expect("mask position axes should use the CSSOM names");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn stylesheet_title_reads_the_actual_owner_attribute() {
     let mut vm = new_parsed_test_vm(
         "https://stylesheet-title.test/",

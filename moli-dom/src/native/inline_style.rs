@@ -341,6 +341,8 @@ pub fn stylo_mask_property_name(property: &str) -> bool {
             | "mask-position"
             | "mask-position-x"
             | "mask-position-y"
+            | "-webkit-mask-position-x"
+            | "-webkit-mask-position-y"
             | "mask-size"
     )
 }
@@ -828,8 +830,10 @@ impl From<CssDeclaration> for CssStyleEntry {
 
 impl From<moli_css_parse::CssDeclarationEntry> for CssStyleEntry {
     fn from(entry: moli_css_parse::CssDeclarationEntry) -> Self {
+        let mut name = canonical_style_property_name(&entry.name);
+        moli_css_parse::project_cssom_name(&mut name);
         Self {
-            name: canonical_style_property_name(&entry.name),
+            name,
             value: entry.value,
             priority: entry.priority,
         }

@@ -1,4 +1,4 @@
-use crate::css_style::compress_box_components;
+use crate::css_style::{compress_box_components, is_internal_mask_axis};
 use crate::web_api_interfaces;
 use std::{
     cell::RefCell,
@@ -1267,6 +1267,9 @@ fn style_property_value<'s>(
     style: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> String {
+    if is_internal_mask_axis(name) {
+        return String::new();
+    }
     let stylo_value = stylo_style_property_value_for_query(scope, style, name);
     style_property_value_with_stylo_value(scope, style, name, stylo_value)
 }
@@ -1530,7 +1533,9 @@ fn prefixed_style_entry_is_independent_of_unprefixed_property(
     entry_name: &str,
     property: &str,
 ) -> bool {
-    entry_name.starts_with("-webkit-") && !property.starts_with("-webkit-")
+    entry_name.starts_with("-webkit-")
+        && !stylo_mask_property_name(entry_name)
+        && !property.starts_with("-webkit-")
 }
 
 fn animation_shorthand_property_value<'s>(
@@ -2030,7 +2035,7 @@ fn set_style_entry<'s>(
     priority: bool,
 ) {
     let name = canonical_style_property_name(name);
-    if name.is_empty() {
+    if name.is_empty() || is_internal_mask_axis(&name) {
         return;
     }
     if style_interface(scope, style) == "CSSFontFaceDescriptors" {
@@ -2855,6 +2860,9 @@ fn style_property_priority_for_query<'s>(
     style: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> bool {
+    if is_internal_mask_axis(name) {
+        return false;
+    }
     let stylo_priority = stylo_style_property_priority_for_query(scope, style, name);
     style_property_priority_for_query_with_stylo_priority(scope, style, name, stylo_priority)
 }

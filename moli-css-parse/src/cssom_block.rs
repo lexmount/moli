@@ -85,13 +85,22 @@ impl CssDeclarationBlock {
     }
 
     pub fn css_text(&self) -> String {
-        self.with_declarations(declaration_block_css_text)
+        let text = self.with_declarations(declaration_block_css_text);
+        if self.property_is_declared("mask-position-x")
+            || self.property_is_declared("mask-position-y")
+        {
+            project_cssom_declaration_names(text)
+        } else {
+            text
+        }
     }
 
     pub fn item(&self, index: usize) -> Option<String> {
         self.with_declarations(|block| {
             let (declaration, _) = block.declaration_importance_iter().nth(index)?;
-            Some(property_declaration_name(declaration.id()).into_owned())
+            let mut name = property_declaration_name(declaration.id()).into_owned();
+            project_cssom_name(&mut name);
+            Some(name)
         })
     }
 
@@ -100,6 +109,10 @@ impl CssDeclarationBlock {
             block
                 .declaration_importance_iter()
                 .filter_map(|(declaration, importance)| declaration_entry(declaration, importance))
+                .map(|mut entry| {
+                    project_cssom_name(&mut entry.name);
+                    entry
+                })
                 .collect()
         })
     }
@@ -197,6 +210,47 @@ impl CssDeclarationBlock {
             old_value: Some(old_value),
         }
     }
+}
+
+/// Use the public spelling for native mask axis identifiers.
+pub fn project_cssom_name(name: &mut String) {
+    match name.as_str() {
+        "mask-position-x" => *name = "-webkit-mask-position-x".to_owned(),
+        "mask-position-y" => *name = "-webkit-mask-position-y".to_owned(),
+        _ => {}
+    }
+}
+
+fn project_cssom_declaration_names(mut text: String) -> String {
+    let replacements = {
+        let mut parser = cssparser::Parser::new(&text);
+        let mut declaration_start = true;
+        let mut replacements = Vec::new();
+        loop {
+            let start = parser.position().byte_index();
+            let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
+                break;
+            };
+            match token {
+                cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => {}
+                cssparser::Token::Semicolon => declaration_start = true,
+                cssparser::Token::Ident(name) if declaration_start => {
+                    let mut public_name = name.to_string();
+                    project_cssom_name(&mut public_name);
+                    if public_name != name.as_ref() {
+                        replacements.push((start..parser.position().byte_index(), public_name));
+                    }
+                    declaration_start = false;
+                }
+                _ => declaration_start = false,
+            }
+        }
+        replacements
+    };
+    for (range, name) in replacements.into_iter().rev() {
+        text.replace_range(range, &name);
+    }
+    text
 }
 
 pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {

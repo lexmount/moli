@@ -21,12 +21,14 @@ pub(crate) use moli_dom::native::inline_style::{
     webkit_transform_origin_compat_value_is_supported,
 };
 
+pub(crate) fn is_internal_mask_axis(name: &str) -> bool {
+    matches!(name, "mask-position-x" | "mask-position-y")
+}
+
 /// Filter Stylo's names to the public CSS property surface. Accessor installation
 /// and computed declaration enumeration must use the same exposure policy.
 pub(crate) fn stylo_property_is_chromium_exposed(name: &str) -> bool {
-    !name.starts_with("-moz-")
-        && !name.starts_with("-x-")
-        && !matches!(name, "mask-position-x" | "mask-position-y")
+    !name.starts_with("-moz-") && !name.starts_with("-x-") && !is_internal_mask_axis(name)
 }
 
 #[derive(webidl::WebIdlArgs)]
