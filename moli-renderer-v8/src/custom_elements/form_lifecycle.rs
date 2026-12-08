@@ -38,9 +38,27 @@ pub(crate) fn enqueue_form_association_callback_if_needed(
         return false;
     }
 
-    unsafe { &mut *host_ptr }
-        .custom_elements_mut_for_node_handle(handle)
+    let host = unsafe { &mut *host_ptr };
+    host.custom_elements_mut_for_node_handle(handle)
         .set_form_association_state(handle, current_form);
+    if host.dom_host().element(handle).is_some_and(|element| {
+        !element.internals_form_validity().valid()
+            && host
+                .dom_host()
+                .dom()
+                .form_associated_custom_element_will_validate(handle)
+    }) {
+        for form in [previous_form.flatten(), current_form]
+            .into_iter()
+            .flatten()
+        {
+            host.note_element_state_style_activity_with_old_state(
+                form,
+                dom::ElementState::VALIDITY_STATES,
+                None,
+            );
+        }
+    }
     if unsafe { &*host_ptr }
         .custom_elements_for_node_handle(handle)
         .and_then(|store| store.form_associated_callback_for_handle(scope, host_ptr, handle))

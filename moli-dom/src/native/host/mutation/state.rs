@@ -1,5 +1,5 @@
 use super::*;
-use crate::forms::InputType;
+use crate::forms::{FormControlValidity, InputType};
 use crate::native::{CustomElementState, DomStringValue, SelectedFile};
 use std::collections::HashSet;
 
@@ -213,6 +213,30 @@ impl DomHost {
             self.record_mutation(MutationScope::QueryState, [handle]);
         }
         did_change
+    }
+
+    pub fn set_internals_form_validity(
+        &mut self,
+        handle: DomHandle,
+        validity: FormControlValidity,
+    ) -> bool {
+        let Some(element) = self
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+        else {
+            return false;
+        };
+        let was_form_associated = element.is_form_associated_custom_element();
+        if !element.set_internals_form_validity(validity) {
+            return false;
+        }
+        let scope = if was_form_associated == element.is_form_associated_custom_element() {
+            MutationScope::LocalState
+        } else {
+            MutationScope::QueryState
+        };
+        self.record_mutation(scope, [handle]);
+        true
     }
 
     pub fn custom_state_names(&self, handle: DomHandle) -> Vec<String> {

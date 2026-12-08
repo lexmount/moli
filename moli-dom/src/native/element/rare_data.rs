@@ -5,7 +5,7 @@ use thin_vec::ThinVec;
 
 use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState, SvgUserTransform};
-use crate::forms::{InputType, InputValueSanitizationContext};
+use crate::forms::{FormControlValidity, InputType, InputValueSanitizationContext};
 use crate::native::{DomStringValue, ElementReference, NativeNodeId, SourceLocation};
 
 static EMPTY_CONTROL_STATE: LazyLock<ElementControlState> =
@@ -41,6 +41,7 @@ struct ElementAssociations {
     reference: Option<ElementReference>,
     internals_reference_attributes: ThinVec<(LocalName, Box<[ElementReference]>)>,
     internals_content_attributes: ThinVec<(LocalName, DomStringValue)>,
+    internals_form_validity: Option<FormControlValidity>,
 }
 
 impl ElementAssociations {
@@ -48,6 +49,7 @@ impl ElementAssociations {
         self.reference.is_none()
             && self.internals_reference_attributes.is_empty()
             && self.internals_content_attributes.is_empty()
+            && self.internals_form_validity.is_none()
     }
 }
 
@@ -407,6 +409,25 @@ impl ElementRareData {
             .as_deref()
             .and_then(|payload| payload.custom_element_state)
             .unwrap_or(CustomElementState::Uncustomized)
+    }
+
+    pub(super) fn internals_form_validity(&self) -> Option<FormControlValidity> {
+        self.payload
+            .as_deref()?
+            .associations
+            .as_deref()?
+            .internals_form_validity
+    }
+
+    pub(super) fn set_internals_form_validity(&mut self, validity: FormControlValidity) -> bool {
+        if self.internals_form_validity() == Some(validity) {
+            return false;
+        }
+        self.payload_mut()
+            .associations
+            .get_or_insert_with(Box::default)
+            .internals_form_validity = Some(validity);
+        true
     }
 
     pub(super) fn keeps_custom_element_registry_null(&self) -> bool {
