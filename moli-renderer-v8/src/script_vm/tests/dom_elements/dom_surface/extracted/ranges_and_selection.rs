@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn normalize_moves_live_ranges_into_the_merged_text() {
+    let mut vm = new_storage_html_test_vm("https://normalize-live-range.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('div');
+  const first = document.createTextNode('first');
+  const second = document.createTextNode('second');
+  host.append(first, second, document.createElement('br'));
+  document.body.append(host);
+  const selected = document.createRange();
+  selected.setStart(second, 2);
+  selected.setEnd(second, 4);
+  const parentBoundary = document.createRange();
+  parentBoundary.setStart(host, 1);
+  parentBoundary.setEnd(host, 2);
+  getSelection().addRange(selected);
+  host.normalize();
+  return JSON.stringify([first.data, selected.startContainer === first, selected.startOffset,
+    selected.endContainer === first, selected.endOffset, parentBoundary.startContainer === first,
+    parentBoundary.startOffset, parentBoundary.endContainer === host, parentBoundary.endOffset,
+    getSelection().toString()]);
+})()
+"#,
+        )
+        .expect("normalize should keep the selected text and parent boundary");
+    assert_eq!(
+        result,
+        r#"["firstsecond",true,7,true,9,true,5,true,1,"co"]"#
+    );
+}
+
+#[test]
 fn stable_both_edges_preserve_numeric_layout_and_scroll_ranges() {
     let mut vm = new_storage_test_vm("https://both-edges-numeric-layout.test/");
     vm.eval(
