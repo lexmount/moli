@@ -109,15 +109,7 @@ pub(in crate::native_bridge::collections) fn options_collection_selected_index_s
             return;
         }
     };
-    let runtime = unsafe { &mut *runtime_ptr };
-    let handles = runtime.dom_host().select_option_elements(descriptor.root);
-    let mut matched = false;
-    for (position, handle) in handles.into_iter().enumerate() {
-        let should_select = position as i32 == index;
-        matched |= should_select;
-        let _ = runtime.set_selected_state(scope, runtime_ptr, handle, should_select);
-    }
-    let _ = runtime.set_select_explicit_none(scope, runtime_ptr, descriptor.root, !matched);
+    unsafe { &mut *runtime_ptr }.set_selected_index(scope, runtime_ptr, descriptor.root, index);
 }
 
 pub(in crate::native_bridge::collections) fn options_collection_add_callback<'s>(

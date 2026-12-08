@@ -2067,6 +2067,41 @@ fn select_add_and_collection_setters_parse_webidl_arguments() {
 }
 
 #[test]
+fn select_setters_only_make_the_matching_option_dirty() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-option-dirtiness.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const setters = [
+    (select, matches) => { select.selectedIndex = matches ? 1 : -1; },
+    (select, matches) => { select.options.selectedIndex = matches ? 1 : -1; },
+    (select, matches) => { select.value = matches ? 'second' : 'missing'; },
+  ];
+  const results = [];
+  for (const setSelection of setters) {
+    const select = document.createElement('select');
+    select.multiple = true;
+    select.innerHTML = '<option>first</option><option>second</option>';
+    const [first, second] = select.options;
+    setSelection(select, true);
+    setSelection(select, false);
+    first.defaultSelected = true;
+    second.defaultSelected = true;
+    results.push([first.selected, second.selected]);
+  }
+  return JSON.stringify(results);
+})()
+"#,
+        )
+        .expect("only the selected option should ignore changes to its selected attribute");
+    assert_eq!(result, "[[true,false],[true,false],[true,false]]");
+}
+
+#[test]
 fn select_options_length_uses_the_select_owner_document() {
     let mut vm = new_storage_test_vm("https://select-options-owner.test/");
     let result = vm
