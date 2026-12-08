@@ -1,23 +1,34 @@
 (async()=>{
  const rows=[],assert=(ok,message)=>{if(!ok)throw Error(message);},check=async(name,fn)=>{try{await fn();rows.push({name,pass:true});}catch(error){rows.push({name,pass:false,message:String(error)});}};
- const buffer=await new OfflineAudioContext(1,8,8000).startRendering();
  const pcm=[0.125,0.25,0.375,0.5,0.625,0.75,0.875,1];
- const original=new AudioBuffer({length:pcm.length,sampleRate:8000});
+ const buffer=new AudioBuffer({length:pcm.length,sampleRate:8000});
  for(const kind of ['buffer','buffer-cleared','borrowed-start','analyser'])await check(kind+'/acquired PCM',async()=>{
   const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
   const analyser=context.createAnalyser();
-  original.getChannelData(0).set(pcm);
-  node.buffer=original;
+  buffer.getChannelData(0).set(pcm);
+  node.buffer=buffer;
   node.connect(analyser);
   if(kind!=='analyser')analyser.connect(context.destination);
   if(kind==='borrowed-start')AudioScheduledSourceNode.prototype.start.call(node);else node.start();
   if(kind==='buffer-cleared')node.buffer=null;
-  original.getChannelData(0).fill(-1);
+  buffer.getChannelData(0).fill(-1);
   const rendered=await context.startRendering();
   const audible=kind!=='analyser'&&kind!=='buffer-cleared';
   assert(rendered.getChannelData(0).every((sample,frame)=>sample===(audible?pcm[frame]??0:0)),'rendered acquired samples');
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);
   assert(bins.some(Number.isFinite)===(kind!=='buffer-cleared'),'analyser receives acquired samples');
+ });
+ await check('unsupported node rejects active PCM and allows a retry',async()=>{
+  const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
+  const gain=context.createGain(),analyser=context.createAnalyser();
+  buffer.getChannelData(0).set(pcm);
+  node.buffer=buffer;node.connect(gain);gain.connect(analyser);analyser.connect(context.destination);node.start();
+  const rendering=context.startRendering();assert(rendering instanceof Promise,'native rejected Promise');let error;try{await rendering;}catch(e){error=e;}
+  assert(error instanceof DOMException&&error.name==='NotSupportedError','unimplemented PCM backend');assert(context.state==='suspended','failed render preserves context');
+  const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);assert(bins.every(x=>x===-Infinity),'failed render does not commit synthetic input');
+  node.disconnect(gain);node.connect(context.destination);
+  const rendered=await context.startRendering();
+  assert(rendered.getChannelData(0).every((sample,frame)=>sample===(pcm[frame]??0)),'retry renders the original snapshot');
  });
  await check('stereo PCM with fractional start, detune and natural end',async()=>{
   const context=new OfflineAudioContext(2,32,8000);
