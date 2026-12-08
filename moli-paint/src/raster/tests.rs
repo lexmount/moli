@@ -902,23 +902,32 @@ fn repeated_small_rounded_borders_match_strokes_with_scroll_and_clipping() {
     let radii = PaintCornerRadii::all(PaintCornerRadius::new(2.0, 2.0));
     let scroll = PaintTransform2D::translation(0.0, -6.0);
     let colors = [
-        PaintColor::new(0.94, 0.95, 0.96, 1.0),
-        PaintColor::new(0.61, 0.91, 0.67, 1.0),
-        PaintColor::new(0.25, 0.77, 0.39, 1.0),
+        (
+            PaintColor::new(0.94, 0.95, 0.96, 1.0),
+            PaintColor::new(0.11, 0.15, 0.21, 0.06),
+        ),
+        (
+            PaintColor::new(0.61, 0.91, 0.67, 1.0),
+            PaintColor::new(0.85, 0.10, 0.25, 0.06),
+        ),
+        (
+            PaintColor::new(0.25, 0.77, 0.39, 1.0),
+            PaintColor::new(0.0, 0.35, 0.92, 0.06),
+        ),
     ];
     let mut snapshot = snapshot(44, 20, 1.0);
     snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(
         5.0, 0.0, 34.0, 12.0,
     )));
-    for (x, color) in [2.0, 15.0, 28.0].into_iter().zip(colors) {
+    for (x, (background, border)) in [2.0, 15.0, 28.0].into_iter().zip(colors) {
         let rect = PaintRect::new(x, 8.0, 10.0, 10.0);
         snapshot.push_fragment(PaintFragment::solid_rounded_rect(
-            rect, radii, color, scroll,
+            rect, radii, background, scroll,
         ));
         snapshot.push_fragment(PaintFragment::Border {
             rect,
             widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
-            colors: PaintBorderColors::all(PaintColor::new(0.11, 0.15, 0.21, 0.06)),
+            colors: PaintBorderColors::all(border),
             styles: PaintBorderStyles::all(PaintBorderStyle::Solid),
             radii,
             transform: scroll,
@@ -926,16 +935,70 @@ fn repeated_small_rounded_borders_match_strokes_with_scroll_and_clipping() {
     }
     snapshot.push_fragment(PaintFragment::PopLayer);
 
-    let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
-    let mut from_strokes = vec![0; layout.byte_len];
+    assert_eq!(
+        raster_snapshot(&snapshot).unwrap().rgba,
+        raster_with_border_strokes(&snapshot),
+    );
+}
+
+#[test]
+fn clipped_large_rounded_borders_match_strokes() {
+    let cases = [
+        (
+            PaintRect::new(-13_264.0, -503.0, 20_000.0, 20_000.0),
+            10_000.0,
+            1.0,
+            PaintTransform2D::IDENTITY,
+        ),
+        (
+            PaintRect::new(0.0, 0.0, 200.0, 200.0),
+            100.0,
+            80.0,
+            PaintTransform2D::new([100.0, 0.0, 0.0, 100.0, -13_264.0, -503.0]),
+        ),
+    ];
+    for (rect, radius, width, transform) in cases {
+        let mut snapshot = snapshot(128, 128, 1.0);
+        snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(
+            16.0, 16.0, 96.0, 96.0,
+        )));
+        snapshot.push_fragment(PaintFragment::Border {
+            rect,
+            widths: PaintEdgeSizes::new(width, width, width, width),
+            colors: PaintBorderColors::all(PaintColor::new(0.0, 0.0, 0.0, 1.0)),
+            styles: PaintBorderStyles::all(PaintBorderStyle::Solid),
+            radii: PaintCornerRadii::all(PaintCornerRadius::new(radius, radius)),
+            transform,
+        });
+        snapshot.push_fragment(PaintFragment::PopLayer);
+
+        let strokes = raster_with_border_strokes(&snapshot);
+        assert!(
+            strokes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] < 255)
+        );
+        let image = raster_snapshot(&snapshot).unwrap();
+        assert!(
+            image.rgba == strokes,
+            "border with radius {radius} and {transform:?}"
+        );
+    }
+}
+
+fn raster_with_border_strokes(snapshot: &PaintSnapshot) -> Vec<u8> {
+    let (layout, _) = validated_snapshot_layout(snapshot).unwrap();
+    let mut pixels = vec![0; layout.byte_len];
     render_snapshot_with_resources(
-        &snapshot,
+        snapshot,
         layout,
-        &mut from_strokes,
+        &mut pixels,
         &mut RasterPaintResources::new(layout.byte_len),
     )
     .unwrap();
-    assert_eq!(raster_snapshot(&snapshot).unwrap().rgba, from_strokes);
+    pixels
 }
 
 #[test]
