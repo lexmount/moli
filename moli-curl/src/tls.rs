@@ -62,11 +62,7 @@ impl CurlTlsConfig {
         if self.verify
             && let Some(ca_cert) = &self.ca_cert
         {
-            #[cfg(windows)]
-            let configured = easy.ssl_cainfo_blob(&read_ca_cert(ca_cert)?);
-            #[cfg(not(windows))]
-            let configured = easy.cainfo(ca_cert);
-            configured.with_context(|| {
+            easy.cainfo(ca_cert).with_context(|| {
                 format!(
                     "failed to configure curl CA certificate `{}`",
                     ca_cert.display()
@@ -139,16 +135,13 @@ impl CurlTlsConfig {
         if self.verify
             && let Some(ca_cert) = &self.ca_cert
         {
-            #[cfg(windows)]
-            let configured = easy.proxy_ssl_cainfo_blob(&read_ca_cert(ca_cert)?);
-            #[cfg(not(windows))]
-            let configured = easy.proxy_cainfo(ca_cert.to_str().with_context(|| {
+            let path = ca_cert.to_str().with_context(|| {
                 format!(
                     "curl HTTPS proxy CA certificate path is not valid UTF-8: `{}`",
                     ca_cert.display()
                 )
-            })?);
-            configured.with_context(|| {
+            })?;
+            easy.proxy_cainfo(path).with_context(|| {
                 format!(
                     "failed to configure curl HTTPS proxy CA certificate `{}`",
                     ca_cert.display()
@@ -179,15 +172,6 @@ impl CurlTlsConfig {
         }
         Ok(())
     }
-}
-
-/// The CA file's contents, handed to curl as a blob on Windows. Schannel opens a
-/// CA file path in the ANSI code page, so a path with any character outside it
-/// fails with curl error 77 even though the file exists (#2473).
-#[cfg(windows)]
-fn read_ca_cert(ca_cert: &std::path::Path) -> Result<Vec<u8>> {
-    std::fs::read(ca_cert)
-        .with_context(|| format!("failed to read CA certificate `{}`", ca_cert.display()))
 }
 
 #[cfg(any(target_os = "macos", target_env = "ohos"))]

@@ -524,6 +524,9 @@ fn fixture_certificates_work_with_explicit_ca_files() {
 
 #[test]
 fn non_ascii_ca_path_works_for_origin_and_https_proxy() {
+    #[cfg(windows)]
+    assert!(curl::Version::get().feature_unicode());
+
     let fixtures = tempfile::tempdir().unwrap();
     let directory = fixtures.path().join("中文目录 é 🔒");
     fs::create_dir(&directory).unwrap();
