@@ -333,7 +333,9 @@ pub(super) fn replace_range(
     if live.map.is_some() {
         replace_contenteditable_selection_after_beforeinput(scope, host, target, text, input_type)
     } else {
-        replace_text_control_selection_with_input_event(scope, host, target, text, input_type, None)
+        replace_text_control_selection_with_input_event(
+            scope, host, target, text, input_type, None, true,
+        )
     }
 }
 

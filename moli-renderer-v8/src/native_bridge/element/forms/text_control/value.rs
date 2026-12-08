@@ -1,5 +1,4 @@
 use super::*;
-use crate::dom::forms::normalize_textarea_dom_string_value;
 use crate::dom::native::DomStringValue;
 pub(in crate::native_bridge) use crate::dom_presentation::normalize_textarea_api_value;
 use crate::util::v8_string_from_utf16_units;
@@ -14,21 +13,7 @@ pub(crate) fn text_control_value_dom_string(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> DomStringValue {
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return DomStringValue::default();
-    };
-    if element.is_html_input() {
-        return element.input_value_dom_string();
-    }
-    if element.is_html_textarea() {
-        if element.input_value_dirty() {
-            return normalize_textarea_dom_string_value(&element.input_value_dom_string());
-        }
-        let default_value =
-            node_direct_text_content_dom_string(runtime, handle).unwrap_or_default();
-        return normalize_textarea_dom_string_value(&default_value);
-    }
-    DomStringValue::default()
+    runtime.dom_host().text_control_value_dom_string(handle)
 }
 
 pub(super) fn clamp_text_control_offset(
