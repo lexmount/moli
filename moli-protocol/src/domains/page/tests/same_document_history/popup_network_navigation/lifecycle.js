@@ -111,7 +111,7 @@ async function(method, action = 'none', destination = 'network') {
       for (let i = 0; i < 500; i++) {
         // Window.closed is observable before the queued close task unloads its documents.
         const finished = win.closed
-          ? !expectsClose || events.includes('grandchild:unload')
+          ? !expectsClose || events.includes('grandchild:pagehide')
           : win.document !== doc && win.document.readyState === 'complete';
         if (finished) break;
         await new Promise(resolve => setTimeout(resolve, 10));

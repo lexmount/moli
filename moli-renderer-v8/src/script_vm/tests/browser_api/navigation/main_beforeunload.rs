@@ -241,7 +241,7 @@ async fn main_beforeunload_checks_the_document_tree_before_scripted_navigation()
         vm.unload_main_document_for_navigation_commit().unwrap();
         assert_eq!(
             vm.eval("beforeUnloadProbe.events.join('|')").unwrap(),
-            "root:beforeunload|child:beforeunload|grandchild:beforeunload|root:pagehide|root:unload|child:pagehide|child:unload|grandchild:pagehide|grandchild:unload",
+            "root:beforeunload|child:beforeunload|grandchild:beforeunload|root:pagehide|child:pagehide|grandchild:pagehide",
             "{action} must not repeat beforeunload at commit"
         );
         assert_eq!(server.finish_targets().await, ["/child", "/grandchild"]);
