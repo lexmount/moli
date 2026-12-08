@@ -401,14 +401,14 @@ impl DomHost {
             .unwrap_or_default();
         let focus_before =
             self.focus_before_attribute_change(handle, namespace.as_deref(), &local_name);
-        let selected = self.selected_option_before_select_size_change(
+        let selected = self.selected_option_before_select_attribute_change(
             handle,
             namespace.as_deref(),
             &local_name,
         );
         let changed = self.dom.set_attribute(handle, name, value);
         if changed {
-            self.preserve_select_size_selection(selected);
+            self.preserve_select_attribute_selection(selected);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
             if namespace.is_none() && prior_value.is_none() {
                 self.sync_select_state_after_option_selected_attribute(handle, &local_name);
@@ -512,17 +512,31 @@ impl DomHost {
         }
     }
 
-    fn selected_option_before_select_size_change(
+    fn selected_option_before_select_attribute_change(
         &self,
-        select: DomHandle,
+        handle: DomHandle,
         namespace: Option<&str>,
         local_name: &str,
     ) -> Option<DomHandle> {
-        if namespace.is_some() || local_name != "size" {
+        if namespace.is_some() {
             return None;
         }
-        let element = self.node(select)?.as_element()?;
-        if !element.is_html_select() || element.has_attribute_ns("", "multiple") {
+        let element = self.node(handle)?.as_element()?;
+        let select = match local_name {
+            "size" | "multiple" if element.is_html_select() => handle,
+            "disabled" if element.is_html_option() => {
+                self.option_nearest_ancestor_select(handle)?
+            }
+            "disabled" if element.is_html_element("optgroup") => {
+                self.optgroup_nearest_ancestor_select(handle)?
+            }
+            _ => return None,
+        };
+        if self
+            .node(select)?
+            .as_element()?
+            .has_attribute_ns("", "multiple")
+        {
             return None;
         }
         self.select_selected_option_elements(select)
@@ -530,15 +544,15 @@ impl DomHost {
             .copied()
     }
 
-    fn preserve_select_size_selection(&mut self, selected: Option<DomHandle>) {
+    fn preserve_select_attribute_selection(&mut self, selected: Option<DomHandle>) {
         let Some(option) = selected else {
             return;
         };
         let Some(element) = self.node(option).and_then(Node::as_element) else {
             return;
         };
-        // Keep the implicit selection from the previous single-row display
-        // size after the size attribute changes.
+        // Keep the previous single-row fallback when the new attributes
+        // would displace it.
         if !element.selected() {
             self.set_selected_state_with_dirty(option, true, element.selected_dirty());
         }
@@ -601,12 +615,12 @@ impl DomHost {
             .map(Arc::from);
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let selected =
-            self.selected_option_before_select_size_change(handle, namespace, local_name);
+            self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let changed = self
             .dom
             .set_attribute_ns(handle, namespace, prefix, local_name, value);
         if changed {
-            self.preserve_select_size_selection(selected);
+            self.preserve_select_attribute_selection(selected);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             self.record_attribute_mutation_with_named_lookup(
                 handle, local_name, namespace, local_name,
@@ -741,10 +755,10 @@ impl DomHost {
             .unwrap_or_default();
         let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
         let selected =
-            self.selected_option_before_select_size_change(handle, namespace, &local_name);
+            self.selected_option_before_select_attribute_change(handle, namespace, &local_name);
         let removed = self.dom.remove_attribute(handle, name);
         if removed {
-            self.preserve_select_size_selection(selected);
+            self.preserve_select_attribute_selection(selected);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
             self.record_attribute_mutation_with_named_lookup(handle, name, namespace, &local_name);
             let mut effects = self.node_update_effects(handle);
@@ -812,10 +826,10 @@ impl DomHost {
         }
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let selected =
-            self.selected_option_before_select_size_change(handle, namespace, local_name);
+            self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
         if removed {
-            self.preserve_select_size_selection(selected);
+            self.preserve_select_attribute_selection(selected);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             self.record_attribute_mutation_with_named_lookup(
                 handle, local_name, namespace, local_name,

@@ -1420,7 +1420,7 @@ impl DocumentRuntime {
         select: DomHandle,
     ) {
         let options = self.dom_host.select_option_elements(select);
-        let selected = options.iter().rev().copied().find(|&option| {
+        let selected = options.iter().copied().find(|&option| {
             self.dom_host
                 .node(option)
                 .and_then(Node::as_element)

@@ -44,22 +44,21 @@ fn removing_multiple_normalizes_option_selection_for_any_attribute_api() {
           document.body.append(select);
           const [first, second] = select.options;
           first.selected = second.selected = true;
-          const before = getComputedStyle(first).color;
+          const before = [getComputedStyle(first).color, getComputedStyle(second).color];
           remove(select);
           const selected = select.value;
-          const after = getComputedStyle(first).color;
+          const after = [getComputedStyle(first).color, getComputedStyle(second).color];
           select.multiple = true;
           return [before, selected, after, first.selected, second.selected];
         };
         JSON.stringify([observe(select => { select.multiple = false; }),
-                        observe(select => select.removeAttribute('multiple'))]);
+                        observe(select => select.removeAttribute('multiple')),
+                        observe(select => select.removeAttributeNS(null, 'multiple'))]);
     "#,
         )
         .unwrap();
-    assert_eq!(
-        result,
-        r#"[["rgb(0, 128, 0)","B","rgb(255, 0, 0)",false,true],["rgb(0, 128, 0)","B","rgb(255, 0, 0)",false,true]]"#
-    );
+    let expected = r#"[["rgb(0, 128, 0)","rgb(0, 128, 0)"],"A",["rgb(0, 128, 0)","rgb(255, 0, 0)"],true,false]"#;
+    assert_eq!(result, format!("[{expected},{expected},{expected}]"));
 }
 
 #[test]

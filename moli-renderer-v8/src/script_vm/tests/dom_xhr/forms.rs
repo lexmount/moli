@@ -815,6 +815,46 @@ fn option_nearest_ancestor_select_controls_list_form_index_and_selectedness() {
 }
 
 #[test]
+fn select_attribute_changes_keep_the_current_choice() {
+    let mut vm = new_storage_html_test_vm("https://select-attribute-selection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const multiple = document.createElement('select');
+  multiple.multiple = true;
+  multiple.innerHTML = '<option selected>a</option><option selected>b</option><option>c</option>';
+  multiple.removeAttributeNS(null, 'multiple');
+  const collapsed = multiple.selectedIndex === 0 &&
+    multiple.options[0].selected && !multiple.options[1].selected;
+
+  const keepsDisabledChoice = disable => {
+    const single = document.createElement('select');
+    single.innerHTML = '<optgroup><option>a</option></optgroup><option>b</option>';
+    const before = single.selectedIndex;
+    disable(single);
+    return before === 0 && single.selectedIndex === 0 &&
+      single.options[0].selected && single.value === 'a';
+  };
+
+  const resized = document.createElement('select');
+  resized.innerHTML = '<option>a</option><option>b</option>';
+  resized.size = 2;
+  resized.multiple = true;
+  return JSON.stringify([
+    collapsed,
+    keepsDisabledChoice(select => { select.options[0].disabled = true; }),
+    keepsDisabledChoice(select => select.firstChild.setAttributeNS(null, 'disabled', '')),
+    resized.selectedIndex === 0 && resized.value === 'a',
+  ]);
+})()
+"#,
+        )
+        .expect("select attributes should preserve the current selected option");
+    assert_eq!(result, "[true,true,true,true]");
+}
+
+#[test]
 fn child_document_select_exposes_detached_mutation_surface() {
     let mut vm = new_storage_test_vm("https://child-select-options-surface.test/");
 
