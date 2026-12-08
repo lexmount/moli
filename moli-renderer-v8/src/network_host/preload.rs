@@ -248,6 +248,7 @@ fn start_resource_preload(
             request_mode,
             credentials_mode,
             PendingSubresourceFetchInfo {
+                load_metadata: Some(request.load_metadata()),
                 internal_id: 0,
                 network_request_handle: None,
                 frame_id: frame_id.clone(),

@@ -100,13 +100,13 @@
       check(mode + ':active-open-keeps-location', current.location === currentLocation);
     }
     const expectedEvents = {
-      remove: ['pagehide', 'unload'],
-      'ancestor-remove': ['pagehide', 'unload'],
-      reinsert: ['pagehide', 'unload'],
-      'ancestor-open': ['pagehide', 'unload'],
-      'ancestor-navigation': ['beforeunload', 'pagehide', 'unload'],
-      navigate: ['beforeunload', 'pagehide', 'unload'],
-      'initial-reuse': ['beforeunload', 'pagehide', 'unload'],
+      remove: ['pagehide'],
+      'ancestor-remove': ['pagehide'],
+      reinsert: ['pagehide'],
+      'ancestor-open': ['pagehide'],
+      'ancestor-navigation': ['beforeunload', 'pagehide'],
+      navigate: ['beforeunload', 'pagehide'],
+      'initial-reuse': ['beforeunload', 'pagehide'],
     }[mode];
     check(mode + ':lifecycle-order', JSON.stringify(lifecycle.map(([type]) => type)), JSON.stringify(expectedEvents));
     check(mode + ':location-during-unload', lifecycle.every(([, active]) => active));

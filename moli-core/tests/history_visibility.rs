@@ -200,12 +200,7 @@ async fn history_traversal_updates_visibility_and_unloads_descendants_once() -> 
                 for label in &labels {
                     let actual: Vec<_> = events.iter().filter(|e| e["label"] == *label).collect();
                     let kinds: &[_] = if label == old {
-                        &[
-                            "beforeunload",
-                            "pageswap",
-                            "pagehide",
-                            "visibilitychange",
-                        ]
+                        &["beforeunload", "pageswap", "pagehide", "visibilitychange"]
                     } else {
                         &["beforeunload", "pagehide", "visibilitychange"]
                     };

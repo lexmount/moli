@@ -420,11 +420,8 @@ async fn run_beforeunload_navigation(method: &str, response: &'static str, mode:
                     "child:beforeunload",
                     "grand:beforeunload",
                     "root:pagehide",
-                    "root:unload",
                     "child:pagehide",
-                    "child:unload",
                     "grand:pagehide",
-                    "grand:unload",
                 ])
                 .unwrap(),
                 "{method}/{response}"

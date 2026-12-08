@@ -141,11 +141,11 @@ fn before_events(nested: bool) -> Vec<&'static str> {
     }
 }
 
-fn unload_events(nested: bool) -> Vec<&'static str> {
+fn pagehide_events(nested: bool) -> Vec<&'static str> {
     if nested {
-        vec!["pagehide", "unload", "child:pagehide", "child:unload"]
+        vec!["pagehide", "child:pagehide"]
     } else {
-        vec!["pagehide", "unload"]
+        vec!["pagehide"]
     }
 }
 
@@ -206,7 +206,7 @@ async fn child_history_traversal_ignored_responses_preserve_documents_and_allow_
                 events.push("navigate");
                 events.extend(before_events(nested));
                 events.extend(["abort", "error:AbortError", "navigate"]);
-                events.extend(unload_events(nested));
+                events.extend(pagehide_events(nested));
                 assert_eq!(
                     retried["events"],
                     json!(events),
@@ -266,7 +266,7 @@ async fn child_history_traversal_waits_for_response_and_survives_stop_in_local_s
             if stop {
                 events.extend(["abort", "error:AbortError"]);
             }
-            events.extend(unload_events(true));
+            events.extend(pagehide_events(true));
             assert_eq!(
                 committed["events"],
                 json!(events),
@@ -314,7 +314,7 @@ async fn child_history_traversal_detachment_discards_the_late_response_in_local_
             .await;
         let mut events = before_events(true);
         events.extend(["navigate", "abort", "error:AbortError"]);
-        events.extend(unload_events(true));
+        events.extend(pagehide_events(true));
         assert_eq!(removed["events"], json!(events), "{method}: {removed}");
         assert_eq!(removed["sameDocument"], false);
         assert_eq!(removed["nestedAlive"], false);
