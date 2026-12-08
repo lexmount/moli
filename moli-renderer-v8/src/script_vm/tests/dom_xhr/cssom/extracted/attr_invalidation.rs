@@ -281,3 +281,64 @@ fn attr_resolves_html_case_and_native_namespaces() {
     assert_eq!(result["checks"], 13, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn attr_mutations_refresh_cached_lazy_pseudos_with_html_name_folding() {
+    let mut vm = new_parsed_test_vm(
+        "https://attr-pseudo-invalidation.test/",
+        r#"<!doctype html>
+        <style>
+          #input::placeholder, #details::details-content, #item::marker, #vector::marker {
+            color: attr(DATA-TONE type(<color>), red);
+          }
+          #vector { display: list-item; }
+        </style>
+        <input id="input" placeholder="hint">
+        <details id="details">content</details>
+        <ul><li id="item">label</li></ul>
+        <svg id="vector"></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const colors = (id, pseudo) => {
+    const element = document.getElementById(id);
+    const read = () => getComputedStyle(element, pseudo).color;
+    const result = [read()];
+    element.setAttribute('DATA-TONE', 'blue');
+    result.push(read());
+    element.setAttribute('data-tone', 'green');
+    result.push(read());
+    element.removeAttribute('data-tone');
+    result.push(read());
+    element.removeAttribute('DATA-TONE');
+    result.push(read());
+    return result;
+  };
+  return JSON.stringify({
+    placeholder: colors('input', '::placeholder'),
+    details: colors('details', '::details-content'),
+    marker: colors('item', '::marker'),
+    svgMarker: colors('vector', '::marker'),
+  });
+})()
+"#,
+        )
+        .expect("computed pseudo styles should be observable");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    let red = "rgb(255, 0, 0)";
+    let blue = "rgb(0, 0, 255)";
+    let green = "rgb(0, 128, 0)";
+    for pseudo in ["placeholder", "details", "marker"] {
+        assert_eq!(
+            result[pseudo],
+            serde_json::json!([red, blue, green, red, red]),
+            "{pseudo}"
+        );
+    }
+    assert_eq!(
+        result["svgMarker"],
+        serde_json::json!([red, blue, blue, blue, red])
+    );
+}

@@ -46,6 +46,42 @@ use crate::{
     stylo::{atoms::QueryAtomCache, query::QueryElement},
 };
 
+/// Match a mutation name against an attr() dependency in the element's document.
+pub fn computed_style_references_attribute(
+    host: &DomHost,
+    handle: NodeId,
+    name: &LocalName,
+    style: &ComputedValues,
+) -> bool {
+    let Some(references) = style.attribute_references.as_ref() else {
+        return false;
+    };
+    if references.contains_key(name) {
+        return true;
+    }
+
+    let case_insensitive = host
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_some_and(|element| element.namespace() == "http://www.w3.org/1999/xhtml")
+        && host
+            .owner_document_handle(handle)
+            .and_then(|document| host.node(document))
+            .and_then(Node::as_document)
+            .is_some_and(|document| document.is_html_document());
+    // Attribute dependency keys are local names. A mutation can report a
+    // qualified name, and matching a local name covers all referenced namespaces.
+    let name: &str = name.as_ref();
+    let local_name = name.rsplit_once(':').map(|(_, local)| local);
+    references.keys().any(|reference| {
+        let reference: &str = reference.as_ref();
+        local_name.is_some_and(|local| reference == local)
+            || (case_insensitive
+                && (reference.eq_ignore_ascii_case(name)
+                    || local_name.is_some_and(|local| reference.eq_ignore_ascii_case(local))))
+    })
+}
+
 /// Document-bucketed Stylo adapter for real style traversal.
 ///
 /// Query APIs use the same DOM wrappers with no style data attached. Style
@@ -316,33 +352,9 @@ impl StyloDomStyleAdapter {
         else {
             return false;
         };
-        let case_insensitive = host
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.namespace() == "http://www.w3.org/1999/xhtml")
-            && host
-                .node(document)
-                .and_then(Node::as_document)
-                .is_some_and(|document| document.is_html_document());
         let name = LocalName::from(name);
-        let name_text: &str = name.as_ref();
-        let local_name = name_text.rsplit_once(':').map(|(_, local)| local);
         let references_attribute = |style: &Arc<ComputedValues>| {
-            style
-                .attribute_references
-                .as_ref()
-                .is_some_and(|references| {
-                    references.contains_key(&name)
-                        || references.keys().any(|reference| {
-                            let reference: &str = reference.as_ref();
-                            local_name.is_some_and(|local| reference == local)
-                                || (case_insensitive
-                                    && (reference.eq_ignore_ascii_case(name_text)
-                                        || local_name.is_some_and(|local| {
-                                            reference.eq_ignore_ascii_case(local)
-                                        })))
-                        })
-                })
+            computed_style_references_attribute(host, handle, &name, style)
         };
         data.styles.get_primary().is_some_and(references_attribute)
             || data
