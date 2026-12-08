@@ -650,6 +650,7 @@ async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
         "INT-1".to_owned(),
         None,
         NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             navigation_initiator: None,
             initial_document_environment: None,

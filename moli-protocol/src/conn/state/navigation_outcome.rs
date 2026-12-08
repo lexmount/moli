@@ -393,6 +393,7 @@ pub struct NavigationDispatchState {
     /// projection for multipart form data containing binary file payloads.
     pub request_body_bytes: Option<bytes::Bytes>,
     pub request_headers: moli_fetch::RequestHeaders,
+    pub(crate) load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_load_policy: NavigationRequestLoadPolicy,
     pub timestamp: f64,
     pub(crate) source_document_security: NavigationSourceDocumentSecurityContext,
@@ -417,6 +418,7 @@ impl NavigationDispatchState {
         self.request_headers.clone_from(&request.request_headers);
         self.request_body_bytes = request.body.clone();
         self.request_body = request.body_text().map(|text| text.into_owned());
+        self.load_metadata = Some(request.load_metadata());
         self.redirect_headers = request.redirect_headers().cloned();
     }
 

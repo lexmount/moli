@@ -1790,6 +1790,7 @@ pub(crate) struct TargetSubresourceMetadataOutput {
     request_headers: Vec<(String, String)>,
     request_body: Option<String>,
     request_body_bytes: Option<bytes::Bytes>,
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
     request_cookie_report: Option<StoredCookieQueryReport>,
@@ -1821,6 +1822,7 @@ impl TargetSubresourceMetadataOutput {
             request_headers: record.request_headers().to_byte_strings(),
             request_body: record.request_body().map(str::to_owned),
             request_body_bytes: record.request_body_bytes().cloned(),
+            load_metadata: record.load_metadata(),
             resource_type: record.resource_type(),
             request_initiator_type: record.request_initiator_type(),
             request_cookie_report: record.request_cookie_report().cloned(),
@@ -1832,6 +1834,10 @@ impl TargetSubresourceMetadataOutput {
                 .map(|headers| headers.to_vec()),
             negotiated_http_version: record.negotiated_http_version(),
         }
+    }
+
+    pub(crate) fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
+        self.load_metadata
     }
 
     pub(crate) fn index(&self) -> usize {
@@ -4269,6 +4275,7 @@ mod tests {
             request_headers,
             request_body: None,
             request_body_bytes: None,
+            load_metadata: None,
             resource_type,
             request_initiator_type: SubresourceRequestInitiatorType::Script,
             request_cookie_report: None,

@@ -279,6 +279,7 @@ impl NetworkPreparedOutputs {
         use url::Url;
 
         let info = PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 7,
             network_request_handle: None,
             frame_id: Some("FRAME-1".to_owned()),
@@ -657,6 +658,7 @@ mod tests {
         });
         let event =
             PendingSubresourceContinueEvent::ResponsePaused(PendingSubresourceResponseInfo {
+                load_metadata: None,
                 internal_id: 7,
                 url: Url::parse("https://example.test/api").unwrap(),
                 final_url: Url::parse("https://example.test/api").unwrap(),
@@ -768,6 +770,7 @@ mod tests {
                 &owner,
                 document,
                 PendingSubresourceContinueEvent::ResponsePaused(PendingSubresourceResponseInfo {
+                    load_metadata: None,
                     internal_id: 4200,
                     final_url: url.clone(),
                     url,
@@ -865,6 +868,7 @@ mod tests {
         });
         let event =
             PendingSubresourceContinueEvent::ResponsePaused(PendingSubresourceResponseInfo {
+                load_metadata: None,
                 internal_id: 7,
                 url: Url::parse("https://example.test/old").unwrap(),
                 final_url: Url::parse("https://example.test/old").unwrap(),

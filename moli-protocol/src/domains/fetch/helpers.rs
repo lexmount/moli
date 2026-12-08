@@ -193,6 +193,7 @@ pub(super) fn fetch_pause_network_request(
     resource_type: DevToolsNetworkResourceType,
 ) -> NetworkRequestEvent {
     NetworkRequestEvent {
+        load_metadata: None,
         target_id: DevToolsTargetId::from(frame_id),
         frame_id: Some(DevToolsFrameId::from(frame_id)),
         request_id: DevToolsRequestId::from(request_id),
@@ -239,6 +240,7 @@ fn navigation_auth_required_parts(
         method: Some(navigation.request_method.clone()),
         request_headers: navigation.request_headers.to_byte_strings(),
         request_body: navigation.request_body.clone(),
+        load_metadata: navigation.load_metadata,
         request_cookie_report: request_cookie_report.cloned(),
         timestamp: Some(navigation.timestamp),
         wall_time: Some(navigation.timestamp),
@@ -287,6 +289,7 @@ fn pending_subresource_auth_required_parts(
         method: Some(pending.method.clone()),
         request_headers: pending.request_headers.to_byte_strings(),
         request_body: pending.request_body.clone(),
+        load_metadata: pending.load_metadata,
         request_cookie_report: pending.request_cookie_report.clone(),
         blocked_intercepts: blocked_intercepts.to_vec(),
         auth_challenge: Some(NetworkAuthChallengeEvent {
@@ -317,6 +320,7 @@ pub(crate) fn navigation_response_stage_request_paused_event(
         method: Some(navigation.request_method.clone()),
         request_headers: navigation.request_headers.to_byte_strings(),
         request_body: navigation.request_body.clone(),
+        load_metadata: navigation.load_metadata,
         request_cookie_report: head.request_cookie_report.clone(),
         status: Some(head.status),
         response_headers: head.headers.clone(),
@@ -349,6 +353,7 @@ pub(crate) fn pending_subresource_response_stage_request_paused_event(
         method: Some(pending.method.clone()),
         request_headers: pending.request_headers.to_byte_strings(),
         request_body: pending.request_body.clone(),
+        load_metadata: pending.load_metadata,
         request_cookie_report: pending.request_cookie_report.clone(),
         status: Some(
             pending
@@ -442,6 +447,7 @@ pub(crate) fn request_paused_background_event(
         method: Some(pending.navigation.request_method.clone()),
         request_headers: pending.navigation.request_headers.to_byte_strings(),
         request_body: pending.navigation.request_body.clone(),
+        load_metadata: pending.navigation.load_metadata,
         request_cookie_report: pending.request_cookie_report.clone(),
         timestamp: Some(pending.navigation.timestamp),
         wall_time: Some(pending.navigation.timestamp),

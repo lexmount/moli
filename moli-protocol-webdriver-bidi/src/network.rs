@@ -1307,6 +1307,7 @@ mod tests {
     fn response_started_maps_typed_cache_flag_to_bidi_from_cache() {
         let mut state = BidiNetworkEventState::default();
         let event = AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from("FRAME-1"),
             frame_id: Some(DevToolsFrameId::from("FRAME-1")),
             request_id: DevToolsRequestId::from("REQ-1"),
@@ -1355,6 +1356,7 @@ mod tests {
         assert_eq!(state.events_from_protocol_message(&request).len(), 1);
 
         let event = AutomationEvent::RequestPaused(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from("FRAME-1"),
             frame_id: Some(DevToolsFrameId::from("FRAME-1")),
             request_id: DevToolsRequestId::from("FETCH-1"),

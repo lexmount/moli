@@ -102,6 +102,7 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
 
     let requested_url = Url::parse("https://target.example/fulfilled").unwrap();
     let navigation = NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         navigation_initiator: None,
         initial_document_environment: None,

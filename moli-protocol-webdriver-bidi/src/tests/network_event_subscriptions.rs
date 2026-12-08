@@ -543,6 +543,7 @@ fn session_subscribe_serializes_blocked_network_automation_events() {
     assert_eq!(subscribe.response["type"], json!("success"));
 
     let before_request = AutomationEvent::NetworkBeforeRequestSent(NetworkRequestEvent {
+        load_metadata: None,
         target_id: DevToolsTargetId::from("FRAME-1"),
         frame_id: Some(DevToolsFrameId::from("FRAME-1")),
         request_id: DevToolsRequestId::from("REQ-1"),
@@ -579,6 +580,7 @@ fn session_subscribe_serializes_blocked_network_automation_events() {
         auth_challenge: None,
     });
     let response_started = AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
+        load_metadata: None,
         target_id: DevToolsTargetId::from("FRAME-1"),
         frame_id: Some(DevToolsFrameId::from("FRAME-1")),
         request_id: DevToolsRequestId::from("REQ-1"),
@@ -612,6 +614,7 @@ fn session_subscribe_serializes_blocked_network_automation_events() {
         auth_challenge: None,
     });
     let response_completed = AutomationEvent::NetworkResponseCompleted(NetworkRequestEvent {
+        load_metadata: None,
         target_id: DevToolsTargetId::from("FRAME-1"),
         frame_id: Some(DevToolsFrameId::from("FRAME-1")),
         request_id: DevToolsRequestId::from("REQ-1"),
@@ -744,6 +747,7 @@ fn session_subscribe_serializes_auth_required_network_automation_event() {
     assert_eq!(subscribe.response["type"], json!("success"));
 
     let auth_required = AutomationEvent::NetworkAuthRequired(NetworkRequestEvent {
+        load_metadata: None,
         target_id: DevToolsTargetId::from("FRAME-1"),
         frame_id: Some(DevToolsFrameId::from("FRAME-1")),
         request_id: DevToolsRequestId::from("FETCH-1"),

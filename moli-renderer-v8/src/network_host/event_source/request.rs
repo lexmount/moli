@@ -470,6 +470,7 @@ fn register_event_source_request<'s>(
         prepared.network_partition_key.clone(),
         prepared.policy_context,
         PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id.clone(),

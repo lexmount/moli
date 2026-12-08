@@ -3,9 +3,35 @@
 const assert = require("node:assert/strict");
 const CDP = require("chrome-remote-interface");
 
+function verifyFields(value, fields, domain, types, path) {
+  assert(value && typeof value === "object" && !Array.isArray(value), `${path} must be an object`);
+  for (const field of fields) {
+    const name = `${path}.${field.name}`;
+    if (!Object.hasOwn(value, field.name)) {
+      assert(field.optional, `missing required CDP field ${name}`);
+      continue;
+    }
+    const type = field.$ref
+      ? types.get(field.$ref.includes(".") ? field.$ref : `${domain}.${field.$ref}`)
+      : field;
+    if (type?.enum) {
+      assert(type.enum.includes(value[field.name]), `invalid ${name}: ${JSON.stringify(value[field.name])}`);
+    }
+    if (["string", "number", "boolean"].includes(type?.type)) {
+      assert.equal(typeof value[field.name], type.type, name);
+    }
+  }
+}
+
 function observeAdvertisedEvents(client, schema) {
   const advertised = new Set(schema.domains.flatMap((domain) =>
     (domain.events || []).map((event) => `${domain.domain}.${event.name}`)));
+  const types = new Map(schema.domains.flatMap(({domain, types = []}) =>
+    types.map((type) => [`${domain}.${type.id}`, type])));
+  const request = types.get("Network.Request");
+  const response = types.get("Network.Response");
+  const network = schema.domains.find(({domain}) => domain === "Network");
+  const requestWillBeSent = network.events.find(({name}) => name === "requestWillBeSent");
   const failures = [];
   let notifications = 0;
   let nestedNotifications = 0;
@@ -14,6 +40,13 @@ function observeAdvertisedEvents(client, schema) {
     assert(advertised.has(message.method), `unadvertised event: ${message.method}`);
     notifications++;
     if (nested) nestedNotifications++;
+    if (message.method === "Network.requestWillBeSent") {
+      verifyFields(message.params, requestWillBeSent.parameters, "Network", types, message.method);
+      verifyFields(message.params.request, request.properties, "Network", types, `${message.method}.request`);
+      if (message.params.redirectResponse !== undefined) {
+        verifyFields(message.params.redirectResponse, response.properties, "Network", types, `${message.method}.redirectResponse`);
+      }
+    }
     if (message.method === "Target.receivedMessageFromTarget") {
       assert.equal(typeof message.params.message, "string");
       check(JSON.parse(message.params.message), true);
@@ -149,7 +182,8 @@ async function main() {
     await client.Network.enable({}, sessionId);
     assert.equal((await attached).targetInfo.targetId, targetId);
 
-    const url = `${fixture}/plain?client=protocol-schema`;
+    const startUrl = `${fixture}/redirect-start`;
+    const url = `${fixture}/redirect-final`;
     const requests = [];
     unsubscribe.push(client.Network.requestWillBeSent(sessionId, (event) => {
       requests.push(event);
@@ -157,7 +191,7 @@ async function main() {
     const load = new Promise((resolve) => {
       unsubscribe.push(client.Page.loadEventFired(sessionId, resolve));
     });
-    const navigation = await client.Page.navigate({url}, sessionId);
+    const navigation = await client.Page.navigate({url: startUrl}, sessionId);
     assert.equal(navigation.errorText, undefined);
     assert.equal(typeof navigation.frameId, "string");
     let timeout;
@@ -172,7 +206,9 @@ async function main() {
     } finally {
       clearTimeout(timeout);
     }
-    assert(requests.some((event) => event.request.url === url && event.type === "Document"));
+    assert(requests.some((event) => event.request.url === startUrl && event.type === "Document"));
+    assert(requests.some((event) => event.request.url === url && event.type === "Document"
+      && event.redirectResponse?.url === startUrl && event.redirectResponse.status === 302));
     const {result, exceptionDetails} = await client.Runtime.evaluate({
       expression: "location.href", returnByValue: true,
     }, sessionId);

@@ -858,6 +858,7 @@ fn start_devtools_fulfill_intercepted_request_command(
                 let mut response = super::subresource::pending_subresource_response(
                     &pending,
                     &PendingSubresourceResponseInfo {
+                        load_metadata: None,
                         internal_id: pending.internal_id,
                         url: request.url.clone(),
                         final_url: request.url.clone(),
@@ -1705,6 +1706,7 @@ mod protocol_neutral_tests {
             request_stage_intercepts: Vec::new(),
             response_stage_decisions: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
+                load_metadata: None,
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
                 url_overridden: false,
@@ -1858,6 +1860,7 @@ mod protocol_neutral_tests {
             .target_page_residence_identity_for_session(Some("SID-primary"))
             .expect("test target should expose a Page residence identity");
         let mut pending = PendingSubresourceFetchResponseRequest {
+            load_metadata: None,
             residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
             owner_session_id: Some("SID-primary".to_owned()),
             action_session_id: Some("SID-primary".to_owned()),
@@ -2011,6 +2014,7 @@ mod protocol_neutral_tests {
             request_stage_intercepts: Vec::new(),
             response_stage_decisions: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
+                load_metadata: None,
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
                 url_overridden: false,

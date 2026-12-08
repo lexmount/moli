@@ -366,6 +366,7 @@ fn send_synchronous_network_xhr(
         return;
     };
     let mut info = PendingSubresourceFetchInfo {
+        load_metadata: Some(request.load_metadata()),
         internal_id: 0,
         network_request_handle: None,
         frame_id: prepared.frame_id.clone(),

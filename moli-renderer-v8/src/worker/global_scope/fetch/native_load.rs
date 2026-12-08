@@ -40,6 +40,7 @@ pub(super) fn start<'s>(
     };
     let handle = crate::network::interception_control::next_subresource_network_handle();
     let info = PendingSubresourceFetchInfo {
+        load_metadata: None,
         internal_id: crate::network::interception_control::next_subresource_request_id(),
         network_request_handle: Some(handle),
         request_headers: request.interception_request_headers_with_web_security(

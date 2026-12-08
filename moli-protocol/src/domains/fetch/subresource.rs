@@ -44,7 +44,7 @@ fn subresource_request_paused_payload(
             request_body,
             request_cookie_report,
             pending.resource_type.into(),
-            None,
+            pending.request_stage_pause_state().and_then(|stage| stage.load_metadata),
         ),
         "resourceType": pending.resource_type.as_cdp_fetch_interception_type(),
         "networkId": pending.network_request_id,
@@ -390,6 +390,7 @@ fn prepare_subresource_fetch_pause_sources(
         }
         let mut pending = pending;
         pending.request_stage_chain = Some(Box::new(PendingSubresourceFetchRequestStageChain {
+            load_metadata: info.load_metadata,
             header_override: None,
             url: info.url.clone(),
             url_overridden: false,
@@ -584,6 +585,9 @@ fn subresource_request_paused_event(
             .pointer("/request/postData")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        load_metadata: pending
+            .request_stage_pause_state()
+            .and_then(|stage| stage.load_metadata),
         blocked_intercepts,
         ..fetch_pause_network_request(
             &pending.frame_id,
@@ -715,6 +719,7 @@ pub(in crate::domains) fn pending_subresource_response(
     response_info: &PendingSubresourceResponseInfo,
 ) -> PendingSubresourceFetchResponseRequest {
     PendingSubresourceFetchResponseRequest {
+        load_metadata: response_info.load_metadata,
         residence: pending.residence.clone(),
         owner_session_id: pending.owner_session_id.clone(),
         action_session_id: pending.action_session_id.clone(),
@@ -954,6 +959,7 @@ mod tests {
 
     fn pending_fetch_info(url: &str) -> PendingSubresourceFetchInfo {
         PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 7,
             network_request_handle: None,
             frame_id: Some("FRAME-1".to_owned()),

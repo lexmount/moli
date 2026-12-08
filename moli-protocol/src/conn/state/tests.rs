@@ -25,6 +25,7 @@ use url::Url;
 
 fn test_navigation_dispatch_state(fetch_request_id: &str) -> NavigationDispatchState {
     NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         navigation_initiator: None,
         initial_document_environment: None,

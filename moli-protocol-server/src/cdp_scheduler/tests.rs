@@ -1096,6 +1096,7 @@ fn network_response_event_for_target(
         }
     });
     let automation_event = AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
+        load_metadata: None,
         target_id: DevToolsTargetId::from(target_id),
         frame_id: Some(DevToolsFrameId::from("FRAME-nav")),
         request_id: DevToolsRequestId::from(request_id),

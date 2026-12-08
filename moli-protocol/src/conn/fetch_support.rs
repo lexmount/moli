@@ -1964,6 +1964,7 @@ pub struct PendingSubresourceFetchRequestStageChain {
     /// None preserves the renderer's upload; Some(empty) explicitly clears it.
     pub body_override: Option<bytes::Bytes>,
     pub request_cookie_report: Option<StoredCookieQueryReport>,
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub remaining_sessions: Vec<PendingSubresourceFetchRequestStage>,
 }
 
@@ -2015,6 +2016,7 @@ pub struct PendingSubresourceFetchAuthRequest {
     pub method: String,
     pub request_headers: moli_fetch::RequestHeaders,
     pub request_body: Option<String>,
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
@@ -2066,6 +2068,7 @@ pub struct PendingSubresourceFetchResponseRequest {
     pub method: String,
     pub request_headers: moli_fetch::RequestHeaders,
     pub request_body: Option<String>,
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub response_status: u16,
     pub response_headers: Vec<(String, Vec<u8>)>,

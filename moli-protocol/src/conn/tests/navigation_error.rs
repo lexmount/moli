@@ -556,6 +556,7 @@ pub(super) fn navigation_fixture() -> (
         .expect("fixture navigation should start");
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
     let navigation = NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         navigation_initiator: None,
         initial_document_environment: None,
@@ -804,21 +805,25 @@ async fn background_claim_checks_dispatch_identity_and_owner_before_claiming() {
     });
     for mismatch in [
         NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             frame_id: "other frame".into(),
             ..navigation.clone()
         },
         NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             loader_id: "other loader".into(),
             ..navigation.clone()
         },
         NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             target_owner: crate::conn::PageTargetIdentity::new("BID-1", "missing target"),
             ..navigation.clone()
         },
         NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             target_owner: crate::conn::PageTargetIdentity::new("BID-other", "TID-other"),
             ..navigation.clone()
@@ -906,6 +911,7 @@ async fn background_claims_are_target_owned_in_inactive_browser_contexts() {
         .unwrap();
     ctx.with_fixture(|conn| conn.push_inactive_browser_context_fixture_for_test(other));
     let other_navigation = NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         reply_to: Some(crate::conn::NavigationReplyTarget::new(
             1,

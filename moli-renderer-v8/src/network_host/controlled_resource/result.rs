@@ -83,7 +83,8 @@ impl ResourceLoadResult {
                 },
             ),
         }
-        .with_request_body_bytes(info.request_body_bytes.clone());
+        .with_request_body_bytes(info.request_body_bytes.clone())
+        .with_load_metadata(info.load_metadata);
         let network_record = match info.network_request_handle {
             Some(handle) => record.with_request_handle(handle),
             None => record,
@@ -119,6 +120,7 @@ pub(crate) fn start_buffered_xhr(
             None => {
                 // Ordinary synchronous loads have no native protocol request.
                 info.network_request_handle = None;
+                info.load_metadata = Some(request.load_metadata());
                 let origin = request
                     .request_origin()
                     .cloned()
@@ -189,6 +191,7 @@ mod tests {
 
             let url = url::Url::parse("https://xhr.test/body").unwrap();
             let info = PendingSubresourceFetchInfo {
+                load_metadata: None,
                 internal_id: 1,
                 network_request_handle: None,
                 frame_id: None,

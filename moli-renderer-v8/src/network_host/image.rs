@@ -260,6 +260,7 @@ pub(crate) fn start_image_element_resource_fetch(
     );
     let request_headers = merge_subresource_request_headers(host.extra_http_headers(), &[]);
     let info = PendingSubresourceFetchInfo {
+        load_metadata: None,
         internal_id: 0,
         network_request_handle: None,
         frame_id: frame_id.clone(),

@@ -285,6 +285,7 @@ fn register_pending_window_xhr_for_test(
         None,
         Default::default(),
         crate::types::PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: None,
@@ -354,6 +355,7 @@ fn register_pending_window_fetch_for_test(
         None,
         Default::default(),
         crate::types::PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: None,
@@ -532,6 +534,7 @@ fn register_pending_window_fetch_with_connect_policy_for_test(
         None,
         Default::default(),
         crate::types::PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: None,

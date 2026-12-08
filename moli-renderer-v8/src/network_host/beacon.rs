@@ -111,6 +111,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
     );
 
     let info = PendingSubresourceFetchInfo {
+        load_metadata: None,
         internal_id: 0,
         network_request_handle: None,
         frame_id: frame_id.clone(),
@@ -256,6 +257,7 @@ pub(crate) fn send_link_audit_ping(
     );
 
     let info = PendingSubresourceFetchInfo {
+        load_metadata: None,
         internal_id: 0,
         network_request_handle: None,
         frame_id: frame_id.clone(),

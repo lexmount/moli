@@ -50,6 +50,9 @@ impl ScriptVm {
                 } else {
                     response
                 };
+                let load_metadata = pending
+                    .info
+                    .load_metadata_after_redirects(&response.redirect_chain);
                 // SW responses already satisfy HTTP fetch. Only completions
                 // from the network/cache loader can initiate authentication.
                 if handle_auth_requests
@@ -74,6 +77,7 @@ impl ScriptVm {
                     let challenged_body =
                         challenged_request.body.as_ref().and(request_body.clone());
                     let info = PendingSubresourceAuthInfo {
+                        load_metadata,
                         internal_id,
                         url: response.final_url.clone(),
                         method: challenged_request.method,
@@ -140,6 +144,7 @@ impl ScriptVm {
                         trace_started,
                     );
                     let info = PendingSubresourceResponseInfo {
+                        load_metadata,
                         internal_id,
                         url: request_url.clone(),
                         final_url: response.final_url.clone(),
@@ -495,7 +500,8 @@ impl ScriptVm {
                 error_text,
             )
             .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-            .with_request_body_bytes(pending.info.request_body_bytes.clone());
+            .with_request_body_bytes(pending.info.request_body_bytes.clone())
+            .with_load_metadata(pending.info.load_metadata);
             if let Some(handle) = pending.info.network_request_handle {
                 network_record = network_record.with_request_handle(handle);
             }
@@ -712,7 +718,8 @@ impl ScriptVm {
                     pending.info.resource_type,
                     network_error_text,
                 )
-                .with_request_body_bytes(pending.info.request_body_bytes.clone());
+                .with_request_body_bytes(pending.info.request_body_bytes.clone())
+                .with_load_metadata(pending.info.load_metadata);
                 if let Some(handle) = pending.info.network_request_handle {
                     network_record = network_record.with_request_handle(handle);
                 }
@@ -1419,7 +1426,8 @@ impl ScriptVm {
                 .with_negotiated_http_version(streaming.head.negotiated_http_version)
                 .with_network_request_headers(streaming.network_request_headers)
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone());
+                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone())
+                .with_load_metadata(streaming.pending.info.load_metadata);
                 if let Some(handle) = streaming.pending.info.network_request_handle {
                     network_record = network_record.with_request_handle(handle);
                 }
@@ -1479,7 +1487,8 @@ impl ScriptVm {
                             network_error_text,
                         )
                         .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                        .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone()),
+                        .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone())
+                        .with_load_metadata(streaming.pending.info.load_metadata),
                     );
                 }
             }
@@ -1717,7 +1726,8 @@ impl ScriptVm {
                                         )
                                         .with_request_body_bytes(
                                             streaming.pending.info.request_body_bytes.clone(),
-                                        );
+                                        )
+                                        .with_load_metadata(streaming.pending.info.load_metadata);
                                     if let Some(handle) = request_handle {
                                         network_record = network_record.with_request_handle(handle);
                                     }
@@ -1808,7 +1818,8 @@ impl ScriptVm {
                                 )
                                 .with_request_body_bytes(
                                     streaming.pending.info.request_body_bytes.clone(),
-                                );
+                                )
+                                .with_load_metadata(streaming.pending.info.load_metadata);
                             if let Some(handle) = request_handle {
                                 network_record = network_record.with_request_handle(handle);
                             }
@@ -1960,7 +1971,8 @@ impl ScriptVm {
                                 )
                                 .with_request_body_bytes(
                                     streaming.pending.info.request_body_bytes.clone(),
-                                ),
+                                )
+                                .with_load_metadata(streaming.pending.info.load_metadata),
                             );
                         }
                         trace_async_subresource_stage(

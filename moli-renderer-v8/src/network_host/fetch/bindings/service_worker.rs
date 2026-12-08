@@ -56,6 +56,7 @@ pub(super) fn dispatch_service_worker_fetch(
         prepared.network_partition_key.clone(),
         prepared.policy_context,
         PendingSubresourceFetchInfo {
+            load_metadata: Some(native_request.load_metadata()),
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id.clone(),

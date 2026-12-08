@@ -1116,19 +1116,16 @@ impl MainDocumentLiveNetworkProgressSource {
 
     pub(crate) fn emit_initial_request_will_be_sent(
         &self,
-        url: &Url,
-        method: &str,
-        request_body: Option<&str>,
-        request_headers: &[(String, String)],
+        state: &NavigationDispatchState,
         cookie_access_report: Option<&StoredCookieQueryReport>,
     ) {
         let events = vec![MainDocumentNavigationProgressEvent::RequestWillBeSent {
             target: self.progress_target(),
-            url: url.clone(),
-            method: method.to_owned(),
-            request_body: request_body.map(str::to_owned),
-            request_headers: request_headers.to_vec(),
-            load_metadata: None,
+            url: state.requested_url.clone(),
+            method: state.request_method.clone(),
+            request_body: state.request_body.clone(),
+            request_headers: state.request_headers.to_byte_strings(),
+            load_metadata: state.load_metadata,
             request_initiator_type: SubresourceRequestInitiatorType::Other,
             redirect_response: Box::new(None),
             redirect_has_extra_info: false,
@@ -1319,7 +1316,7 @@ fn emit_main_document_initial_request_will_be_sent_for_sessions_into(
         method: state.request_method.clone(),
         request_body: state.request_body.clone(),
         request_headers: state.request_headers.to_byte_strings(),
-        load_metadata: None,
+        load_metadata: state.load_metadata,
         request_initiator_type: SubresourceRequestInitiatorType::Other,
         redirect_response: Box::new(None),
         redirect_has_extra_info: false,
@@ -1367,10 +1364,7 @@ pub(crate) fn emit_fetch_navigation_redirect_request_background_events(
         &state.request_method,
         state.request_body.as_deref(),
         &headers,
-        redirect
-            .dispatched_request
-            .as_ref()
-            .and_then(|request| request.load_metadata),
+        state.load_metadata,
         SubresourceRequestInitiatorType::Script,
         Some((
             &redirect.from_url,
@@ -1605,13 +1599,7 @@ pub(crate) fn start_observed_main_document_navigation_progress_background_events
                 cookie_access_report,
             )
     {
-        live_source.emit_initial_request_will_be_sent(
-            &state.requested_url,
-            &state.request_method,
-            state.request_body.as_deref(),
-            &state.request_headers.to_byte_strings(),
-            cookie_access_report,
-        );
+        live_source.emit_initial_request_will_be_sent(state, cookie_access_report);
         return MainDocumentBodyProgressSource::from_live_source(
             Some(live_source),
             MainDocumentResponseVisibility::Immediate,
@@ -1702,6 +1690,7 @@ struct CompletedMainDocumentProgressContext {
     request_method: String,
     request_body: Option<String>,
     request_headers: Vec<(String, String)>,
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     loader_id: String,
     frame_id: String,
     timestamp: f64,
@@ -1726,6 +1715,7 @@ impl CompletedMainDocumentProgressContext {
             state.timestamp,
         );
         context.announced_redirects = state.announced_redirects;
+        context.load_metadata = state.load_metadata;
         context
     }
 
@@ -1750,6 +1740,7 @@ impl CompletedMainDocumentProgressContext {
             request_method,
             request_body,
             request_headers,
+            load_metadata: None,
             loader_id,
             frame_id,
             timestamp,
@@ -1792,7 +1783,7 @@ impl CompletedMainDocumentProgressContext {
                 method: self.request_method.clone(),
                 request_body: self.request_body.clone(),
                 request_headers: self.request_headers.clone(),
-                load_metadata: None,
+                load_metadata: self.load_metadata,
                 request_initiator_type: SubresourceRequestInitiatorType::Other,
                 redirect_response: Box::new(None),
                 redirect_has_extra_info: false,

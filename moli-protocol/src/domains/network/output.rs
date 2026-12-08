@@ -72,6 +72,7 @@ pub(crate) struct TargetSubresourceFetchPauseNetworkOutput {
     request_headers: Vec<(String, String)>,
     request_body: Option<String>,
     request_body_bytes: Option<bytes::Bytes>,
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
     request_cookie_report: Option<StoredCookieQueryReport>,
@@ -103,6 +104,7 @@ impl TargetSubresourceFetchPauseNetworkOutput {
             request_headers: info.request_headers.to_byte_strings(),
             request_body: info.request_body.clone(),
             request_body_bytes: info.request_body_bytes.clone(),
+            load_metadata: info.load_metadata,
             resource_type: info.resource_type,
             request_initiator_type: SubresourceRequestInitiatorType::Script,
             request_cookie_report: info.request_cookie_report.clone(),
@@ -209,6 +211,10 @@ impl TargetSubresourceFetchPauseNetworkOutput {
         &self.request_headers
     }
 
+    pub(crate) fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
+        self.load_metadata
+    }
+
     pub(crate) fn request_body(&self) -> Option<&str> {
         self.request_body.as_deref()
     }
@@ -245,6 +251,7 @@ mod tests {
 
     fn pending_fetch_info(url: &str) -> PendingSubresourceFetchInfo {
         PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 7,
             network_request_handle: Some(SubresourceNetworkRequestHandle::new(17)),
             frame_id: Some("FRAME-1".to_owned()),

@@ -605,6 +605,7 @@ impl PageScriptHost {
         policy_context: crate::types::SubresourcePolicyContext,
         mut info: PendingSubresourceFetchInfo,
     ) -> u64 {
+        info.load_metadata = Some(request.load_metadata());
         self.assign_pending_subresource_fetch_identity(&mut info);
         let internal_id = info.internal_id;
         let disposition = if keepalive {
