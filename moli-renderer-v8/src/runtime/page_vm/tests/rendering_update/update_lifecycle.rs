@@ -12,7 +12,7 @@ async fn main_document_autofocus_runs_as_a_rendering_update_after_domcontentload
 
         page_vm.vm_mut().eval(
             r#"
-document.body.innerHTML = `<input id="defaultFocus" autofocus>`;
+document.body.innerHTML = `<input id="defaultFocus" autofocus disabled>`;
 globalThis.__autofocusOrder = [];
 document.addEventListener("DOMContentLoaded", () => {
   __autofocusOrder.push("dcl");
@@ -55,6 +55,7 @@ defaultFocus.addEventListener("focus", () => {
             selected_kind,
             RendererPageRenderingUpdateTaskKind::PostParseAutofocus
         );
+        page_vm.vm_mut().eval("defaultFocus.disabled = false")?;
         page_vm
             .run_claimed_selected_page_task_for_test(claimed, &loader)
             .await?;
