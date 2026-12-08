@@ -24,7 +24,9 @@ fn old_texts(effects: &DomMutationEffects) -> Vec<&str> {
         .records()
         .iter()
         .filter_map(|record| match record.kind() {
-            DomMutationRecordKind::CharacterData { old_value } => old_value.as_deref(),
+            DomMutationRecordKind::CharacterData { old_value } => {
+                old_value.as_ref().map(|value| value.as_str_lossy())
+            }
             _ => None,
         })
         .collect()

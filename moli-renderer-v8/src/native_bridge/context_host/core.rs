@@ -1495,6 +1495,15 @@ impl PageScriptHost {
             })
     }
 
+    pub(crate) fn take_character_data_utf16_override(
+        &mut self,
+        handle: DomHandle,
+    ) -> Option<moli_dom::native::DomStringValue> {
+        self.character_data_utf16_overrides
+            .remove(&handle)
+            .map(|value| moli_dom::native::DomStringValue::from_utf16(value.as_slice()))
+    }
+
     pub(crate) fn create_text_node_with_utf16(
         &mut self,
         document: Option<DomHandle>,
@@ -1542,10 +1551,21 @@ impl PageScriptHost {
     ) -> bool {
         let old_value = force_mutation_record
             .then(|| {
-                self.dom_host()
-                    .node(handle)
-                    .and_then(moli_dom::native::Node::node_value)
-                    .map(str::to_owned)
+                self.character_data_utf16_overrides
+                    .get(&handle)
+                    .map_or_else(
+                        || {
+                            self.dom_host()
+                                .node(handle)
+                                .and_then(moli_dom::native::Node::node_value)
+                                .map(moli_dom::native::DomStringValue::from)
+                        },
+                        |value| {
+                            Some(moli_dom::native::DomStringValue::from_utf16(
+                                value.as_slice(),
+                            ))
+                        },
+                    )
             })
             .flatten();
         let value = string_from_utf16_units_lossy(units);
@@ -1617,7 +1637,6 @@ impl PageScriptHost {
         handle: DomHandle,
         value: &str,
     ) -> bool {
-        self.character_data_utf16_overrides.remove(&handle);
         let runtime: &mut DocumentRuntime = self;
         runtime.set_text_content(scope, host_ptr, handle, value)
     }

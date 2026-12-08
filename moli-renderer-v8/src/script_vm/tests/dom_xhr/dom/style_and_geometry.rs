@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn mutation_observer_keeps_character_data_old_value_code_units() {
+    let mut vm = new_storage_html_test_vm("https://observer-character-data.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const observed = new MutationObserver(() => {});
+  const withoutOldValue = new MutationObserver(() => {});
+  const nodes = [document.createTextNode(''), document.createComment(''),
+    xml.createCDATASection(''), xml.createProcessingInstruction('demo', '')];
+  return nodes.every((node, index) => {
+    const original = String.fromCharCode(0xD800 + index);
+    node.data = original;
+    observed.observe(node, {characterDataOldValue: true});
+    withoutOldValue.observe(node, {characterData: true});
+    node.data = '\uFFFD';
+    node.replaceData(0, 1, 'done');
+    const records = observed.takeRecords();
+    const without = withoutOldValue.takeRecords();
+    return records.length === 2 && records.every(record =>
+      record.target === node && record.type === 'characterData') &&
+      records[0].oldValue === original && records[1].oldValue === '\uFFFD' &&
+      without.length === 2 && without.every(record => record.oldValue === null);
+  });
+})()
+"#,
+        )
+        .expect("MutationRecord.oldValue should preserve original code units");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn document_point_queries_use_real_paint_order_geometry() {
     let mut vm = new_rendered_test_vm(
         "https://document-point-query.test/path/index.html",
