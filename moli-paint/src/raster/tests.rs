@@ -898,6 +898,47 @@ fn fractional_box_borders_snap_before_rasterization() {
 }
 
 #[test]
+fn repeated_small_rounded_borders_match_strokes_with_scroll_and_clipping() {
+    let radii = PaintCornerRadii::all(PaintCornerRadius::new(2.0, 2.0));
+    let scroll = PaintTransform2D::translation(0.0, -6.0);
+    let colors = [
+        PaintColor::new(0.94, 0.95, 0.96, 1.0),
+        PaintColor::new(0.61, 0.91, 0.67, 1.0),
+        PaintColor::new(0.25, 0.77, 0.39, 1.0),
+    ];
+    let mut snapshot = snapshot(44, 20, 1.0);
+    snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(
+        5.0, 0.0, 34.0, 12.0,
+    )));
+    for (x, color) in [2.0, 15.0, 28.0].into_iter().zip(colors) {
+        let rect = PaintRect::new(x, 8.0, 10.0, 10.0);
+        snapshot.push_fragment(PaintFragment::solid_rounded_rect(
+            rect, radii, color, scroll,
+        ));
+        snapshot.push_fragment(PaintFragment::Border {
+            rect,
+            widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
+            colors: PaintBorderColors::all(PaintColor::new(0.11, 0.15, 0.21, 0.06)),
+            styles: PaintBorderStyles::all(PaintBorderStyle::Solid),
+            radii,
+            transform: scroll,
+        });
+    }
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
+    let mut from_strokes = vec![0; layout.byte_len];
+    render_snapshot_with_resources(
+        &snapshot,
+        layout,
+        &mut from_strokes,
+        &mut RasterPaintResources::new(layout.byte_len),
+    )
+    .unwrap();
+    assert_eq!(raster_snapshot(&snapshot).unwrap().rgba, from_strokes);
+}
+
+#[test]
 fn rectangular_clip_scopes_bound_following_fragments() {
     let mut snapshot = snapshot(4, 2, 1.0);
     snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(0.0, 0.0, 2.0, 2.0)));

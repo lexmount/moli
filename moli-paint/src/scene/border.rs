@@ -9,6 +9,8 @@
 
 //! Border styles and edge geometry shared by paint backends.
 
+use std::collections::{HashMap, hash_map::Entry};
+
 use super::to_backend_color;
 use crate::geometry::{normalize_radii, rect_path, rounded_rect_path, to_backend_rect};
 use anyrender::PaintScene;
@@ -23,6 +25,55 @@ use peniko::kurbo::{
     RoundedRectRadii, Stroke,
 };
 
+/// Local outlines for the simple rounded borders reused during one raster pass.
+#[derive(Default)]
+pub(crate) struct RoundedBorderPaths {
+    outlines: HashMap<[u64; 4], BezPath>,
+}
+
+impl RoundedBorderPaths {
+    fn fill(
+        &mut self,
+        scene: &mut impl PaintScene,
+        rect: Rect,
+        width: f64,
+        radius: f32,
+        color: PaintColor,
+        transform: Affine,
+    ) {
+        const MAX_OUTLINES: usize = 32;
+        let key = [rect.width(), rect.height(), width, f64::from(radius)].map(f64::to_bits);
+        let build_outline = || {
+            let rect = Rect::new(0.0, 0.0, rect.width(), rect.height());
+            let radii = PaintCornerRadii::all(PaintCornerRadius::new(radius, radius));
+            let mut outline = rounded_rect_path(rect, radii, true);
+            let inner = rect - Insets::uniform(width);
+            let inner_radius = (f64::from(radius) - width) as f32;
+            let inner_radii =
+                PaintCornerRadii::all(PaintCornerRadius::new(inner_radius, inner_radius));
+            outline.extend(rounded_rect_path(inner, inner_radii, false));
+            outline
+        };
+        let cache_has_space = self.outlines.len() < MAX_OUTLINES;
+        let uncached;
+        let outline: &BezPath = match self.outlines.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) if cache_has_space => entry.insert(build_outline()),
+            Entry::Vacant(_) => {
+                uncached = build_outline();
+                &uncached
+            }
+        };
+        scene.fill(
+            Fill::NonZero,
+            transform * Affine::translate((rect.x0, rect.y0)),
+            to_backend_color(color),
+            None,
+            outline,
+        );
+    }
+}
+
 pub(super) fn paint_border(
     scene: &mut impl PaintScene,
     rect: PaintRect,
@@ -32,12 +83,22 @@ pub(super) fn paint_border(
     radii: PaintCornerRadii,
     transform: Affine,
     grid: PaintPixelGrid,
+    rounded_paths: Option<&mut RoundedBorderPaths>,
 ) {
     let Some((rect, widths)) = pixel_snapped_border_geometry(rect, widths, grid) else {
         return;
     };
     let radii = normalize_radii(radii, rect.width(), rect.height());
-    if paint_uniform_solid_border(scene, rect, widths, colors, styles, radii, transform) {
+    if paint_uniform_solid_border(
+        scene,
+        rect,
+        widths,
+        colors,
+        styles,
+        radii,
+        transform,
+        rounded_paths,
+    ) {
         return;
     }
     let edges = [
@@ -225,6 +286,7 @@ fn paint_uniform_solid_border(
     styles: PaintBorderStyles,
     radii: PaintCornerRadii,
     transform: Affine,
+    rounded_paths: Option<&mut RoundedBorderPaths>,
 ) -> bool {
     if [styles.top, styles.right, styles.bottom, styles.left]
         .iter()
@@ -246,13 +308,26 @@ fn paint_uniform_solid_border(
     }
 
     let width = f64::from(width);
-    let stroke = Stroke::new(width).with_join(Join::Miter);
     let corners = [
         radii.top_left,
         radii.top_right,
         radii.bottom_right,
         radii.bottom_left,
     ];
+    let radius = radii.top_left;
+    if let Some(paths) = rounded_paths
+        && radius.x == radius.y
+        && f64::from(radius.x) >= width
+        && corners.iter().all(|&corner| corner == radius)
+        && 2.0 * width < rect.width().min(rect.height())
+    {
+        // The circular contours have radii r and r - width. Reuse their
+        // local outline without expanding a centerline stroke for each box.
+        paths.fill(scene, rect, width, radius.x, colors.top, transform);
+        return true;
+    }
+
+    let stroke = Stroke::new(width).with_join(Join::Miter);
     let circular = corners
         .iter()
         .all(|radius| (radius.x - radius.y).abs() < 0.01);
