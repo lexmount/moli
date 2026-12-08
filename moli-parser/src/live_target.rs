@@ -4186,6 +4186,15 @@ impl ParserStreamHtmlTreeSinkTarget {
         if !self.can_insert_at(point) {
             return ParserMutationEffectDelivery::none();
         }
+        let child_id = child.node_id();
+        // Synchronous custom element reactions can insert the element before
+        // the parser does. Keep its assigned parent and track it as open.
+        if self.pending_open_parser_element == Some(child_id)
+            && self.read_parent_node(child_id).is_some()
+        {
+            self.note_parser_element_appended(child);
+            return ParserMutationEffectDelivery::none();
+        }
         self.insert_parser_child_at(point, child)
     }
 
