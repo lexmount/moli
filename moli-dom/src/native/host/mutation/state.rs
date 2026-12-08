@@ -1309,11 +1309,8 @@ impl DomHost {
             if !matched && self.option_value_dom_string(option).as_ref() == Some(&value) {
                 matched = true;
                 did_change |= self.set_selected_state(option, true);
-            } else if let Some(element) = self.node(option).and_then(Node::as_element)
-                && element.selected()
-            {
-                let dirty = element.selected_dirty();
-                did_change |= self.set_selected_state_with_dirty(option, false, dirty);
+            } else {
+                did_change |= self.set_option_selectedness_preserving_dirty(option, false);
             }
         }
 
