@@ -298,12 +298,13 @@ pub fn number_step_mismatch(
 ) -> Option<bool> {
     let value_number = parse_finite_number(value)?;
     let step = normalized_number_step_decimal(step)?;
-    let base = normalized_number_step_base_decimal(min, value_attribute).unwrap_or(DecimalNumber {
-        coefficient: 0,
-        scale: 0,
-    });
+    let base = normalized_number_step_base_decimal(min, value_attribute).unwrap_or_default();
     let value = parse_decimal_number(value).or_else(|| decimal_number_from_f64(value_number))?;
-    Some(!decimal_number_aligns_to_step(value, base, step))
+    let scale = common_decimal_scale([value, base, step]);
+    let value = scale_decimal_number(value, scale)?;
+    let base = scale_decimal_number(base, scale)?;
+    let step = scale_decimal_number(step, scale)?;
+    Some(step_remainder(value, base, step) != 0)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -345,6 +346,11 @@ pub fn step_input_value(
     let Some(step) = input_step(state.input_type, state.step) else {
         return Err(InputStepError::NoAllowedStep);
     };
+    if matches!(state.input_type, InputType::Number | InputType::Range)
+        && let Some(outcome) = step_decimal_input_value(state, direction, n)
+    {
+        return Ok(outcome);
+    }
     let minimum = state
         .min
         .and_then(|value| parse_input_numeric_value(state.input_type, value));
@@ -395,6 +401,78 @@ pub fn step_input_value(
         .ok_or(InputStepError::Unsupported)
 }
 
+fn step_decimal_input_value(
+    state: InputStepState<'_>,
+    direction: InputStepDirection,
+    n: f64,
+) -> Option<InputStepOutcome> {
+    let count = n as i32;
+    if f64::from(count) != n {
+        return None;
+    }
+    let count = i128::from(count);
+    let step = normalized_number_step_decimal(state.step)?;
+    let parse_optional_decimal = |attribute: Option<&str>| {
+        attribute
+            .filter(|value| parse_finite_number(value).is_some())
+            .map(|value| parse_decimal_number(value).ok_or(()))
+            .transpose()
+    };
+    let minimum = parse_optional_decimal(state.min).ok()?;
+    let maximum = parse_optional_decimal(state.max).ok()?;
+    let base = match minimum {
+        Some(minimum) => minimum,
+        None => parse_optional_decimal(state.value_attribute)
+            .ok()?
+            .unwrap_or_default(),
+    };
+    let current = parse_optional_decimal(Some(state.value)).ok()?;
+    let original = current.unwrap_or_default();
+    // Work in the same decimal units used to check stepMismatch. If the
+    // coefficients exceed the integer representation, use the numeric path.
+    let scale = common_decimal_scale([base, original, step]);
+    let base = scale_decimal_number(base, scale)?;
+    let original = scale_decimal_number(original, scale)?;
+    let step = scale_decimal_number(step, scale)?;
+    let maximum = if let Some(maximum) = maximum {
+        let maximum = floor_decimal_bound_at_scale(maximum, scale)?;
+        let maximum = maximum.checked_sub(step_remainder(maximum, base, step))?;
+        if minimum.is_some() && maximum < base {
+            return Some(InputStepOutcome::NoChange);
+        }
+        Some(maximum)
+    } else {
+        None
+    };
+
+    let remainder = step_remainder(original, base, step);
+    let delta = match (direction, remainder) {
+        (InputStepDirection::Up, 0) => step.checked_mul(count)?,
+        (InputStepDirection::Down, 0) => step.checked_mul(-count)?,
+        (InputStepDirection::Up, remainder) => step - remainder,
+        (InputStepDirection::Down, remainder) => -remainder,
+    };
+    let mut value = original.checked_add(delta)?;
+    if minimum.is_some() {
+        value = value.max(base);
+    }
+    if let Some(maximum) = maximum {
+        value = value.min(maximum);
+    }
+    if current.is_some()
+        && match direction {
+            InputStepDirection::Up => value < original,
+            InputStepDirection::Down => value > original,
+        }
+    {
+        return Some(InputStepOutcome::NoChange);
+    }
+
+    let exponent = -i64::from(scale);
+    let value = format!("{value}e{exponent}").parse().ok()?;
+    input_number_to_value_string(state.input_type, value).map(InputStepOutcome::Set)
+}
+
 fn nearest_aligned_value_in_direction(
     value: f64,
     base: f64,
@@ -441,22 +519,16 @@ fn largest_aligned_value_at_or_below(value: f64, base: f64, step: f64) -> f64 {
 }
 
 fn normalized_number_step_decimal(step: Option<&str>) -> Option<DecimalNumber> {
-    let Some(step) = step else {
-        return Some(DecimalNumber {
+    match step {
+        Some(step) if step.eq_ignore_ascii_case("any") => None,
+        Some(step) if parse_finite_number(step).is_some_and(|step| step > 0.0) => {
+            parse_decimal_number(step)
+        }
+        _ => Some(DecimalNumber {
             coefficient: 1,
             scale: 0,
-        });
-    };
-    if step.eq_ignore_ascii_case("any") {
-        return None;
+        }),
     }
-    let parsed = parse_finite_number(step)
-        .filter(|value| *value > 0.0)
-        .and_then(|_| parse_decimal_number(step));
-    Some(parsed.unwrap_or(DecimalNumber {
-        coefficient: 1,
-        scale: 0,
-    }))
 }
 
 fn normalized_number_step_base_decimal(
@@ -477,10 +549,10 @@ fn parse_finite_number(value: &str) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct DecimalNumber {
     coefficient: i128,
-    scale: u32,
+    scale: i32,
 }
 
 fn parse_decimal_number(value: &str) -> Option<DecimalNumber> {
@@ -518,56 +590,46 @@ fn parse_decimal_number(value: &str) -> Option<DecimalNumber> {
         coefficient = -coefficient;
     }
     let scale = i32::try_from(fraction.len()).ok()?.checked_sub(exponent)?;
-    if scale >= 0 {
-        Some(DecimalNumber {
-            coefficient,
-            scale: scale as u32,
-        })
-    } else {
-        let multiplier = checked_pow10((-scale) as u32)?;
-        Some(DecimalNumber {
-            coefficient: coefficient.checked_mul(multiplier)?,
-            scale: 0,
-        })
-    }
+    Some(DecimalNumber { coefficient, scale })
 }
 
 fn decimal_number_from_f64(value: f64) -> Option<DecimalNumber> {
     parse_decimal_number(&value.to_string())
 }
 
-fn decimal_number_aligns_to_step(
-    value: DecimalNumber,
-    base: DecimalNumber,
-    step: DecimalNumber,
-) -> bool {
-    if step.coefficient <= 0 {
-        return false;
-    }
-    let scale = value.scale.max(base.scale).max(step.scale);
-    let Some(value) = scale_decimal_number(value, scale) else {
-        return false;
-    };
-    let Some(base) = scale_decimal_number(base, scale) else {
-        return false;
-    };
-    let Some(step) = scale_decimal_number(step, scale) else {
-        return false;
-    };
-    value
-        .checked_sub(base)
-        .is_some_and(|delta| delta.rem_euclid(step) == 0)
+fn step_remainder(value: i128, base: i128, step: i128) -> i128 {
+    (value.rem_euclid(step) - base.rem_euclid(step)).rem_euclid(step)
 }
 
-fn scale_decimal_number(value: DecimalNumber, scale: u32) -> Option<i128> {
-    let multiplier = checked_pow10(scale.checked_sub(value.scale)?)?;
+fn common_decimal_scale(values: impl IntoIterator<Item = DecimalNumber>) -> i32 {
+    values
+        .into_iter()
+        .filter(|value| value.coefficient != 0)
+        .map(|value| value.scale)
+        .max()
+        .unwrap_or_default()
+}
+
+fn scale_decimal_number(value: DecimalNumber, scale: i32) -> Option<i128> {
+    if value.coefficient == 0 {
+        return Some(0);
+    }
+    let power = u32::try_from(scale.checked_sub(value.scale)?).ok()?;
+    let multiplier = 10_i128.checked_pow(power)?;
     value.coefficient.checked_mul(multiplier)
 }
 
-fn checked_pow10(power: u32) -> Option<i128> {
-    let mut value = 1_i128;
-    for _ in 0..power {
-        value = value.checked_mul(10)?;
+fn floor_decimal_bound_at_scale(bound: DecimalNumber, scale: i32) -> Option<i128> {
+    let excess_places = i64::from(bound.scale) - i64::from(scale);
+    if excess_places <= 0 {
+        // A larger positive bound cannot exclude any value on this grid.
+        return scale_decimal_number(bound, scale)
+            .or_else(|| (bound.coefficient > 0).then_some(i128::MAX));
     }
-    Some(value)
+    let power = u32::try_from(excess_places).ok()?;
+    Some(match 10_i128.checked_pow(power) {
+        Some(divisor) => bound.coefficient.div_euclid(divisor),
+        None if bound.coefficient < 0 => -1,
+        None => 0,
+    })
 }
