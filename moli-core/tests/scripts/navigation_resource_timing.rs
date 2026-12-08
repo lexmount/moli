@@ -137,11 +137,10 @@ impl NavigationTimingServer {
                         path if path.starts_with("/unload-previous?") => ("text/html", r#"<!doctype html><body><iframe src='/unload-child'></iframe><script>
                             function busy(ms) {const end=performance.now()+ms;while(performance.now()<end){}}
                             addEventListener('pagehide',()=>busy(250));
-                            addEventListener('unload',()=>busy(105));
                             addEventListener('load',()=> (opener||parent).postMessage({phase:'ready',token:new URL(location.href).searchParams.get('token')},'*'));
                         </script>"#.to_owned()),
                         "/unload-child" => ("text/html", r#"<!doctype html><script>
-                            addEventListener('unload',()=>{const end=performance.now()+405;while(performance.now()<end){}});
+                            addEventListener('pagehide',()=>{const end=performance.now()+405;while(performance.now()<end){}});
                         </script>"#.to_owned()),
                         path if path.starts_with("/unload-report?") => ("text/html", format!(r#"<!doctype html><script>
                             {STATE_WAITER}
@@ -513,7 +512,7 @@ fn opaque_unload_navigation_source() -> &'static str {
             if(event.data.phase==='report') parent.postMessage({kind:'iframe',mode:'opaque-inherited',oldAccess,...event.data},'*');
         }));
         frame.srcdoc=documentFor(function(){
-            addEventListener('unload',()=>{const end=performance.now()+105;while(performance.now()<end){}});
+            addEventListener('pagehide',()=>{const end=performance.now()+105;while(performance.now()<end){}});
             addEventListener('load',()=>{
                 let parentAccess=false;try{parentAccess=Boolean(parent.document);}catch{}
                 parent.postMessage({phase:'ready',parentAccess},'*');
@@ -566,49 +565,20 @@ async fn check_previous_document_unload_timing(privacy: bool) -> Result<()> {
     let rows = result["observations"].as_array().unwrap();
     assert_eq!(rows.len(), if privacy { 5 } else { 2 }, "{result}");
     for row in rows {
-        let nav = &row["nav"];
-        let legacy = &row["legacy"];
-        if privacy {
-            for field in ["unloadEventStart", "unloadEventEnd"] {
-                assert_eq!(
-                    nav[field], 0,
-                    "cross-origin unload timing must be hidden: {row}"
-                );
-                assert_eq!(legacy[field], 0, "{row}");
-            }
-        } else {
-            let start = nav["unloadEventStart"].as_f64().unwrap();
-            let end = nav["unloadEventEnd"].as_f64().unwrap();
-            assert!(
-                start > 0.0,
-                "previous document unload timing must be observed: {row}"
-            );
-            assert!(
-                end - start >= 100.0,
-                "the root unload handler must be measured: {row}"
-            );
-            assert!(
-                end - start < 250.0,
-                "pagehide and descendant unload must be excluded: {row}"
-            );
-            for (field, relative) in [("unloadEventStart", start), ("unloadEventEnd", end)] {
-                let absolute = legacy[field].as_f64().unwrap();
-                assert!(
-                    absolute >= legacy["navigationStart"].as_f64().unwrap(),
-                    "{row}"
-                );
-                assert!(
-                    (absolute - row["timeOrigin"].as_f64().unwrap() - relative).abs() < 1.1,
-                    "modern and legacy unload timing must describe the same event: {row}"
-                );
-            }
-        }
+        assert_unload_event_timing_is_absent(row);
     }
     Ok(())
 }
 
+fn assert_unload_event_timing_is_absent(row: &serde_json::Value) {
+    for timing in [&row["nav"], &row["legacy"]] {
+        assert_eq!(timing["unloadEventStart"], 0, "{row}");
+        assert_eq!(timing["unloadEventEnd"], 0, "{row}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn previous_document_unload_timing_measures_only_the_root_event() -> Result<()> {
+async fn previous_document_unload_timing_excludes_pagehide() -> Result<()> {
     check_previous_document_unload_timing(false).await
 }
 
@@ -631,27 +601,7 @@ async fn previous_document_unload_timing_preserves_inherited_opaque_origins() ->
         row["parentAccess"], true,
         "new srcdoc must inherit the same opaque origin: {row}"
     );
-    let start = row["nav"]["unloadEventStart"].as_f64().unwrap();
-    let end = row["nav"]["unloadEventEnd"].as_f64().unwrap();
-    assert!(
-        start > 0.0 && end - start >= 100.0,
-        "inherited opaque origin must retain its real previous unload timing: {row}"
-    );
-    assert!(
-        row["legacy"]["unloadEventStart"].as_f64().unwrap() > 0.0,
-        "{row}"
-    );
-    for (field, relative) in [("unloadEventStart", start), ("unloadEventEnd", end)] {
-        let absolute = row["legacy"][field].as_f64().unwrap();
-        assert!(
-            absolute >= row["legacy"]["navigationStart"].as_f64().unwrap(),
-            "{row}"
-        );
-        assert!(
-            (absolute - row["timeOrigin"].as_f64().unwrap() - relative).abs() < 1.1,
-            "{row}"
-        );
-    }
+    assert_unload_event_timing_is_absent(row);
     Ok(())
 }
 

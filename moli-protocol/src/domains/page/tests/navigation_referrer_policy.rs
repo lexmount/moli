@@ -200,7 +200,7 @@ async fn scripted_navigation_captures_history_policy_before_unload_callbacks() {
     let destination = format!("{origin}/destination");
     for (method, event) in ["navigation", "location"]
         .into_iter()
-        .flat_map(|method| ["beforeunload", "pagehide", "unload"].map(|event| (method, event)))
+        .flat_map(|method| ["beforeunload", "pagehide"].map(|event| (method, event)))
     {
         let mut ctx = context(&source).await;
         evaluate(

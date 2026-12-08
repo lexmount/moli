@@ -16,7 +16,7 @@ document.body.appendChild(frame);
         r#"
 globalThis.heldWindow = frame.contentWindow;
 globalThis.childUnloads = 0;
-heldWindow.addEventListener('unload', () => childUnloads++);
+heldWindow.addEventListener('pagehide', () => childUnloads++);
 "#,
     )
     .expect("outgoing child Document and unload listener should be initialized");
@@ -306,7 +306,7 @@ globalThis.__removedWindowResult = null;
             .unwrap();
             let observations = (0..2)
                 .flat_map(|index| {
-                    ["pagehide", "visibilitychange", "unload"].map(|event| {
+                    ["pagehide", "visibilitychange"].map(|event| {
                         serde_json::json!({
                             "index": index, "type": event,
                             "top": true, "parent": true, "frameElement": true,

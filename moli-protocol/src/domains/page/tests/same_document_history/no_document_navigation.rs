@@ -210,7 +210,7 @@ async fn assert_next_navigation(page: &mut SameDocumentPage) {
     assert_eq!(
         page.evaluate("JSON.parse(sessionStorage.getItem('navigationUnloadEvents'))")
             .await,
-        json!(["pagehide", "unload"])
+        json!(["pagehide"])
     );
     let unload_messages = page
         .ctx
@@ -230,7 +230,7 @@ async fn assert_next_navigation(page: &mut SameDocumentPage) {
             .iter()
             .map(|(_, value)| *value)
             .collect::<Vec<_>>(),
-        ["retained-document-pagehide", "retained-document-unload"]
+        ["retained-document-pagehide"]
     );
     let replacement = page
         .ctx
