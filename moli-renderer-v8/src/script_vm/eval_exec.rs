@@ -272,7 +272,7 @@ fn execute_source_text_on_current_stack_with_completion(
         SourceTextScriptCompletionMode::ValueTypeAware => SourceTextScriptCompletion::NonString,
     };
     if drain_microtasks {
-        ScriptVm::perform_microtask_checkpoints(
+        ScriptVm::finish_classic_script_evaluation(
             &mut scope,
             provenance.map(CompiledStringProvenance::source_url),
         )?;
@@ -606,6 +606,18 @@ impl ScriptVm {
                     )
                 }),
         )
+    }
+
+    /// Runs the HTML script cleanup checkpoint while the caller still owns
+    /// its script-element state. The Page dispatcher completes the task.
+    pub(crate) fn finish_classic_script_evaluation(
+        scope: &mut v8::PinScope<'_, '_>,
+        script_url: Option<&Url>,
+    ) -> Result<()> {
+        if crate::script_execution::can_perform_script_cleanup_checkpoint(scope) {
+            Self::perform_microtask_checkpoints(scope, script_url)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn perform_microtask_checkpoints(

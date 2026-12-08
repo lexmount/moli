@@ -47,14 +47,4 @@ pub(super) fn invoke_custom_element_constructor(
     invocation
 }
 
-pub(super) fn can_perform_custom_element_microtask_checkpoint(
-    scope: &v8::PinScope<'_, '_>,
-) -> bool {
-    !scope.is_execution_terminating()
-        && scope
-            .get_current_context()
-            .get_microtask_queue()
-            .is_some_and(|queue| {
-                queue.get_microtasks_scope_depth() == 0 && !queue.is_running_microtasks()
-            })
-}
+pub(super) use crate::script_execution::can_perform_script_cleanup_checkpoint as can_perform_custom_element_microtask_checkpoint;

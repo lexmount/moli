@@ -7,29 +7,13 @@ use crate::dom::native::Node;
 use crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT;
 use crate::native_bridge::{
     OwnerDispatchScope,
-    document::{detached_native_handle_for_runtime, is_html_document},
+    document::{detached_native_handle_for_runtime, install_document_stream_methods},
     node::remove_child_to_current_reaction_queue,
-    throw_dom_exception,
 };
-use crate::util::{context_host_ptr_from_global_bridge, set_private_value, v8str};
-use moli_webapi_declare::WebApiObject;
+use crate::util::{context_host_ptr_from_global_bridge, set_private_value};
 use url::Url;
 
 pub(crate) const CHILD_DOCUMENT_CONTEXT_HANDLE_SLOT: &str = "__lmChildDocumentContextHandle";
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct ChildDocumentStreamMethodsDeclaration<'scope> {
-    handle: v8::Local<'scope, v8::Value>,
-    #[webapi(method, callback = child_document_open_callback, data = self.handle)]
-    open: (),
-    #[webapi(method, callback = child_document_write_callback, data = self.handle)]
-    write: (),
-    #[webapi(method, callback = child_document_writeln_callback, data = self.handle)]
-    writeln: (),
-    #[webapi(method, callback = child_document_close_callback, data = self.handle)]
-    close: (),
-}
 
 impl PageScriptHost {
     pub(in crate::native_bridge::context_host) fn existing_child_browsing_context_document_wrapper<
@@ -340,295 +324,106 @@ fn install_child_document_stream_methods<'s>(
                 .mark_subtree_connected_preserving_owner_document(document_handle);
         }
     }
-    let _ = ChildDocumentStreamMethodsDeclaration::new(handle_value).initialize(scope, document);
-}
-
-fn child_document_handle_from_callback_data(
-    scope: &mut v8::PinScope<'_, '_>,
-    data: v8::Local<'_, v8::Value>,
-) -> Option<DomHandle> {
-    if let Ok(big) = v8::Local::<v8::BigInt>::try_from(data) {
-        let (index, lossless) = big.u64_value();
-        return lossless.then_some(DomHandle::new(index as usize));
-    }
-    data.integer_value(scope)
-        .filter(|index| *index >= 0)
-        .map(|index| DomHandle::new(index as usize))
-}
-
-fn child_document_open_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(handle) = child_document_handle_from_callback_data(scope, args.data()) else {
-        rv.set_undefined();
-        return;
-    };
-    let document = args.this();
-    if args.length() >= 3 {
-        redirect_child_document_open_to_window_open(scope, handle, document, &args, &mut rv);
-        return;
-    }
-    if child_document_has_invalid_dynamic_markup_state(scope, document) {
-        throw_dynamic_markup_invalid_state(scope);
-        return;
-    }
-    let _ = begin_child_document_stream_replacement(scope, handle, document);
-    rv.set(document.into());
-}
-
-fn child_document_write_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    child_document_write_or_writeln_callback(scope, args, rv, false);
-}
-
-fn child_document_writeln_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    child_document_write_or_writeln_callback(scope, args, rv, true);
-}
-
-fn child_document_write_or_writeln_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-    append_newline: bool,
-) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-        let Some(handle) = child_document_handle_from_callback_data(scope, args.data()) else {
-            rv.set_undefined();
-            return;
-        };
-        let document = args.this();
-        let mut chunk = String::new();
-        for index in 0..args.length() {
-            let Some(value) = args.get(index).to_string(scope) else {
-                return;
-            };
-            chunk.push_str(&value.to_rust_string_lossy(scope));
-        }
-        if append_newline {
-            chunk.push('\n');
-        }
-        // Argument conversion precedes both the XML and parser-constructor guards.
-        if child_document_has_invalid_dynamic_markup_state(scope, document) {
-            throw_dynamic_markup_invalid_state(scope);
-            return;
-        }
-        let host = unsafe { &mut *host_ptr };
-        if host.child_document_stream_is_blocked_by_navigation(handle) {
-            rv.set_undefined();
-            return;
-        }
-        let script_context = if host.child_document_parser_is_active(handle) {
-            match unsafe { &mut *host_ptr }
-                .ensure_prebootstrapped_child_default_context(scope, handle)
-            {
-                Ok(context) => context,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        child_handle = handle.index(),
-                        "failed to enter the child LocalWindow context for document.write"
-                    );
-                    rv.set_undefined();
-                    return;
-                }
-            }
-        } else {
-            let Some(context) = begin_child_document_stream_replacement(scope, handle, document)
-            else {
-                rv.set_undefined();
-                return;
-            };
-            context
-        };
-        let Some(document_handle) =
-            child_document_native_handle_for_runtime(scope, host_ptr, document)
-        else {
-            rv.set_undefined();
-            return;
-        };
-        let _ = unsafe { &mut *host_ptr }.pump_child_document_write_parser(
-            scope,
-            script_context,
-            handle,
-            document_handle,
-            Some(chunk),
-            false,
-        );
-        rv.set_undefined();
-    });
-}
-
-fn child_document_close_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-        let Some(handle) = child_document_handle_from_callback_data(scope, args.data()) else {
-            rv.set_undefined();
-            return;
-        };
-        let document = args.this();
-        if child_document_has_invalid_dynamic_markup_state(scope, document) {
-            throw_dynamic_markup_invalid_state(scope);
-            return;
-        }
-        let Some(document_handle) =
-            child_document_native_handle_for_runtime(scope, host_ptr, document)
-        else {
-            rv.set_undefined();
-            return;
-        };
-        let host = unsafe { &mut *host_ptr };
-        if host.child_document_stream_is_blocked_by_navigation(handle) {
-            rv.set_undefined();
-            return;
-        }
-        // Only script-created streams accept EOF from document.close().
-        if !host
-            .frame_owner_store
-            .current_child_document_owner(handle)
-            .is_some_and(|owner| host.child_document_parsers.has_open_stream(owner))
-        {
-            rv.set_undefined();
-            return;
-        }
-        let script_context = match unsafe { &mut *host_ptr }
-            .ensure_prebootstrapped_child_default_context(scope, handle)
-        {
-            Ok(context) => context,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    child_handle = handle.index(),
-                    "failed to enter the child LocalWindow context for document.close"
-                );
-                rv.set_undefined();
-                return;
-            }
-        };
-        let _ = unsafe { &mut *host_ptr }.pump_child_document_write_parser(
-            scope,
-            script_context,
-            handle,
-            document_handle,
-            None,
-            true,
-        );
-        rv.set_undefined();
-    });
-}
-
-fn redirect_child_document_open_to_window_open<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    handle: DomHandle,
-    document: v8::Local<'s, v8::Object>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(default_view) = child_document_default_view(scope, document) else {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Document has no associated window.",
-        );
-        return;
-    };
-    let raw_url = args
-        .get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let target_name = args
-        .get(1)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if target_name == "_self" {
-        if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-            let host = unsafe { &mut *host_ptr };
-            let target = if raw_url.trim().is_empty() {
-                Url::parse("about:blank").expect("static about:blank should parse")
-            } else {
-                host.resolve_child_browsing_context_url(handle, raw_url.trim())
-            };
-            let _ = host.navigate_child_browsing_context_to_url(scope, handle, target.as_str());
-        }
-        rv.set(default_view.into());
-        return;
-    }
-
-    rv.set(default_view.into());
-}
-
-fn child_document_default_view<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    document
-        .get(scope, v8str(scope, "defaultView").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
-
-fn child_document_has_invalid_dynamic_markup_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> bool {
-    context_host_ptr_from_global_bridge(scope)
-        .and_then(|host_ptr| {
-            let host = unsafe { &*host_ptr };
-            child_document_native_handle_for_runtime(scope, host_ptr, document).map(|document| {
-                !is_html_document(host, document)
-                    || host.has_throw_on_dynamic_markup_insertion_counter(document)
-            })
-        })
-        .unwrap_or(false)
-}
-
-fn throw_dynamic_markup_invalid_state(scope: &mut v8::PinScope<'_, '_>) {
-    throw_dom_exception(
-        scope,
-        "InvalidStateError",
-        11,
-        "The object is in an invalid state.",
-    );
-}
-
-fn begin_child_document_stream_replacement<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    child_handle: DomHandle,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Context>> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let document_handle = child_document_native_handle_for_runtime(scope, host_ptr, document)?;
-    PageScriptHost::begin_child_document_stream_replacement(
-        scope,
-        host_ptr,
-        child_handle,
-        document_handle,
-    )
+    install_document_stream_methods(scope, document);
 }
 
 impl PageScriptHost {
-    fn begin_child_document_stream_replacement<'s>(
+    pub(in crate::native_bridge) fn write_child_document_stream(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        child: DomHandle,
+        document: DomHandle,
+        chunk: String,
+    ) {
+        crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+            let host = unsafe { &*host_ptr };
+            if host.child_document_stream_is_blocked_by_navigation(child) {
+                return;
+            }
+            let script_context = if host.child_document_parser_is_active(child) {
+                match unsafe { &mut *host_ptr }
+                    .ensure_prebootstrapped_child_default_context(scope, child)
+                {
+                    Ok(context) => context,
+                    Err(error) => {
+                        tracing::warn!(%error, ?child, "failed to enter the child context for document.write");
+                        return;
+                    }
+                }
+            } else {
+                if !host.check_document_stream_open_origin(scope, OwnerDispatchScope::Child(child))
+                {
+                    return;
+                }
+                let Some(context) =
+                    Self::begin_child_document_stream_replacement(scope, host_ptr, child, document)
+                else {
+                    return;
+                };
+                context
+            };
+            let _ = unsafe { &mut *host_ptr }.pump_child_document_write_parser(
+                scope,
+                script_context,
+                child,
+                document,
+                Some(chunk),
+                false,
+            );
+        });
+    }
+
+    pub(in crate::native_bridge) fn close_child_document_stream(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        child: DomHandle,
+        document: DomHandle,
+    ) {
+        crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+            let host = unsafe { &*host_ptr };
+            if host.child_document_stream_is_blocked_by_navigation(child)
+                || !host
+                    .frame_owner_store
+                    .current_child_document_owner(child)
+                    .is_some_and(|owner| host.child_document_parsers.has_open_stream(owner))
+            {
+                return;
+            }
+            let script_context = match unsafe { &mut *host_ptr }
+                .ensure_prebootstrapped_child_default_context(scope, child)
+            {
+                Ok(context) => context,
+                Err(error) => {
+                    tracing::warn!(%error, ?child, "failed to enter the child context for document.close");
+                    return;
+                }
+            };
+            let _ = unsafe { &mut *host_ptr }.pump_child_document_write_parser(
+                scope,
+                script_context,
+                child,
+                document,
+                None,
+                true,
+            );
+        });
+    }
+
+    pub(in crate::native_bridge) fn navigate_child_from_document_open(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child: DomHandle,
+        url: &str,
+    ) {
+        let target = if url.is_empty() {
+            Url::parse("about:blank").expect("static about:blank should parse")
+        } else {
+            self.resolve_child_browsing_context_url(child, url)
+        };
+        let _ = self.navigate_child_browsing_context_to_url(scope, child, target.as_str());
+    }
+
+    pub(in crate::native_bridge) fn begin_child_document_stream_replacement<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
         child_handle: DomHandle,
@@ -666,10 +461,10 @@ impl PageScriptHost {
         }
         let document_url = unsafe { &*host_ptr }.document_url_for_handle(document_handle);
         let document_base_url = unsafe { &*host_ptr }.document_base_url_for_handle(document_handle);
-        // Validate the target owner before dispatching descendant lifecycle events.
-        // Their handlers can run arbitrary script, including a
-        // reentrant document.open(), so this admission snapshot must not be
-        // committed after callbacks without being refreshed.
+        let owner_before_lifecycle =
+            unsafe { &*host_ptr }.current_child_document_task_owner(child_handle);
+        // Descendant lifecycle handlers can run script and reopen this
+        // Document. Check the owner again before committing the replacement.
         unsafe { &mut *host_ptr }
             .frame_owner_store
             .plan_child_document_open_replacement(
@@ -684,6 +479,11 @@ impl PageScriptHost {
             host_ptr,
             document_handle,
         );
+        if unsafe { &*host_ptr }.current_child_document_task_owner(child_handle)
+            != owner_before_lifecycle
+        {
+            return None;
+        }
         if unsafe { &*host_ptr }
             .child_browsing_contexts
             .get(&child_handle)
@@ -756,8 +556,11 @@ impl PageScriptHost {
                     ),
                 );
 
-                host.clear_child_window_event_listeners(child_handle);
-                host.clear_event_callbacks_for_document_replacement(document_handle, false);
+                host.clear_event_callbacks_for_document_replacement(
+                    scope,
+                    document_handle,
+                    Some(OwnerDispatchScope::Child(child_handle)),
+                );
                 for child in children {
                     let _ = remove_child_to_current_reaction_queue(
                         scope,

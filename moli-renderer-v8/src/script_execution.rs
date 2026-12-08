@@ -3,6 +3,16 @@
 
 use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 
+pub(crate) fn can_perform_script_cleanup_checkpoint(scope: &v8::PinScope<'_, '_>) -> bool {
+    !scope.is_execution_terminating()
+        && scope
+            .get_current_context()
+            .get_microtask_queue()
+            .is_some_and(|queue| {
+                queue.get_microtasks_scope_depth() == 0 && !queue.is_running_microtasks()
+            })
+}
+
 pub(crate) fn execute_compiled_script<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     script: v8::Local<'_, v8::Script>,

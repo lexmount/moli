@@ -1,10 +1,10 @@
 use super::super::node::{
     node_is_document, node_or_existing_detached_arg_handle,
-    node_runtime_and_handle_from_args_or_detached, node_runtime_and_handle_from_object_or_detached,
-    remove_child_in_reaction_scope,
+    node_runtime_and_handle_from_object_or_detached, remove_child_in_reaction_scope,
 };
 use super::{
-    PageScriptHost, detached_native_handle_for_runtime, is_html_document, throw_dom_exception,
+    PageScriptHost, document_associated_window_for_object, document_receiver_runtime_and_handle,
+    is_html_document, throw_dom_exception,
 };
 use crate::native_bridge::element::{
     TextEditInputType, contenteditable_editing_host, dispatch_text_control_event,
@@ -17,13 +17,68 @@ use crate::{
     custom_elements,
     document_runtime::DomHandle,
     dom::native::Node,
+    native_bridge::OwnerDispatchScope,
     util::{
-        call_object_method, node_wrapper_from_handle, utf16_next_scalar_boundary,
+        call_object_method, node_wrapper_from_handle, throw_type_error, utf16_next_scalar_boundary,
         utf16_previous_scalar_boundary, utf16_replace_units_range_lossy,
         utf16_scalar_boundary_at_or_after, utf16_units, v8_string, v8str,
     },
     webidl,
 };
+use moli_webapi_declare::WebApiObject;
+
+#[derive(Default, WebApiObject)]
+#[webapi(plain)]
+struct DocumentStreamMethodsDeclaration {
+    #[webapi(method, callback = node_document_open_callback)]
+    open: (),
+    #[webapi(method, callback = node_document_write_callback)]
+    write: (),
+    #[webapi(method, callback = node_document_writeln_callback)]
+    writeln: (),
+    #[webapi(method, callback = node_document_close_callback)]
+    close: (),
+}
+
+pub(in crate::native_bridge) fn install_document_stream_methods<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+) {
+    let _ = DocumentStreamMethodsDeclaration::default().initialize(scope, document);
+}
+
+fn document_stream_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let receiver = document_receiver_runtime_and_handle(scope, document);
+    if receiver.is_none() {
+        throw_type_error(scope, "Illegal invocation");
+    }
+    receiver
+}
+
+fn validate_document_stream(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &PageScriptHost,
+    document: DomHandle,
+    xml_error: &'static str,
+) -> bool {
+    if !is_html_document(host, document) {
+        throw_dom_exception(scope, "InvalidStateError", 11, xml_error);
+        return false;
+    }
+    if host.has_throw_on_dynamic_markup_insertion_counter(document) {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "The object is in an invalid state.",
+        );
+        return false;
+    }
+    true
+}
 
 struct DocumentWriteInput {
     text: String,
@@ -49,22 +104,17 @@ pub(in crate::native_bridge) fn node_document_writeln_callback<'s>(
 fn node_document_write_or_writeln_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
     append_newline: bool,
 ) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    if !node_is_document(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
+    let document = args.this();
+    if document_stream_receiver(scope, document).is_none() {
         return;
     }
-    let api_prefix = if append_newline {
-        "Document.writeln"
+    let (api_name, api_prefix, sink) = if append_newline {
+        ("writeln", "Document.writeln", "Document writeln")
     } else {
-        "Document.write"
+        ("write", "Document.write", "Document write")
     };
     let input = match document_write_input(scope, &args, api_prefix) {
         Ok(input) => input,
@@ -73,25 +123,14 @@ fn node_document_write_or_writeln_callback<'s>(
             return;
         }
     };
-    let sink = if append_newline {
-        "Document writeln"
-    } else {
-        "Document write"
-    };
-    let api_name = if append_newline { "writeln" } else { "write" };
     let mut html = input.text;
     if !input.is_trusted {
-        let Some(value) = v8_string(scope, &html) else {
+        let Some((host_ptr, handle)) = document_stream_receiver(scope, document) else {
             return;
         };
-        let requirements = unsafe { &*runtime_ptr }.trusted_types_for_script_requirements(scope);
-        let Some(compliant) = crate::context_bootstrap::trusted_html_string_or_throw(
-            scope,
-            value.into(),
-            requirements,
-            sink,
-            api_name,
-        ) else {
+        let Some(compliant) =
+            trusted_document_write_html(scope, host_ptr, document, handle, &html, sink, api_name)
+        else {
             return;
         };
         html = compliant;
@@ -99,45 +138,72 @@ fn node_document_write_or_writeln_callback<'s>(
     if append_newline {
         html.push('\n');
     }
-    if !is_html_document(unsafe { &*runtime_ptr }, handle) {
-        throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            11,
-            "Only HTML documents support write().",
-        );
+
+    // Conversion and the default Trusted Types policy can run author code.
+    // Resolve the current receiver and its browsing context afterwards.
+    let Some((host_ptr, handle)) = document_stream_receiver(scope, document) else {
+        return;
+    };
+    let host = unsafe { &*host_ptr };
+    if !validate_document_stream(scope, host, handle, "Only HTML documents support write().") {
         return;
     }
-    if unsafe { &*runtime_ptr }.has_throw_on_dynamic_markup_insertion_counter(handle) {
-        throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            11,
-            "The object is in an invalid state.",
-        );
-        return;
+    match host.owner_dispatch_scope_for_node(handle) {
+        Some(OwnerDispatchScope::Top) => {
+            let needs_open = !host.has_active_parser_write_insertion_point()
+                && !host.document_write_stream_is_open();
+            if needs_open
+                && (current_script_ignores_document_write_without_parser_insertion_point(host)
+                    || !host.check_document_stream_open_origin(scope, OwnerDispatchScope::Top)
+                    || !PageScriptHost::prepare_root_document_replacement(scope, host_ptr, handle))
+            {
+                return;
+            }
+            let _ = unsafe { &mut *host_ptr }.write_html(scope, host_ptr, handle, &html);
+        }
+        Some(OwnerDispatchScope::Child(child)) => {
+            PageScriptHost::write_child_document_stream(scope, host_ptr, child, handle, html);
+        }
+        Some(OwnerDispatchScope::LightweightPopup(popup)) => {
+            PageScriptHost::write_lightweight_popup_document_stream(
+                scope, host_ptr, popup, handle, &html,
+            );
+        }
+        None => {
+            custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                if !unsafe { &*host_ptr }.detached_document_write_stream_is_open(handle) {
+                    PageScriptHost::open_inert_document_stream(scope, host_ptr, handle);
+                }
+                unsafe { &mut *host_ptr }.write_detached_document(scope, host_ptr, handle, &html);
+            });
+        }
     }
-    if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-        custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            unsafe { &mut *runtime_ptr }.write_detached_document(scope, runtime_ptr, handle, &html);
-        });
-        rv.set_undefined();
-        return;
-    }
-    let runtime = unsafe { &mut *runtime_ptr };
-    let implicit_replacement_session = !runtime.has_active_parser_write_insertion_point()
-        && !runtime.document_write_stream_is_open();
-    if implicit_replacement_session
-        && current_script_ignores_document_write_without_parser_insertion_point(runtime)
-    {
-        rv.set_undefined();
-        return;
-    }
-    if implicit_replacement_session {
-        PageScriptHost::prepare_root_document_replacement(scope, runtime_ptr, handle);
-    }
-    let _ = unsafe { &mut *runtime_ptr }.write_html(scope, runtime_ptr, handle, &html);
-    rv.set_undefined();
+}
+
+fn trusted_document_write_html<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    document: v8::Local<'s, v8::Object>,
+    handle: DomHandle,
+    html: &str,
+    sink: &'static str,
+    api_name: &'static str,
+) -> Option<String> {
+    let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(handle);
+    let context = document.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let host = unsafe { &*host_ptr };
+    let requirements = owner
+        .and_then(|owner| host.trusted_types_for_script_requirements_for_owner(owner))
+        .unwrap_or_else(|| host.trusted_types_for_script_requirements(scope));
+    let value = v8_string(scope, html)?;
+    crate::context_bootstrap::trusted_html_string_or_throw(
+        scope,
+        value.into(),
+        requirements,
+        sink,
+        api_name,
+    )
 }
 
 fn document_write_input<'s>(
@@ -200,80 +266,114 @@ pub(in crate::native_bridge) fn node_document_open_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if args.length() >= 3 {
-        redirect_document_open_to_window_open(scope, &args, &mut rv);
+    let document = args.this();
+    if document_stream_receiver(scope, document).is_none() {
         return;
     }
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
-    else {
-        rv.set_undefined();
+    let window_open = args.length() >= 3;
+    let mut arguments = Vec::new();
+    for index in 0..args.length().min(3) {
+        match webidl::convert::<webidl::DomString>(
+            scope,
+            args.get(index),
+            webidl::Context::argument("Document.open", (index + 1) as usize),
+        ) {
+            Ok(value) => arguments.push(value.0),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    }
+    let Some((host_ptr, handle)) = document_stream_receiver(scope, document) else {
         return;
     };
-    if node_is_document(unsafe { &*runtime_ptr }, handle) {
-        if !is_html_document(unsafe { &*runtime_ptr }, handle) {
+    let host = unsafe { &*host_ptr };
+    let owner = host.owner_dispatch_scope_for_node(handle);
+    if window_open {
+        let Some(window) = owner
+            .and_then(|_| document_associated_window_for_object(scope, host_ptr, handle, document))
+        else {
             throw_dom_exception(
                 scope,
-                "InvalidStateError",
-                11,
-                "Only HTML documents support open().",
+                "InvalidAccessError",
+                15,
+                "Document has no associated window.",
             );
             return;
-        }
-        if unsafe { &*runtime_ptr }.has_throw_on_dynamic_markup_insertion_counter(handle) {
-            throw_dom_exception(
+        };
+        if let Some(OwnerDispatchScope::Child(child)) = owner
+            && arguments[1] == "_self"
+        {
+            unsafe { &mut *host_ptr }.navigate_child_from_document_open(
                 scope,
-                "InvalidStateError",
-                11,
-                "The object is in an invalid state.",
+                child,
+                arguments[0].trim(),
             );
-            return;
         }
-        if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-            custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-                unsafe { &mut *runtime_ptr }.open_detached_document_write_stream(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                );
+        rv.set(window.into());
+        return;
+    }
+    if !validate_document_stream(scope, host, handle, "Only HTML documents support open().")
+        || owner.is_some_and(|owner| !host.check_document_stream_open_origin(scope, owner))
+    {
+        return;
+    }
+    match owner {
+        Some(OwnerDispatchScope::Top) => {
+            if !host.has_active_parser_write_insertion_point() {
+                PageScriptHost::prepare_root_document_replacement(scope, host_ptr, handle);
+            }
+        }
+        Some(OwnerDispatchScope::Child(child)) => {
+            let _ = PageScriptHost::begin_child_document_stream_replacement(
+                scope, host_ptr, child, handle,
+            );
+        }
+        Some(OwnerDispatchScope::LightweightPopup(popup)) => {
+            PageScriptHost::open_lightweight_popup_document_stream(scope, host_ptr, popup, handle);
+        }
+        None => {
+            custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                PageScriptHost::open_inert_document_stream(scope, host_ptr, handle);
             });
-            rv.set(args.this().into());
-            return;
-        }
-        let runtime = unsafe { &mut *runtime_ptr };
-        if !runtime.has_active_parser_write_insertion_point() {
-            PageScriptHost::prepare_root_document_replacement(scope, runtime_ptr, handle);
         }
     }
-    rv.set(args.this().into());
+    rv.set(document.into());
 }
 
 impl PageScriptHost {
+    fn open_inert_document_stream(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        document: DomHandle,
+    ) {
+        let host = unsafe { &mut *host_ptr };
+        host.clear_event_callbacks_for_document_replacement(scope, document, None);
+        host.open_detached_document_write_stream(scope, host_ptr, document);
+    }
+
     fn prepare_root_document_replacement(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        document_handle: DomHandle,
-    ) {
+        document: DomHandle,
+    ) -> bool {
         let owner = unsafe { &*host_ptr }.current_main_document_task_owner();
-        Self::dispatch_document_open_descendant_frame_unload_lifecycle(
-            scope,
-            host_ptr,
-            document_handle,
-        );
+        Self::dispatch_document_open_descendant_frame_unload_lifecycle(scope, host_ptr, document);
         if unsafe { &*host_ptr }.current_main_document_task_owner() != owner {
-            return;
+            return false;
         }
-        unsafe { &mut *host_ptr }
-            .clear_event_callbacks_for_document_replacement(document_handle, true);
+        unsafe { &mut *host_ptr }.clear_event_callbacks_for_document_replacement(
+            scope,
+            document,
+            Some(OwnerDispatchScope::Top),
+        );
         custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-            let _ = unsafe { &mut *host_ptr }.remove_all_children_for_document_replacement(
-                scope,
-                host_ptr,
-                document_handle,
-            );
+            let _ = unsafe { &mut *host_ptr }
+                .remove_all_children_for_document_replacement(scope, host_ptr, document);
         });
-        if unsafe { &*host_ptr }.current_main_document_task_owner() == owner {
-            Self::open_root_document(scope, host_ptr);
-        }
+        unsafe { &*host_ptr }.current_main_document_task_owner() == owner
+            && Self::open_root_document(scope, host_ptr)
     }
 
     /// Replaces the active root document through the native document stream.
@@ -284,86 +384,45 @@ impl PageScriptHost {
         host_ptr: *mut PageScriptHost,
         html: &str,
     ) {
-        let document_handle = unsafe { &*host_ptr }.document_handle();
-        Self::prepare_root_document_replacement(scope, host_ptr, document_handle);
-        let _ = unsafe { &mut *host_ptr }.write_html(scope, host_ptr, document_handle, html);
-        unsafe { &mut *host_ptr }.close_document(scope, host_ptr);
+        let document = unsafe { &*host_ptr }.document_handle();
+        if Self::prepare_root_document_replacement(scope, host_ptr, document) {
+            let owner = unsafe { &*host_ptr }.current_main_document_task_owner();
+            let _ = unsafe { &mut *host_ptr }.write_html(scope, host_ptr, document, html);
+            if unsafe { &*host_ptr }.current_main_document_task_owner() == owner {
+                unsafe { &mut *host_ptr }.close_document(scope, host_ptr);
+            }
+        }
     }
-}
-
-fn redirect_document_open_to_window_open(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-) {
-    let document = args.this();
-    let Some(default_view_value) = document.get(scope, v8str(scope, "defaultView").into()) else {
-        return;
-    };
-    if default_view_value.is_null_or_undefined() {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Document has no associated window.",
-        );
-        return;
-    }
-    let Ok(default_view) = v8::Local::<v8::Object>::try_from(default_view_value) else {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Document has no associated window.",
-        );
-        return;
-    };
-    rv.set(default_view.into());
 }
 
 pub(in crate::native_bridge) fn node_document_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
-    else {
-        rv.set_undefined();
+    let document = args.this();
+    let Some((host_ptr, handle)) = document_stream_receiver(scope, document) else {
         return;
     };
-    if node_is_document(unsafe { &*runtime_ptr }, handle) {
-        if !is_html_document(unsafe { &*runtime_ptr }, handle) {
-            throw_dom_exception(
-                scope,
-                "InvalidStateError",
-                11,
-                "Only HTML documents support close().",
-            );
-            return;
-        }
-        if unsafe { &*runtime_ptr }.has_throw_on_dynamic_markup_insertion_counter(handle) {
-            throw_dom_exception(
-                scope,
-                "InvalidStateError",
-                11,
-                "The object is in an invalid state.",
-            );
-            return;
-        }
-        if detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
-            custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-                unsafe { &mut *runtime_ptr }.close_detached_document_write_stream(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                );
-            });
-            rv.set_undefined();
-            return;
-        }
-        unsafe { &mut *runtime_ptr }.close_document(scope, runtime_ptr);
+    let host = unsafe { &*host_ptr };
+    if !validate_document_stream(scope, host, handle, "Only HTML documents support close().") {
+        return;
     }
-    rv.set_undefined();
+    match host.owner_dispatch_scope_for_node(handle) {
+        Some(OwnerDispatchScope::Top) => unsafe { &mut *host_ptr }.close_document(scope, host_ptr),
+        Some(OwnerDispatchScope::Child(child)) => {
+            PageScriptHost::close_child_document_stream(scope, host_ptr, child, handle);
+        }
+        Some(OwnerDispatchScope::LightweightPopup(popup)) => {
+            unsafe { &mut *host_ptr }.close_lightweight_popup_document_stream(popup);
+        }
+        None => {
+            custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                unsafe { &mut *host_ptr }
+                    .close_detached_document_write_stream(scope, host_ptr, handle);
+            });
+        }
+    }
 }
 
 pub(in crate::native_bridge) fn detached_html_document_body_handle(
@@ -374,21 +433,6 @@ pub(in crate::native_bridge) fn detached_html_document_body_handle(
     dom.node(document_handle)?
         .as_document()?
         .body_handle(dom, document_handle)
-}
-
-pub(in crate::native_bridge) fn set_detached_html_document_body_html(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    document_handle: DomHandle,
-    html: &str,
-) -> bool {
-    custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let Some(body) = detached_html_document_body_handle(runtime, document_handle) else {
-            return false;
-        };
-        runtime.set_inner_html(scope, runtime_ptr, body, html)
-    })
 }
 
 pub(in crate::native_bridge) fn insert_detached_html_document_stream_html(
@@ -402,29 +446,27 @@ pub(in crate::native_bridge) fn insert_detached_html_document_stream_html(
     if html.is_empty() {
         return true;
     }
-    custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let before = before.filter(|&handle| {
-            runtime.dom_host().node(handle).and_then(Node::parent_node) == Some(parent)
-        });
-        runtime.insert_adjacent_html(
-            scope,
-            runtime_ptr,
-            parent,
-            document_handle,
-            parent,
-            html,
-            |runtime, scope, runtime_ptr, fragment| {
-                runtime.insert_html_fragment_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    parent,
-                    fragment,
-                    before,
-                )
-            },
-        )
-    })
+    let runtime = unsafe { &mut *runtime_ptr };
+    let before = before.filter(|&handle| {
+        runtime.dom_host().node(handle).and_then(Node::parent_node) == Some(parent)
+    });
+    runtime.insert_adjacent_html(
+        scope,
+        runtime_ptr,
+        parent,
+        document_handle,
+        parent,
+        html,
+        |runtime, scope, runtime_ptr, fragment| {
+            runtime.insert_html_fragment_child_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                parent,
+                fragment,
+                before,
+            )
+        },
+    )
 }
 
 fn normalized_editing_command<'s>(

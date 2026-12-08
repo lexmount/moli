@@ -8,6 +8,49 @@ const WINDOW_SECURITY_TOKEN_PREFIX: &str = "moli-window-origin-v1:";
 const WINDOW_ISOLATED_WORLD_SECURITY_TOKEN_PREFIX: &str = "moli-window-isolated-origin-v1:";
 
 impl PageScriptHost {
+    pub(in crate::native_bridge) fn check_document_stream_open_origin(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: OwnerDispatchScope,
+    ) -> bool {
+        let entry_context = scope.get_entered_or_microtask_context();
+        let entry_context = v8::Local::new(scope, entry_context);
+        let same_origin = crate::util::context_host_ptr_from_context_slot(entry_context)
+            .is_some_and(|entry_host| {
+                let entry_host = unsafe { &*entry_host };
+                let Some(entry) = entry_host
+                    .window_execution_context_identity_for_v8_context(scope, entry_context)
+                    .or_else(|| {
+                        entry_host.window_execution_context_identity_for_access_check(entry_context)
+                    })
+                else {
+                    return false;
+                };
+                let same_host = std::ptr::eq(self, entry_host);
+                if same_host && entry.dispatch_scope() == target {
+                    return true;
+                }
+                entry_host
+                    .window_access_origin(entry)
+                    .is_some_and(|source| {
+                        self.window_access_origin_for_dispatch_scope(target)
+                            .is_some_and(|target| {
+                                (same_host || matches!(source, WindowAccessOrigin::Tuple { .. }))
+                                    && source.is_same_origin(&target)
+                            })
+                    })
+            });
+        if !same_origin {
+            super::super::throw_dom_exception(
+                scope,
+                "SecurityError",
+                18,
+                "The entry document and the receiver must have the same origin.",
+            );
+        }
+        same_origin
+    }
+
     /// Static pure APIs use their concrete function realm, including retained
     /// Document settings, without reading author-visible Window properties.
     pub(crate) fn current_realm_effective_domain(

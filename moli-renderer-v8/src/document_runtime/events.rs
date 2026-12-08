@@ -1,6 +1,7 @@
 use super::*;
 use crate::host::HostTimerOwner;
 use crate::host::PublicEventDispatchResult;
+use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::element::{event_handler_event_type, is_global_event_handler_attribute};
 use crate::script_provenance::CompiledStringProvenance;
 
@@ -32,25 +33,25 @@ impl DocumentRuntime {
     pub(crate) fn clear_event_state_for_document_replacement(
         &mut self,
         document_handle: DomHandle,
-        clear_window: bool,
+        owner: Option<OwnerDispatchScope>,
     ) -> std::collections::HashSet<crate::native_bridge::EventCallbackId> {
         // `Document::open()` clears the shadow-including current document tree,
         // the Document, and its Window. A node that was already detached is not
         // reached by that traversal and keeps its listeners.
         let dom_host = &self.dom_host;
+        let subtree: std::collections::HashSet<_> =
+            dom_host.shadow_including_subtree(document_handle).collect();
         let mut retired = self.events.clear_targets_matching(|target| match target {
-            EventTargetHandle::Window => clear_window,
-            EventTargetHandle::ChildWindow(_) => clear_window,
-            EventTargetHandle::Node(handle) => {
-                handle == document_handle
-                    || (dom_host.owner_document_handle(handle) == Some(document_handle)
-                        && dom_host.is_connected(handle))
+            EventTargetHandle::Node(handle) => subtree.contains(&handle),
+            EventTargetHandle::Window => owner == Some(OwnerDispatchScope::Top),
+            EventTargetHandle::ChildWindow(target) => {
+                owner == Some(OwnerDispatchScope::Child(target.child_handle()))
             }
         });
 
         // Inline handlers may still be uncompiled. Keep their attributes in
         // the DOM and record a null handler so they cannot compile on demand.
-        for handle in dom_host.shadow_including_subtree(document_handle) {
+        for handle in subtree {
             let Some(element) = dom_host.element(handle) else {
                 continue;
             };

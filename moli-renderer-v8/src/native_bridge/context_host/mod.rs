@@ -1191,6 +1191,8 @@ pub(crate) struct PageScriptHost {
         HashMap<u64, popups::PendingLightweightPopupDocumentLoad>,
     pending_lightweight_popup_classic_script_loads:
         HashMap<u64, popups::PendingLightweightPopupClassicScriptLoad>,
+    lightweight_popup_classic_script_executions:
+        Vec<popups::LightweightPopupClassicScriptExecution>,
     /// Standalone-only compatibility storage for locally materialized popup
     /// documents whose test/runtime adapter has no stable Page source.
     #[cfg(test)]

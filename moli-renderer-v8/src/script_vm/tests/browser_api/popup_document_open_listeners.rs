@@ -9,12 +9,18 @@ async fn popup_head_scripts_share_the_parser_write_position() {
         r#"
 globalThis.popupHeadWriteResult = null;
 const html = `<!doctype html><head>
-  <script>document.write('<p id="a">A</p>');<\/script>
+  <script>
+    const script = document.currentScript;
+    document.write('<p id="a">A</p>');
+    Promise.resolve().then(() => Promise.resolve()).then(() => {
+      document.open();
+      document.write('<p id="job">job</p>');
+      opener.popupHeadScriptKept = script !== null && document.currentScript === script;
+    });
+  <\/script>
   <script defer>
     document.writeln('<p id="b">B</p>');
-    window.addEventListener('load', () => {
-      opener.popupHeadWriteResult = Array.from(document.querySelectorAll('p'), p => p.id).join(',');
-    });
+    opener.popupHeadWriteResult = Array.from(document.querySelectorAll('p'), p => p.id).join(',');
   <\/script>
 </head><body><p id="tail">T</p>`;
 globalThis.popupHeadUrl = URL.createObjectURL(new Blob([html], {type:'text/html'}));
@@ -27,13 +33,13 @@ globalThis.popupHeadWindow = open(popupHeadUrl);
         &loader,
         "String(popupHeadWriteResult !== null)",
         "true",
-        "popup load after both head scripts write",
+        "both head scripts have executed",
     )
     .await;
     let result = vm
-        .eval("popupHeadWindow.close(); URL.revokeObjectURL(popupHeadUrl); popupHeadWriteResult")
+        .eval("popupHeadWindow.close(); URL.revokeObjectURL(popupHeadUrl); JSON.stringify([popupHeadWriteResult, popupHeadScriptKept])")
         .expect("read the head script write order");
-    assert_eq!(result, "a,b,tail");
+    assert_eq!(result, r#"["a,job,b,tail",true]"#);
 }
 
 #[tokio::test]
@@ -69,6 +75,7 @@ async fn popup_nonblocking_external_scripts_can_explicitly_open_document() {
                     "application/javascript",
                     r#"
 document.write('<p id="ignored">ignored</p>');
+const script = document.currentScript;
 const kept = document.getElementById('old') !== null && document.getElementById('ignored') === null;
 document.open();
 const opened = document.getElementById('old') === null;
@@ -81,7 +88,8 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
   document.write('');
   window.dispatchEvent(new Event('probe'));
   opener.popupExternalOpenResult = JSON.stringify([kept, opened, replacement !== null,
-    document.getElementById('replacement') === replacement, hits]);
+    document.getElementById('replacement') === replacement, hits, script !== null &&
+    document.currentScript === script]);
 });
 "#,
                 ),
@@ -121,7 +129,8 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
   const popup = popupExternalWindow, d = popup.document;
   const result = JSON.parse(popupExternalOpenResult);
   d.write('<p id="later">later</p>');
-  result.push(d.getElementById('later') !== null && d.getElementById('replacement') === null);
+  result.push(d.currentScript === null, d.getElementById('later') !== null &&
+    d.getElementById('replacement') === null);
   d.close();
   popup.close();
   return JSON.stringify(result);
@@ -135,8 +144,8 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
     assert_eq!(
         results,
         [
-            "[true,true,true,true,1,true]",
-            "[true,true,true,true,1,true]"
+            "[true,true,true,true,1,true,true,true]",
+            "[true,true,true,true,1,true,true,true]"
         ]
     );
 }
@@ -250,6 +259,83 @@ fn popup_stream_methods_reject_an_element_receiver_without_erasing_listeners() {
         result,
         r#"{"errors":["TypeError","TypeError","TypeError","TypeError"],"hits":1}"#,
     );
+}
+
+#[test]
+fn borrowed_popup_stream_methods_reject_xml_without_erasing_listeners() {
+    let mut vm = new_storage_test_vm("https://popup-stream-receiver.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+  try {
+    const root = xml.documentElement;
+    let hits = 0;
+    for (const target of [xml, root]) target.addEventListener('probe', () => ++hits);
+    const errors = Array.from(['open', 'write', 'writeln', 'close'], name => {
+      try { w.document[name].call(xml); return null; }
+      catch (error) { return error.name; }
+    });
+    for (const target of [xml, root]) target.dispatchEvent(new Event('probe'));
+    return JSON.stringify({errors, hits, kept:xml.documentElement === root});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("borrowed methods should reject an XML Document");
+    assert_eq!(
+        result,
+        r#"{"errors":["InvalidStateError","InvalidStateError","InvalidStateError","InvalidStateError"],"hits":2,"kept":true}"#,
+    );
+}
+
+#[test]
+fn borrowed_document_stream_methods_route_after_argument_conversion() {
+    let mut vm = new_storage_test_vm("https://borrowed-document-stream.test/");
+    vm.eval("document.write('<!doctype html><body>'); document.close();")
+        .expect("initialize the opener document");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const popup = open(), frame = document.body.appendChild(document.createElement('iframe'));
+  try {
+    const d = popup.document, child = frame.contentDocument;
+    const old = d.body.appendChild(d.createElement('p'));
+    let hits = 0;
+    popup.addEventListener('probe', () => ++hits);
+    const error = new Error('conversion');
+    const badMarkup = {toString() { throw error; }};
+    const sameError = ['open', 'write'].every(name => {
+      try { child[name].call(d, badMarkup); }
+      catch (thrown) { return thrown === error; }
+      return false;
+    });
+    popup.dispatchEvent(new Event('probe'));
+    const kept = old.isConnected && hits === 1;
+
+    child.write.call(d, {toString() {
+      Document.prototype.open.call(d);
+      Document.prototype.write.call(d, '<p id="first">first</p>');
+      return '<p id="second">second</p>';
+    }});
+    child.close.call(d);
+    popup.dispatchEvent(new Event('probe'));
+    const popupWasReplaced = d.getElementById('first') !== null &&
+      d.getElementById('second') !== null && !old.isConnected && hits === 1;
+
+    d.open.call(child);
+    d.write.call(child, '<p id="child">child</p>');
+    d.close.call(child);
+    return JSON.stringify([sameError, kept, popupWasReplaced,
+      child.getElementById('child') !== null, d.getElementById('second') !== null]);
+  } finally { popup.close(); frame.remove(); }
+})()
+"#,
+        )
+        .expect("borrowed methods should use the receiver's current stream");
+    assert_eq!(result, "[true,true,true,true,true]");
 }
 
 #[test]
