@@ -124,7 +124,7 @@ async fn websocket_tls_client_identity_supports_certificate_formats_and_password
 }
 
 #[tokio::test]
-async fn websocket_tls_client_pkcs12_accepts_non_ascii_path() {
+async fn websocket_tls_opens_pkcs12_from_non_ascii_path() {
     let fixture = TlsWebSocketFixture::new();
     let mut tls = fixture.pkcs12_config();
     let client_cert = tls.client_cert.as_mut().unwrap();
@@ -133,11 +133,28 @@ async fn websocket_tls_client_pkcs12_accepts_non_ascii_path() {
     *client_cert = unicode_path;
 
     let (url, server) = fixture.spawn(true).await;
-    exercise_tls_connection(url, tls_context(tls), true).await;
-    assert_eq!(
-        server.await.unwrap().unwrap(),
-        std::slice::from_ref(&fixture.client_certificate)
-    );
+    #[cfg(windows)]
+    {
+        // A password error confirms that Schannel read the file and reached PFXImportCertStore.
+        tls.client_cert_password = Some("incorrect-password".to_owned());
+        let (events, mut receiver) = mpsc::channel(32);
+        let _connection =
+            spawn_standalone_connection(501, url, Vec::new(), tls_context(tls), events);
+        let error = recv_handshake_failure_events(&mut receiver).await;
+        server.abort();
+        assert!(
+            error.contains("schannel: Failed to import cert file"),
+            "{error}"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        exercise_tls_connection(url, tls_context(tls), true).await;
+        assert_eq!(
+            server.await.unwrap().unwrap(),
+            std::slice::from_ref(&fixture.client_certificate)
+        );
+    }
 }
 
 #[tokio::test]

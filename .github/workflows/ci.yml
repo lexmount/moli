@@ -244,9 +244,9 @@ jobs:
 
       - name: Test Windows Unicode certificate paths
         run: >-
-          cargo nextest run --locked -p moli-curl -p moli-websocket
+          cargo nextest run --locked --no-fail-fast -p moli-curl -p moli-websocket
           -E 'test(=non_ascii_ca_path_works_for_origin_and_https_proxy) |
-          test(=tests::tls::websocket_tls_client_pkcs12_accepts_non_ascii_path)'
+          test(=tests::tls::websocket_tls_opens_pkcs12_from_non_ascii_path)'
 
       - name: Build Windows persistence tests
         id: storage-build
