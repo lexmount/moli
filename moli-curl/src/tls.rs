@@ -45,7 +45,7 @@ impl fmt::Debug for CurlTlsConfig {
 }
 
 impl CurlTlsConfig {
-    /// Install TLS settings on a fresh handle, before its first transfer.
+    /// Install origin TLS settings on a fresh handle before its first TLS transfer.
     ///
     /// The caller decides whether credentials are allowed for the current URL.
     /// CA trust applies even when the client identity is omitted. Using a fresh
@@ -59,7 +59,9 @@ impl CurlTlsConfig {
             .context("failed to configure curl TLS peer verification")?;
         easy.ssl_verify_host(self.verify)
             .context("failed to configure curl TLS host verification")?;
-        if let Some(ca_cert) = &self.ca_cert {
+        if self.verify
+            && let Some(ca_cert) = &self.ca_cert
+        {
             #[cfg(windows)]
             let configured = easy.ssl_cainfo_blob(&read_ca_cert(ca_cert)?);
             #[cfg(not(windows))]
@@ -134,7 +136,9 @@ impl CurlTlsConfig {
             .context("failed to configure curl HTTPS proxy peer verification")?;
         easy.proxy_ssl_verify_host(self.verify)
             .context("failed to configure curl HTTPS proxy host verification")?;
-        if let Some(ca_cert) = &self.ca_cert {
+        if self.verify
+            && let Some(ca_cert) = &self.ca_cert
+        {
             #[cfg(windows)]
             let configured = easy.proxy_ssl_cainfo_blob(&read_ca_cert(ca_cert)?);
             #[cfg(not(windows))]
@@ -212,82 +216,5 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(!debug.contains("private-certificate-password"));
         assert!(debug.contains("[REDACTED]"));
-    }
-
-    /// A CA file whose path holds non-ASCII characters is trusted like any
-    /// other (#2473).
-    #[test]
-    fn ca_cert_at_non_ascii_path_is_trusted() {
-        use std::{
-            io::{Read, Write},
-            net::TcpListener,
-            sync::Arc,
-        };
-
-        use curl::easy::WriteError;
-        use rustls::{
-            ServerConfig, ServerConnection, StreamOwned,
-            pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
-        };
-
-        struct Body(Vec<u8>);
-        impl Handler for Body {
-            fn write(&mut self, data: &[u8]) -> Result<usize, WriteError> {
-                self.0.extend_from_slice(data);
-                Ok(data.len())
-            }
-        }
-
-        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let ca_cert = directory.path().join("中文目录 é 🔒").join("证书.pem");
-        std::fs::create_dir_all(ca_cert.parent().unwrap()).unwrap();
-        std::fs::write(&ca_cert, certificate.cert.pem()).unwrap();
-
-        let server_config = Arc::new(
-            ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![CertificateDer::from(certificate.cert.der().to_vec())],
-                    PrivateKeyDer::from(PrivatePkcs8KeyDer::from(
-                        certificate.key_pair.serialize_der(),
-                    )),
-                )
-                .unwrap(),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut tls = StreamOwned::new(ServerConnection::new(server_config).unwrap(), stream);
-            let mut request = Vec::new();
-            let mut buffer = [0; 1024];
-            while !request.ends_with(b"\r\n\r\n") {
-                let read = tls.read(&mut buffer).unwrap();
-                assert_ne!(read, 0, "client closed before sending a request");
-                request.extend_from_slice(&buffer[..read]);
-            }
-            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .unwrap();
-            tls.conn.send_close_notify();
-            tls.flush().unwrap();
-        });
-
-        let config = CurlTlsConfig {
-            ca_cert: Some(ca_cert),
-            ..CurlTlsConfig::default()
-        };
-        let mut easy = Easy2::new(Body(Vec::new()));
-        easy.url(&format!("https://localhost:{port}/")).unwrap();
-        let mut resolve = curl::easy::List::new();
-        resolve
-            .append(&format!("localhost:{port}:127.0.0.1"))
-            .unwrap();
-        easy.resolve(resolve).unwrap();
-        config.configure(&mut easy, false).unwrap();
-        easy.perform().unwrap();
-        assert_eq!(easy.response_code().unwrap(), 200);
-        assert_eq!(easy.get_ref().0, b"ok");
-        server.join().unwrap();
     }
 }

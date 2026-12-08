@@ -20,6 +20,15 @@ mod storage;
 const DEADLINE: Duration = Duration::from_secs(10);
 
 #[test]
+fn plaintext_websocket_ignores_missing_ca_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut request = CurlWebSocketRequest::new("ws://example.test/socket".to_owned());
+    request.tls.ca_cert = Some(directory.path().join("missing.pem"));
+
+    request::configure(&request).expect("plain WebSocket should ignore the TLS CA file");
+}
+
+#[test]
 fn address_policy_leaves_proxy_resolved_websocket_target_to_proxy() {
     let runtime = CurlWebSocketRuntime::new().unwrap();
     let connector = runtime
