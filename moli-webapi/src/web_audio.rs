@@ -35,6 +35,7 @@ use audio_param::{audio_param, detune_param};
 pub const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
 pub const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
 pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
+pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]

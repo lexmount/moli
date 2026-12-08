@@ -10,12 +10,22 @@ pub struct AutomationEvent {
 pub enum AutomationKind {
     SetValue,
     LinearRamp { initial_value: f64 },
+    SetTarget { time_constant: f32 },
 }
 
 #[derive(Clone, Copy)]
 enum Curve {
     Constant(f64),
-    Linear { from: f64, to: f64, end: f64 },
+    Linear {
+        from: f64,
+        to: f64,
+        end: f64,
+    },
+    Target {
+        from: f64,
+        to: f64,
+        time_constant: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -30,6 +40,11 @@ impl Segment {
         match self.curve {
             Curve::Constant(value) => value,
             Curve::Linear { from, to, end } => from + (to - from) * (elapsed / (end - self.start)),
+            Curve::Target {
+                from,
+                to,
+                time_constant,
+            } => to + (from - to) * (-elapsed / time_constant).exp(),
         }
     }
 }
@@ -45,19 +60,7 @@ pub struct Param {
 }
 
 impl Param {
-    pub fn new(value: f32, events: Vec<(usize, f32)>, k_rate: bool) -> Self {
-        let events = events
-            .into_iter()
-            .map(|(frame, value)| AutomationEvent {
-                time: frame as f64,
-                value,
-                kind: AutomationKind::SetValue,
-            })
-            .collect();
-        Self::with_automation(value, events, 1.0, f64::MIN..=f64::MAX, k_rate)
-    }
-
-    pub fn with_automation(
+    pub fn new(
         value: f32,
         mut events: Vec<AutomationEvent>,
         rate: f64,
@@ -92,9 +95,19 @@ impl Param {
                 }
                 segments.push(current);
             }
+            let curve = match event.kind {
+                AutomationKind::SetTarget { time_constant } if time_constant > 0.0 => {
+                    Curve::Target {
+                        from: current.value_at(frame),
+                        to: value,
+                        time_constant: f64::from(time_constant) * rate,
+                    }
+                }
+                _ => Curve::Constant(value),
+            };
             current = Segment {
                 start: frame,
-                curve: Curve::Constant(value),
+                curve,
             };
         }
         segments.push(current);
@@ -107,6 +120,11 @@ impl Param {
             limits,
             k_rate,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn constant(value: f32, k_rate: bool) -> Self {
+        Self::new(value, Vec::new(), 1.0, f64::MIN..=f64::MAX, k_rate)
     }
 
     fn advance_to(&mut self, frame: usize) {

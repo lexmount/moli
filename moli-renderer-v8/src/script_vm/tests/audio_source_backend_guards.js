@@ -1,16 +1,28 @@
 (async()=>{
  const rows=[],assert=(ok,message)=>{if(!ok)throw Error(message);},check=async(name,fn)=>{try{await fn();rows.push({name,pass:true});}catch(error){rows.push({name,pass:false,message:String(error)});}};
  const buffer=await new OfflineAudioContext(1,8,8000).startRendering();
- for(const kind of ['constant','buffer','buffer-cleared','borrowed-start','analyser'])await check(kind+'/unsupported render rejects Promise',async()=>{
-  const context=new OfflineAudioContext(1,32,8000),node=kind==='constant'?context.createConstantSource():context.createBufferSource();
+ for(const kind of ['buffer','buffer-cleared','borrowed-start','analyser'])await check(kind+'/unsupported render rejects Promise',async()=>{
+  const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
   const analyser=context.createAnalyser();
-  if(kind!=='constant')node.buffer=buffer;
+  node.buffer=buffer;
   if(kind==='analyser')node.connect(analyser);else {node.connect(analyser);analyser.connect(context.destination);}
   if(kind==='borrowed-start')AudioScheduledSourceNode.prototype.start.call(node);else node.start();
   if(kind==='buffer-cleared'||kind==='borrowed-start')node.buffer=null;
   const rendering=context.startRendering();assert(rendering instanceof Promise,'native rejected Promise');let error;try{await rendering;}catch(e){error=e;}
   assert(error instanceof DOMException&&error.name==='NotSupportedError','unimplemented PCM backend');assert(context.state==='suspended','failed render preserves context');
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);assert(bins.every(x=>x===-Infinity),'failed render does not commit synthetic input');
+ });
+ await check('constant/scheduled PCM through analyser',async()=>{
+  const context=new OfflineAudioContext(1,32,8000);
+  const node=new ConstantSourceNode(context,{offset:-0.25});
+  const analyser=context.createAnalyser();
+  node.connect(analyser);
+  analyser.connect(context.destination);
+  node.start(4/context.sampleRate);
+  node.stop(19/context.sampleRate);
+  const result=await context.startRendering();
+  const samples=result.getChannelData(0);
+  assert(samples.every((sample,frame)=>sample===(frame>=4&&frame<19?-0.25:0)),'scheduled constant samples');
  });
  for(const kind of ['null-buffer','future-constant','stopped-constant','disconnected-constant','zero-duration-buffer'])await check(kind+'/silence',async()=>{
   const context=new OfflineAudioContext(1,32,8000),node=kind.includes('buffer')?context.createBufferSource():context.createConstantSource();

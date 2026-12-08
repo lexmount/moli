@@ -22,7 +22,7 @@ struct AudioParamObjectDeclaration {
     min_value: f64,
     #[webapi(slot = MAX_VALUE)]
     max_value: f64,
-    #[webapi(method, length = 2, callback = audio_param_set_value_at_time_callback)]
+    #[webapi(method, length = 2, callback = set_value_at_time)]
     set_value_at_time: (),
 }
 
@@ -41,6 +41,8 @@ struct AudioParamPrototypeDeclaration {
     automation_rate: (),
     #[webapi(method, length = 2, callback = linear_ramp_to_value_at_time)]
     linear_ramp_to_value_at_time: (),
+    #[webapi(method, length = 3, callback = set_target_at_time)]
+    set_target_at_time: (),
 }
 
 pub fn install<'s>(
@@ -155,7 +157,7 @@ struct SetValueAtTimeArgs {
     start_time: f64,
 }
 
-fn audio_param_set_value_at_time_callback<'s>(
+fn set_value_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
@@ -164,16 +166,163 @@ fn audio_param_set_value_at_time_callback<'s>(
         return;
     };
     let param = args.this();
-    if web_audio_number_slot(scope, param, VALUE).is_none() {
-        throw_type_error(scope, "Illegal invocation: expected an AudioParam.");
-        return;
-    }
     if parsed.start_time < 0.0 {
         throw_range_error(scope, "AudioParam start time must not be negative.");
         return;
     }
     schedule_value(scope, param, parsed.value, parsed.start_time);
     rv.set(param.into());
+}
+
+fn schedule_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    value: f32,
+    time: f64,
+) {
+    if time == 0.0 {
+        set_value(scope, param, value);
+    }
+    schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time,
+            value,
+            kind: AutomationKind::SetValue,
+        },
+    );
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.linearRampToValueAtTime")]
+struct LinearRampArgs {
+    #[webidl(required)]
+    value: f32,
+    #[webidl(required)]
+    end_time: f64,
+}
+
+fn linear_ramp_to_value_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<LinearRampArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.end_time < 0.0 {
+        throw_range_error(scope, "AudioParam end time must not be negative.");
+        return;
+    }
+    let param = args.this();
+    let initial_value = intrinsic_value(scope, param);
+    schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: parsed.end_time,
+            value: parsed.value,
+            kind: AutomationKind::LinearRamp { initial_value },
+        },
+    );
+    rv.set(param.into());
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.setTargetAtTime")]
+struct SetTargetArgs {
+    #[webidl(required)]
+    target: f32,
+    #[webidl(required)]
+    start_time: f64,
+    #[webidl(required)]
+    time_constant: f32,
+}
+
+fn set_target_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<SetTargetArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.start_time < 0.0 || parsed.time_constant < 0.0 {
+        throw_range_error(
+            scope,
+            "AudioParam start time and time constant must not be negative.",
+        );
+        return;
+    }
+    let param = args.this();
+    schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: parsed.start_time,
+            value: parsed.target,
+            kind: AutomationKind::SetTarget {
+                time_constant: parsed.time_constant,
+            },
+        },
+    );
+    rv.set(param.into());
+}
+
+fn schedule_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    event: AutomationEvent,
+) {
+    let schedule = web_audio_array_slot(scope, param, SCHEDULE).unwrap_or_else(|| {
+        let schedule = v8::Array::new(scope, 0);
+        set_private_value(scope, param, SCHEDULE, schedule.into());
+        schedule
+    });
+    let (kind, detail) = match event.kind {
+        AutomationKind::SetValue => (0, 0.0),
+        AutomationKind::LinearRamp { initial_value } => (1, initial_value),
+        AutomationKind::SetTarget { time_constant } => (2, f64::from(time_constant)),
+    };
+    let mut index = schedule.length();
+    if kind == 0
+        && let Some((last_index, last)) = index.checked_sub(1).and_then(|last_index| {
+            schedule
+                .get_index(scope, last_index)
+                .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+                .map(|last| (last_index, last))
+        })
+        && read_event_number(scope, last, 0) == event.time
+        && read_event_number(scope, last, 2) == 0.0
+    {
+        // Adjacent steps at the same time collapse to the most recent value.
+        index = last_index;
+    }
+    let stored = v8::Array::new_with_elements(
+        scope,
+        &[
+            v8::Number::new(scope, event.time).into(),
+            v8::Number::new(scope, f64::from(event.value)).into(),
+            v8::Integer::new(scope, kind).into(),
+            v8::Number::new(scope, detail).into(),
+        ],
+    );
+    let index = v8::Integer::new_from_unsigned(scope, index)
+        .to_string(scope)
+        .expect("native array index should stringify");
+    let _ = schedule.create_data_property(scope, index.into(), stored.into());
+}
+
+fn read_event_number<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Array>,
+    index: u32,
+) -> f64 {
+    event
+        .get_index(scope, index)
+        .and_then(|value| value.number_value(scope))
+        .expect("AudioParam automation event field")
 }
 
 pub(super) fn intrinsic_value<'s>(
@@ -207,6 +356,9 @@ pub(super) fn render_value<'s>(
                 1 => AutomationKind::LinearRamp {
                     initial_value: read_event_number(scope, event, 3),
                 },
+                2 => AutomationKind::SetTarget {
+                    time_constant: read_event_number(scope, event, 3) as f32,
+                },
                 _ => unreachable!("AudioParam automation event kind"),
             };
             events.push(AutomationEvent {
@@ -216,7 +368,7 @@ pub(super) fn render_value<'s>(
             });
         }
     }
-    dsp::Param::with_automation(value, events, rate, min..=max, k_rate)
+    dsp::Param::new(value, events, rate, min..=max, k_rate)
 }
 
 fn automation_rate_getter<'s>(

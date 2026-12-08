@@ -307,8 +307,8 @@ mod tests {
         ] {
             let mut oscillator = Oscillator::new(
                 waveform,
-                Param::new(750.0, vec![], false),
-                Param::new(0.0, vec![], false),
+                Param::constant(750.0, false),
+                Param::constant(0.0, false),
                 0.0,
                 f64::INFINITY,
                 RATE,
