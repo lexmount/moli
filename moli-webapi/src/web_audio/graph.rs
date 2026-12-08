@@ -572,10 +572,6 @@ pub(super) fn render_offline<'s>(
                 observations.push(node.into());
                 observations.push(buffer::sample_view(scope, samples).into());
             }
-            dsp::Observation::Gain(value) => {
-                let gain = gain::gain_parameter(scope, node);
-                stage_parameters(scope, &mut observations, [gain], [value]);
-            }
             dsp::Observation::OscillatorParameters(values) => {
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
@@ -595,6 +591,10 @@ pub(super) fn render_offline<'s>(
             dsp::Observation::ConstantSourceOffset(value) => {
                 let offset = source::constant_source_offset(scope, node);
                 stage_parameters(scope, &mut observations, [offset], [value]);
+            }
+            dsp::Observation::Gain(value) => {
+                let gain = gain::gain_parameter(scope, node);
+                stage_parameters(scope, &mut observations, [gain], [value]);
             }
             dsp::Observation::BufferSource {
                 parameters,
@@ -746,12 +746,6 @@ fn processor<'s>(
             },
         );
     }
-    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::GainNode::DESCRIPTOR)) {
-        let parameter = gain::gain_parameter(scope, node);
-        return Ok(dsp::Processor::Gain(Box::new(audio_param::render_value(
-            scope, parameter, rate,
-        ))));
-    }
     if instance
         .is_some_and(|i| i.implements(scope, web_api_interfaces::ChannelMergerNode::DESCRIPTOR))
     {
@@ -763,6 +757,12 @@ fn processor<'s>(
         .is_some_and(|i| i.implements(scope, web_api_interfaces::ChannelSplitterNode::DESCRIPTOR))
     {
         return Ok(dsp::Processor::ChannelSplitter);
+    }
+    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::GainNode::DESCRIPTOR)) {
+        let gain = gain::gain_parameter(scope, node);
+        return Ok(dsp::Processor::Gain(Box::new(audio_param::render_value(
+            scope, gain, rate,
+        ))));
     }
     if instance.is_some_and(|i| {
         i.implements(
