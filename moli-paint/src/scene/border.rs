@@ -9,8 +9,6 @@
 
 //! Border styles and edge geometry shared by paint backends.
 
-use std::collections::{HashMap, hash_map::Entry};
-
 use super::to_backend_color;
 use crate::geometry::{normalize_radii, rect_path, rounded_rect_path, to_backend_rect};
 use anyrender::PaintScene;
@@ -25,63 +23,6 @@ use peniko::kurbo::{
     RoundedRectRadii, Stroke,
 };
 
-/// Local outlines for the simple rounded borders reused during one raster pass.
-#[derive(Default)]
-pub(crate) struct RoundedBorderPaths {
-    outlines: HashMap<[u64; 4], BezPath>,
-}
-
-impl RoundedBorderPaths {
-    fn within_tolerance(radius: f32, transform: Affine) -> bool {
-        let [a, b, c, d, ..] = transform.as_coeffs();
-        let axis_stretch = (a.abs() + c.abs()).max(b.abs() + d.abs()).max(1.0);
-        // A single quarter-circle cubic has radial error below 0.000273 times
-        // the radius. At 256 px per axis the combined error is below 0.1 px.
-        f64::from(radius) * axis_stretch <= 256.0
-    }
-
-    fn fill(
-        &mut self,
-        scene: &mut impl PaintScene,
-        rect: Rect,
-        width: f64,
-        radius: f32,
-        color: PaintColor,
-        transform: Affine,
-    ) {
-        const MAX_OUTLINES: usize = 32;
-        let key = [rect.width(), rect.height(), width, f64::from(radius)].map(f64::to_bits);
-        let build_outline = || {
-            let rect = Rect::new(0.0, 0.0, rect.width(), rect.height());
-            let radii = PaintCornerRadii::all(PaintCornerRadius::new(radius, radius));
-            let mut outline = rounded_rect_path(rect, radii, true);
-            let inner = rect - Insets::uniform(width);
-            let inner_radius = (f64::from(radius) - width) as f32;
-            let inner_radii =
-                PaintCornerRadii::all(PaintCornerRadius::new(inner_radius, inner_radius));
-            outline.extend(rounded_rect_path(inner, inner_radii, false));
-            outline
-        };
-        let cache_has_space = self.outlines.len() < MAX_OUTLINES;
-        let uncached;
-        let outline: &BezPath = match self.outlines.entry(key) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) if cache_has_space => entry.insert(build_outline()),
-            Entry::Vacant(_) => {
-                uncached = build_outline();
-                &uncached
-            }
-        };
-        scene.fill(
-            Fill::NonZero,
-            transform * Affine::translate((rect.x0, rect.y0)),
-            to_backend_color(color),
-            None,
-            outline,
-        );
-    }
-}
-
 pub(super) fn paint_border(
     scene: &mut impl PaintScene,
     rect: PaintRect,
@@ -91,7 +32,7 @@ pub(super) fn paint_border(
     radii: PaintCornerRadii,
     transform: Affine,
     grid: PaintPixelGrid,
-    rounded_paths: Option<&mut RoundedBorderPaths>,
+    fill_rounded_borders: bool,
 ) {
     let Some((rect, widths)) = pixel_snapped_border_geometry(rect, widths, grid) else {
         return;
@@ -105,7 +46,7 @@ pub(super) fn paint_border(
         styles,
         radii,
         transform,
-        rounded_paths,
+        fill_rounded_borders,
     ) {
         return;
     }
@@ -294,7 +235,7 @@ fn paint_uniform_solid_border(
     styles: PaintBorderStyles,
     radii: PaintCornerRadii,
     transform: Affine,
-    rounded_paths: Option<&mut RoundedBorderPaths>,
+    fill_rounded_borders: bool,
 ) -> bool {
     if [styles.top, styles.right, styles.bottom, styles.left]
         .iter()
@@ -323,16 +264,26 @@ fn paint_uniform_solid_border(
         radii.bottom_left,
     ];
     let radius = radii.top_left;
-    if let Some(paths) = rounded_paths
+    if fill_rounded_borders
         && radius.x == radius.y
         && f64::from(radius.x) >= width
         && corners.iter().all(|&corner| corner == radius)
         && 2.0 * width < rect.width().min(rect.height())
-        && RoundedBorderPaths::within_tolerance(radius.x, transform)
+        && rounded_border_within_tolerance(radius.x, transform)
     {
-        // The circular contours have radii r and r - width. Reuse their
-        // local outline without expanding a centerline stroke for each box.
-        paths.fill(scene, rect, width, radius.x, colors.top, transform);
+        let local = Rect::new(0.0, 0.0, rect.width(), rect.height());
+        let inner = local - Insets::uniform(width);
+        let inner_radius = (f64::from(radius.x) - width) as f32;
+        let inner_radii = PaintCornerRadii::all(PaintCornerRadius::new(inner_radius, inner_radius));
+        let mut outline = rounded_rect_path(local, radii, true);
+        outline.extend(rounded_rect_path(inner, inner_radii, false));
+        scene.fill(
+            Fill::NonZero,
+            transform * Affine::translate((rect.x0, rect.y0)),
+            to_backend_color(colors.top),
+            None,
+            &outline,
+        );
         return true;
     }
 
@@ -383,6 +334,14 @@ fn paint_uniform_solid_border(
         return true;
     }
     false
+}
+
+fn rounded_border_within_tolerance(radius: f32, transform: Affine) -> bool {
+    let [a, b, c, d, ..] = transform.as_coeffs();
+    let axis_stretch = (a.abs() + c.abs()).max(b.abs() + d.abs()).max(1.0);
+    // A single quarter-circle cubic has radial error below 0.000273 times
+    // the radius. At 256 px per axis the combined error is below 0.1 px.
+    f64::from(radius) * axis_stretch <= 256.0
 }
 
 #[allow(clippy::too_many_arguments)]
