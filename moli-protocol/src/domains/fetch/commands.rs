@@ -858,7 +858,7 @@ fn start_devtools_fulfill_intercepted_request_command(
                 let mut response = super::subresource::pending_subresource_response(
                     &pending,
                     &PendingSubresourceResponseInfo {
-                        load_metadata: None,
+                        load_metadata: request.load_metadata,
                         internal_id: pending.internal_id,
                         url: request.url.clone(),
                         final_url: request.url.clone(),

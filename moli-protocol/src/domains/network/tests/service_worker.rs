@@ -4,7 +4,10 @@ use super::*;
 async fn set_bypass_service_worker_updates_live_page_fetches() {
     async fn page() -> impl IntoResponse {
         (
-            [(CONTENT_TYPE.as_str(), "text/html")],
+            [
+                (CONTENT_TYPE.as_str(), "text/html"),
+                ("referrer-policy", "no-referrer"),
+            ],
             "<!doctype html><body>service worker bypass</body>",
         )
     }
@@ -33,6 +36,7 @@ self.addEventListener("fetch", event => {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let xhr_url = format!("http://{addr}/xhr-probe");
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -78,9 +82,17 @@ self.addEventListener("fetch", event => {
   await navigator.serviceWorker.register("/worker.js", { scope: "/" });
   await navigator.serviceWorker.ready;
   const response = await fetch("/probe");
+  const xhrBody = await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", "/xhr-probe");
+    xhr.onload = () => resolve(xhr.responseText);
+    xhr.onerror = reject;
+    xhr.send();
+  });
   return JSON.stringify({
     body: await response.text(),
-    controlled: navigator.serviceWorker.controller !== null
+    controlled: navigator.serviceWorker.controller !== null,
+    xhrBody
   });
 })()
 "#,
@@ -89,6 +101,11 @@ self.addEventListener("fetch", event => {
         }
     }))
     .await;
+    let is_xhr_request = |message: &serde_json::Value| {
+        message["method"] == "Network.requestWillBeSent"
+            && message["sessionId"] == "SID-1"
+            && message["params"]["request"]["url"] == xhr_url
+    };
     wait_until_messages(
         &mut ctx,
         Some("SID-1"),
@@ -97,13 +114,20 @@ self.addEventListener("fetch", event => {
             messages
                 .iter()
                 .any(|message| message["id"] == json!(80_002))
+                && messages.iter().any(is_xhr_request)
         },
     )
     .await;
     let before = ctx.take_response_by_id(80_002);
     assert_eq!(
         before["result"]["result"]["value"],
-        json!(r#"{"body":"worker:/probe","controlled":true}"#)
+        json!(r#"{"body":"worker:/probe","controlled":true,"xhrBody":"worker:/xhr-probe"}"#)
+    );
+    let xhr_request = ctx.take_first_matching("service worker XHR Network request", is_xhr_request);
+    assert_eq!(xhr_request["params"]["type"], "XHR");
+    assert_eq!(
+        xhr_request["params"]["request"]["referrerPolicy"],
+        "no-referrer"
     );
 
     ctx.process_async(json!({
