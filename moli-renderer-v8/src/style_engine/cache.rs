@@ -6,12 +6,13 @@ use std::{
 #[cfg(test)]
 use std::cell::Cell;
 
+use moli_selector::computed_style_references_attribute;
 use style::{
     LocalName, properties::ComputedValues, selector_parser::PseudoElement,
     servo_arc::Arc as ServoArc,
 };
 
-use crate::document_runtime::DomHandle;
+use crate::{document_runtime::DomHandle, dom::native::DomHost};
 
 /// Cache for computed pseudo styles that have no canonical Stylo data slot.
 ///
@@ -75,16 +76,22 @@ impl PseudoStyleCache {
         self.pseudo_entries.borrow().get(key).cloned()
     }
 
-    pub(super) fn references_attribute(&self, handle: DomHandle, name: &str) -> bool {
+    pub(super) fn references_attribute(
+        &self,
+        host: &DomHost,
+        handle: DomHandle,
+        name: &str,
+    ) -> bool {
         let keys_by_handle = self.keys_by_handle.borrow();
         let Some(keys) = keys_by_handle.get(&handle) else {
             return false;
         };
         let entries = self.pseudo_entries.borrow();
+        let name = LocalName::from(name);
         keys.iter().any(|key| {
-            entries
-                .get(key)
-                .is_some_and(|style| computed_style_references_attribute(style, name))
+            entries.get(key).is_some_and(|style| {
+                computed_style_references_attribute(host, handle, &name, style)
+            })
         })
     }
 
@@ -172,13 +179,4 @@ impl PseudoStyleCache {
             .map(HashSet::len)
             .unwrap_or(0)
     }
-}
-
-fn computed_style_references_attribute(style: &ComputedValues, name: &str) -> bool {
-    // Mutation effects carry local names but no namespace. Matching any
-    // referenced namespace is conservative without losing case sensitivity.
-    style
-        .attribute_references
-        .as_ref()
-        .is_some_and(|references| references.contains_key(&LocalName::from(name)))
 }

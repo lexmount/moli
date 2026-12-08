@@ -125,7 +125,9 @@ impl MoliStyleEngine {
     ) -> bool {
         self.dom_adapter
             .element_styles_reference_attribute(host, element, name)
-            || world.pseudo_style_cache.references_attribute(element, name)
+            || world
+                .pseudo_style_cache
+                .references_attribute(host, element, name)
     }
 
     pub(super) fn invalidate_detached_style_subtrees(

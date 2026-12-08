@@ -42,7 +42,7 @@ pub(crate) use selector_parse::{
 pub use style_traversal::{
     InlineStyleSnapshot, QueryContainerSizes, StyloDocument, StyloDomHostBinding,
     StyloDomStyleAdapter, StyloElement, StyloElementDataStore, StyloNode, StyloShadowRoot,
-    StyloStylePath,
+    StyloStylePath, computed_style_references_attribute,
 };
 
 /// Query-only `DomHost` wrapper around Stylo `dom_apis`.
