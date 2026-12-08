@@ -1610,6 +1610,23 @@ impl PageScriptHost {
         Some(new_text)
     }
 
+    pub(crate) fn node_text_content_utf16(&self, handle: DomHandle) -> Option<Vec<u16>> {
+        let dom = self.dom_host().dom();
+        let node = dom.node(handle)?;
+        if node.is_document() || node.as_document_type().is_some() {
+            return None;
+        }
+        let mut units = Vec::new();
+        node.visit_text_content(dom, |handle, data| {
+            if let Some(value) = self.character_data_utf16_overrides.get(&handle) {
+                units.extend_from_slice(value.as_slice());
+            } else {
+                units.extend(data.encode_utf16());
+            }
+        });
+        Some(units)
+    }
+
     pub(crate) fn set_text_content(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

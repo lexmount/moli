@@ -502,23 +502,27 @@ impl Node {
     }
 
     pub fn text_content(&self, dom: &NativeDom) -> String {
+        let mut text = String::new();
+        self.visit_text_content(dom, |_, data| text.push_str(data));
+        text
+    }
+
+    /// Visits the node data that contributes to text content in tree order.
+    pub fn visit_text_content(&self, dom: &NativeDom, mut visit: impl FnMut(NativeNodeId, &str)) {
         match self.data() {
-            NodeData::Text(text) => text.data().to_owned(),
-            NodeData::CDataSection(cdata) => cdata.data().to_owned(),
-            NodeData::Comment(comment) => comment.data().to_owned(),
-            NodeData::ProcessingInstruction(processing_instruction) => {
-                processing_instruction.data().to_owned()
-            }
+            NodeData::Text(text) => visit(self.id(), text.data()),
+            NodeData::CDataSection(cdata) => visit(self.id(), cdata.data()),
+            NodeData::Comment(comment) => visit(self.id(), comment.data()),
+            NodeData::ProcessingInstruction(instruction) => visit(self.id(), instruction.data()),
             NodeData::Document(_) | NodeData::Element(_) | NodeData::DocumentFragment(_) => {
-                let mut text = String::new();
                 let mut stack = dom.child_ids_reversed(self.id()).collect::<Vec<_>>();
                 while let Some(node_id) = stack.pop() {
                     let Some(node) = dom.node(node_id) else {
                         continue;
                     };
                     match node.data() {
-                        NodeData::Text(text_node) => text.push_str(text_node.data()),
-                        NodeData::CDataSection(cdata) => text.push_str(cdata.data()),
+                        NodeData::Text(text) => visit(node_id, text.data()),
+                        NodeData::CDataSection(cdata) => visit(node_id, cdata.data()),
                         NodeData::Document(_)
                         | NodeData::Element(_)
                         | NodeData::DocumentFragment(_) => {
@@ -529,9 +533,8 @@ impl Node {
                         | NodeData::DocumentType(_) => {}
                     }
                 }
-                text
             }
-            NodeData::DocumentType(_) => String::new(),
+            NodeData::DocumentType(_) => {}
         }
     }
 
