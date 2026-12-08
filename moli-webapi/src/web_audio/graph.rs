@@ -519,10 +519,6 @@ pub fn render_offline<'s>(
                 observations.push(node.into());
                 observations.push(buffer::sample_view(scope, samples).into());
             }
-            dsp::Observation::Gain(value) => {
-                let gain = gain::gain_parameter(scope, node);
-                stage_parameters(scope, &mut observations, [gain], [value]);
-            }
             dsp::Observation::OscillatorParameters(values) => {
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
@@ -542,6 +538,10 @@ pub fn render_offline<'s>(
             dsp::Observation::ConstantSourceOffset(value) => {
                 let offset = source::constant_source_offset(scope, node);
                 stage_parameters(scope, &mut observations, [offset], [value]);
+            }
+            dsp::Observation::Gain(value) => {
+                let gain = gain::gain_parameter(scope, node);
+                stage_parameters(scope, &mut observations, [gain], [value]);
             }
             dsp::Observation::BufferSource {
                 parameters,
@@ -680,12 +680,6 @@ fn processor<'s>(
             },
         );
     }
-    if web_api_interfaces::GainNode::is_instance(scope, node) {
-        let parameter = gain::gain_parameter(scope, node);
-        return Ok(dsp::Processor::Gain(Box::new(audio_param::render_value(
-            scope, parameter, rate,
-        ))));
-    }
     if web_api_interfaces::ChannelMergerNode::is_instance(scope, node) {
         return Ok(dsp::Processor::ChannelMerger(
             node::input_count(scope, node) as usize,
@@ -693,6 +687,12 @@ fn processor<'s>(
     }
     if web_api_interfaces::ChannelSplitterNode::is_instance(scope, node) {
         return Ok(dsp::Processor::ChannelSplitter);
+    }
+    if web_api_interfaces::GainNode::is_instance(scope, node) {
+        let gain = gain::gain_parameter(scope, node);
+        return Ok(dsp::Processor::Gain(Box::new(audio_param::render_value(
+            scope, gain, rate,
+        ))));
     }
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
         return Ok(dsp::Processor::Compressor(Box::new(
