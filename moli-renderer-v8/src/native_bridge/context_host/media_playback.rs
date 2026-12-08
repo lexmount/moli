@@ -148,7 +148,8 @@ enum PlaybackOperation {
     Abort,
     Emptied,
     TimeUpdate,
-    DownloadComplete,
+    DownloadProgress,
+    DownloadSuspend,
     VolumeChange,
     TextTrackEvent {
         target: v8::Global<v8::Object>,
@@ -785,9 +786,10 @@ impl PageScriptHost {
         self.queue_playback(
             scope,
             media,
-            PlaybackOperation::DownloadComplete,
+            PlaybackOperation::DownloadProgress,
             Vec::new(),
         );
+        self.queue_playback(scope, media, PlaybackOperation::DownloadSuspend, Vec::new());
     }
 
     pub(crate) fn queue_media_seeked(
@@ -1066,11 +1068,12 @@ impl MediaPlaybackTask {
                 fire(scope, host, self.media, "timeupdate");
                 None
             }
-            PlaybackOperation::DownloadComplete => {
+            PlaybackOperation::DownloadProgress => {
                 fire(scope, host, self.media, "progress");
-                if unsafe { &*host }.playback_is_current(self.media, self.document, self.epoch) {
-                    fire(scope, host, self.media, "suspend");
-                }
+                None
+            }
+            PlaybackOperation::DownloadSuspend => {
+                fire(scope, host, self.media, "suspend");
                 None
             }
             PlaybackOperation::VolumeChange => {

@@ -1,12 +1,16 @@
-//! MediaSource's initial closed state. Attachment, source buffers and decoding
-//! require a media backend; this frontend does not synthesize an open source.
+//! MediaSource bindings shared with the optional playback backend.
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+use super::media_source_playback::{add_source_buffer, duration, ready_state, set_duration};
 use super::{constructors::throw_dom_exception_value, media_queries};
 use crate::{
     util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8str},
     web_api_interfaces, webidl,
 };
-use moli_web_mime::is_media_source_type_supported;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 pub(crate) mod source_buffer_list;
@@ -45,6 +49,11 @@ struct MediaSourcePrototype {
     clear_live_seekable_range: (),
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaSource.duration")]
 struct DurationArgs {
@@ -52,6 +61,11 @@ struct DurationArgs {
     value: f64,
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaSource.addSourceBuffer")]
 struct AddArgs {
@@ -168,6 +182,11 @@ fn buffers<'s>(
     rv.set(list.into());
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn ready_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -176,6 +195,11 @@ fn ready_state<'s>(
     rv.set(v8str(scope, "closed").into());
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn duration<'s>(
     _scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -188,6 +212,11 @@ fn closed_error(scope: &mut v8::PinScope<'_, '_>) {
     throw_dom_exception_value(scope, "The MediaSource is not open.", "InvalidStateError");
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn set_duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -206,6 +235,11 @@ fn set_duration<'s>(
     closed_error(scope);
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn add_source_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -216,7 +250,7 @@ fn add_source_buffer<'s>(
     };
     if parsed.media_type.is_empty() {
         throw_type_error(scope, "Source buffer type must not be empty.");
-    } else if !is_media_source_type_supported(&parsed.media_type) {
+    } else if !moli_web_mime::is_media_source_type_supported(&parsed.media_type) {
         throw_dom_exception_value(
             scope,
             "Unsupported source buffer type.",

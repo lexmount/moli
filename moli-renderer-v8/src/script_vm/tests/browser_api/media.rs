@@ -19,7 +19,8 @@ async fn load_video_metadata_for_seek_test(
         "loadeddata",
         "canplay",
         "canplaythrough",
-        "download completion",
+        "progress",
+        "suspend",
     ] {
         run_next_page_media_element_event_for_test(vm, loader, phase).await;
     }

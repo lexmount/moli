@@ -67,7 +67,7 @@ impl MediaFixture {
             anchor: Instant::now(),
         };
         fixture
-            .until(|fixture| fixture.vm.eval("video.readyState >= 2").unwrap() == "true")
+            .until(|fixture| fixture.vm.eval("video.readyState === 4").unwrap() == "true")
             .await;
         fixture
             .host
@@ -271,10 +271,14 @@ async fn video_file_ends_when_the_next_frame_exceeds_its_duration() {
     assert_eq!(
         fixture
             .vm
-            .eval("[video.currentTime, video.ended, endedCount].join(',')")
+            .eval("[video.currentTime, video.ended].join(',')")
             .unwrap(),
-        "1,true,1"
+        "1,true"
     );
+    fixture
+        .until(|fixture| fixture.vm.eval("endedCount > 0").unwrap() == "true")
+        .await;
+    assert_eq!(fixture.vm.eval("endedCount").unwrap(), "1");
     let video = fixture.playback();
     assert_eq!(video.shown.as_ref().unwrap().timestamp, 1.0);
     assert!(video.queued.is_empty());
