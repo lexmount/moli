@@ -10,7 +10,7 @@ use std::{cmp::Ordering, collections::HashSet};
 pub(in crate::context_bootstrap) fn range_string_contents<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
-) -> Option<String> {
+) -> Option<Vec<u16>> {
     if let Some(boundaries) = native_range_boundary_handles(scope, range) {
         return range_string_contents_handle(
             scope,
@@ -145,16 +145,21 @@ fn range_string_contents_handle(
     start_offset: u32,
     end: DomHandle,
     end_offset: u32,
-) -> Option<String> {
+) -> Option<Vec<u16>> {
     if start == end {
         let node_type = node_type_for_handle(scope, start)?;
         return match node_type {
             NodeType::Text | NodeType::CDataSection => {
-                slice_character_data_handle(scope, start, start_offset, end_offset)
+                let units = character_data_utf16_units_handle(scope, start)?;
+                Some(
+                    units
+                        .get(start_offset as usize..end_offset as usize)?
+                        .to_vec(),
+                )
             }
-            NodeType::Comment | NodeType::ProcessingInstruction => Some(String::new()),
+            NodeType::Comment | NodeType::ProcessingInstruction => Some(Vec::new()),
             _ => {
-                let mut out = String::new();
+                let mut out = Vec::new();
                 for child in child_handles_between_offsets(scope, start, start_offset, end_offset)?
                 {
                     append_text_content_handle(scope, child, &mut out)?;
@@ -164,21 +169,20 @@ fn range_string_contents_handle(
         };
     }
 
-    let mut out = String::new();
+    let mut out = Vec::new();
     for handle in text_nodes_in_tree_order_between(scope, start, end) {
-        let data = character_data_string_handle(scope, handle)?;
-        let slice = if handle == start {
-            range_slice_utf16_string(
-                &data,
-                start_offset as usize,
-                character_data_utf16_units_handle(scope, handle)?.len(),
-            )
-        } else if handle == end {
-            range_slice_utf16_string(&data, 0, end_offset as usize)
+        let units = character_data_utf16_units_handle(scope, handle)?;
+        let from = if handle == start {
+            start_offset as usize
         } else {
-            data
+            0
         };
-        out.push_str(&slice);
+        let to = if handle == end {
+            end_offset as usize
+        } else {
+            units.len()
+        };
+        out.extend_from_slice(units.get(from..to)?);
     }
     Some(out)
 }
@@ -186,11 +190,11 @@ fn range_string_contents_handle(
 fn append_text_content_handle(
     scope: &mut v8::PinScope<'_, '_>,
     node: DomHandle,
-    out: &mut String,
+    out: &mut Vec<u16>,
 ) -> Option<()> {
     match node_type_for_handle(scope, node)? {
         NodeType::Text | NodeType::CDataSection => {
-            out.push_str(&character_data_string_handle(scope, node)?);
+            out.extend(character_data_utf16_units_handle(scope, node)?);
         }
         NodeType::Comment | NodeType::ProcessingInstruction => {}
         _ => {
