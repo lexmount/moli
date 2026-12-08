@@ -319,7 +319,7 @@ async fn hold_child_responses(
         let (request_seen, request) = oneshot::channel();
         let (release, response) = tokio::sync::watch::channel(false);
         gates.push(HeldChildResponse { request, release });
-        responses.insert(path, (Some(request_seen), response));
+        responses.insert(path, (Some(request_seen), response, 0));
     }
     let (shutdown, mut shutdown_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
@@ -333,10 +333,11 @@ async fn hold_child_responses(
             let head = read_http_request_head(&mut stream).await.unwrap();
             assert!(head.starts_with("GET "), "{head}");
             let path = head.split_whitespace().nth(1).expect("HTTP request path");
-            let (request_seen, response) = responses
+            let (request_seen, response, request_count) = responses
                 .get_mut(path)
                 .unwrap_or_else(|| panic!("unexpected held request: {head}"));
             requested_paths.push(path.to_owned());
+            *request_count += 1;
             if let Some(request_seen) = request_seen.take() {
                 request_seen.send(()).unwrap();
             }
@@ -348,7 +349,12 @@ async fn hold_child_responses(
                         .to_owned(),
                 )
             } else {
-                ("text/css", format!(":root {{ --held-import: {path}; }}"))
+                (
+                    "text/css",
+                    format!(
+                        ":root {{ --held-import: {path}; --held-import-request: {request_count}; }}"
+                    ),
+                )
             };
             connections.spawn(async move {
                 if response.wait_for(|released| *released).await.is_err() {
@@ -522,6 +528,120 @@ async fn page_vm_child_parser_cssom_deleting_an_import_keeps_the_remaining_style
         "held.sheet.deleteRule(1);",
         "/held.css",
     )
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_cssom_reinserted_stylesheet_import_refetches_no_store_response() {
+    run_page_vm_async_test(async move {
+        let (url, gates, server) = hold_child_responses(&["/held.css", "/slow.css"]).await;
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
+        let local_executor = page_vm.local_executor.clone();
+        local_executor
+            .run(async move {
+                start_child_with_held_stylesheet(
+                    &mut page_vm,
+                    r#"<style id="held">@import url("/held.css"); @import url("/slow.css");</style>"#,
+                )
+                .await?;
+                let mut gates = gates.into_iter();
+                let original = gates.next().unwrap();
+                let slow = gates.next().unwrap();
+                tokio::time::timeout(Duration::from_secs(10), original.request).await??;
+                tokio::time::timeout(Duration::from_secs(10), slow.request).await??;
+                original.release.send(true)?;
+
+                // Observe the physical response before editing the CSSOM. The
+                // initial graph still waits for /slow.css at this point.
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    let mut original_handle = None;
+                    loop {
+                        for item in page_vm.vm_mut().take_network_output().into_items() {
+                            match item {
+                                ScriptNetworkOutputItem::SubresourceResponseStarted(response)
+                                    if response.final_url().path() == "/held.css" =>
+                                {
+                                    original_handle = Some(response.handle());
+                                }
+                                ScriptNetworkOutputItem::SubresourceBodyFinished(body)
+                                    if Some(body.handle()) == original_handle =>
+                                {
+                                    assert!(matches!(
+                                        body.result(),
+                                        crate::types::SubresourceBodyFinishedResult::Ready(_)
+                                    ));
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("the first import response must finish while slow.css is held");
+                page_vm.vm_mut().eval(
+                    r#"
+globalThis.styleEvents = [];
+{
+  const held = testFrame.contentDocument.getElementById('held');
+  held.addEventListener('load', () => styleEvents.push('load'));
+  held.addEventListener('error', () => styleEvents.push('error'));
+  held.sheet.deleteRule(0);
+  held.sheet.insertRule('@import url("/held.css");', 0);
+}
+"#,
+                )?;
+                assert_eq!(
+                    page_vm.run_next_child_frame_task_source_for_semantic_test().await,
+                    None
+                );
+                assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
+                assert_eq!(page_vm.vm_mut().eval("styleEvents.length")?, "0");
+
+                slow.release.send(true)?;
+                // The original, deletion, and insertion graphs can finish in
+                // any order. Only the current graph may settle the owner.
+                for _ in 0..3 {
+                    apply_stylesheet_networking_task(&mut page_vm).await?;
+                }
+                run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                    &mut page_vm,
+                    ChildFrameSemanticTurnKind::DocumentScriptReady,
+                    "run the child script after the reinserted stylesheet import completes",
+                )
+                .await;
+                assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
+                assert_eq!(
+                    page_vm.vm_mut().eval(
+                        r#"
+Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule =>
+  rule.styleSheet?.cssRules[0]?.style.getPropertyValue('--held-import-request').trim()
+).join('|')
+"#
+                    )?,
+                    "2|1",
+                    "the reinserted import needs a new response while the surviving import retains its transfer"
+                );
+                dispatch_stylesheet_event(&mut page_vm, &loader, true).await?;
+                assert!(
+                    !page_vm
+                        .run_exact_selected_page_task_for_test(
+                            PageSelectedTaskTestSelector::StyleElementEvent,
+                            &loader,
+                        )
+                        .await?
+                );
+                assert_eq!(page_vm.vm_mut().eval("styleEvents.join(',')")?, "load");
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .unwrap();
+        let mut requested_paths = server.finish().await;
+        requested_paths.sort();
+        assert_eq!(requested_paths, ["/held.css", "/held.css", "/slow.css"]);
+    })
     .await;
 }
 

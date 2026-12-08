@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -165,17 +165,30 @@ type SharedImportRequest = Shared<BoxFuture<'static, StylesheetImportNetworkResu
 /// Share transfers between revisions of one pending inline import graph.
 /// Each revision waits for the requests reachable from its own roots.
 #[derive(Clone, Default)]
-pub struct StylesheetImportRequests(Arc<Mutex<HashMap<Url, SharedImportRequest>>>);
+pub struct StylesheetImportRequests {
+    shared: Arc<Mutex<HashMap<Url, SharedImportRequest>>>,
+    readmitted_roots: Arc<HashMap<Url, Arc<OnceLock<SharedImportRequest>>>>,
+}
 
 impl StylesheetImportRequests {
+    /// Give a newly added root its own Fetch admission. Older revisions and
+    /// their subscribers keep the transfer they already admitted.
+    pub(crate) fn readmit_root(&mut self, identity: Url) {
+        Arc::make_mut(&mut self.readmitted_roots).insert(identity, Arc::default());
+    }
+
     pub fn get_or_start(
         &self,
         url: Url,
         start: impl FnOnce(Url) -> BoxFuture<'static, StylesheetImportNetworkResult>,
     ) -> SharedImportRequest {
-        self.0
+        let identity = moli_css_parse::stylesheet_import_url_identity(&url);
+        if let Some(request) = self.readmitted_roots.get(&identity) {
+            return request.get_or_init(|| start(url).shared()).clone();
+        }
+        self.shared
             .lock()
-            .entry(moli_css_parse::stylesheet_import_url_identity(&url))
+            .entry(identity)
             .or_insert_with(|| start(url).shared())
             .clone()
     }
