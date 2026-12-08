@@ -4,6 +4,7 @@
 mod biquad;
 mod buffer_source;
 mod compressor;
+mod constant_source;
 mod fft;
 mod iir;
 mod oscillator;
@@ -15,6 +16,7 @@ mod wave_shaper;
 pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
 pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
+pub use constant_source::ConstantSource;
 pub use fft::spectrum;
 pub use iir::{
     IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,
@@ -22,7 +24,7 @@ pub use iir::{
 };
 pub use oscillator::{Oscillator, PeriodicWave, Waveform};
 pub use panner::{DistanceModel, Panner, PannerSettings};
-pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold};
+pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold, cancel_scheduled_values};
 pub use render::{
     ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,
     render,

@@ -226,7 +226,7 @@ mod tests {
     fn offline_audio_compressor_delays_output_and_applies_a_linked_envelope() {
         const RATE: f64 = 8000.0;
         const BLOCK: usize = 128;
-        let controls = [-12.0, 0.0, 4.0, 0.01, 0.02].map(|value| Param::new(value, vec![], true));
+        let controls = [-12.0, 0.0, 4.0, 0.01, 0.02].map(|value| Param::constant(value, true));
         let mut compressor = Compressor::new(controls);
         let mut buffer = [[1.0; BLOCK], [0.5; BLOCK]];
         compressor.begin_quantum(0);

@@ -1,4 +1,4 @@
-use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, oscillator::WaveTables};
+use super::{Compressor, ConstantSource, MAX_FFT_SIZE, Oscillator, Param, oscillator::WaveTables};
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
@@ -25,6 +25,7 @@ pub enum Processor {
     Gain(Box<Param>),
     BufferSource(Box<super::BufferSource>),
     Oscillator(Box<Oscillator>),
+    ConstantSource(Box<ConstantSource>),
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
     Biquad(Box<super::Biquad>),
@@ -53,6 +54,7 @@ pub enum Observation {
     BiquadParameters([f32; 4]),
     StereoPan(f32),
     PannerParameters([f32; 15]),
+    ConstantSourceOffset(f32),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -192,6 +194,12 @@ pub fn render(
                         &mut remaining_work,
                     )?;
                 }
+                Processor::ConstantSource(source) => {
+                    if quantum_offset == 0 {
+                        source.begin_quantum(start);
+                    }
+                    source.render(start, &mut buffer[0][..block_length]);
+                }
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
                         compressor.begin_quantum(start);
@@ -277,6 +285,9 @@ pub fn render(
             Processor::StereoPanner(pan) if active[id] => {
                 Some((id, Observation::StereoPan(pan.current_value())))
             }
+            Processor::ConstantSource(source) if active[id] => {
+                Some((id, Observation::ConstantSourceOffset(source.offset())))
+            }
             Processor::Compressor(compressor) if active[id] => Some((
                 id,
                 Observation::Compressor {
@@ -326,7 +337,7 @@ fn prepare(
             .unwrap_or(1);
         let input = match node.processor {
             Processor::BufferSource(ref source) => source.channel_count(),
-            Processor::Oscillator(_) | Processor::Silent => 1,
+            Processor::Oscillator(_) | Processor::ConstantSource(_) | Processor::Silent => 1,
             _ => match node.channels.mode {
                 ChannelMode::Max => input_width,
                 ChannelMode::ClampedMax => input_width.min(node.channels.count),
@@ -347,7 +358,7 @@ fn prepare(
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|&input| active[input]);
         active[id] = match node.processor {
-            Processor::Oscillator(_) => true,
+            Processor::Oscillator(_) | Processor::ConstantSource(_) => true,
             Processor::BufferSource(ref source) => source.generates_signal(),
             Processor::Silent | Processor::Unsupported { .. } => false,
             Processor::WaveShaper(ref shaper) => {
@@ -441,7 +452,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             outputs[input].push(id);
         }
         match node.processor {
-            Processor::Oscillator(_) => signals.push(id),
+            Processor::Oscillator(_) | Processor::ConstantSource(_) => signals.push(id),
             Processor::BufferSource(ref source) if source.generates_signal() => signals.push(id),
             Processor::Unsupported {
                 generates_signal: true,
@@ -620,8 +631,8 @@ mod tests {
         };
         let oscillator = Oscillator::new(
             Waveform::Sine,
-            Param::new(440.0, Vec::new(), false),
-            Param::new(0.0, Vec::new(), false),
+            Param::constant(440.0, false),
+            Param::constant(0.0, false),
             0.0,
             f64::INFINITY,
             8192.0,

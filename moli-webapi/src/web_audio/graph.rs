@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
+const SCHEDULED_CONSTANT_SOURCES: &str = "__moliOfflineAudioScheduledConstantSources";
 const DESTINATION: &str = "__moliAudioContextDestination";
 const INPUTS: &str = "__moliAudioNodeInputs";
 const OUTPUTS: &str = "__moliAudioNodeOutputs";
@@ -102,6 +103,15 @@ fn add_edge<'s>(
     if objects(scope, node, slot).contains(&other) {
         return;
     }
+    append_object(scope, node, slot, other);
+}
+
+fn append_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    slot: &'static str,
+    other: v8::Local<'s, v8::Object>,
+) {
     let array = web_audio_array_slot(scope, node, slot).unwrap_or_else(|| {
         let array = v8::Array::new(scope, 0);
         set_private_value(scope, node, slot, array.into());
@@ -387,6 +397,14 @@ pub fn start_source<'s>(
     {
         add_edge(scope, context, OFFLINE_BUFFER_SOURCES, node);
     }
+    if web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
+        && let Some(context) = web_audio_object_slot(scope, node, CONTEXT)
+        && web_api_interfaces::OfflineAudioContext::is_instance(scope, context)
+        && get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_none()
+    {
+        // A scheduled source can finish even without an audio connection.
+        append_object(scope, context, SCHEDULED_CONSTANT_SOURCES, node);
+    }
     true
 }
 
@@ -414,7 +432,7 @@ pub fn stop_source<'s>(
 pub struct OfflineRender<'s> {
     pub buffer: v8::Local<'s, v8::Object>,
     pub observations: v8::Local<'s, v8::Array>,
-    pub ended_sources: v8::Local<'s, v8::Array>,
+    pub ended_sources: Vec<v8::Local<'s, v8::Object>>,
 }
 
 pub fn render_offline<'s>(
@@ -433,6 +451,7 @@ pub fn render_offline<'s>(
         return None;
     };
     let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)?;
+    let processing_length = frames.processing_frames();
     let channels =
         web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)? as usize;
     let destination = web_audio_object_slot(scope, context, DESTINATION)?;
@@ -540,7 +559,7 @@ pub fn render_offline<'s>(
                     dsp::Processor::Oscillator(Box::new(oscillator))
                 }
             } else {
-                processor(scope, node, frames.processing_frames(), rate)
+                processor(scope, node, processing_length, rate)
             },
         });
     }
@@ -577,7 +596,7 @@ pub fn render_offline<'s>(
                 let targets = source::buffer_source_parameters(scope, node);
                 stage_parameters(scope, &mut observations, targets, parameters);
                 if let Some(frame) = ended {
-                    ended_sources.push((frame, node));
+                    ended_sources.push((frame as f64 / rate, node));
                 }
             }
             dsp::Observation::Gain(value) => {
@@ -600,6 +619,10 @@ pub fn render_offline<'s>(
                 let pan = param_nodes::stereo_pan_parameter(scope, node);
                 stage_parameters(scope, &mut observations, [pan], [value]);
             }
+            dsp::Observation::ConstantSourceOffset(value) => {
+                let offset = source::constant_source_offset(scope, node);
+                stage_parameters(scope, &mut observations, [offset], [value]);
+            }
             dsp::Observation::Compressor {
                 reduction,
                 parameters: values,
@@ -612,18 +635,38 @@ pub fn render_offline<'s>(
         }
     }
 
-    ended_sources.sort_by_key(|(frame, _)| *frame);
-    let ended_sources: Vec<_> = ended_sources
-        .into_iter()
-        .map(|(_, node)| node.into())
-        .collect();
+    ended_sources.extend(take_ended_constant_sources(scope, context, processing_length, rate));
+    ended_sources.sort_by(|(a, _), (b, _)| a.total_cmp(b));
     let undefined = v8::undefined(scope);
     set_private_value(scope, context, OFFLINE_BUFFER_SOURCES, undefined.into());
     Some(OfflineRender {
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
-        ended_sources: v8::Array::new_with_elements(scope, &ended_sources),
+        ended_sources: ended_sources.into_iter().map(|(_, node)| node).collect(),
     })
+}
+
+fn take_ended_constant_sources<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    processing_length: usize,
+    rate: f64,
+) -> Vec<(f64, v8::Local<'s, v8::Object>)> {
+    let sources = objects(scope, context, SCHEDULED_CONSTANT_SOURCES);
+    set_private_value(
+        scope,
+        context,
+        SCHEDULED_CONSTANT_SOURCES,
+        v8::undefined(scope).into(),
+    );
+    sources
+        .into_iter()
+        .filter_map(|source| {
+            let stop = web_audio_number_slot(scope, source, STOP_TIME)?;
+            (stop.is_finite() && dsp::first_frame(stop, rate) <= processing_length)
+                .then_some((stop, source))
+        })
+        .collect()
 }
 
 fn processor<'s>(
@@ -654,13 +697,18 @@ fn processor<'s>(
     }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
-        if dsp::first_frame(start, rate) >= dsp::first_frame(stop, rate).min(processing_length) {
+        let first = dsp::first_frame(start, rate);
+        let end = dsp::first_frame(stop, rate);
+        if first >= end.min(processing_length) {
             return dsp::Processor::Silent;
         }
-        if source::needs_rendering_backend(scope, node) {
-            return dsp::Processor::Unsupported {
-                generates_signal: true,
-            };
+        if web_api_interfaces::ConstantSourceNode::is_instance(scope, node) {
+            let offset = source::constant_source_offset(scope, node);
+            return dsp::Processor::ConstantSource(Box::new(dsp::ConstantSource::new(
+                audio_param::render_value(scope, offset, rate),
+                first,
+                end,
+            )));
         }
         return dsp::Processor::Silent;
     }

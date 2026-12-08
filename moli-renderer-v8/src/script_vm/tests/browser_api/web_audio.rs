@@ -711,6 +711,35 @@ globalThis.offlinePanResult = "pending";
 }
 
 #[test]
+fn offline_constant_source_samples_offset_at_the_configured_automation_rate() {
+    let mut vm = new_storage_test_vm("https://offline-constant-source.test/");
+    vm.exec(
+        r#"
+globalThis.constantSourceResults = [];
+for (const automationRate of ['a-rate', 'k-rate']) {
+  const rate = 8192;
+  const context = new OfflineAudioContext({length: 10, sampleRate: rate, renderSizeHint: 4});
+  const source = context.createConstantSource();
+  source.offset.automationRate = automationRate;
+  source.offset.setValueAtTime(2, 0).linearRampToValueAtTime(10, 8 / rate);
+  source.connect(context.destination);
+  source.start(1.5 / rate);
+  source.stop(7.5 / rate);
+  context.startRendering().then(buffer => {
+    constantSourceResults.push([Array.from(buffer.getChannelData(0)), source.offset.value]);
+  });
+}
+"#,
+        None,
+    )
+    .expect("constant source should render scheduled offset automation");
+    assert_eq!(
+        vm.eval("JSON.stringify(constantSourceResults)").unwrap(),
+        "[[[0,0,4,5,6,7,8,9,0,0],10],[[0,0,2,2,6,6,6,6,0,0],10]]"
+    );
+}
+
+#[test]
 fn offline_audio_analyser_reads_waveform_spectrum_and_byte_views() {
     let mut vm = new_storage_test_vm("https://offline-audio-spectrum.test/");
     vm.exec(
