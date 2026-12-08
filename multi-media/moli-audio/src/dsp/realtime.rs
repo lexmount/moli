@@ -51,9 +51,9 @@ impl Processor {
         let end = frame + BLOCK;
         match self {
             Self::Source(source, notify) => {
-                let count = source.begin_quantum(frame, end);
+                source.begin_quantum(frame, end);
                 source.render(frame, BLOCK, block);
-                if count == 1 {
+                if source.channel_count() == 1 {
                     block[1] = block[0];
                 }
                 if source.ended_at(end).is_some()
