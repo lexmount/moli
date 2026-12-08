@@ -24,8 +24,8 @@ struct DetachedDocumentCreateCommentArgs {
 struct DetachedDocumentCreateProcessingInstructionArgs {
     #[webidl(index = 1, required, converter = "raw")]
     target: webidl::DomString16,
-    #[webidl(index = 2, required)]
-    data: String,
+    #[webidl(index = 2, required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -38,8 +38,8 @@ struct DocumentCreateCdataSectionArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Document.createCDATASection")]
 struct DetachedDocumentCreateCdataSectionArgs {
-    #[webidl(index = 1, required)]
-    data: String,
+    #[webidl(index = 1, required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 pub(in crate::native_bridge) fn bridge_detached_create_text_callback<'s>(
@@ -108,11 +108,16 @@ pub(in crate::native_bridge) fn bridge_detached_create_processing_instruction_ca
     else {
         return;
     };
-    let Some(target) = validate_processing_instruction(scope, &parsed.target.0, &parsed.data)
+    let Some(target) = validate_processing_instruction(scope, &parsed.target.0, &parsed.data.0)
     else {
         return;
     };
-    match build_detached_processing_instruction_object(scope, document, &target, &parsed.data) {
+    match build_detached_processing_instruction_object(
+        scope,
+        document,
+        &target,
+        moli_dom::native::DomStringValue::from_utf16(&parsed.data.0),
+    ) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }
@@ -131,7 +136,12 @@ pub(in crate::native_bridge) fn bridge_detached_create_cdata_section_callback<'s
     else {
         return;
     };
-    if parsed.data.contains("]]>") {
+    if parsed
+        .data
+        .0
+        .windows(3)
+        .any(|units| units == [u16::from(b']'), u16::from(b']'), u16::from(b'>')])
+    {
         throw_dom_exception(
             scope,
             "InvalidCharacterError",
@@ -140,7 +150,11 @@ pub(in crate::native_bridge) fn bridge_detached_create_cdata_section_callback<'s
         );
         return;
     }
-    match build_detached_cdata_section_object(scope, document, &parsed.data) {
+    match build_detached_cdata_section_object(
+        scope,
+        document,
+        moli_dom::native::DomStringValue::from_utf16(&parsed.data.0),
+    ) {
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }

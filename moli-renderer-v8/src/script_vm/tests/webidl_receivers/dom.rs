@@ -312,3 +312,38 @@ fn dom_receiver_templates_character_data_edits_invalidate_detached_xpath_iterato
 "#).unwrap();
     assert_eq!(result, "[]");
 }
+
+#[test]
+fn xml_character_data_factories_preserve_dom_string_utf16() {
+    let mut vm = new_storage_html_test_vm("https://xml-factory-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.implementation.createHTMLDocument('');
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const input = 'a\uD800b\uDFFF';
+  const characters = [
+    xml.createCDATASection(input),
+    ...[document, html, xml].map(doc => doc.createProcessingInstruction('demo', input)),
+  ];
+  const errorName = fn => {
+    try { fn(); }
+    catch (error) { return error.name; }
+  };
+  return JSON.stringify([
+    characters.every(node => node.data === input && node.nodeValue === input && node.length === 4),
+    errorName(() => xml.createCDATASection(input + ']]>')),
+    errorName(() => xml.createProcessingInstruction('demo', input + '?>')),
+    errorName(() => document.createProcessingInstruction('bad\uD800', input)),
+    errorName(() => document.createCDATASection(input)),
+  ]);
+})()
+"#,
+        )
+        .expect("XML character data factories should preserve DOMString code units");
+    assert_eq!(
+        result,
+        r#"[true,"InvalidCharacterError","InvalidCharacterError","InvalidCharacterError","NotSupportedError"]"#
+    );
+}

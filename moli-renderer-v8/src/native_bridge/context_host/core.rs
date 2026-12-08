@@ -1622,6 +1622,39 @@ impl PageScriptHost {
         runtime.set_text_content(scope, host_ptr, handle, value)
     }
 
+    pub(crate) fn create_cdata_section_with_dom_string(
+        &mut self,
+        document: DomHandle,
+        data: &moli_dom::native::DomStringValue,
+    ) -> DomHandle {
+        let handle = self.create_cdata_section_for_document(document, data.as_str_lossy());
+        self.copy_created_character_data_utf16(handle, data);
+        handle
+    }
+
+    pub(crate) fn create_processing_instruction_with_dom_string(
+        &mut self,
+        document: DomHandle,
+        target: &str,
+        data: &moli_dom::native::DomStringValue,
+    ) -> DomHandle {
+        let handle =
+            self.create_processing_instruction_for_document(document, target, data.as_str_lossy());
+        self.copy_created_character_data_utf16(handle, data);
+        handle
+    }
+
+    fn copy_created_character_data_utf16(
+        &mut self,
+        handle: DomHandle,
+        data: &moli_dom::native::DomStringValue,
+    ) {
+        if data.as_str().is_none() {
+            self.character_data_utf16_overrides
+                .insert(handle, U16String::from_vec(data.utf16_units().into_owned()));
+        }
+    }
+
     pub(crate) fn push_current_inline_script(&mut self, handle: DomHandle) {
         self.current_inline_script_stack.push(handle);
     }

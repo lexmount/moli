@@ -997,12 +997,12 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
         }
         4 => {
             let data = clone_character_data_value(scope, node);
-            build_detached_cdata_section_object(scope, document, &data)
+            build_detached_cdata_section_object(scope, document, data.into())
         }
         7 => {
             let target = clone_processing_instruction_target(scope, node);
             let data = clone_character_data_value(scope, node);
-            build_detached_processing_instruction_object(scope, document, &target, &data)
+            build_detached_processing_instruction_object(scope, document, &target, data.into())
         }
         8 => {
             let data = clone_character_data_value(scope, node);
