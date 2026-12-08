@@ -2117,7 +2117,7 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
         ) {
             return true;
         }
-        let source = LocationNavigationSource {
+        let source = LocationNavigationSource::Document {
             initiator,
             initial_document_environment: None,
         };

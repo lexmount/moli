@@ -60,7 +60,7 @@ impl<'s> OpenedRendererWindow<'s> {
                 self.window_proxy,
                 url,
                 self.same_origin_with_target == Some(true),
-                crate::native_bridge::LocationNavigationSource {
+                crate::native_bridge::LocationNavigationSource::Document {
                     initiator: initiator.clone(),
                     initial_document_environment: self.initial_document_environment.clone(),
                 },

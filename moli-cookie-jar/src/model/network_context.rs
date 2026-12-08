@@ -358,6 +358,7 @@ pub struct NetworkCookieRequestContext {
     method: NetworkSameSiteHttpMethod,
     history: CookieSiteHistory,
     request_type: NetworkCookieRequestType,
+    compare_redirects_to_initial_site: bool,
     pub initiator_url: Option<Url>,
     pub browser_context: NetworkBrowserSiteContext,
 }
@@ -369,6 +370,7 @@ impl NetworkCookieRequestContext {
             method: parse_network_same_site_http_method(method),
             history: CookieSiteHistory::initial(),
             request_type,
+            compare_redirects_to_initial_site: false,
             initiator_url: None,
             browser_context: NetworkBrowserSiteContext::default(),
         }
@@ -380,6 +382,15 @@ impl NetworkCookieRequestContext {
 
     pub fn top_level_navigation(method: &str) -> Self {
         Self::new(method, NetworkCookieRequestType::TopLevelNavigation)
+    }
+
+    /// Builds the cookie context for a navigation started directly by the
+    /// browser UI. The first target is the SameSite reference for redirects,
+    /// while the cookie partition follows the current top-level URL.
+    pub fn browser_ui_navigation(method: &str) -> Self {
+        let mut context = Self::top_level_navigation(method);
+        context.compare_redirects_to_initial_site = true;
+        context
     }
 
     /// Builds the initial cookie context for a top-level navigation.
@@ -537,7 +548,7 @@ impl NetworkCookieRequestContext {
     }
 
     pub fn recompute_site_context_for_request(mut self, request_url: &Url) -> Self {
-        let site = self.site_context_for_request(request_url);
+        let site = self.site_context_for_request(request_url, None);
         self.replace_site(site);
         self
     }
@@ -571,7 +582,11 @@ impl NetworkCookieRequestContext {
         self.site = site;
     }
 
-    fn site_context_for_request(&self, request_url: &Url) -> NetworkSiteContext {
+    fn site_context_for_request(
+        &self,
+        request_url: &Url,
+        fallback_site: Option<&Url>,
+    ) -> NetworkSiteContext {
         let mut combined = self
             .browser_context
             .site_basis_url()
@@ -583,7 +598,17 @@ impl NetworkCookieRequestContext {
                 None => site,
             });
         }
-        combined.unwrap_or(self.site)
+        combined
+            .or_else(|| {
+                fallback_site
+                    .map(|basis| approximate_site_context(request_url, basis, self.request_type))
+            })
+            .unwrap_or(self.site)
+    }
+
+    fn redirect_site_fallback<'a>(&self, original_request_url: &'a Url) -> Option<&'a Url> {
+        (self.compare_redirects_to_initial_site && self.is_top_level_navigation())
+            .then_some(original_request_url)
     }
 }
 
@@ -840,11 +865,7 @@ fn redirect_types_for_request(
         .browser_context
         .site_basis_url()
         .or(initiator_url)
-        .or_else(|| {
-            context
-                .is_top_level_navigation()
-                .then_some(original_request_url)
-        })
+        .or_else(|| context.redirect_site_fallback(original_request_url))
     else {
         return NetworkSiteContextMetadata::new(
             NetworkSiteContextTrackMetadata::none()
@@ -949,21 +970,10 @@ pub fn advance_cookie_request_context(
     context.set_request_method(current_request_method);
     let previous_site = context.site;
     context.history.site_is_limit = true;
-    let site = if context.is_top_level_navigation()
-        && context.initiator_url.is_none()
-        && context.browser_context.site_basis_url().is_none()
-    {
-        // A browser-initiated navigation uses the first URL to check whether
-        // its redirects stay same-site. Its Cookie partition still follows
-        // the current top-level URL.
-        approximate_site_context(
-            current_request_url,
-            original_request_url,
-            context.request_type,
-        )
-    } else {
-        context.site_context_for_request(current_request_url)
-    };
+    let site = context.site_context_for_request(
+        current_request_url,
+        context.redirect_site_fallback(original_request_url),
+    );
     context.replace_site(site);
     let redirect_types =
         redirect_types_for_request(original_request_url, current_request_url, &context);
@@ -1252,13 +1262,13 @@ mod tests {
     }
 
     #[test]
-    fn browser_initiated_redirects_keep_lax_after_leaving_the_original_site() {
+    fn browser_ui_redirects_keep_lax_after_leaving_the_original_site() {
         use NetworkSameSiteContext::{SameSiteLax, SameSiteStrict};
 
         let original = parse("https://a.example.test/start");
         let same_site = parse("https://b.example.test/next");
         let cross_site = parse("https://other.test/redirect");
-        let initial = NetworkCookieRequestContext::top_level_navigation("GET");
+        let initial = NetworkCookieRequestContext::browser_ui_navigation("GET");
         let advanced = advance_cookie_request_context(initial, &original, &same_site, "GET");
         assert_eq!(
             advanced.site_context(),
@@ -1282,6 +1292,18 @@ mod tests {
                 .redirect_type,
             NetworkSameSiteRedirectType::CrossSiteRedirect
         );
+    }
+
+    #[test]
+    fn top_level_redirects_without_a_client_keep_the_default_same_site_context() {
+        let original = parse("https://example.test/start");
+        let target = parse("https://other.test/next");
+        let initial = NetworkCookieRequestContext::top_level_navigation("GET");
+        let initial_metadata = initial.site_context_metadata();
+        let advanced = advance_cookie_request_context(initial, &original, &target, "GET");
+
+        assert_eq!(advanced.site_context(), NetworkSiteContext::same_site());
+        assert_eq!(advanced.site_context_metadata(), initial_metadata);
     }
 
     #[test]
