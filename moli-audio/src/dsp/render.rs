@@ -41,6 +41,12 @@ pub enum Processor {
     Unsupported { generates_signal: bool },
 }
 
+impl Processor {
+    fn outputs_mono_when_inactive(&self) -> bool {
+        matches!(self, Self::ChannelMerger(_) | Self::Gain(_))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct InputConnection {
     pub source: usize,
@@ -56,13 +62,13 @@ pub struct Node {
 
 pub enum Observation {
     Waveform(Vec<f32>),
-    Gain(f32),
     OscillatorParameters([f32; 2]),
     ConstantSourceOffset(f32),
     BufferSource {
         parameters: Option<[f32; 2]>,
         ended_at: Option<usize>,
     },
+    Gain(f32),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -207,7 +213,7 @@ pub fn render(
     let order: Vec<_> = order.into_iter().filter(|&id| active[id]).collect();
     let track_activity = nodes
         .iter()
-        .any(|node| matches!(node.processor, Processor::ChannelMerger(_)));
+        .any(|node| node.processor.outputs_mono_when_inactive());
     let dynamic_channels = track_activity || nodes.iter().any(|node| {
         matches!(&node.processor, Processor::BufferSource(source) if source.channel_count() > 1)
     });
@@ -249,6 +255,7 @@ pub fn render(
         for &id in &order {
             let node = &mut nodes[id];
             let merger = matches!(node.processor, Processor::ChannelMerger(_));
+            let silence_when_inactive = node.processor.outputs_mono_when_inactive();
             if quantum_offset == 0 {
                 let quantum_end = start + frames.quantum;
                 let input_active = track_activity
@@ -278,6 +285,10 @@ pub fn render(
                         }
                         active_until[id] > start
                     }
+                    Processor::Gain(gain) => {
+                        gain.begin_quantum(start);
+                        input_active
+                    }
                     _ => input_active,
                 };
                 if track_activity && processing {
@@ -286,7 +297,7 @@ pub fn render(
                 if dynamic_channels && !matches!(node.processor, Processor::BufferSource(_)) {
                     let input_width = node.connected_width(&widths).max(silent_input_widths[id]);
                     widths[id] = node.channel_widths(input_width);
-                    if merger && !processing {
+                    if silence_when_inactive && !processing {
                         widths[id].output = Outputs::Bus(1);
                     }
                 }
@@ -296,7 +307,7 @@ pub fn render(
             for channel in &mut buffers[id][..output_width] {
                 channel[..block_length].fill(0.0);
             }
-            if merger && active_until[id] <= start {
+            if silence_when_inactive && active_until[id] <= start {
                 continue;
             }
             for connection in &node.inputs {
@@ -318,12 +329,6 @@ pub fn render(
             }
             let buffer = &mut buffers[id][..output_width];
             match &mut node.processor {
-                Processor::Gain(gain) => {
-                    if quantum_offset == 0 {
-                        gain.begin_quantum(start);
-                    }
-                    apply_gain(gain, start, end, buffer);
-                }
                 Processor::Oscillator(oscillator) => {
                     oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
                 }
@@ -340,6 +345,7 @@ pub fn render(
                 Processor::WaveShaper(shaper) => {
                     shaper.render(block_length, input_width, buffer);
                 }
+                Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
                 Processor::Analyser if end > history_start => {
                     let mut mono = [[0.0; BLOCK]];
                     mix(buffer, &mut mono, block_length, true);
@@ -372,9 +378,6 @@ pub fn render(
             Processor::Analyser if !samples.is_empty() => {
                 Some((id, Observation::Waveform(samples)))
             }
-            Processor::Gain(gain) if active[id] => {
-                Some((id, Observation::Gain(gain.current_value())))
-            }
             Processor::Oscillator(oscillator) if active[id] => Some((
                 id,
                 Observation::OscillatorParameters(oscillator.parameter_values()),
@@ -389,6 +392,12 @@ pub fn render(
                     ended_at: source.ended_at(frames.processing),
                 },
             )),
+            Processor::Gain(mut gain) => {
+                if !active[id] {
+                    gain.begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                }
+                Some((id, Observation::Gain(gain.current_value())))
+            }
             Processor::Compressor(compressor) if active[id] => Some((
                 id,
                 Observation::Compressor {
@@ -456,7 +465,7 @@ fn prepare(
             _ => !node.inputs.is_empty(),
         };
         if !active[id] {
-            if matches!(node.processor, Processor::ChannelMerger(_)) {
+            if node.processor.outputs_mono_when_inactive() {
                 widths[id].output = Outputs::Bus(1);
             }
             continue;
@@ -483,12 +492,12 @@ fn prepare(
             _ => 0,
         };
         storage_samples = storage_samples.saturating_add(retained);
-        if matches!(node.processor, Processor::Gain(_)) {
-            work_per_frame = work_per_frame.saturating_add(output);
-        }
         work_per_frame = work_per_frame
             .saturating_add(output)
             .saturating_add(input.saturating_mul(node.inputs.len()));
+        if matches!(node.processor, Processor::Gain(_)) {
+            work_per_frame = work_per_frame.saturating_add(output);
+        }
     }
     storage_samples = storage_samples.saturating_add(wave_tables.max_samples(waveforms));
     if storage_samples > MAX_PCM_SAMPLES

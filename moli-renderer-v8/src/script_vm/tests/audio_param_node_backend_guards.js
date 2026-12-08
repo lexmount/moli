@@ -5,6 +5,46 @@
     try { await callback(); rows.push({name, pass: true}); }
     catch (error) { rows.push({name, pass: false, message: String(error)}); }
   };
+  for (const rate of ['a-rate', 'k-rate']) {
+    await check('GainNode/automation/' + rate, async () => {
+      const context = new OfflineAudioContext(2, 384, 8192);
+      const buffer = context.createBuffer(2, context.length, context.sampleRate);
+      const levels = [0.5, -0.25];
+      levels.forEach((value, channel) => buffer.getChannelData(channel).fill(value));
+      const source = new AudioBufferSourceNode(context, {buffer});
+      const node = new GainNode(context, {gain: 0.5});
+      node.gain.automationRate = rate;
+      node.gain.setValueAtTime(-1, 144 / context.sampleRate);
+      node.gain.linearRampToValueAtTime(1, 208 / context.sampleRate);
+      source.connect(node).connect(context.destination);
+      source.start();
+      const rendered = await context.startRendering();
+      for (let channel = 0; channel < levels.length; ++channel) {
+        assert(rendered.getChannelData(channel).every((sample, frame) => {
+          const time = rate === 'k-rate' ? Math.floor(frame / 128) * 128 : frame;
+          const gain = time < 144 ? 0.5 : time < 208 ? -1 + (time - 144) / 32 : 1;
+          return sample === levels[channel] * gain;
+        }), 'gain follows the timeline on channel ' + channel);
+      }
+      assert(node.gain.value === 1, 'completion publishes the rendered gain');
+    });
+  }
+  await check('GainNode/inactive output has one channel', async () => {
+    const context = new OfflineAudioContext(2, 384, 8192);
+    const scheduled = new ConstantSourceNode(context, {offset: 0.5});
+    const constant = new ConstantSourceNode(context, {offset: 0.25});
+    const gain = new GainNode(context, {channelCount: 2, channelCountMode: 'explicit'});
+    const analyser = context.createAnalyser();
+    analyser.channelInterpretation = 'discrete';
+    scheduled.connect(gain).connect(analyser).connect(context.destination);
+    constant.connect(analyser);
+    scheduled.start(128 / context.sampleRate);
+    scheduled.stop(256 / context.sampleRate);
+    constant.start();
+    const rendered = await context.startRendering();
+    assert(rendered.getChannelData(1).every((sample, frame) => sample ===
+      (frame >= 128 && frame < 256 ? 0.5 : 0.25)), 'gain contributes two channels only while its input plays');
+  });
   for (const factory of ['createDelay', 'createStereoPanner']) {
     for (const automaticPull of [false, true]) {
       await check(factory + '/unsupported processing/' + automaticPull, async () => {
