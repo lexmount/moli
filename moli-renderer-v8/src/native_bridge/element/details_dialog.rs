@@ -13,6 +13,7 @@ use crate::{
 use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
 };
+use super::focus::focus_dialog_autofocus_target;
 use super::popover::close_open_auto_popovers;
 use super::reflection::set_dom_string_attribute_property_on_object;
 use super::toggle_event::queue_element_toggle_event;
@@ -472,6 +473,7 @@ pub(super) fn dialog_show_callback<'s>(
     }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, false);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
+    focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
 
 pub(super) fn dialog_show_modal_callback<'s>(
@@ -506,6 +508,7 @@ pub(super) fn dialog_show_modal_callback<'s>(
     }
     dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
+    focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
 
 pub(super) fn dialog_close_callback<'s>(

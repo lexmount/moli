@@ -278,6 +278,7 @@ impl DocumentRuntime {
         self.script_lifecycle.clear_for_document_replacement();
         self.post_parse_schedule_invalidated = true;
         self.dom_content_loaded_dispatched = false;
+        self.autofocus_processed = false;
         self.pending_inspector_issues.clear();
         self.quirks_mode_issue_reported = false;
         self.document_write_script_preload_scanner = None;
@@ -374,6 +375,14 @@ impl DocumentRuntime {
     ) {
         self.script_lifecycle
             .disarm_main_parser_deferred_scripts(owner);
+    }
+
+    pub(crate) fn autofocus_processed(&self) -> bool {
+        self.autofocus_processed
+    }
+
+    pub(crate) fn mark_autofocus_processed(&mut self) {
+        self.autofocus_processed = true;
     }
 
     pub(crate) fn note_dom_content_loaded_dispatched(&mut self) {
