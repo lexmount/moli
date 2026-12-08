@@ -26,23 +26,6 @@ const TRACKS: &str = "__moliSourceBufferTracks";
 const MAX_APPEND_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaSource, enumerable)]
-struct SourcePrototype {
-    #[webapi(accessor_property, resolved_getter = source_state)]
-    ready_state: (),
-    #[webapi(accessor_property, resolved_getter = duration, resolved_setter = set_duration)]
-    duration: (),
-    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceopen"))]
-    onsourceopen: (),
-    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceclose"))]
-    onsourceclose: (),
-    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceended"))]
-    onsourceended: (),
-    #[webapi(method, length = 1, resolved_callback = add_source_buffer)]
-    add_source_buffer: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SourceBuffer, enumerable)]
 struct BufferPrototype {
     #[webapi(accessor_property, resolved_getter = updating)]
@@ -89,25 +72,9 @@ pub(super) fn install<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     name: &str,
 ) {
-    match name {
-        "MediaSource" => SourcePrototype::initialize_prototype_template(
-            scope,
-            template.prototype_template(scope),
-        ),
-        "SourceBuffer" => BufferPrototype::initialize_prototype_template(
-            scope,
-            template.prototype_template(scope),
-        ),
-        _ => {}
+    if name == "SourceBuffer" {
+        BufferPrototype::initialize_prototype_template(scope, template.prototype_template(scope));
     }
-}
-
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated media-source receiver")
 }
 
 pub(super) fn media_source_object<'s>(
@@ -212,7 +179,7 @@ fn source_attachment<'s>(
         .then_some((host, media))
 }
 
-fn source_state<'s>(
+pub(super) fn ready_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -223,7 +190,7 @@ fn source_state<'s>(
     rv.set(v8str(scope, state).into());
 }
 
-fn duration<'s>(
+pub(super) fn duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -236,7 +203,7 @@ fn duration<'s>(
     rv.set_double(duration);
 }
 
-fn set_duration<'s>(
+pub(super) fn set_duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -277,7 +244,7 @@ fn invalid_state(scope: &mut v8::PinScope<'_, '_>) {
     );
 }
 
-fn add_source_buffer<'s>(
+pub(super) fn add_source_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,

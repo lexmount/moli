@@ -1,13 +1,17 @@
-//! MediaSource's initial closed state. Attachment, source buffers and decoding
-//! require a media backend; this frontend does not synthesize an open source.
+//! MediaSource bindings shared with the optional playback backend.
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+use super::media_source_playback::{add_source_buffer, duration, ready_state, set_duration};
 use super::{constructors::throw_dom_exception_value, media_queries};
 use crate::{
     util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8str},
     web_api_interfaces, webidl,
 };
-use moli_web_mime::is_media_source_type_supported;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 pub(crate) mod source_buffer_list;
 mod state;
@@ -19,25 +23,25 @@ const ACTIVE_SOURCE_BUFFERS: &str = "__moliMediaSourceActiveBuffers";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaSource, enumerable)]
 struct MediaSourcePrototype {
-    #[webapi(accessor_property, getter = buffers, data = v8str(scope, SOURCE_BUFFERS))]
+    #[webapi(accessor_property, resolved_getter = buffers, data = v8str(scope, SOURCE_BUFFERS))]
     source_buffers: (),
-    #[webapi(accessor_property, getter = buffers, data = v8str(scope, ACTIVE_SOURCE_BUFFERS))]
+    #[webapi(accessor_property, resolved_getter = buffers, data = v8str(scope, ACTIVE_SOURCE_BUFFERS))]
     active_source_buffers: (),
-    #[webapi(accessor_property, getter = ready_state)]
+    #[webapi(accessor_property, resolved_getter = ready_state)]
     ready_state: (),
-    #[webapi(accessor_property, getter = duration, setter = set_duration)]
+    #[webapi(accessor_property, resolved_getter = duration, resolved_setter = set_duration)]
     duration: (),
-    #[webapi(accessor_property, getter = handler_getter, setter = handler_setter, data = v8str(scope, "sourceopen"))]
+    #[webapi(accessor_property, resolved_getter = handler_getter, resolved_setter = handler_setter, data = v8str(scope, "sourceopen"))]
     onsourceopen: (),
-    #[webapi(accessor_property, getter = handler_getter, setter = handler_setter, data = v8str(scope, "sourceended"))]
+    #[webapi(accessor_property, resolved_getter = handler_getter, resolved_setter = handler_setter, data = v8str(scope, "sourceended"))]
     onsourceended: (),
-    #[webapi(accessor_property, getter = handler_getter, setter = handler_setter, data = v8str(scope, "sourceclose"))]
+    #[webapi(accessor_property, resolved_getter = handler_getter, resolved_setter = handler_setter, data = v8str(scope, "sourceclose"))]
     onsourceclose: (),
-    #[webapi(method, length = 1, callback = add_source_buffer)]
+    #[webapi(method, length = 1, resolved_callback = add_source_buffer)]
     add_source_buffer: (),
     #[webapi(method, length = 1, callback = remove_source_buffer)]
     remove_source_buffer: (),
-    #[webapi(method, length = 0, callback = end_of_stream)]
+    #[webapi(method, length = 0, resolved_callback = end_of_stream)]
     end_of_stream: (),
     #[webapi(method, length = 2, callback = set_live_seekable_range)]
     set_live_seekable_range: (),
@@ -45,6 +49,11 @@ struct MediaSourcePrototype {
     clear_live_seekable_range: (),
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaSource.duration")]
 struct DurationArgs {
@@ -52,6 +61,11 @@ struct DurationArgs {
     value: f64,
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaSource.addSourceBuffer")]
 struct AddArgs {
@@ -122,19 +136,13 @@ pub(in crate::context_bootstrap) fn install_media_source_template_bindings<'s>(
     }
 }
 
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, receiver).expect("MSE receiver was validated")
-}
-
 fn buffers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let slot = args.data().to_rust_string_lossy(scope);
     if let Some(list) = get_private_object(scope, source, &slot) {
         rv.set(list.into());
@@ -162,16 +170,28 @@ fn buffers<'s>(
     rv.set(list.into());
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn ready_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    _instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     rv.set(v8str(scope, "closed").into());
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn duration<'s>(
     _scope: &mut v8::PinScope<'s, '_>,
+    _instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -182,8 +202,14 @@ fn closed_error(scope: &mut v8::PinScope<'_, '_>) {
     throw_dom_exception_value(scope, "The MediaSource is not open.", "InvalidStateError");
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn set_duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    _instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -200,8 +226,14 @@ fn set_duration<'s>(
     closed_error(scope);
 }
 
+#[cfg(not(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+)))]
 fn add_source_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    _instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -210,7 +242,7 @@ fn add_source_buffer<'s>(
     };
     if parsed.media_type.is_empty() {
         throw_type_error(scope, "Source buffer type must not be empty.");
-    } else if !is_media_source_type_supported(&parsed.media_type) {
+    } else if !moli_web_mime::is_media_source_type_supported(&parsed.media_type) {
         throw_dom_exception_value(
             scope,
             "Unsupported source buffer type.",
@@ -239,6 +271,7 @@ fn remove_source_buffer<'s>(
 
 fn end_of_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    _instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -251,7 +284,7 @@ fn end_of_stream<'s>(
         target_pointer_width = "64"
     ))]
     {
-        let source = target(scope, args.this());
+        let source = _instance.target();
         super::media_source_playback::end_of_stream(scope, source);
     }
     #[cfg(not(all(
@@ -284,10 +317,11 @@ fn clear_live_seekable_range<'s>(
 
 fn handler_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = target(scope, args.this());
+    let object = instance.target();
     let event = args.data().to_rust_string_lossy(scope);
     rv.set(
         get_private_value(scope, object, handler_slot(&event))
@@ -297,10 +331,11 @@ fn handler_getter<'s>(
 
 fn handler_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = target(scope, args.this());
+    let object = instance.target();
     let event = args.data().to_rust_string_lossy(scope);
     let slot = handler_slot(&event);
     media_queries::simple_object_event_set_handler(

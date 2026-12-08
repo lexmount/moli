@@ -1,7 +1,7 @@
 //! Native indexed SourceBufferList. The backing array is private; indexed writes
 //! follow Web IDL's readonly indexed getter rules, including unsupported indices.
 
-use super::{handler_getter, handler_setter, target};
+use super::{handler_getter, handler_setter};
 use crate::{
     context_bootstrap::shared,
     util::{get_private_object, v8str},
@@ -28,11 +28,11 @@ struct ListObject<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SourceBufferList, enumerable)]
 struct ListPrototype {
-    #[webapi(accessor_property, getter = length)]
+    #[webapi(accessor_property, resolved_getter = length)]
     length: (),
-    #[webapi(accessor_property, getter = handler_getter, setter = handler_setter, data = v8str(scope, "addsourcebuffer"))]
+    #[webapi(accessor_property, resolved_getter = handler_getter, resolved_setter = handler_setter, data = v8str(scope, "addsourcebuffer"))]
     onaddsourcebuffer: (),
-    #[webapi(accessor_property, getter = handler_getter, setter = handler_setter, data = v8str(scope, "removesourcebuffer"))]
+    #[webapi(accessor_property, resolved_getter = handler_getter, resolved_setter = handler_setter, data = v8str(scope, "removesourcebuffer"))]
     onremovesourcebuffer: (),
     #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
     iterator: (),
@@ -92,9 +92,8 @@ pub(crate) fn build<'s>(
 
 fn values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
+    object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    let object = target(scope, receiver);
     get_private_object(scope, object, VALUES)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .expect("SourceBufferList retains its backing array")
@@ -113,10 +112,11 @@ fn item<'s>(
 
 fn length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_uint32(values(scope, args.this()).length());
+    rv.set_uint32(values(scope, instance.target()).length());
 }
 
 fn indexed_getter<'s>(
