@@ -2,6 +2,7 @@ use super::{
     adoption::TreeAdoptionPlan,
     live_ranges::LiveRangePreInsertPlan,
     node_iterators::NodeIteratorRemovalPlan,
+    policy::TreeMutationSideEffectSource,
     resources::{ImageRelevantMutationPlan, InsertionSubtreePlan, MediaRelevantMutationPlan},
 };
 use crate::{
@@ -91,6 +92,7 @@ impl DocumentRuntime {
         parent: DomHandle,
         insertion_roots: &'a [DomHandle],
         host_ptr: *mut PageScriptHost,
+        source: TreeMutationSideEffectSource,
         options: TreeInsertionPlanOptions,
     ) -> TreeInsertionPlan<'a> {
         let live_range_plan = if unsafe { &mut *host_ptr }.live_ranges_is_empty() {
@@ -125,7 +127,8 @@ impl DocumentRuntime {
         let option_selectedness_before_insert = (options.selectedness_policy.captures()
             && subtree_plan.may_have_options)
             .then(|| self.option_selectedness_before_insert(insertion_roots));
-        let adoption = self.tree_adoption_plan_before_insert(host_ptr, insertion_roots, parent);
+        let adoption =
+            self.tree_adoption_plan_before_insert(host_ptr, insertion_roots, parent, source);
         let lifecycle_connected_roots_before_insert: Vec<DomHandle> = insertion_roots
             .iter()
             .copied()
