@@ -187,19 +187,41 @@ impl PageScriptHost {
         id: MediaLoadSequenceId,
         successful: bool,
     ) -> Option<PendingMediaLoadTerminalFollowup> {
-        let pending = self.pending_media_load_sequences.get_mut(&media_handle)?;
-        if pending.id != id || pending.network_state != PendingMediaLoadNetworkState::Unbound {
-            return None;
-        }
-        pending.network_state = if successful {
+        let state = if successful {
             PendingMediaLoadNetworkState::Ready
         } else {
             PendingMediaLoadNetworkState::Failed
         };
+        self.resolve_pending_media_load_local_resource(media_handle, id, state)
+    }
+
+    pub(crate) fn skip_pending_media_load_local_resource_if_matches(
+        &mut self,
+        media_handle: DomHandle,
+        id: MediaLoadSequenceId,
+    ) -> Option<PendingMediaLoadTerminalFollowup> {
+        self.resolve_pending_media_load_local_resource(
+            media_handle,
+            id,
+            PendingMediaLoadNetworkState::PolicySkipped,
+        )
+    }
+
+    fn resolve_pending_media_load_local_resource(
+        &mut self,
+        media_handle: DomHandle,
+        id: MediaLoadSequenceId,
+        state: PendingMediaLoadNetworkState,
+    ) -> Option<PendingMediaLoadTerminalFollowup> {
+        let pending = self.pending_media_load_sequences.get_mut(&media_handle)?;
+        if pending.id != id || pending.network_state != PendingMediaLoadNetworkState::Unbound {
+            return None;
+        }
+        pending.network_state = state;
         tracing::debug!(
             media = media_handle.index(),
             sequence = id.get(),
-            successful,
+            ?state,
             "completed local media resource for lifecycle sequence"
         );
         pending_media_load_terminal_followup(pending)
@@ -451,7 +473,9 @@ fn pending_media_load_terminal_followup(
         return None;
     }
     let followup = match pending.network_state {
-        PendingMediaLoadNetworkState::Ready => PendingMediaLoadTerminalFollowup::Ready,
+        PendingMediaLoadNetworkState::Ready | PendingMediaLoadNetworkState::PolicySkipped => {
+            PendingMediaLoadTerminalFollowup::Ready
+        }
         PendingMediaLoadNetworkState::Failed => PendingMediaLoadTerminalFollowup::Failed,
         PendingMediaLoadNetworkState::Unbound | PendingMediaLoadNetworkState::Pending(_) => {
             return None;

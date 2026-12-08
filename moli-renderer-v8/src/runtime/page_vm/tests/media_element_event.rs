@@ -409,10 +409,10 @@ async fn media_canplaythrough_runs_in_a_separate_owned_task_after_canplay_microt
         page.vm_mut().eval(r#"
 globalThis.mediaEvents = [];
 globalThis.media = document.createElement('video');
-for (const type of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough']) {
+for (const type of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'progress', 'suspend']) {
   media.addEventListener(type, event => {
     mediaEvents.push(type + ':' + media.readyState);
-    if (type === 'canplay' || type === 'canplaythrough') {
+    if (type === 'canplay' || type === 'canplaythrough' || type === 'progress') {
       Promise.resolve().then(() => mediaEvents.push(type + '-microtask'));
     }
   });
@@ -433,6 +433,16 @@ media.src = canplaythroughVideoFixture;
             "loadstart:0|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask|canplaythrough:4|canplaythrough-microtask");
         assert_eq!(page.vm_mut().eval("media.paused && media.networkState === 1")?, "true");
         assert!(page.vm().has_ready_timeout(), "canplaythrough must not consume timers");
+        for expected in [
+            "canplaythrough-microtask|progress:4|progress-microtask",
+            "progress:4|progress-microtask|suspend:4",
+        ] {
+            let completion = page.claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MediaElementEvent,
+            ).expect("completed resource queues progress and suspend");
+            page.run_claimed_selected_page_task_for_test(completion, &loader).await?;
+            assert_eq!(page.vm_mut().eval("mediaEvents.slice(-3).join('|')")?, expected);
+        }
         assert!(page.claim_exact_selected_page_task_for_test(
             PageSelectedTaskTestSelector::MediaElementEvent,
         ).is_none(), "the terminal phase must finish the load sequence exactly once");
@@ -533,6 +543,8 @@ media.oncanplay = () => {
   }
 };
 media.oncanplaythrough = () => replacedMediaEvents.push('canplaythrough');
+media.onprogress = () => replacedMediaEvents.push('progress');
+media.onsuspend = () => replacedMediaEvents.push('suspend');
 document.body.append(media);
 media.src = canplaythroughVideoFixture;
 "#,
@@ -567,6 +579,19 @@ media.src = canplaythroughVideoFixture;
             page.vm_mut().eval("replacedMediaEvents.join('|')")?,
             "canplay|canplay|canplaythrough"
         );
+        for _ in 0..2 {
+            let completion = page
+                .claim_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::MediaElementEvent,
+                )
+                .expect("only the replacement load has download notifications");
+            page.run_claimed_selected_page_task_for_test(completion, &loader)
+                .await?;
+        }
+        assert_eq!(
+            page.vm_mut().eval("replacedMediaEvents.join('|')")?,
+            "canplay|canplay|canplaythrough|progress|suspend"
+        );
         assert!(
             page.claim_exact_selected_page_task_for_test(
                 PageSelectedTaskTestSelector::MediaElementEvent,
@@ -598,7 +623,7 @@ document.body.append(media);
 media.src = canplaythroughVideoFixture;
 "#,
         )?;
-        run_video_load_turns(&mut page, &loader, 5).await?;
+        run_video_load_turns(&mut page, &loader, 7).await?;
 
         for replace_src in [
             "media.src = media.getAttribute('src')",
@@ -616,7 +641,7 @@ media.src = canplaythroughVideoFixture;
                 "true",
                 "{replace_src} should stop playback immediately",
             );
-            run_video_load_turns(&mut page, &loader, 5).await?;
+            run_video_load_turns(&mut page, &loader, 7).await?;
             assert_eq!(
                 page.vm_mut()
                     .eval("media.paused && media.matches(':paused')")?,
