@@ -592,7 +592,16 @@ fn dispatch_pending_text_control_change_if_needed(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
-    let committed_value = unsafe { &mut *runtime_ptr }.take_text_control_change_commit(handle);
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_some_and(Element::user_validity_pending)
+    {
+        runtime.set_user_validity(handle, true);
+    }
+    let committed_value = runtime.take_text_control_change_commit(handle);
     let Some(committed_value) = committed_value else {
         return;
     };

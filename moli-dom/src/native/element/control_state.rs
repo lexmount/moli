@@ -139,12 +139,20 @@ struct ExplicitElementReferenceState {
     references_by_attribute: HashMap<String, Vec<NativeNodeId>>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum UserValidity {
+    #[default]
+    Initial,
+    Pending,
+    Committed,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ElementControlState {
     input_value: Option<DomStringValue>,
     input_value_dirty: bool,
     input_value_user_edited: bool,
-    pub(super) user_validity: bool,
+    user_validity: UserValidity,
     input_bad_input: bool,
     datalist_text_decoration_initial_value_dirty: Option<bool>,
     autofilled: bool,
@@ -365,6 +373,14 @@ impl ElementControlState {
 
     pub fn input_value_user_edited(&self) -> bool {
         self.input_value_user_edited
+    }
+
+    pub(super) fn user_validity(&self) -> bool {
+        self.user_validity == UserValidity::Committed
+    }
+
+    pub(super) fn user_validity_pending(&self) -> bool {
+        self.user_validity == UserValidity::Pending
     }
 
     pub fn input_bad_input(&self) -> bool {
@@ -617,6 +633,20 @@ impl ElementControlState {
         }
         self.autofilled = autofilled;
         true
+    }
+
+    pub(super) fn set_user_validity(&mut self, user_validity: bool) {
+        self.user_validity = if user_validity {
+            UserValidity::Committed
+        } else {
+            UserValidity::Initial
+        };
+    }
+
+    pub(super) fn mark_user_validity_pending(&mut self) {
+        if self.user_validity == UserValidity::Initial {
+            self.user_validity = UserValidity::Pending;
+        }
     }
 
     fn set_input_value_with_state(
