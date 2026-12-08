@@ -1194,6 +1194,81 @@ fn moving_first_legend_updates_form_disabled_callbacks_in_both_fieldsets() {
 }
 
 #[test]
+fn form_associated_custom_element_upgrade_updates_constraint_styles() {
+    let mut vm = new_storage_html_test_vm("https://form-upgrade.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.body.innerHTML = `
+    <style>
+      x-constraint:valid { --constraint: valid; }
+      x-constraint:invalid { --constraint: invalid; }
+      #owner:invalid { --owner: invalid; }
+      #group:has(> x-constraint:disabled) { --group: disabled; }
+    </style>
+    <form id="owner">
+      <fieldset id="group" disabled>
+        <legend><x-constraint id="legend-control"></x-constraint></legend>
+        <x-constraint id="disabled-control" contenteditable></x-constraint>
+      </fieldset>
+    </form>
+    <x-constraint id="external-control" form="owner"></x-constraint>
+  `;
+  const form = document.getElementById("owner");
+  const fieldset = document.getElementById("group");
+  const legend = document.getElementById("legend-control");
+  const disabled = document.getElementById("disabled-control");
+  const external = document.getElementById("external-control");
+  const style = (element, property) => getComputedStyle(element).getPropertyValue(property);
+  if (style(legend, "--constraint") || style(disabled, "--constraint") ||
+      style(external, "--constraint") || style(form, "--owner") ||
+      style(fieldset, "--group")) {
+    throw new Error("Unupgraded elements affect form constraint styles");
+  }
+  customElements.define("x-constraint", class extends HTMLElement {
+    static formAssociated = true;
+    constructor() {
+      super();
+      this.internals = this.attachInternals();
+      if (this !== legend) this.internals.setValidity({ valueMissing: true }, "Required");
+      style(this, "--constraint");
+    }
+  });
+  if (!legend.internals.willValidate || !legend.matches(":valid:enabled") ||
+      style(legend, "--constraint") !== "valid" ||
+      !disabled.matches(":disabled:read-write") || style(disabled, "--constraint") ||
+      style(fieldset, "--group") !== "disabled" ||
+      style(external, "--constraint") !== "invalid" ||
+      style(form, "--owner") !== "invalid") {
+    throw new Error("Upgrade did not update form constraint styles");
+  }
+  external.removeAttribute("form");
+  if (style(form, "--owner")) {
+    throw new Error("Removing an invalid control's association did not restyle the form");
+  }
+  external.setAttribute("form", "owner");
+  if (style(form, "--owner") !== "invalid") {
+    throw new Error("Restoring an invalid control's association did not restyle the form");
+  }
+  external.internals.setValidity({});
+  if (style(form, "--owner") || style(external, "--constraint") !== "valid") {
+    throw new Error("Clearing an external control did not update its owner's style");
+  }
+  fieldset.disabled = false;
+  if (style(fieldset, "--group") || style(disabled, "--constraint") !== "invalid" ||
+      style(form, "--owner") !== "invalid") {
+    throw new Error("Enabling the fieldset did not update descendant constraint styles");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("custom element upgrade and validity styles");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_associated_custom_element_validation_participates_in_forms() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
 

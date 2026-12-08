@@ -1,6 +1,6 @@
 use crate::dom::{
     custom_elements::is_valid_custom_element_name as is_valid_dom_custom_element_name,
-    native::{CustomElementState, DomStringValue, Node},
+    native::{CustomElementState, DomStringValue, Element, Node},
 };
 use dom::ElementState as StyloElementState;
 
@@ -29,30 +29,52 @@ pub(super) fn set_dom_custom_element_state(
     handle: DomHandle,
     state: CustomElementState,
 ) {
-    let old_style_state = unsafe { &*host_ptr }.retained_current_element_state(handle);
-    let was_defined = unsafe { &*host_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(custom_element_state_matches_defined_pseudo);
-    let changed = unsafe { &mut *host_ptr }
-        .dom_host_mut()
-        .set_custom_element_state(handle, state);
-    if changed {
-        unsafe { &mut *host_ptr }.note_style_subtree_context_change(handle);
-        let is_defined = unsafe { &*host_ptr }
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(custom_element_state_matches_defined_pseudo);
-        if was_defined != is_defined {
-            unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
-                handle,
-                StyloElementState::DEFINED,
-                old_style_state,
-            );
-        }
+    let host = unsafe { &*host_ptr };
+    let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
+        return;
+    };
+    let old_style_state = host.retained_current_element_state(handle);
+    let was_defined = custom_element_state_matches_defined_pseudo(element);
+    let was_form_associated = element.is_form_associated_custom_element();
+    let form_associated = state == CustomElementState::Custom
+        && host
+            .custom_elements_for_node_handle(handle)
+            .and_then(|store| store.definition_for_handle(host_ptr, handle))
+            .is_some_and(|definition| definition.form_associated);
+    let validity = element.internals_form_validity();
+    let container_states = if was_form_associated != form_associated {
+        host.retained_old_states_for_validity_container_change(handle)
+    } else {
+        Vec::new()
+    };
+    let host = unsafe { &mut *host_ptr };
+    if form_associated {
+        host.dom_host_mut()
+            .set_internals_form_validity(handle, validity);
     }
+    let changed = host.dom_host_mut().set_custom_element_state(handle, state);
+    let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
+        return;
+    };
+    let form_association_changed =
+        was_form_associated != element.is_form_associated_custom_element();
+    if !changed && !form_association_changed {
+        return;
+    }
+    let mut states = StyloElementState::empty();
+    if was_defined != custom_element_state_matches_defined_pseudo(element) {
+        states |= StyloElementState::DEFINED;
+    }
+    if form_association_changed {
+        states |= StyloElementState::ENABLED
+            | StyloElementState::DISABLED
+            | StyloElementState::VALIDITY_STATES;
+    }
+    host.note_style_subtree_context_change(handle);
+    if !states.is_empty() {
+        host.note_element_state_style_activity_with_old_state(handle, states, old_style_state);
+    }
+    host.invalidate_validity_snapshots(container_states);
 }
 
 fn custom_element_state_matches_defined_pseudo(element: &crate::dom::native::Element) -> bool {
@@ -133,6 +155,12 @@ pub(crate) fn is_form_associated_custom_element_handle(
     let Some(node) = host.dom_host().node(handle) else {
         return false;
     };
+    if node
+        .as_element()
+        .is_some_and(Element::is_form_associated_custom_element)
+    {
+        return true;
+    }
     let Some(local_name) = node.local_name() else {
         return false;
     };

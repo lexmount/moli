@@ -2845,12 +2845,32 @@ impl PageScriptHost {
         }
     }
 
-    fn retained_old_states_for_validity_container_change(
+    pub(crate) fn set_internals_form_validity(
+        &mut self,
+        handle: DomHandle,
+        validity: moli_dom::forms::FormControlValidity,
+    ) {
+        let old_state = self.retained_current_element_state(handle);
+        let containers = self.retained_old_states_for_validity_container_change(handle);
+        if self
+            .dom_host_mut()
+            .set_internals_form_validity(handle, validity)
+        {
+            self.note_element_state_style_activity_with_old_state(
+                handle,
+                StyloElementState::VALIDITY_STATES,
+                old_state,
+            );
+            self.invalidate_validity_snapshots(containers);
+        }
+    }
+
+    pub(crate) fn retained_old_states_for_validity_container_change(
         &self,
         handle: DomHandle,
     ) -> Vec<(DomHandle, StyloElementState)> {
         let mut containers = Vec::new();
-        if let Some(form) = self.dom_host().form_control_owner(handle) {
+        if let Some(form) = super::super::element::form_associated_form_owner(self, handle) {
             push_unique_handle(&mut containers, form);
         }
         let mut current = self.dom_host().parent_node(handle);

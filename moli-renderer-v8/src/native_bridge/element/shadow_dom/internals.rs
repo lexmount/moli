@@ -2,7 +2,7 @@ use crate::{
     context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_prototype,
     custom_elements,
     document_runtime::DomHandle,
-    dom::native::Node,
+    dom::native::{DomStringValue, Node},
     native_bridge::{
         PageScriptHost, collections,
         identity::{CollectionKind, LiveCollectionQueryKind},
@@ -10,7 +10,8 @@ use crate::{
     snapshot_form_data_value,
     util::{
         get_private_object, get_private_value, set_private_value, string_from_utf16_units_lossy,
-        throw_type_error, v8_string, v8_value_to_dom_string_u16, v8str,
+        throw_type_error, v8_string, v8_string_from_dom_string_value, v8_value_to_dom_string_u16,
+        v8str,
     },
     webidl_iterator::{
         SetlikeWebIdlIteratorKind, SetlikeWebIdlIteratorMethod, call_setlike_webidl_for_each,
@@ -18,8 +19,7 @@ use crate::{
     },
 };
 use crate::{web_api_interfaces, webidl};
-use dom::ElementState as StyloElementState;
-use moli_dom::forms::FormControlValidity;
+use moli_dom::forms::{FormControlValidity, normalize_textarea_dom_string_value};
 use moli_webapi::validity_state::{
     ValidityStateDeclaration, ValidityStateFlagsUpdateDeclaration,
     ValidityStateValidUpdateDeclaration,
@@ -32,7 +32,7 @@ use super::super::super::{
     throw_dom_exception,
 };
 use super::super::form_associated_form_owner;
-use super::super::forms::{dispatch_invalid_event, form_control_is_effectively_disabled};
+use super::super::forms::dispatch_invalid_event;
 use super::super::reflection::property_dom_string_utf16_value;
 use super::super::{
     AriaElementReferenceValue, aria_element_reference_is_singular, aria_element_reference_result,
@@ -612,15 +612,17 @@ pub(crate) fn element_internals_form_value_for_target<'s>(
     get_private_value(scope, internals, ELEMENT_INTERNALS_FORM_VALUE_SLOT)
 }
 
-pub(crate) fn element_internals_validity_for_target_handle<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
+pub(crate) fn element_internals_validity_for_target_handle(
+    runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> FormControlValidity {
-    let Some(internals) = element_internals_for_target_handle(scope, runtime_ptr, handle) else {
-        return FormControlValidity::default();
-    };
-    validity_state_from_internals(scope, internals)
+    runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .map_or_else(FormControlValidity::default, |element| {
+            element.internals_form_validity()
+        })
 }
 
 pub(crate) fn element_internals_validation_message_for_target_handle(
@@ -1139,27 +1141,26 @@ fn element_internals_set_validity_callback<'s>(
             return;
         }
     };
-    let valid = ![
-        flags.value_missing,
-        flags.type_mismatch,
-        flags.pattern_mismatch,
-        flags.too_long,
-        flags.too_short,
-        flags.range_underflow,
-        flags.range_overflow,
-        flags.step_mismatch,
-        flags.bad_input,
-        flags.custom_error,
-    ]
-    .into_iter()
-    .any(|enabled| enabled);
+    let native_flags = FormControlValidity {
+        value_missing: flags.value_missing,
+        type_mismatch: flags.type_mismatch,
+        pattern_mismatch: flags.pattern_mismatch,
+        too_long: flags.too_long,
+        too_short: flags.too_short,
+        range_underflow: flags.range_underflow,
+        range_overflow: flags.range_overflow,
+        step_mismatch: flags.step_mismatch,
+        bad_input: flags.bad_input,
+        custom_error: flags.custom_error,
+    };
+    let valid = native_flags.valid();
     let message = if args.get(1).is_undefined() {
-        Vec::new()
+        DomStringValue::default()
     } else {
         let Some(units) = v8_value_to_dom_string_u16(scope, args.get(1), false) else {
             return;
         };
-        units.into_vec()
+        DomStringValue::from_utf16(units.as_slice())
     };
     if !valid && message.is_empty() {
         throw_type_error(
@@ -1174,16 +1175,13 @@ fn element_internals_set_validity_callback<'s>(
     let message = if valid {
         v8str(scope, "")
     } else {
-        let normalized = normalize_validation_message(message);
-        let Some(message) =
-            v8::String::new_from_two_byte(scope, &normalized, v8::NewStringType::Normal)
-        else {
+        let normalized = normalize_textarea_dom_string_value(&message);
+        let Some(message) = v8_string_from_dom_string_value(scope, &normalized) else {
             return;
         };
         message
     };
-
-    let old_state = unsafe { &*runtime_ptr }.retained_current_element_state(handle);
+    unsafe { &mut *runtime_ptr }.set_internals_form_validity(handle, native_flags);
     let validity = ensure_validity_object(scope, args.this());
     let _ = flags.initialize(scope, validity);
     let _ = ValidityStateValidUpdateDeclaration::new(valid).initialize(scope, validity);
@@ -1193,28 +1191,7 @@ fn element_internals_set_validity_callback<'s>(
         ELEMENT_INTERNALS_VALIDATION_MESSAGE_SLOT,
         message.into(),
     );
-    unsafe { &mut *runtime_ptr }.note_element_state_style_activity_with_old_state(
-        handle,
-        StyloElementState::VALIDITY_STATES,
-        old_state,
-    );
     rv.set_undefined();
-}
-
-fn normalize_validation_message(message: Vec<u16>) -> Vec<u16> {
-    let mut units = message.into_iter().peekable();
-    let mut normalized = Vec::with_capacity(units.len());
-    while let Some(unit) = units.next() {
-        if unit == u16::from(b'\r') {
-            if units.peek() == Some(&u16::from(b'\n')) {
-                units.next();
-            }
-            normalized.push(u16::from(b'\n'));
-        } else {
-            normalized.push(unit);
-        }
-    }
-    normalized
 }
 
 fn element_internals_form_getter_callback<'s>(
@@ -1286,8 +1263,9 @@ fn element_internals_check_validity_callback<'s>(
     let Some((runtime_ptr, handle)) = ensure_form_associated_target(scope, args.this()) else {
         return;
     };
-    let is_valid = !internals_will_validate(unsafe { &*runtime_ptr }, handle)
-        || validity_state_from_internals(scope, args.this()).valid();
+    let runtime = unsafe { &*runtime_ptr };
+    let is_valid = !internals_will_validate(runtime, handle)
+        || element_internals_validity_for_target_handle(runtime, handle).valid();
     if !is_valid {
         dispatch_invalid_event(scope, runtime_ptr, handle);
     }
@@ -1343,35 +1321,6 @@ fn ensure_validity_object<'s>(
         validity.into(),
     );
     validity
-}
-
-fn validity_state_from_internals<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    internals: v8::Local<'s, v8::Object>,
-) -> FormControlValidity {
-    let validity = ensure_validity_object(scope, internals);
-    FormControlValidity {
-        value_missing: validity_bool_property(scope, validity, "valueMissing"),
-        type_mismatch: validity_bool_property(scope, validity, "typeMismatch"),
-        pattern_mismatch: validity_bool_property(scope, validity, "patternMismatch"),
-        too_long: validity_bool_property(scope, validity, "tooLong"),
-        too_short: validity_bool_property(scope, validity, "tooShort"),
-        range_underflow: validity_bool_property(scope, validity, "rangeUnderflow"),
-        range_overflow: validity_bool_property(scope, validity, "rangeOverflow"),
-        step_mismatch: validity_bool_property(scope, validity, "stepMismatch"),
-        bad_input: validity_bool_property(scope, validity, "badInput"),
-        custom_error: validity_bool_property(scope, validity, "customError"),
-    }
-}
-
-fn validity_bool_property<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    validity: v8::Local<'s, v8::Object>,
-    property: &'static str,
-) -> bool {
-    validity
-        .get(scope, v8str(scope, property).into())
-        .is_some_and(|value| value.boolean_value(scope))
 }
 
 fn validate_set_validity_anchor(
@@ -1458,26 +1407,8 @@ fn shadow_including_tree_contains(
 }
 
 fn internals_will_validate(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return false;
-    };
-    if form_control_is_effectively_disabled(runtime, handle) || element.has_attribute("readonly") {
-        return false;
-    }
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        let Some(parent_element) = runtime.dom_host().node(parent).and_then(Node::as_element)
-        else {
-            current = runtime.dom_host().parent_node(parent);
-            continue;
-        };
-        if parent_element.is_html_element("datalist")
-            || (parent_element.is_html_element("fieldset")
-                && parent_element.has_attribute("disabled"))
-        {
-            return false;
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    true
+    runtime
+        .dom_host()
+        .dom()
+        .form_associated_custom_element_will_validate(handle)
 }
