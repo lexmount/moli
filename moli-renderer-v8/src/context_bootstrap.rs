@@ -482,7 +482,8 @@ pub(crate) use self::message_ports::{
     new_disconnected_message_port_object,
 };
 pub(crate) use self::microtask_checkpoint::{
-    install_agent_microtask_checkpoint_tasks, run_end_of_microtask_checkpoint_tasks,
+    ignore_popup_destructive_writes_until_checkpoint, install_agent_microtask_checkpoint_tasks,
+    run_end_of_microtask_checkpoint_tasks,
 };
 pub(crate) use self::navigation_bootstrap::{
     install_window_location_history_navigation_runtime_state,
