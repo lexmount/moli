@@ -1,4 +1,4 @@
-use super::insertion_plan::TreeInsertionPlan;
+use super::{insertion_plan::TreeInsertionPlan, policy::TreeMutationSideEffectSource};
 use crate::{
     custom_elements,
     document_runtime::{DocumentRuntime, DomHandle},
@@ -147,11 +147,27 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         roots: &[DomHandle],
         parent: DomHandle,
+        source: TreeMutationSideEffectSource,
     ) -> TreeAdoptionPlan {
         let Some(new_document) = self.dom_host.owner_document_handle(parent) else {
             return TreeAdoptionPlan::default();
         };
-        TreeAdoptionPlan::before_adoption(&mut self.dom_host, host_ptr, roots, new_document)
+        let mut plan =
+            TreeAdoptionPlan::before_adoption(&mut self.dom_host, host_ptr, roots, new_document);
+        if matches!(source, TreeMutationSideEffectSource::JsDomApi)
+            && plan
+                .transition
+                .is_some_and(|transition| !transition.crosses_documents())
+        {
+            plan.custom_elements
+                .preserve_same_document_registries_before_insertion(
+                    unsafe { &*host_ptr },
+                    roots,
+                    parent,
+                    new_document,
+                );
+        }
+        plan
     }
 
     pub(super) fn sync_insertion_adoption_context(
