@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use crate::audio::FragmentedAudio;
 use crate::fragmented::{FragmentedMp4, ReadFragment};
+use crate::fragmented_audio::FragmentedAudio;
 use crate::{AudioPlayback, FragmentAppend, Mp4Decoder, VideoFrame, VideoMetadata};
 
 static NEXT_DECODER_ID: AtomicU64 = AtomicU64::new(1);

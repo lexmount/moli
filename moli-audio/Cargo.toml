@@ -1,0 +1,26 @@
+[package]
+license.workspace = true
+name = "moli-audio"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+media-ext = [
+    "dep:anyhow",
+    "dep:coreaudio-rs",
+    "dep:objc2-core-audio",
+    "dep:parking_lot",
+    "dep:symphonia",
+]
+
+[target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
+anyhow = { version = "1.0.100", optional = true }
+parking_lot = { version = "0.12", optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["aac"], optional = true }
+
+[target.'cfg(all(target_os = "macos", target_pointer_width = "64"))'.dependencies]
+coreaudio-rs = { version = "0.14.2", default-features = false, features = ["audio_unit"], optional = true }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["HostTime"], optional = true }
+
+[lints]
+workspace = true

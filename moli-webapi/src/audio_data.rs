@@ -3,6 +3,7 @@
 mod samples;
 
 use crate::interfaces as web_api_interfaces;
+use moli_audio::pcm::{CopyPlan, Layout};
 use moli_v8_util::{
     array_buffer_from_bytes, get_private_value, set_private_value, throw_range_error,
     throw_type_error, v8str,
@@ -11,7 +12,6 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_t
 use moli_webidl as webidl;
 
 pub use samples::AudioSampleFormat;
-use samples::CopyPlan;
 
 const FORMAT: &str = "__moliAudioDataFormat";
 const SAMPLE_RATE: &str = "__moliAudioDataSampleRate";
@@ -58,6 +58,22 @@ struct CopyOptions {
     frame_offset: u32,
     #[webidl(required, converter = "enforce_range_unsigned_long")]
     plane_index: u32,
+}
+
+impl CopyOptions {
+    fn plan(self, info: AudioDataInfo) -> Option<CopyPlan> {
+        let source = info.pcm_layout();
+        let format = self
+            .format
+            .map_or(source.format, AudioSampleFormat::pcm_format);
+        CopyPlan::new(
+            source,
+            format,
+            self.plane_index as usize,
+            self.frame_offset as usize,
+            self.frame_count.map(|count| count as usize),
+        )
+    }
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -130,17 +146,19 @@ pub struct AudioDataInfo {
 }
 
 impl AudioDataInfo {
+    fn pcm_layout(self) -> Layout {
+        Layout {
+            format: self.format.pcm_format(),
+            channels: self.number_of_channels as usize,
+            frames: self.number_of_frames as usize,
+        }
+    }
+
     fn required_size(self) -> Option<usize> {
-        if !self.sample_rate.is_finite()
-            || self.sample_rate <= 0.0
-            || self.number_of_frames == 0
-            || self.number_of_channels == 0
-        {
+        if !self.sample_rate.is_finite() || self.sample_rate <= 0.0 {
             return None;
         }
-        (self.number_of_frames as usize)
-            .checked_mul(self.number_of_channels as usize)?
-            .checked_mul(self.format.sample_type().size())
+        self.pcm_layout().byte_len()
     }
 
     fn declaration(self, data: v8::Local<'_, v8::ArrayBuffer>) -> AudioDataObject<'_> {
@@ -305,7 +323,9 @@ fn allocation_size<'s>(
     let Some((info, _)) = require_open(scope, args.this()) else {
         return;
     };
-    let Some(size) = CopyPlan::new(info, options).and_then(|plan| u32::try_from(plan.size).ok())
+    let Some(size) = options
+        .plan(info)
+        .and_then(|plan| u32::try_from(plan.byte_len()).ok())
     else {
         throw_range_error(scope, "Invalid AudioData copy range.");
         return;
@@ -328,16 +348,19 @@ fn copy_to<'s>(
     let Some((info, data)) = require_open(scope, args.this()) else {
         return;
     };
-    let Some(plan) = CopyPlan::new(info, options) else {
+    let Some(plan) = options.plan(info) else {
         throw_range_error(scope, "Invalid AudioData copy range.");
         return;
     };
-    if plan.size > destination.byte_length() {
+    if plan.byte_len() > destination.byte_length() {
         throw_range_error(scope, "The destination buffer is too small.");
         return;
     }
     let backing = data.get_backing_store();
-    assert!(destination.write_bytes(scope, &plan.copy_samples(info, &backing)));
+    let samples = plan
+        .copy_samples(&backing)
+        .expect("AudioData storage should match its PCM layout");
+    assert!(destination.write_bytes(scope, &samples));
 }
 
 fn clone_audio<'s>(

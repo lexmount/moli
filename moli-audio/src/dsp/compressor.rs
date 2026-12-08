@@ -5,7 +5,7 @@ use super::Param;
 
 const ENVELOPE_FRAMES: usize = 32;
 
-pub(in crate::web_audio) struct Compressor {
+pub struct Compressor {
     parameters: [Param; 5],
     curve: Option<CompressionCurve>,
     detector: f32,
@@ -17,7 +17,7 @@ pub(in crate::web_audio) struct Compressor {
 }
 
 impl Compressor {
-    pub(in crate::web_audio) fn new(parameters: [Param; 5]) -> Self {
+    pub fn new(parameters: [Param; 5]) -> Self {
         Self {
             parameters,
             curve: None,

@@ -1,7 +1,8 @@
-//! Web Audio node values, graph state and offline rendering.
+//! Web Audio node values, graph state and bindings for offline rendering.
 //! Context scheduling, Worklet workers and DOM ownership stay with the embedder.
 
 use crate::interfaces as web_api_interfaces;
+use moli_audio::dsp;
 use moli_v8_util::{
     get_private_value, set_private_value, throw_range_error, throw_type_error, v8str,
 };
@@ -15,7 +16,6 @@ pub mod buffer;
 pub mod channel_nodes;
 mod compressor;
 pub mod convolver;
-mod dsp;
 pub mod format;
 pub mod gain;
 pub mod graph;

@@ -42,7 +42,7 @@ pub(super) fn transform(values: &mut [Complex], inverse: bool) {
     }
 }
 
-pub(in crate::web_audio) fn spectrum(samples: &[f32], size: usize, smoothing: f64) -> Vec<f32> {
+pub fn spectrum(samples: &[f32], size: usize, smoothing: f64) -> Vec<f32> {
     let mut values = vec![Complex::default(); size];
     let offset = size - samples.len();
     for (index, (&sample, value)) in samples.iter().zip(&mut values[offset..]).enumerate() {

@@ -6,7 +6,7 @@ use super::{Param, fft, first_frame};
 const BANDS_PER_OCTAVE: usize = 3;
 
 #[derive(Clone, Copy)]
-pub(in crate::web_audio) enum Waveform {
+pub enum Waveform {
     Sine,
     Square,
     Sawtooth,
@@ -17,7 +17,7 @@ impl Waveform {
     pub(super) const COUNT: usize = 4;
 }
 
-pub(in crate::web_audio) struct Oscillator {
+pub struct Oscillator {
     waveform: Waveform,
     frequency: Param,
     detune: Param,
@@ -28,7 +28,7 @@ pub(in crate::web_audio) struct Oscillator {
 }
 
 impl Oscillator {
-    pub(in crate::web_audio) fn new(
+    pub fn new(
         waveform: Waveform,
         frequency: Param,
         detune: Param,

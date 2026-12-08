@@ -456,7 +456,7 @@ pub fn render_offline<'s>(
             processor: if is_destination {
                 dsp::Processor::Destination
             } else {
-                processor(scope, node, frames.processing, rate)
+                processor(scope, node, frames.processing_frames(), rate)
             },
         });
     }
