@@ -29,7 +29,8 @@ pub(super) fn registry_association_for_import_clone_source(
         CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Scoped(scoped_id)) => {
             CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Scoped(scoped_id))
         }
-        CustomElementRegistryAssociation::Null => fallback_registry.unwrap_or(target_default),
+        CustomElementRegistryAssociation::Null => fallback_registry
+            .unwrap_or_else(|| host.effective_custom_element_registry_association(target_document)),
         CustomElementRegistryAssociation::Registry(
             CustomElementRegistryKey::Global | CustomElementRegistryKey::Child(_),
         ) => target_default,
