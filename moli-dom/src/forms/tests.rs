@@ -324,6 +324,10 @@ fn input_numeric_value_and_step_rules_are_shared() {
         Some(true)
     );
     assert_eq!(number_step_mismatch("1.5", Some("any"), None, None), None);
+    assert_eq!(
+        number_step_mismatch("1", Some("1e-5"), Some("1e200"), None),
+        None
+    );
 }
 
 #[test]
@@ -446,6 +450,86 @@ fn meter_values_share_html_numeric_clamping_and_gauge_region_rules() {
             gauge_region: MeterGaugeRegion::Optimum,
         }
     );
+}
+
+#[test]
+fn input_numeric_steps_preserve_decimal_values() {
+    let state = InputStepState {
+        input_type: InputType::Number,
+        value: "1.2",
+        min: None,
+        max: None,
+        step: Some("0.3"),
+        value_attribute: None,
+    };
+    for (state, direction, count, expected) in [
+        (state, InputStepDirection::Down, 1.0, "0.9".to_owned()),
+        (
+            InputStepState {
+                max: Some("1e308"),
+                ..state
+            },
+            InputStepDirection::Down,
+            1.0,
+            "0.9".to_owned(),
+        ),
+        (
+            InputStepState {
+                input_type: InputType::Range,
+                max: Some("1.5999"),
+                ..state
+            },
+            InputStepDirection::Up,
+            2.0,
+            "1.5".to_owned(),
+        ),
+        (
+            InputStepState {
+                value: "-1.5",
+                max: Some("-0.6001"),
+                ..state
+            },
+            InputStepDirection::Up,
+            5.0,
+            "-0.9".to_owned(),
+        ),
+        (
+            InputStepState {
+                value: "-0.6",
+                value_attribute: Some("-0.2"),
+                ..state
+            },
+            InputStepDirection::Down,
+            1.0,
+            "-0.8".to_owned(),
+        ),
+        (
+            InputStepState {
+                value: "1.2e100",
+                step: Some("3e99"),
+                ..state
+            },
+            InputStepDirection::Down,
+            1.0,
+            9e99_f64.to_string(),
+        ),
+        (
+            InputStepState {
+                value: "1.2e-100",
+                step: Some("3e-101"),
+                ..state
+            },
+            InputStepDirection::Down,
+            1.0,
+            9e-101_f64.to_string(),
+        ),
+    ] {
+        assert_eq!(
+            step_input_value(state, direction, count),
+            Ok(InputStepOutcome::Set(expected)),
+            "{state:?} {direction:?} {count}"
+        );
+    }
 }
 
 #[test]
