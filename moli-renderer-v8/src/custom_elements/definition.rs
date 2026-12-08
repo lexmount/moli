@@ -52,6 +52,7 @@ pub(crate) struct CustomElementRegistryData {
     pub(super) definition_is_running: Cell<bool>,
     pub(super) roots: RefCell<Option<super::registry_tracing::RegistryRoots>>,
     pub(super) retired: Cell<bool>,
+    pub(super) document_retired: Cell<bool>,
     associated_documents: RefCell<hashlink::LinkedHashMap<RegistryAssociatedDocument, ()>>,
     shared_native_owners: Cell<bool>,
 }
@@ -118,6 +119,14 @@ impl CustomElementStore {
 
     pub(crate) fn registry_data(&self) -> Rc<CustomElementRegistryData> {
         self.registry.clone()
+    }
+
+    pub(crate) fn retire_document(&self) {
+        self.registry.retire_document();
+    }
+
+    pub(crate) fn is_document_retired(&self) -> bool {
+        self.registry.document_retired.get()
     }
 
     pub(crate) fn retire_execution_state(&mut self) {

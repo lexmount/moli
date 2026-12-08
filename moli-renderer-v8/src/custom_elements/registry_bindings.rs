@@ -110,6 +110,13 @@ impl CustomElementRegistryBindings {
         self.registries.borrow().get(&key)?.data.upgrade()
     }
 
+    pub(crate) fn has_live_wrapper(&self, key: CustomElementRegistryKey) -> bool {
+        self.registries
+            .borrow()
+            .get(&key)
+            .is_some_and(|binding| !binding.wrapper.is_empty())
+    }
+
     pub(crate) fn wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

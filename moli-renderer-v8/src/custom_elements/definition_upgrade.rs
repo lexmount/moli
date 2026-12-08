@@ -6,32 +6,15 @@ use super::upgrade_eligibility::{UpgradeDefinition, upgrade_definition_for_handl
 use super::with_custom_element_reaction_scope;
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 
-pub(crate) fn upgrade_existing_definition_for_child(
+pub(crate) fn upgrade_existing_definition_for_document(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    child_handle: Option<DomHandle>,
+    document: DomHandle,
+    registry_key: CustomElementRegistryKey,
     definition_name: &str,
 ) {
-    let owner = unsafe { &*host_ptr }.custom_element_registry_owner_id();
-    let (document_handle, registry_key) = match child_handle {
-        Some(handle) => {
-            let Some(document_handle) =
-                unsafe { &*host_ptr }.child_browsing_context_document_handle(handle)
-            else {
-                return;
-            };
-            (
-                document_handle,
-                CustomElementRegistryKey::child(owner, handle),
-            )
-        }
-        None => (
-            unsafe { &*host_ptr }.dom_host().document_handle(),
-            CustomElementRegistryKey::global(owner),
-        ),
-    };
     let candidates =
-        matching_definition_candidates(host_ptr, document_handle, registry_key, definition_name);
+        matching_definition_candidates(host_ptr, document, registry_key, definition_name);
     enqueue_definition_upgrades(scope, host_ptr, candidates);
 }
 
