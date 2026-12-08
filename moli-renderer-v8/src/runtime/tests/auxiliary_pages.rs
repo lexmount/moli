@@ -239,6 +239,9 @@ async fn cross_owner_construction_with_implicit_registry_associations() {
         {
             "case": "main-registry-main-super",
             "upgraded": true,
+            "parsedRegistry": true,
+            "documentRegistryPreserved": true,
+            "documentElementUpgraded": false,
             "created": true,
             "existingOwner": true,
             "createdOwner": true,
@@ -248,6 +251,9 @@ async fn cross_owner_construction_with_implicit_registry_associations() {
         {
             "case": "main-registry-popup-super",
             "upgraded": true,
+            "parsedRegistry": true,
+            "documentRegistryPreserved": true,
+            "documentElementUpgraded": false,
             "created": true,
             "existingOwner": true,
             "createdOwner": true,
@@ -256,20 +262,26 @@ async fn cross_owner_construction_with_implicit_registry_associations() {
         },
         {
             "case": "popup-registry-main-super",
-            "upgraded": false,
+            "upgraded": true,
+            "parsedRegistry": true,
+            "documentRegistryPreserved": true,
+            "documentElementUpgraded": false,
             "created": true,
             "existingOwner": true,
             "createdOwner": true,
-            "constructorCalls": 1,
+            "constructorCalls": 2,
             "exception": null
         },
         {
             "case": "popup-registry-popup-super",
-            "upgraded": false,
+            "upgraded": true,
+            "parsedRegistry": true,
+            "documentRegistryPreserved": true,
+            "documentElementUpgraded": false,
             "created": true,
             "existingOwner": true,
             "createdOwner": true,
-            "constructorCalls": 1,
+            "constructorCalls": 2,
             "exception": null
         }
     ]);

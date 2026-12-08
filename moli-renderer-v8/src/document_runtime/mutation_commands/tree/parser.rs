@@ -99,6 +99,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            source_profile.source,
             TreeInsertionPlanOptions::insert(None, TreeInsertionSelectednessPolicy::Skip),
         );
         let effects = self.parser_append_child_effects_in_structural_scope(parent, child);
@@ -138,6 +139,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            source_profile.source,
             TreeInsertionPlanOptions::insert(
                 reference_child,
                 TreeInsertionSelectednessPolicy::Skip,
