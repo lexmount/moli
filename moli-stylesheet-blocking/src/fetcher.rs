@@ -329,24 +329,25 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
         &self,
         document_url: Url,
         urls: Vec<Url>,
+        requests: crate::StylesheetImportRequests,
     ) -> Pin<Box<dyn Future<Output = StylesheetImportGraphFetchResult> + Send + 'static>> {
-        let fetcher = self.clone();
-        Box::pin(async move {
-            let pending = urls.into_iter().map(|url| {
-                let fetcher = fetcher.clone();
-                let fetch_document_url = document_url.clone();
-                async move {
+        let pending = urls
+            .into_iter()
+            .map(|url| {
+                requests.get_or_start(url, |url| {
                     let start_unix_millis = moli_time::unix_epoch_millis();
-                    let terminal = fetcher
-                        .fetch_stylesheet_resource(
-                            fetch_document_url,
-                            url.clone(),
-                            StylesheetFetchOptions::default(),
-                        )
-                        .await;
-                    StylesheetImportNetworkResult::new(url, start_unix_millis, terminal)
-                }
-            });
+                    let request = self.fetch_stylesheet_resource(
+                        document_url.clone(),
+                        url.clone(),
+                        StylesheetFetchOptions::default(),
+                    );
+                    Box::pin(async move {
+                        StylesheetImportNetworkResult::new(url, start_unix_millis, request.await)
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        Box::pin(async move {
             let network_results = futures_util::future::join_all(pending).await;
             let successful = network_results
                 .iter()

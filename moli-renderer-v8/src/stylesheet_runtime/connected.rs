@@ -3,6 +3,7 @@ use tracing::debug;
 use super::*;
 use crate::frame_owner_model::DocumentStyleLoadEventBinding;
 use crate::link_as::{LinkAsDestination, link_as_destination};
+use crate::live_stylesheet::LiveStylesheetRef;
 use crate::module_runtime::{
     ModuleMapKey, NativeModuleSingleFetchRequest, NativeModulepreloadLinkClient,
 };
@@ -17,6 +18,14 @@ use crate::stylesheet_blocking::{
 };
 use crate::types::{AsyncSubresourceFetchResponseFilter, SubresourceResourceType};
 use moli_fetch::{FetchPriorityHint, RequestCredentialsMode, RequestResourceType};
+
+fn pending_style_import_urls(stylesheet: &LiveStylesheetRef) -> Vec<Url> {
+    stylesheet
+        .pending_import_requests_in_graph()
+        .into_iter()
+        .map(|request| request.url)
+        .collect()
+}
 
 fn preload_like_resource_initiator_type(resource_type: SubresourceResourceType) -> &'static str {
     match resource_type {
@@ -1392,13 +1401,7 @@ impl DocumentRuntime {
             } else {
                 unsafe { &*host_ptr }
                     .owner_live_stylesheet(handle)
-                    .map(|stylesheet| {
-                        stylesheet
-                            .pending_import_requests_in_graph()
-                            .into_iter()
-                            .map(|request| request.url)
-                            .collect()
-                    })
+                    .map(|stylesheet| pending_style_import_urls(&stylesheet))
                     .unwrap_or_else(|| source.import_urls().to_vec())
             };
             if !urls.is_empty() {
@@ -1554,15 +1557,11 @@ impl DocumentRuntime {
     fn prime_live_stylesheet_import_loads(
         &mut self,
         owner: DomHandle,
-        stylesheet: crate::live_stylesheet::LiveStylesheetRef,
+        stylesheet: LiveStylesheetRef,
         root_is_external_resource: bool,
         host_ptr: *mut PageScriptHost,
     ) {
-        let urls = stylesheet
-            .pending_import_requests_in_graph()
-            .into_iter()
-            .map(|request| request.url)
-            .collect::<Vec<_>>();
+        let urls = pending_style_import_urls(&stylesheet);
         if urls.is_empty() {
             return;
         }
@@ -1699,18 +1698,8 @@ impl DocumentRuntime {
     ) {
         self.queue_stylesheet_source_css_projection(owner);
         let stylesheet = unsafe { &*host_ptr }.owner_live_stylesheet(owner);
-        // A CSSOM edit can update declarations while the same import edges
-        // are waiting. Keep the parser gate and the element's load binding.
         if let Some(stylesheet) = &stylesheet
-            && let Some(operation) = self
-                .stylesheet_lifecycle
-                .owner_states
-                .pending_operation(owner)
-            && let ConnectedLoadParameters::StyleImports { roots, .. } = &operation.parameters
-            && roots
-                .iter()
-                .any(|root| root.matches_import_graph(stylesheet))
-            && self.connected_style_import_is_current(operation)
+            && self.refresh_pending_inline_imports(host_ptr, owner, stylesheet)
         {
             return;
         }
@@ -1723,6 +1712,62 @@ impl DocumentRuntime {
         for document in changed_documents {
             unsafe { &mut *host_ptr }.stylesheet_blockers_changed(document, true);
         }
+    }
+
+    fn refresh_pending_inline_imports(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        owner: DomHandle,
+        stylesheet: &LiveStylesheetRef,
+    ) -> bool {
+        let Some(operation) = self
+            .stylesheet_lifecycle
+            .owner_states
+            .pending_operation(owner)
+        else {
+            return false;
+        };
+        let ConnectedLoadParameters::StyleImports { source, roots } = &operation.parameters else {
+            return false;
+        };
+        let Some(root) = roots
+            .iter()
+            .find(|root| root.stylesheet_id == stylesheet.id())
+        else {
+            return false;
+        };
+        if root.matches_import_graph(stylesheet) {
+            return self.connected_style_import_is_current(operation);
+        }
+        let Some(blocker) = &operation.blocking_operation else {
+            return false;
+        };
+
+        let fetcher = self.stylesheet_fetcher_for_owner(owner, host_ptr);
+        if !self.stylesheet_lifecycle.fetches.rebind_style_imports(
+            &fetcher,
+            blocker,
+            pending_style_import_urls(stylesheet),
+        ) {
+            return false;
+        }
+
+        // A CSSOM graph edit keeps the parser operation and the original load
+        // binding. Its completion now installs into the updated import graph.
+        let operation = ConnectedLoadOperation::new_with_load_event_binding(
+            owner,
+            operation.element_kind(),
+            ConnectedLoadParameters::StyleImports {
+                source: source.clone(),
+                roots: vec![ConnectedStyleImportRoot::new(owner, stylesheet, None)],
+            },
+            Some(blocker.clone()),
+            operation.load_event_binding(),
+        );
+        self.stylesheet_lifecycle
+            .owner_states
+            .install_pending_operation(operation);
+        true
     }
 
     pub(crate) fn apply_linked_cssom_source_change(
