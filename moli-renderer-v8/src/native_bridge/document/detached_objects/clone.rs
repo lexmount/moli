@@ -1006,7 +1006,7 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
         }
         8 => {
             let data = clone_character_data_value(scope, node);
-            build_detached_comment_object(scope, document, &data)
+            build_detached_comment_object(scope, document, data.into())
         }
         10 => {
             let CloneDocumentTypeMetadata {

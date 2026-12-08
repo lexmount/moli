@@ -186,7 +186,7 @@ pub(in crate::native_bridge) fn bridge_create_comment_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let handle = runtime.create_comment_for_document(document_handle, &parsed.data);
+    let handle = runtime.create_comment_with_utf16(document_handle, parsed.data.0);
     runtime.capture_node_creation_stack_trace(scope, handle);
     match runtime.native_bridge_mut().wrap_handle_for_receiver(
         scope,

@@ -312,3 +312,33 @@ fn dom_receiver_templates_character_data_edits_invalidate_detached_xpath_iterato
 "#).unwrap();
     assert_eq!(result, "[]");
 }
+
+#[test]
+fn comment_factory_preserves_dom_string_utf16() {
+    let mut vm = new_storage_html_test_vm("https://comment-factory-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.implementation.createHTMLDocument('');
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const input = 'a\uD800b\uDFFF';
+  const create = [() => new Comment(input), ...[document, html, xml].map(doc => () => {
+    let conversions = 0;
+    const comment = doc.createComment({toString() { conversions++; return input; }});
+    if (conversions !== 1 || comment.ownerDocument !== doc) throw Error('comment creation');
+    return comment;
+  })];
+  return JSON.stringify([
+    create.every(make => {
+      const comment = make();
+      return comment.data === input && comment.nodeValue === input && comment.length === 4;
+    }),
+    new Comment().data === '' && new Comment(undefined).data === '',
+  ]);
+})()
+"#,
+        )
+        .expect("Comment construction should preserve DOMString code units");
+    assert_eq!(result, "[true,true]");
+}
