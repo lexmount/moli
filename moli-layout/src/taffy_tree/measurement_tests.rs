@@ -381,7 +381,7 @@ fn releasing_screen_paint_preserves_retained_inline_work() {
         ..inputs()
     };
     let expected = measure(&mut world, final_inputs, false);
-    world.release_paint_storage();
+    world.release_paint_storage(false);
     world.inline_numeric_reuse.as_mut().unwrap().begin_pass();
     assert_eq!(measure(&mut world, final_inputs, false), expected);
     assert_eq!(world.inline_numeric_reuse.as_ref().unwrap().hits(), 1);
@@ -396,7 +396,7 @@ fn releasing_screen_paint_preserves_retained_inline_work() {
     );
 
     world.release_numeric_cache_storage();
-    world.release_paint_storage();
+    world.release_paint_storage(false);
     assert!(world.inline_numeric_reuse.is_none());
     assert!(world.boxes[0].inline_layout.is_none());
 }

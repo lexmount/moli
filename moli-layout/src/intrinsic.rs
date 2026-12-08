@@ -261,16 +261,16 @@ where
 
         // Apply the automatic content minimum only for this layout pass.
         // Restore the numeric snapshot after either the baseline or size path.
-        let previous_numeric = self
-            .atomic_ratio_content_minimum(child, inputs)
-            .map(|minimum| {
-                let numeric = &mut self.boxes[child].style.numeric;
-                let previous = numeric.clone();
-                let mut min_size = numeric.view().min_size();
-                min_size.height = minimum;
-                numeric.set_min_size(min_size);
-                previous
-            });
+        let previous_numeric =
+            self.atomic_ratio_content_minimum(child, &mut inputs)
+                .map(|minimum| {
+                    let numeric = &mut self.boxes[child].style.numeric;
+                    let previous = numeric.clone();
+                    let mut min_size = numeric.view().min_size();
+                    min_size.height = minimum;
+                    numeric.set_min_size(min_size);
+                    previous
+                });
 
         // A size-only result can omit the baseline. The containing line needs
         // it to measure the box's ascent and descent on the block axis.
@@ -294,7 +294,7 @@ where
     fn atomic_ratio_content_minimum(
         &mut self,
         child: LayoutBoxId,
-        inputs: LayoutInput,
+        inputs: &mut LayoutInput,
     ) -> Option<LengthPercentageAuto> {
         let layout_box = &self.boxes[child];
         let style = layout_box.style.numeric();
@@ -311,6 +311,11 @@ where
         {
             return None;
         }
+        // Resolve intrinsic width constraints before installing the temporary
+        // height minimum. Keep the resolved width for the final layout too.
+        *inputs = taffy::compute::resolve_used_width_inputs(self, child.to_taffy(), *inputs).inputs;
+        let inputs = *inputs;
+        let style = self.boxes[child].style.numeric();
         let padding_border = (style
             .padding()
             .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value)

@@ -585,6 +585,7 @@ fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
 
     run_page_vm_large_stack_async_test("realtime-screenshot-published-geometry", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
         let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
             &loader,
             Url::parse("https://example.com/realtime-screenshot-published-geometry").unwrap(),
@@ -643,6 +644,38 @@ fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
         page.vm_mut().eval("scrollTo(0, 12)").unwrap();
         let scrolled = check_capture(&mut page, "after scrolling", 0);
         assert_ne!(initial, scrolled);
+
+        page.vm_mut()
+            .eval(
+                r#"
+            document.getElementById('tableSlot').innerHTML =
+                '<img id="broken" src="data:image/png;base64,AAAA">';
+        "#,
+            )
+            .unwrap();
+        assert!(
+            page.run_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::DomManipulation(
+                    PageDomManipulationTestFamily::ImageLoadEvent,
+                ),
+                &loader,
+            )
+            .await
+            .unwrap()
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut()
+                .eval("[broken.width,broken.height].join('|')")
+                .unwrap(),
+            "16|16"
+        );
+        let fallback = check_capture(&mut page, "with a broken image", 0);
+        assert_ne!(scrolled, fallback);
+        assert_eq!(
+            fallback,
+            check_capture(&mut page, "second broken-image capture", 0)
+        );
 
         // Collapsed borders are removed from the retained layout world.
         page.vm_mut().eval(r#"
