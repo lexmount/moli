@@ -78,11 +78,12 @@ impl Element {
     }
 
     pub fn supports_disabled(&self) -> bool {
-        self.namespace() == HTML_NS
-            && matches!(
-                self.local_name(),
-                "button" | "input" | "select" | "textarea" | "option" | "optgroup" | "fieldset"
-            )
+        self.is_form_associated_custom_element()
+            || (self.namespace() == HTML_NS
+                && matches!(
+                    self.local_name(),
+                    "button" | "input" | "select" | "textarea" | "option" | "optgroup" | "fieldset"
+                ))
     }
 }
 
@@ -174,8 +175,7 @@ impl NativeDom {
                     .is_none_or(|parent| !self.is_content_editable(parent)))
     }
 
-    /// Native disabled state. Form-associated custom elements use the same
-    /// fieldset rule after the runtime has resolved their definitions.
+    /// Native disabled state for built-in controls and upgraded custom controls.
     pub fn is_disabled_form_control(&self, node_id: NativeNodeId) -> bool {
         self.node(node_id)
             .and_then(Node::as_element)
@@ -185,6 +185,26 @@ impl NativeDom {
                         || (element.is_html_option() && self.option_is_disabled(node_id))
                         || self.disabled_fieldset_ancestor(node_id).is_some())
             })
+    }
+
+    pub fn form_associated_custom_element_will_validate(&self, node_id: NativeNodeId) -> bool {
+        let Some(element) = self.node(node_id).and_then(Node::as_element) else {
+            return false;
+        };
+        if element.has_attribute_ns("", "disabled")
+            || element.has_attribute_ns("", "readonly")
+            || self.disabled_fieldset_ancestor(node_id).is_some()
+        {
+            return false;
+        }
+        let mut current = self.parent_node(node_id);
+        while let Some(parent) = current {
+            if self.is_html_element_named(parent, "datalist") {
+                return false;
+            }
+            current = self.parent_node(parent);
+        }
+        true
     }
 
     pub fn disabled_fieldset_ancestor(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {

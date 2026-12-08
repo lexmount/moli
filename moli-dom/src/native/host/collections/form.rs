@@ -139,10 +139,16 @@ impl DomHost {
 
     pub fn form_control_owner(&self, handle: DomHandle) -> Option<DomHandle> {
         let element = self.node(handle).and_then(Node::as_element)?;
-        if !is_builtin_reassociateable_form_associated_element(element) {
+        if !is_builtin_reassociateable_form_associated_element(element)
+            && !element.is_form_associated_custom_element()
+        {
             return None;
         }
+        self.reassociateable_form_control_owner(handle)
+    }
 
+    pub fn reassociateable_form_control_owner(&self, handle: DomHandle) -> Option<DomHandle> {
+        let element = self.node(handle).and_then(Node::as_element)?;
         if let Some(form_id) = element.attribute_ns("", "form")
             && self.is_connected_to_document(handle)
         {
@@ -268,7 +274,7 @@ fn is_listed_form_control_element(element: &Element) -> bool {
     match element.local_name() {
         "input" => element.input_type() != InputType::Image,
         "button" | "fieldset" | "object" | "output" | "select" | "textarea" => true,
-        _ => false,
+        _ => element.is_form_associated_custom_element(),
     }
 }
 

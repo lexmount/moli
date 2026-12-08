@@ -209,19 +209,8 @@ pub(in crate::native_bridge) fn control_matches_validity_pseudo(
     selector: &str,
 ) -> Option<bool> {
     let selector = selector.trim();
-    let runtime = unsafe { &*runtime_ptr };
-    if matches!(selector, ":disabled" | ":enabled")
-        && is_form_associated_custom_element_handle(runtime, handle)
-    {
-        let disabled = form_control_is_effectively_disabled(runtime, handle);
-        return Some(if selector == ":disabled" {
-            disabled
-        } else {
-            !disabled
-        });
-    }
-    let user_validity = matches!(selector, ":user-valid" | ":user-invalid");
-    if user_validity {
+    if matches!(selector, ":user-valid" | ":user-invalid") {
+        let runtime = unsafe { &*runtime_ptr };
         if !runtime
             .dom_host()
             .node(handle)
@@ -367,7 +356,7 @@ fn control_validity(
         is_form_associated_custom_element_handle(runtime, handle)
     };
     if is_form_associated_custom_element {
-        return element_internals_validity_for_target_handle(scope, runtime_ptr, handle);
+        return element_internals_validity_for_target_handle(unsafe { &*runtime_ptr }, handle);
     }
     let runtime = unsafe { &*runtime_ptr };
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
