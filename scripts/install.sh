@@ -44,6 +44,9 @@ case "$moli_system:$moli_machine" in
     Linux:arm64 | Linux:aarch64)
         moli_target=aarch64-unknown-linux-gnu
         ;;
+    Linux:armv7l | Linux:armv7)
+        moli_target=armv7-unknown-linux-gnueabihf
+        ;;
     Darwin:x86_64 | Darwin:amd64)
         moli_target=x86_64-apple-darwin
         ;;

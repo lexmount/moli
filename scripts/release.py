@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, strip, verify, and package a native Moli release artifact."""
+"""Build, strip, verify, and package a Moli release artifact."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ SEMVER_PATTERN = re.compile(
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
-TARGET_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
+TARGET_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 class ReleaseError(RuntimeError):
@@ -101,8 +101,10 @@ def resolve_repo_path(raw_path: str) -> Path:
     return path.resolve()
 
 
-def default_binary_path(target: str) -> Path:
+def default_binary_path(target: str, *, explicit_target: bool) -> Path:
     target_dir = resolve_repo_path(os.environ.get("CARGO_TARGET_DIR", "target"))
+    if explicit_target:
+        target_dir /= target
     suffix = ".exe" if "-windows-" in target else ""
     return target_dir / "release" / f"moli{suffix}"
 
@@ -135,14 +137,15 @@ def verify_linux_release_dependencies(binary: Path, target: str) -> None:
     print(f"Linux release shared libraries: {', '.join(libraries)}")
 
 
-def build_release(target: str) -> None:
+def build_release(target: str, *, explicit_target: bool) -> None:
     verify_release_features(target)
-    run_checked(
-        [
-            "cargo", "--config", str(REPO_ROOT / ".cargo" / "release.toml"),
-            "build", "--locked", "--release", "--package", "moli",
-        ]
-    )
+    command = [
+        "cargo", "--config", str(REPO_ROOT / ".cargo" / "release.toml"),
+        "build", "--locked", "--release", "--package", "moli",
+    ]
+    if explicit_target:
+        command.extend(["--target", target])
+    run_checked(command)
 
 
 def find_strip_tool(target: str) -> str:
@@ -153,9 +156,9 @@ def find_strip_tool(target: str) -> str:
         if program_files := os.environ.get("ProgramFiles"):
             llvm_strip = Path(program_files) / "LLVM" / "bin" / "llvm-strip.exe"
             candidates.append(str(llvm_strip))
-        candidates.append("strip")
-    else:
-        candidates.append("strip")
+    elif target == "armv7-unknown-linux-gnueabihf":
+        candidates.append("arm-linux-gnueabihf-strip")
+    candidates.append("strip")
 
     for candidate in candidates:
         if not candidate:
@@ -185,8 +188,9 @@ def strip_and_sign(binary: Path, target: str) -> tuple[int, int]:
     return before, after
 
 
-def binary_reported_version(binary: Path) -> str:
-    output = run_checked([str(binary), "--version"], capture_output=True).stdout.strip()
+def binary_reported_version(binary: Path, runner: Sequence[str]) -> str:
+    result = run_checked([*runner, str(binary), "--version"], capture_output=True)
+    output = result.stdout.strip()
     program, separator, version = output.partition(" ")
     if program != "moli" or separator != " " or not version or " " in version:
         raise ReleaseError(
@@ -261,7 +265,7 @@ def verify_archive(archive_path: Path, expected_binary: str, target: str) -> Non
 
 
 def package_release(
-    *, version: str, target: str, binary: Path, output_dir: Path
+    *, version: str, target: str, binary: Path, output_dir: Path, runner: Sequence[str]
 ) -> tuple[Path, int, int]:
     package_name = f"moli-v{version}-{target}"
     extension = ".zip" if "-windows-" in target else ".tar.gz"
@@ -284,7 +288,7 @@ def package_release(
 
         original_size, stripped_size = strip_and_sign(packaged_binary, target)
         verify_linux_release_dependencies(packaged_binary, target)
-        reported_version = binary_reported_version(packaged_binary)
+        reported_version = binary_reported_version(packaged_binary, runner)
         if reported_version != version:
             raise ReleaseError(
                 "packaged binary version does not match the requested version: "
@@ -317,7 +321,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--binary",
-        help="prebuilt binary path (default: target/release/moli[.exe])",
+        help="prebuilt binary path (default: Cargo's release output for the target)",
     )
     parser.add_argument(
         "--skip-build",
@@ -326,7 +330,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--expected-target",
-        help="fail unless the native rustc host target matches this value",
+        help="fail unless the selected release target matches this value",
+    )
+    parser.add_argument("--target", help="explicit Cargo target triple")
+    parser.add_argument(
+        "--runner",
+        type=shlex.split,
+        default=(),
+        help="command prefix to run the staged binary, such as a QEMU runner",
     )
     return parser.parse_args()
 
@@ -342,19 +353,22 @@ def main() -> int:
                 f"moli/Cargo.toml ({declared_version})"
             )
 
-        target = rust_host_target()
+        explicit_target = args.target is not None
+        target = args.target if explicit_target else rust_host_target()
+        if not TARGET_PATTERN.fullmatch(target):
+            raise ReleaseError(f"invalid Rust target triple: {target}")
         if args.expected_target and target != args.expected_target:
             raise ReleaseError(
-                f"expected Rust host target {args.expected_target}, got {target}"
+                f"expected Rust release target {args.expected_target}, got {target}"
             )
 
         if not args.skip_build:
-            build_release(target)
+            build_release(target, explicit_target=explicit_target)
 
         binary = (
             resolve_repo_path(args.binary)
             if args.binary
-            else default_binary_path(target)
+            else default_binary_path(target, explicit_target=explicit_target)
         )
         if not binary.is_file():
             raise ReleaseError(f"release binary not found: {binary}")
@@ -365,6 +379,7 @@ def main() -> int:
             target=target,
             binary=binary,
             output_dir=output_dir,
+            runner=args.runner,
         )
 
         print(f"Packaged target: {target}")

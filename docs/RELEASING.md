@@ -1,11 +1,12 @@
 # Releasing Moli
 
-The release workflow builds six native archives with stable asset names:
+The release workflow publishes the following seven archives with stable names.
 
 | System | Rust target | Archive |
 | --- | --- | --- |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | `moli-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux ARM64 | `aarch64-unknown-linux-gnu` | `moli-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux ARMv7 hard-float | `armv7-unknown-linux-gnueabihf` | `moli-armv7-unknown-linux-gnueabihf.tar.gz` |
 | macOS Intel | `x86_64-apple-darwin` | `moli-x86_64-apple-darwin.tar.gz` |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `moli-aarch64-apple-darwin.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `moli-x86_64-pc-windows-msvc.zip` |
@@ -22,11 +23,15 @@ available at
 The installers use those URLs, select the archive for the current platform,
 and install the executable.
 
-Each artifact is built on its native GitHub-hosted runner. The packager strips
-only a staging copy, leaving the binary under `target/release` unchanged for
-debugging. The packager loads `.cargo/release.toml` to omit optional unwind
-tables for Rust crates built for GNU/Linux x86_64 and ARM64. Native backtraces
-through functions that omit these tables can be shorter.
+The Linux ARMv7 archive targets GNU armhf systems with NEON. An x86_64 runner
+cross-builds it using Debian Bookworm armhf libraries. The workflow builds
+the matching V8 archive and bindings with `scripts/build-linux-armv7-v8.sh`
+and runs the packaged executable under QEMU with a Cortex-A7 CPU. The other
+targets build on native runners.
+
+The packager strips a staging copy and loads `.cargo/release.toml` to omit
+optional unwind tables for Rust crates built for GNU/Linux x86_64 and ARM64.
+Native backtraces through functions that omit these tables can be shorter.
 
 Because stripping invalidates a Mach-O signature, macOS staging
 binaries are ad-hoc signed again and verified before packaging. They are not
@@ -34,7 +39,7 @@ Developer ID signed or notarized. Windows executables are not Authenticode
 signed. Linux x86_64 and both macOS targets use the allocator shim bundled in
 their official pointer-compressed V8 archives, routing native allocations to
 PartitionAlloc. Targets without such an archive retain their existing
-allocator: Linux ARM64 uses jemalloc and Windows uses the system allocator.
+allocator. Linux ARM64 and ARMv7 use jemalloc. Windows uses the system allocator.
 
 Release builds use one code-generation unit. The release workflow and the CI
 release-regression binaries both invoke Cargo with `--release`, so they consume
@@ -74,10 +79,9 @@ for tests that assert on panics.
 3. Enter the version (with or without a leading `v`).
 4. Choose whether the release should be a prerelease or a draft, then run it.
 
-The workflow validates the selected commit, builds all six native artifacts
-in parallel, verifies the expected archives, creates the corresponding
-`vX.Y.Z` tag, generates release notes, and uploads eight assets: six archives
-and two installers. It stops without creating a release if any platform fails,
-if the requested version does not match the manifest, or if the tag already
-exists. A published, non-prerelease release is explicitly marked as the latest
+The workflow validates the selected commit, builds all seven artifacts in
+parallel, verifies the expected archives, creates the corresponding `vX.Y.Z`
+tag, generates release notes, and uploads seven archives and two installers.
+A build failure, manifest version mismatch, or existing tag blocks publishing.
+A published, non-prerelease release is explicitly marked as the latest
 release so the stable installer URLs switch to it immediately.

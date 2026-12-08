@@ -81,7 +81,7 @@ jobs:
     name: Build Linux ${{ matrix.arch }}
     needs: validate
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.timeout || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +94,11 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             artifact: release-linux-aarch64
+          - arch: armv7
+            runner: ubuntu-latest
+            target: armv7-unknown-linux-gnueabihf
+            artifact: release-linux-armv7
+            timeout: 180
     container: rust:1.100.0-bookworm
     steps:
       - name: Checkout repository
@@ -111,16 +116,61 @@ jobs:
           apt-get update
           apt-get install --yes --no-install-recommends binutils cmake libclang-dev python3
 
+      - name: Install ARMv7 cross-build dependencies
+        if: matrix.arch == 'armv7'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install --yes --no-install-recommends \
+            g++-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-i386 libfontconfig-dev:armhf \
+            libclang1-22 libclang-common-22-dev lld-22 pkg-config qemu-user xz-utils
+          rustup target add armv7-unknown-linux-gnueabihf
+
       - name: Validate shell installer
         shell: bash
         run: sh -n scripts/install.sh
 
       - name: Build and package
+        if: matrix.arch != 'armv7'
         shell: bash
         run: >-
           python3 scripts/release.py
           --version "${{ needs.validate.outputs.version }}"
           --expected-target "${{ matrix.target }}"
+
+      - name: Build and verify ARMv7 package
+        if: matrix.arch == 'armv7'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS: -Clink-arg=-fuse-ld=lld -Clink-arg=-B/usr/lib/llvm-22/bin/
+          BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf: -isystem /usr/arm-linux-gnueabihf/include
+          PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf: /
+          PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf: /usr/lib/arm-linux-gnueabihf/pkgconfig
+          LIBCLANG_PATH: /usr/lib/llvm-22/lib
+          RUSTY_V8_BINDGEN_RESOURCE_DIR: /usr/lib/llvm-22/lib/clang/22
+        run: |
+          set -euo pipefail
+          scripts/build-linux-armv7-v8.sh
+
+          v8_artifacts="$PWD/target/linux-armv7-v8/artifacts"
+          export RUSTY_V8_ARCHIVE="$v8_artifacts/librusty_v8.a"
+          export RUSTY_V8_ARCHIVE_SHA256="$(awk '$2 == "librusty_v8.a" { print $1 }' "$v8_artifacts/SHA256SUMS")"
+          export RUSTY_V8_SRC_BINDING_PATH="$v8_artifacts/src_binding.rs"
+          target=armv7-unknown-linux-gnueabihf
+          runner=(qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf)
+          python3 scripts/release.py --version "$RELEASE_VERSION" --target "$target" --runner "${runner[*]}"
+
+          package_dir=$(mktemp -d)
+          trap 'rm -rf "$package_dir"' EXIT
+          tar -xzf "dist/moli-$target.tar.gz" -C "$package_dir" --strip-components=1
+          output=$("${runner[@]}" "$package_dir/moli" fetch --lazy \
+            --eval 'document.querySelector("p").textContent + ":" + document.querySelector("p").getBoundingClientRect().width' \
+            'data:text/html,%3Cp%20style=%22width:24px%22%3E%3C/p%3E%3Cscript%3Edocument.querySelector(%22p%22).textContent=6*7%3C/script%3E')
+          test "$output" = "42:24"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -281,6 +331,7 @@ jobs:
           expected_archives=(
             "moli-x86_64-unknown-linux-gnu.tar.gz"
             "moli-aarch64-unknown-linux-gnu.tar.gz"
+            "moli-armv7-unknown-linux-gnueabihf.tar.gz"
             "moli-x86_64-apple-darwin.tar.gz"
             "moli-aarch64-apple-darwin.tar.gz"
             "moli-x86_64-pc-windows-msvc.zip"
@@ -294,8 +345,9 @@ jobs:
           sh -n dist/moli-installer.sh
 
           artifact_count=$(find dist -maxdepth 1 -type f | wc -l)
-          if [[ "$artifact_count" -ne 8 ]]; then
-            echo "Expected 8 release assets, found $artifact_count." >&2
+          expected_count=$(( ${#expected_archives[@]} + 2 ))
+          if [[ "$artifact_count" -ne "$expected_count" ]]; then
+            echo "Expected $expected_count release assets, found $artifact_count." >&2
             find dist -maxdepth 1 -type f -print >&2
             exit 1
           fi

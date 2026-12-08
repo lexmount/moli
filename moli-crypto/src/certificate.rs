@@ -83,9 +83,12 @@ impl SelfSignedCertificate {
             .checked_mul(1000)
             .ok_or(CertificateError)?;
         let not_before =
-            Asn1Time::from_unix(i64::try_from(now.as_secs()).map_err(|_| CertificateError)?)?;
+            Asn1Time::from_unix(now.as_secs().try_into().map_err(|_| CertificateError)?)?;
         let not_after = Asn1Time::from_unix(
-            i64::try_from(expiration.as_secs()).map_err(|_| CertificateError)?,
+            expiration
+                .as_secs()
+                .try_into()
+                .map_err(|_| CertificateError)?,
         )?;
         let mut random = [0_u8; 32];
         crate::fill_secure_random(&mut random).map_err(|_| CertificateError)?;
@@ -181,6 +184,13 @@ mod tests {
             let value = SelfSignedCertificate::generate(algorithm, Duration::from_secs(2)).unwrap();
             let der = value.public_der().unwrap();
             let decoded = X509::from_der(&der).unwrap();
+            let epoch = Asn1Time::from_str_x509("19700101000000Z").unwrap();
+            let validity = epoch.diff(decoded.not_after()).unwrap();
+            let encoded_expiration = i64::from(validity.days) * 86_400 + i64::from(validity.secs);
+            assert_eq!(
+                u64::try_from(encoded_expiration).unwrap(),
+                value.expires_millis() / 1000
+            );
             assert!(decoded.verify(&decoded.public_key().unwrap()).unwrap());
             assert!(decoded.public_key().unwrap().public_eq(&value.key));
             assert_eq!(
