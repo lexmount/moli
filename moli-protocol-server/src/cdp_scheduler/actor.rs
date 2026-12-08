@@ -2615,15 +2615,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_wait_uses_normal_response_routing_and_finishes_once() {
+    async fn cancelled_wait_uses_normal_response_routing_and_finishes_once() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                for (failure, writer_available) in [
-                    (CommandWaitFailure::Panicked, true),
-                    (CommandWaitFailure::Cancelled, true),
-                    (CommandWaitFailure::Panicked, false),
-                    (CommandWaitFailure::Cancelled, false),
-                ] {
+                let failure = CommandWaitFailure::Cancelled;
+                for writer_available in [true, false] {
                     let router = CdpFrontendRouter::new();
                     let (sink, writer) =
                         crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(8);

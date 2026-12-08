@@ -4642,7 +4642,7 @@ async fn panicking_async_page_command_restores_local_host_entry() -> Result<()> 
     assert!(
         error
             .to_string()
-            .contains("panicked before restoring its page entry"),
+            .contains("ended before restoring its page entry"),
         "unexpected panic command error: {error:#}"
     );
 
@@ -4675,7 +4675,7 @@ async fn panicking_wait_for_selector_restores_local_host_entry() -> Result<()> {
     assert!(
         error
             .to_string()
-            .contains("panicked before restoring its page entry"),
+            .contains("ended before restoring its page entry"),
         "unexpected selector wait panic error: {error:#}"
     );
 
@@ -4708,7 +4708,7 @@ async fn panicking_wait_for_script_truthy_restores_local_host_entry() -> Result<
     assert!(
         error
             .to_string()
-            .contains("panicked before restoring its page entry"),
+            .contains("ended before restoring its page entry"),
         "unexpected script wait panic error: {error:#}"
     );
 

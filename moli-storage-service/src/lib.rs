@@ -390,7 +390,7 @@ mod tests {
     use super::{
         EntryKind, OpfsError, OpfsPath, StorageBucketId, StorageBucketLocator,
         StorageOpfsMutationLease, StorageOpfsSyncAccessLease, StorageOpfsWritableLease,
-        StorageService, StorageServiceTaskError, SyncAccessMode, WritableMode,
+        StorageService, SyncAccessMode, WritableMode,
     };
 
     #[test]
@@ -566,18 +566,18 @@ mod tests {
     }
 
     #[test]
-    fn opfs_io_queue_reports_panics_and_keeps_accepting_work() {
+    fn opfs_io_queue_delivers_operation_errors_and_keeps_accepting_work() {
         let service = StorageService::in_memory();
-        let (panic_tx, panic_rx) = mpsc::channel();
+        let (failure_tx, failure_rx) = mpsc::channel();
         service
             .dispatch_opfs(
-                |_| -> u8 { panic!("intentional storage task panic") },
-                move |result| panic_tx.send(result).unwrap(),
+                |_| Err::<u8, _>("storage operation failed"),
+                move |result| failure_tx.send(result).unwrap(),
             )
             .unwrap();
         assert_eq!(
-            panic_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Err(StorageServiceTaskError::Panicked)
+            failure_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Ok(Err("storage operation failed"))
         );
 
         let (success_tx, success_rx) = mpsc::channel();

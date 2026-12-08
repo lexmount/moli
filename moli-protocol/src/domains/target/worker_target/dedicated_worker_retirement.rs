@@ -542,8 +542,7 @@ impl DedicatedWorkerRetirementIdentity {
 mod tests {
     use super::*;
     use crate::conn::{
-        BrowserContext, CdpCommandTaskStep, CommandDispatchContext, OwnedProtocolWaitFailure,
-        PendingCdpCommandDispatch,
+        BrowserContext, CdpCommandTaskStep, CommandDispatchContext, PendingCdpCommandDispatch,
     };
 
     fn install_worker(conn: &mut CdpConnection, owner: TargetPageResidenceIdentity, host: u64) {
@@ -581,10 +580,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panicked_worker_cleanup_finishes_originals_and_preserves_rebound_successors() {
-        fn fail() {
-            panic!("controlled worker cleanup failure");
-        }
+    async fn failed_worker_cleanup_finishes_originals_and_preserves_rebound_successors() {
         for rebound in [false, true] {
             let mut conn = CdpConnection::new();
             let mut browser = BrowserContext::new("BID-worker-panic".into());
@@ -634,11 +630,8 @@ mod tests {
                         ),
                     );
                     context.retain_output(prefix);
-                    // Unwind after original Native handler preparation and an
-                    // output prefix. No fault-injection state is added to production.
                     drop(retirement);
-                    fail();
-                    context.complete(CommandOutputPlan::success())
+                    context.fail(CommandOutputPlan::error(-32000, "worker cleanup failed"))
                 })
                 .with_failure_cleanup(move |response| {
                     cleanup.into_command_workflow(access, response)
@@ -653,7 +646,7 @@ mod tests {
             let CdpCommandTaskStep::Pending(cleanup) = ctx.with_fixture(|conn| {
                 conn.complete_command_dispatch_with_context(completed, &mut context)
             }) else {
-                panic!("panic must run resource cleanup before returning its terminal")
+                panic!("failure must run resource cleanup before returning its terminal")
             };
             if rebound {
                 ctx.with_fixture(|conn| {
@@ -685,17 +678,14 @@ mod tests {
                     .count(),
                 1
             );
-            assert_eq!(
-                messages[0]["error"]["message"],
-                OwnedProtocolWaitFailure::Panicked.message()
-            );
+            assert_eq!(messages[0]["error"]["message"], "worker cleanup failed");
             assert_eq!(
                 messages
                     .iter()
                     .filter(|message| message["method"] == "Target.targetInfoChanged")
                     .count(),
                 1,
-                "the frozen prefix is claimed once across panic: {messages:?}"
+                "the frozen prefix is claimed once across failure: {messages:?}"
             );
             assert!(events.iter().any(|event| matches!(
                 event.clone().into_parts().1,

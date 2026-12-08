@@ -1,7 +1,6 @@
 use std::{
     error::Error,
     fmt,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, mpsc},
     thread,
 };
@@ -40,11 +39,9 @@ impl Error for StorageServiceDispatchError {
     }
 }
 
-/// Failure produced while executing one accepted storage IO task.
+/// Failure reported through a storage operation's completion callback.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StorageServiceTaskError {
-    /// The operation panicked. The queue catches it so later tasks can still run.
-    Panicked,
     /// A deferred quota waiter could not enqueue its now-ready operation.
     Dispatch(String),
 }
@@ -52,7 +49,6 @@ pub enum StorageServiceTaskError {
 impl fmt::Display for StorageServiceTaskError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Panicked => f.write_str("storage IO task panicked"),
             Self::Dispatch(error) => f.write_str(error),
         }
     }
@@ -181,19 +177,12 @@ where
     Operation: FnOnce() -> T + Send + 'static,
     Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
 {
-    Box::new(move || {
-        let result = catch_unwind(AssertUnwindSafe(operation))
-            .map_err(|_| StorageServiceTaskError::Panicked);
-        completion(result);
-    })
+    Box::new(move || completion(Ok(operation())))
 }
 
 fn run_storage_io_queue(receiver: mpsc::Receiver<StorageIoJob>) {
     while let Ok(job) = receiver.recv() {
-        // An operation panic is normally converted to StorageServiceTaskError
-        // inside `dispatch`. Catch completion callback panics as well so one
-        // faulty client cannot terminate the partition's storage IO sequence.
-        let _ = catch_unwind(AssertUnwindSafe(job));
+        job();
     }
 }
 
@@ -244,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn drain_rejects_a_worker_waiting_for_itself_and_survives_panicked_work() {
+    fn drain_rejects_a_worker_waiting_for_itself() {
         let queue = StorageIoQueue::default();
         let nested = queue.clone();
         let (sender, receiver) = mpsc::channel();
@@ -260,14 +249,6 @@ mod tests {
             receive(&receiver).unwrap(),
             Err(StorageServiceDispatchError::ReentrantDrain)
         ));
-        queue
-            .dispatch(
-                || panic!("accepted storage operation failed"),
-                |result| {
-                    assert_eq!(result, Err(StorageServiceTaskError::Panicked));
-                },
-            )
-            .unwrap();
         queue.drain().unwrap();
     }
 }

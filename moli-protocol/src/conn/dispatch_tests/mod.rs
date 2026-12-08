@@ -57,7 +57,7 @@ fn command_wait_failure_preserves_context_events_and_does_not_ack_early() {
     let CdpCommandTaskStep::Complete(outcome) = conn.complete_failed_command_wait_with_context(
         Some(42),
         Some("SID-output"),
-        "CommandWaitPanicked",
+        crate::OwnedProtocolWaitFailure::Cancelled.message(),
         &mut context,
     ) else {
         panic!("wait failure must terminate the command");
@@ -80,7 +80,7 @@ fn command_wait_failure_preserves_context_events_and_does_not_ack_early() {
         before[1],
         json!({
             "id": 42, "sessionId": "SID-output",
-            "error": {"code": -32000, "message": "CommandWaitPanicked"}
+            "error": {"code": -32000, "message": "CommandWaitCancelled"}
         })
     );
     assert_eq!(after.len(), 1);

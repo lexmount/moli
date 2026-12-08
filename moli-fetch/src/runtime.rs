@@ -1,5 +1,4 @@
 use std::{
-    any::Any,
     collections::BTreeSet,
     ffi::c_long,
     fmt,
@@ -107,8 +106,6 @@ pub(crate) struct FetchRuntimeOwner {
     owner_thread: Option<thread::JoinHandle<()>>,
     identity: FetchRuntimeIdentity,
     join_report: Option<FetchRuntimeJoinReport>,
-    #[cfg(test)]
-    panic_log_count: Arc<std::sync::atomic::AtomicUsize>,
     _thread_affine: PhantomData<Rc<()>>,
 }
 
@@ -134,36 +131,12 @@ impl FetchRuntimeIdentity {
     }
 }
 
-/// Panic message returned when joining the semantic thread.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FetchRuntimePanicReport {
-    payload: String,
-}
-
-impl FetchRuntimePanicReport {
-    fn from_payload(payload: Box<dyn Any + Send + 'static>) -> Self {
-        let payload = if let Some(message) = payload.downcast_ref::<&'static str>() {
-            (*message).to_owned()
-        } else if let Some(message) = payload.downcast_ref::<String>() {
-            message.clone()
-        } else {
-            "non-string panic payload".to_owned()
-        };
-        Self { payload }
-    }
-
-    pub fn payload(&self) -> &str {
-        &self.payload
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FetchRuntimeJoinStatus {
     Clean,
-    Panicked(FetchRuntimePanicReport),
 }
 
-/// Structured result of joining a fetch semantic runtime.
+/// Identity and status of a successfully joined fetch semantic runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FetchRuntimeJoinReport {
     identity: FetchRuntimeIdentity,
@@ -182,21 +155,12 @@ impl FetchRuntimeJoinReport {
     pub fn is_clean(&self) -> bool {
         matches!(self.status, FetchRuntimeJoinStatus::Clean)
     }
-
-    pub fn panic_report(&self) -> Option<&FetchRuntimePanicReport> {
-        match &self.status {
-            FetchRuntimeJoinStatus::Clean => None,
-            FetchRuntimeJoinStatus::Panicked(report) => Some(report),
-        }
-    }
 }
 
 enum RuntimeCommand {
     Request(RuntimeJob),
     StreamingHtmlRequest(StreamingRuntimeJob),
     StreamingRawRequest(StreamingRawRuntimeJob),
-    #[cfg(test)]
-    PanicForTesting(Sender<()>),
     Shutdown,
 }
 
@@ -357,8 +321,6 @@ impl FetchRuntimeOwner {
             owner_thread: Some(owner_handle),
             identity,
             join_report: None,
-            #[cfg(test)]
-            panic_log_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             _thread_affine: PhantomData,
         }
     }
@@ -377,28 +339,24 @@ impl FetchRuntimeOwner {
         self.handle.request_shutdown();
     }
 
-    #[cfg(test)]
-    pub(crate) fn panic_log_count_for_testing(&self) -> Arc<std::sync::atomic::AtomicUsize> {
-        Arc::clone(&self.panic_log_count)
-    }
-
     pub(crate) fn join(&mut self) -> FetchRuntimeJoinReport {
-        self.request_shutdown();
-        if let Some(owner_thread) = self.owner_thread.take() {
-            let status = match owner_thread.join() {
-                Ok(()) => FetchRuntimeJoinStatus::Clean,
-                Err(payload) => {
-                    FetchRuntimeJoinStatus::Panicked(FetchRuntimePanicReport::from_payload(payload))
-                }
-            };
+        if let Some(owner_thread) = self.take_owner_thread_for_shutdown() {
+            owner_thread
+                .join()
+                .expect("fetch runtime semantic owner should join cleanly");
             self.join_report = Some(FetchRuntimeJoinReport {
                 identity: self.identity.clone(),
-                status,
+                status: FetchRuntimeJoinStatus::Clean,
             });
         }
         self.join_report
             .clone()
-            .expect("a joined fetch runtime must retain its terminal report")
+            .expect("a successful fetch runtime join must retain its report")
+    }
+
+    fn take_owner_thread_for_shutdown(&mut self) -> Option<thread::JoinHandle<()>> {
+        self.request_shutdown();
+        self.owner_thread.take()
     }
 }
 
@@ -412,17 +370,8 @@ impl std::ops::Deref for FetchRuntimeOwner {
 
 impl Drop for FetchRuntimeOwner {
     fn drop(&mut self) {
-        let report = self.join();
-        if let Some(panic) = report.panic_report() {
-            #[cfg(test)]
-            self.panic_log_count.fetch_add(1, Ordering::SeqCst);
-            tracing::error!(
-                runtime_id = report.identity().runtime_id(),
-                thread_name = report.identity().thread_name(),
-                thread_id = report.identity().thread_id(),
-                panic_payload = panic.payload(),
-                "fetch runtime semantic owner panicked while being joined"
-            );
+        if let Some(owner_thread) = self.take_owner_thread_for_shutdown() {
+            let _ = owner_thread.join();
         }
     }
 }
@@ -571,18 +520,6 @@ impl FetchRuntimeHandle {
         usize::from(self.inner.owner_started.load(Ordering::SeqCst))
     }
 
-    #[cfg(test)]
-    pub(crate) fn panic_owner_for_testing(&self) {
-        let (admitted_tx, admitted_rx) = crossbeam_channel::bounded(1);
-        self.inner
-            .request_tx
-            .send(RuntimeCommand::PanicForTesting(admitted_tx))
-            .expect("fetch runtime owner should accept the test panic command");
-        admitted_rx
-            .recv()
-            .expect("fetch runtime owner should admit the test panic command");
-    }
-
     pub(crate) fn request_shutdown(&self) {
         let first_shutdown = !self.inner.shutdown_requested.swap(true, Ordering::SeqCst);
         if first_shutdown {
@@ -711,11 +648,6 @@ impl RuntimeOwner {
                 self.config.bind_additional_cookie_scope(&job.request);
                 self.start_raw_streaming_job_or_reply(state, job)
             }
-            #[cfg(test)]
-            RuntimeCommand::PanicForTesting(admitted) => {
-                let _ = admitted.send(());
-                panic!("deterministic fetch runtime panic");
-            }
             RuntimeCommand::Shutdown => self.close(state),
         }
     }
@@ -730,17 +662,6 @@ impl RuntimeOwner {
     }
 
     fn start_job_or_reply(&self, state: &mut OwnerState, job: RuntimeJob) {
-        #[cfg(test)]
-        if request_panics_for_testing(&job.request) {
-            let error = anyhow!(
-                "fetch runtime owner panicked while handling {} {}: runtime owner panic requested by test",
-                job.request.method,
-                job.current_url
-            );
-            send_response(job.response_tx, Err(error));
-            return;
-        }
-
         match self.start_job_attempt(job) {
             Ok(JobOutcome::Submitted) => state.active_transfers += 1,
             Ok(JobOutcome::Complete(response_tx, response)) => {
@@ -916,17 +837,6 @@ impl RuntimeOwner {
     }
 
     fn start_streaming_job_or_reply(&self, state: &mut OwnerState, job: StreamingRuntimeJob) {
-        #[cfg(test)]
-        if request_panics_for_testing(&job.request) {
-            let error = anyhow!(
-                "fetch runtime owner panicked while handling {} {}: runtime owner panic requested by test",
-                job.request.method,
-                job.current_url
-            );
-            fail_streaming_job(job, error);
-            return;
-        }
-
         match self.start_streaming_job_attempt(state, job) {
             Ok(StreamingJobOutcome::Submitted) => state.active_transfers += 1,
             Ok(StreamingJobOutcome::Complete) => {}
@@ -1151,17 +1061,6 @@ impl RuntimeOwner {
         state: &mut OwnerState,
         job: StreamingRawRuntimeJob,
     ) {
-        #[cfg(test)]
-        if request_panics_for_testing(&job.request) {
-            let error = anyhow!(
-                "fetch runtime owner panicked while handling {} {}: runtime owner panic requested by test",
-                job.request.method,
-                job.current_url
-            );
-            fail_raw_streaming_job(job, error);
-            return;
-        }
-
         match self.start_raw_streaming_job_attempt(state, job) {
             Ok(StreamingJobOutcome::Submitted) => state.active_transfers += 1,
             Ok(StreamingJobOutcome::Complete) => {}
@@ -3927,13 +3826,6 @@ fn network_fetch_failure_for_request(
             redirect_chain.to_vec(),
         ),
     )
-}
-
-#[cfg(test)]
-fn request_panics_for_testing(request: &Request) -> bool {
-    request.request_headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("x-moli-test-panic") && value == b"runtime-worker"
-    })
 }
 
 #[cfg(test)]

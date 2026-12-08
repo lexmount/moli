@@ -1,6 +1,5 @@
 use std::{
     future::Future,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, OnceLock},
     thread,
 };
@@ -75,9 +74,7 @@ async fn run_protocol_local_executor(
     mut admission_rx: mpsc::UnboundedReceiver<ProtocolLocalAdmission>,
 ) {
     while let Some(admission) = admission_rx.recv().await {
-        if catch_unwind(AssertUnwindSafe(admission)).is_err() {
-            tracing::error!("protocol local task factory panicked");
-        }
+        admission();
     }
 }
 
