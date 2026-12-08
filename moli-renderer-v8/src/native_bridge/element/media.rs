@@ -34,6 +34,7 @@ pub(in crate::native_bridge) use state::{
     media_playback_rate_setter_function, media_ready_state_getter_function,
     media_seeking_getter_function, media_volume_getter_function, media_volume_setter_function,
 };
+pub(crate) use text_tracks::update_text_track_after_tree_change;
 pub(crate) use text_tracks::{
     apply_default_text_track_mode_for_track, apply_text_track_load_task,
     dispatch_text_track_list_event, install_text_track_template_bindings,

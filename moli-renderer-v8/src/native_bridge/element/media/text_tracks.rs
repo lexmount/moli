@@ -304,8 +304,8 @@ fn private_dom_handle<'s>(
     object: v8::Local<'s, v8::Object>,
     slot: &str,
 ) -> Option<DomHandle> {
-    let raw = get_private_value(scope, object, slot)?.uint32_value(scope)?;
-    Some(DomHandle::new(raw as usize))
+    let value = v8::Local::<v8::Uint32>::try_from(get_private_value(scope, object, slot)?).ok()?;
+    Some(DomHandle::new(value.value() as usize))
 }
 
 fn owner_track_attribute<'s>(
@@ -581,7 +581,7 @@ pub(in crate::native_bridge) fn media_text_tracks_getter_function<'s>(
         set_private_value(scope, holder, TEXT_TRACKS_CACHE_SLOT, list.into());
         list
     };
-    update_media_text_track_list(scope, holder, list);
+    update_media_text_track_list(scope, holder, list, true);
     rv.set(list.into());
 }
 
@@ -627,7 +627,7 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     if let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
-        update_media_text_track_list(scope, media, list);
+        update_media_text_track_list(scope, media, list, true);
     }
     rv.set(track.into());
 }
@@ -663,6 +663,7 @@ fn update_media_text_track_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     media: v8::Local<'s, v8::Object>,
     list: v8::Local<'s, v8::Object>,
+    queue_track_loads: bool,
 ) {
     let previous_items = indexed_items(scope, list);
     let mut items = Vec::new();
@@ -681,7 +682,9 @@ fn update_media_text_track_list<'s>(
             if let Some(track) = track {
                 items.push(track);
             }
-            queue_text_track_load_if_needed(scope, runtime_ptr, child);
+            if queue_track_loads {
+                queue_text_track_load_if_needed(scope, runtime_ptr, child);
+            }
         }
     }
     let manual = manual_text_track_array(scope, media);
@@ -691,26 +694,70 @@ fn update_media_text_track_list<'s>(
         }
     }
     update_indexed_list(scope, list, &items);
-    for item in items {
-        if previous_items
-            .iter()
-            .any(|previous| previous.strict_equals(item))
-        {
-            continue;
-        }
-        if let Ok(track) = v8::Local::<v8::Object>::try_from(item)
-            && let Some((runtime_ptr, media_handle)) = media_target
-        {
-            queue_text_track_list_track_event(
-                scope,
-                runtime_ptr,
-                media_handle,
-                list,
-                track,
-                "addtrack",
-            );
+    let Some((runtime_ptr, media_handle)) = media_target else {
+        return;
+    };
+    for (candidates, retained, event_type) in [
+        (&previous_items, &items, "removetrack"),
+        (&items, &previous_items, "addtrack"),
+    ] {
+        for &item in candidates {
+            if !retained.iter().any(|existing| existing.strict_equals(item))
+                && let Ok(track) = v8::Local::<v8::Object>::try_from(item)
+            {
+                queue_text_track_list_track_event(
+                    scope,
+                    runtime_ptr,
+                    media_handle,
+                    list,
+                    track,
+                    event_type,
+                );
+            }
         }
     }
+}
+
+pub(crate) fn update_text_track_after_tree_change(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    let parent = track_media_parent(runtime, handle);
+    let Some(wrapper) = node_wrapper_from_handle(scope, handle) else {
+        return;
+    };
+    let track = if parent.is_some() {
+        ensure_track_element_text_track(scope, runtime, wrapper, handle)
+    } else {
+        get_private_value(scope, wrapper, TEXT_TRACK_CACHE_SLOT)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    };
+    let Some(track) = track else {
+        return;
+    };
+    let previous = private_dom_handle(scope, track, TEXT_TRACK_MEDIA_HANDLE_SLOT);
+    let media_handle = match parent {
+        Some(parent) => v8::Integer::new_from_unsigned(scope, parent.index() as u32).into(),
+        None => v8::undefined(scope).into(),
+    };
+    set_private_value(scope, track, TEXT_TRACK_MEDIA_HANDLE_SLOT, media_handle);
+    for changed in [
+        previous.filter(|previous| Some(*previous) != parent),
+        parent,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(media) = node_wrapper_from_handle(scope, changed)
+            && let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        {
+            update_media_text_track_list(scope, media, list, false);
+        }
+    }
+    refresh_text_track_active_cues(scope, track);
 }
 
 fn text_track_kind_getter<'s>(
