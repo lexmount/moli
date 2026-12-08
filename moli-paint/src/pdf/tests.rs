@@ -166,15 +166,9 @@ fn page_index_preserves_paint_order_and_enclosing_scopes() {
     snapshot.push_fragment(PaintFragment::PopLayer);
     snapshot.push_fragment(PaintFragment::PopLayer);
 
-    let scopes = primitives::scope_ends(&snapshot.fragments).unwrap();
-    let mut index = primitives::paint_index(
-        &snapshot,
-        &snapshot.fragments,
-        &scopes,
-        300.0,
-        600.0,
-        &mut Default::default(),
-    );
+    let mut glyphs = Default::default();
+    let stream = PdfPaintStream::prepare(&snapshot, &snapshot.fragments, &mut glyphs).unwrap();
+    let mut index = stream.page_index(&snapshot, 600.0, &mut glyphs);
     assert_eq!(
         index.advance(0.0..300.0).collect::<Vec<_>>(),
         [0, 2, 3, 4, 5]
@@ -183,6 +177,161 @@ fn page_index_preserves_paint_order_and_enclosing_scopes() {
     let pdf = document(&snapshot, &options());
     assert_eq!(extracted(&pdf, &[1]), "Top");
     assert_eq!(extracted(&pdf, &[2]), "Bottom");
+}
+
+#[test]
+fn page_index_bounds_paths_decorations_and_shadows() {
+    use moli_layout::{
+        PaintBoxShadow, PaintBrush, PaintFillRule, PaintPath, PaintPathElement, PaintStroke,
+        PaintTextDecoration, PaintTextDecorationStyle,
+    };
+
+    let mut snapshot = snapshot();
+    snapshot.push_fragment(PaintFragment::Fill {
+        fill_rule: PaintFillRule::NonZero,
+        shape: PaintShape::Path(PaintPath {
+            elements: vec![
+                PaintPathElement::MoveTo(PaintPoint::new(10.0, 20.0)),
+                PaintPathElement::LineTo(PaintPoint::new(20.0, 40.0)),
+                PaintPathElement::LineTo(PaintPoint::new(10.0, 40.0)),
+                PaintPathElement::Close,
+            ],
+            bounds: PaintRect::new(10.0, 20.0, 10.0, 20.0),
+        }),
+        brush: PaintBrush::Solid(PaintColor::BLACK),
+        transform: PaintTransform2D::IDENTITY,
+    });
+    snapshot.push_fragment(PaintFragment::Stroke(PaintStroke {
+        path: PaintPath {
+            elements: vec![
+                PaintPathElement::MoveTo(PaintPoint::new(10.0, 380.0)),
+                PaintPathElement::LineTo(PaintPoint::new(45.0, 380.0)),
+            ],
+            bounds: PaintRect::new(10.0, 380.0, 35.0, 0.0),
+        },
+        color: PaintColor::BLACK,
+        width: 4.0,
+        join: Default::default(),
+        start_cap: Default::default(),
+        end_cap: Default::default(),
+        miter_limit: 4.0,
+        dash_pattern: Vec::new(),
+        dash_offset: 0.0,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    snapshot.push_fragment(PaintFragment::TextDecoration(PaintTextDecoration {
+        x: 10.0,
+        y: 0.0,
+        width: 30.0,
+        thickness: 0.1,
+        color: PaintColor::BLACK,
+        style: PaintTextDecorationStyle::Wavy,
+        transform: PaintTransform2D::new([1.0, 0.0, 0.0, 16.0, 0.0, 312.0]),
+    }));
+    snapshot.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
+        rect: PaintRect::new(10.0, 500.0, 30.0, 20.0),
+        radii: Default::default(),
+        color: PaintColor::BLACK,
+        offset: PaintPoint::new(0.0, 2.0),
+        blur_radius: 4.0,
+        spread_radius: 0.0,
+        inset: false,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+
+    let mut glyphs = Default::default();
+    let stream = PdfPaintStream::prepare(&snapshot, &snapshot.fragments, &mut glyphs).unwrap();
+    let mut index = stream.page_index(&snapshot, 600.0, &mut glyphs);
+    assert_eq!(index.advance(0.0..300.0).collect::<Vec<_>>(), [0, 2]);
+    assert_eq!(index.advance(300.0..600.0).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+#[test]
+fn page_index_reuses_raster_groups_across_page_edges() {
+    use moli_layout::{PaintBlendMode, PaintBrush, PaintCompositeMode, PaintFillRule, PaintFilter};
+
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(300, 900, 1.0), PaintColor::WHITE);
+    let layer = |filter| PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 900.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(filter),
+    };
+    snapshot.push_fragment(layer(PaintFilter::Blur(4.0)));
+    snapshot.push_fragment(PaintFragment::Fill {
+        fill_rule: PaintFillRule::NonZero,
+        shape: PaintShape::Rect(PaintRect::new(20.0, 285.0, 60.0, 13.0)),
+        brush: PaintBrush::Solid(PaintColor::BLACK),
+        transform: PaintTransform2D::IDENTITY,
+    });
+    snapshot.push_fragment(PaintFragment::PopLayer);
+    snapshot.push_fragment(layer(PaintFilter::Opacity(0.5)));
+    let run = text(&mut snapshot, "Filtered label", 650.0, false);
+    snapshot.push_fragment(PaintFragment::GlyphRun(run));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let mut glyphs = Default::default();
+    let stream = PdfPaintStream::prepare(&snapshot, &snapshot.fragments, &mut glyphs).unwrap();
+    let mut index = stream.page_index(&snapshot, 900.0, &mut glyphs);
+    assert_eq!(index.advance(0.0..300.0).collect::<Vec<_>>(), [0]);
+    assert_eq!(index.advance(300.0..600.0).collect::<Vec<_>>(), [0]);
+    assert_eq!(index.advance(600.0..900.0).collect::<Vec<_>>(), [3]);
+    let pdf = document(&snapshot, &options());
+    let selected = document(
+        &snapshot,
+        &PdfOptions {
+            page_ranges: std::iter::once(1..=1).collect(),
+            ..options()
+        },
+    );
+    assert_eq!(extracted(&pdf, &[1, 2]), "");
+    assert_eq!(extracted(&pdf, &[3]), "Filtered label");
+    let cross_page_blur = |pdf: &lopdf::Document, page| {
+        let content = pdf.get_page_content(pdf.get_pages()[&page]);
+        let decoded = lopdf::content::Content::decode(&content).unwrap();
+        assert!(decoded.operations.iter().any(|op| op.operator == "Do"));
+        content
+    };
+    assert_eq!(cross_page_blur(&pdf, 2), cross_page_blur(&selected, 1));
+}
+
+#[test]
+fn page_index_keeps_svg_filters_with_empty_input() {
+    use moli_layout::svg::{SvgFilterGraph, SvgFilterNode, SvgFilterOperation};
+    use moli_layout::{PaintBlendMode, PaintCompositeMode, PaintFilter};
+
+    let mut snapshot = snapshot();
+    let region = PaintRect::new(20.0, 350.0, 30.0, 30.0);
+    let graph = SvgFilterGraph::new(
+        region,
+        vec![SvgFilterNode {
+            operation: SvgFilterOperation::Flood(PaintColor::BLACK),
+            region,
+            linear_rgb: false,
+        }],
+    )
+    .unwrap();
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(region),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(PaintFilter::SvgGraph(Arc::new(graph))),
+    });
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let mut glyphs = Default::default();
+    let stream = PdfPaintStream::prepare(&snapshot, &snapshot.fragments, &mut glyphs).unwrap();
+    let mut index = stream.page_index(&snapshot, 600.0, &mut glyphs);
+    assert_eq!(index.advance(0.0..300.0).collect::<Vec<_>>(), [0]);
+    assert_eq!(index.advance(300.0..600.0).collect::<Vec<_>>(), [0]);
+    let pdf = document(&snapshot, &options());
+    let content = pdf.get_page_content(pdf.get_pages()[&2]);
+    let content = lopdf::content::Content::decode(&content).unwrap();
+    assert!(content.operations.iter().any(|op| op.operator == "Do"));
 }
 
 #[test]

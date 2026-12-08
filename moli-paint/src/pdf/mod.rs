@@ -3,6 +3,7 @@
 //! PDF pages are bands of a print layout. Unsupported
 //! effects are rasterized at their own clipped bounds; ordinary text stays text.
 
+mod bounds;
 mod image;
 mod index;
 mod links;
@@ -18,7 +19,7 @@ use moli_layout::{PaintRect, PaintSnapshot, PrintBreaks};
 use peniko::kurbo::{Affine, Rect};
 
 use pages::PdfPages;
-use primitives::PdfPainter;
+use primitives::{PdfPaintStream, PdfPainter};
 
 /// Page geometry in PDF points (72 per inch). Ranges are zero-based and inclusive.
 #[derive(Clone, Debug, PartialEq)]
@@ -171,15 +172,12 @@ fn encode(
     } else {
         (&[][..], snapshot.fragments.as_slice())
     };
-    let canvas_scopes = primitives::scope_ends(canvas)?;
-    let scopes = primitives::scope_ends(contents)?;
+    let canvas = PdfPaintStream::prepare(snapshot, canvas, &mut fonts.glyphs)?;
+    let contents = PdfPaintStream::prepare(snapshot, contents, &mut fonts.glyphs)?;
     let mut index = (selected.len() > 1).then(|| {
-        primitives::paint_index(
+        contents.page_index(
             snapshot,
-            contents,
-            &scopes,
-            printable_width / scale,
-            pages.band(page_count - 1).end,
+            (printable_width / scale).max(pages.band(page_count - 1).end),
             &mut fonts.glyphs,
         )
     });
@@ -220,8 +218,7 @@ fn encode(
         }
         let mut paint = |source,
                          target,
-                         fragments: &[moli_layout::PaintFragment],
-                         scopes: &[_],
+                         stream: &PdfPaintStream<'_>,
                          index: Option<&mut index::PageIndex>,
                          fill_canvas| {
             surface.push_clip_path(
@@ -243,30 +240,23 @@ fn encode(
                 painter.fill_canvas();
             }
             let result = if let Some(index) = index {
-                painter.paint(fragments, scopes, index.advance(source.y0..source.y1))
+                painter.paint(stream, index.advance(source.y0..source.y1))
             } else {
-                painter.paint(fragments, scopes, 0..fragments.len())
+                painter.paint(stream, 0..stream.fragments.len())
             };
             drop(painter);
             surface.pop();
             surface.pop();
             result
         };
-        if !canvas.is_empty() {
+        if !canvas.fragments.is_empty() {
             let canvas_source = Rect::new(
                 0.0,
                 band.start,
                 source.x1,
                 band.start + printable_height / scale,
             );
-            paint(
-                canvas_source,
-                page_area,
-                canvas,
-                &canvas_scopes,
-                None,
-                false,
-            )?;
+            paint(canvas_source, page_area, &canvas, None, false)?;
         }
         let band_area = Rect::new(
             page_area.x0,
@@ -277,8 +267,7 @@ fn encode(
         paint(
             source,
             band_area,
-            contents,
-            &scopes,
+            &contents,
             index.as_mut(),
             print.is_none(),
         )?;
