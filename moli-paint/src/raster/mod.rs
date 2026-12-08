@@ -19,9 +19,7 @@ mod tests;
 #[cfg(feature = "molio")]
 use crate::geometry::to_backend_rect;
 use crate::geometry::{device_transform, to_backend_shape, translate_fragment};
-use crate::scene::{
-    RoundedBorderPaths, paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color,
-};
+use crate::scene::{paint_fragment, sanitize_unit, to_backend_blend_mode, to_backend_color};
 use crate::validation::validate_fragment_stream;
 use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
@@ -479,7 +477,7 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 
 pub(crate) struct RasterPaintResources {
     svg_images: Option<SvgImageRasterCache>,
-    pub(crate) rounded_borders: Option<RoundedBorderPaths>,
+    pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
 
@@ -487,7 +485,7 @@ impl RasterPaintResources {
     fn new(surface_bytes: usize) -> Self {
         Self {
             svg_images: None,
-            rounded_borders: None,
+            fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }
     }
@@ -495,7 +493,7 @@ impl RasterPaintResources {
     fn for_raster(surface_bytes: usize) -> Self {
         Self {
             svg_images: Some(SvgImageRasterCache::default()),
-            rounded_borders: Some(RoundedBorderPaths::default()),
+            fill_rounded_borders: true,
             ..Self::new(surface_bytes)
         }
     }
