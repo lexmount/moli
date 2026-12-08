@@ -8,7 +8,7 @@ enum ChildDocumentInteractiveScriptDisposition {
 use crate::{
     context_bootstrap::{
         construct_original_event, dispatch_beforeunload_for_runtime_owner,
-        dispatch_pagehide_for_runtime_owner, dispatch_unload_for_runtime_owner,
+        dispatch_pagehide_for_runtime_owner,
     },
     detached_event_target::dispatch_detached_simple_event,
     document_runtime::DomHandle,
@@ -910,7 +910,6 @@ impl PageScriptHost {
         );
         dispatch_beforeunload_for_runtime_owner(scope, window);
         dispatch_pagehide_for_runtime_owner(scope, window);
-        dispatch_unload_for_runtime_owner(scope, window);
         let finished = self
             .frame_owner_store
             .finish_current_child_document_unload(action);
@@ -925,13 +924,9 @@ impl PageScriptHost {
         true
     }
 
-    /// Dispatches the unload sequence used when `Document::open()` removes a
-    /// descendant frame.
-    ///
-    /// This is intentionally distinct from navigation teardown: Chromium's
-    /// document-open steps do not prompt the child with `beforeunload`, and
-    /// dispatch pagehide/visibilitychange before unload while the parent
-    /// document's listeners are still installed.
+    /// Dispatches `pagehide` and `visibilitychange` when `Document::open()`
+    /// removes a descendant frame while the parent document's listeners
+    /// are still installed.
     fn dispatch_child_browsing_context_document_open_unload_lifecycle_if_needed(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut Self,
@@ -961,7 +956,6 @@ impl PageScriptHost {
         if let Some(event) = construct_original_event(scope, "visibilitychange") {
             let _ = call_object_method(scope, document, "dispatchEvent", &[event.into()]);
         }
-        dispatch_unload_for_runtime_owner(scope, window);
         let _ = unsafe { &mut *host_ptr }
             .frame_owner_store
             .finish_current_child_document_unload(action);

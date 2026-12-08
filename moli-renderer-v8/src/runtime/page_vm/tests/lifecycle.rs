@@ -5015,9 +5015,9 @@ fn post_parse_load_waits_for_main_media_loadeddata_owner_turn() {
 }
 
 #[test]
-fn child_history_back_ignores_unload_location_navigation() {
+fn child_history_back_dispatches_pagehide_without_unload() {
     run_page_vm_large_stack_async_test(
-        "page-vm-child-history-back-unload-navigation",
+        "page-vm-child-history-back-pagehide-navigation",
         || async move {
             let (base_url, shutdown_server, server) =
                 spawn_shutdown_path_response_http_server(vec![
@@ -5056,7 +5056,11 @@ onload = function() {
   parent.postMessage("003-2", "*");
   setTimeout(function() { history.go(-1); }, 0);
 }
-onunload = function() { location = "003-3.html"; }
+addEventListener("pagehide", () => {
+  parent.__childHistoryBackEvents.push("pagehide");
+  location = "003-3.html";
+});
+onunload = () => parent.__childHistoryBackEvents.push("unload");
 </script>"#
                             .to_owned(),
                         Duration::from_millis(0),
@@ -5080,6 +5084,7 @@ onunload = function() { location = "003-3.html"; }
                         r#"
 (() => {
   globalThis.__childHistoryBackMessages = [];
+  globalThis.__childHistoryBackEvents = [];
   onmessage = event => {
     __childHistoryBackMessages.push(event.data);
   };
@@ -5092,24 +5097,24 @@ onunload = function() { location = "003-3.html"; }
                     drive_websocket_until_done(
                         &mut page_vm,
                         "globalThis.__childHistoryBackMessages.length >= 3",
-                        "child history back unload navigation should complete",
+                        "child history traversal should complete",
                     )
                     .await?;
-                    page_vm
-                        .vm_mut()
-                        .eval("globalThis.__childHistoryBackMessages.join('|')")
+                    page_vm.vm_mut().eval(
+                        "JSON.stringify([__childHistoryBackMessages, __childHistoryBackEvents])",
+                    )
                 })
                 .await
-                .expect("child history back unload test should run on owner lane");
+                .expect("child history back test should run on owner lane");
 
             let _ = shutdown_server.send(());
             let requested_paths = server
                 .await
                 .expect("child history back server should finish");
-            assert_eq!(result, "003-1|003-2|003-1");
+            assert_eq!(result, r#"[["003-1","003-2","003-1"],["pagehide"]]"#);
             assert!(
                 !requested_paths.iter().any(|path| path == "/003-3.html"),
-                "unload location navigation should not win history traversal: {requested_paths:?}"
+                "pagehide location navigation should not win history traversal: {requested_paths:?}"
             );
         },
     );

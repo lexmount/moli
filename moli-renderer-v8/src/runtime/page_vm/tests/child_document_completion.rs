@@ -798,10 +798,10 @@ document.getElementById("nested-owner-frame").contentDocument
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unload_navigation_supersedes_authorized_terminal_during_application() {
+async fn pagehide_navigation_supersedes_authorized_terminal_during_application() {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(
-            "/unload-race.html",
+            "/pagehide-race.html",
             "HTTP/1.1 200 OK",
             "<!doctype html><p id='must-not-win'>old terminal</p>".to_owned(),
             Duration::ZERO,
@@ -816,7 +816,7 @@ async fn unload_navigation_supersedes_authorized_terminal_during_application() {
         page_vm.vm_mut().eval(
             r#"
 const frame = document.createElement("iframe");
-frame.id = "unload-race-frame";
+frame.id = "pagehide-race-frame";
 frame.srcdoc = "<p>initial</p>";
 document.body.appendChild(frame);
 "#,
@@ -832,14 +832,14 @@ document.body.appendChild(frame);
             "initial srcdoc lifecycle",
         )
         .await;
-        let target_url = format!("{base_url}/unload-race.html");
+        let target_url = format!("{base_url}/pagehide-race.html");
         page_vm.vm_mut().eval(&format!(
             r#"
-const raceFrame = document.getElementById("unload-race-frame");
-globalThis.__unloadRaceFired = false;
-raceFrame.contentWindow.addEventListener("unload", () => {{
-  globalThis.__unloadRaceFired = true;
-  raceFrame.srcdoc = "<p id='unload-winner'>unload winner</p>";
+const raceFrame = document.getElementById("pagehide-race-frame");
+globalThis.__pagehideRaceFired = false;
+raceFrame.contentWindow.addEventListener("pagehide", () => {{
+  globalThis.__pagehideRaceFired = true;
+  raceFrame.srcdoc = "<p id='pagehide-winner'>pagehide winner</p>";
 }});
 raceFrame.src = {target_url:?};
 "#
@@ -851,30 +851,30 @@ raceFrame.src = {target_url:?};
         )
         .await;
         while wake_rx.try_recv().is_ok() {}
-        wait_for_page_resource_completion(&mut queue, &mut wake_rx, "unload-race fetch").await;
+        wait_for_page_resource_completion(&mut queue, &mut wake_rx, "pagehide-race fetch").await;
 
         let outcome = page_vm
             .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
             .expect("authorized terminal should consume one bounded turn");
-        let unload_fired = page_vm
+        let pagehide_fired = page_vm
             .vm_mut()
-            .eval_without_microtask_checkpoint_for_test("String(globalThis.__unloadRaceFired)")?;
+            .eval_without_microtask_checkpoint_for_test("String(globalThis.__pagehideRaceFired)")?;
         assert!(
             matches!(
                 outcome.action.document_effect,
                 PageResourceCompletionDocumentEffect::SupersededDuringApplication { .. }
             ),
-            "unload handler fired={unload_fired}; outcome={outcome:?}"
+            "pagehide handler fired={pagehide_fired}; outcome={outcome:?}"
         );
         assert_eq!(
             outcome.action.body_activity,
             PageResourceCompletionBodyActivity::PageCodeOrEventDispatchAttempted,
-            "the superseding unload callback must remain visible to task completion",
+            "the superseding pagehide callback must remain visible to task completion",
         );
         assert_eq!(
             outcome.action.output_effect,
             PageResourceCompletionOutputEffect::CaptureRequired,
-            "the completed response remains historical after unload supersedes its commit"
+            "the completed response remains historical after pagehide supersedes its commit"
         );
         let historical = page_vm.take_completed_child_document_networks();
         assert_eq!(historical.len(), 1);
@@ -883,19 +883,19 @@ raceFrame.src = {target_url:?};
         run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
             &mut page_vm,
             ChildFrameSemanticTurnKind::NavigationCommit,
-            "unload handler replacement commit",
+            "pagehide handler replacement commit",
         )
         .await;
         assert_eq!(
             page_vm.vm_mut().eval(
-                "document.getElementById('unload-race-frame').contentDocument\
-                 .getElementById('unload-winner').textContent"
+                "document.getElementById('pagehide-race-frame').contentDocument\
+                 .getElementById('pagehide-winner').textContent"
             )?,
-            "unload winner"
+            "pagehide winner"
         );
         assert_eq!(
             page_vm.vm_mut().eval(
-                "String(document.getElementById('unload-race-frame').contentDocument\
+                "String(document.getElementById('pagehide-race-frame').contentDocument\
                  .getElementById('must-not-win'))"
             )?,
             "null"
@@ -903,11 +903,11 @@ raceFrame.src = {target_url:?};
 
         server
             .await
-            .expect("unload-race child server should finish");
+            .expect("pagehide-race child server should finish");
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("unload reentrancy child-document test should run");
+    .expect("pagehide reentrancy child-document test should run");
 }
 
 pub(super) fn stale_loaded_completion(

@@ -356,8 +356,8 @@ fn child_content_surface_maintenance_preserves_author_identity() {
 }
 
 #[tokio::test]
-async fn unload_skips_child_window_facade_awaiting_replacement_realm() {
-    let mut vm = new_storage_html_test_vm("https://child-facade-unload.test/");
+async fn pagehide_skips_child_window_facade_awaiting_replacement_realm() {
+    let mut vm = new_storage_html_test_vm("https://child-facade-pagehide.test/");
     vm.eval(
         r#"
 globalThis.frame = document.createElement('iframe');
@@ -370,11 +370,11 @@ document.body.appendChild(frame);
     vm.eval(
         r#"
 globalThis.heldWindow = frame.contentWindow;
-globalThis.childUnloads = 0;
-heldWindow.addEventListener('unload', () => childUnloads++);
+globalThis.childPagehides = 0;
+heldWindow.addEventListener('pagehide', () => childPagehides++);
 "#,
     )
-    .expect("outgoing child Document and unload listener should be initialized");
+    .expect("outgoing child Document and pagehide listener should be initialized");
     let previous = current_single_child_document_owner_for_test(&vm, "outgoing child");
     vm.eval(
         r#"
@@ -400,7 +400,7 @@ frame.srcdoc = '<p>opaque replacement';
     assert_ne!(current.local_window_id, previous.local_window_id);
     assert_eq!(vm.child_frame_realm_store.len(), 0);
     assert!(vm.has_pending_child_frame_realm_materialization());
-    assert_eq!(vm.eval("String(childUnloads)").unwrap(), "1");
+    assert_eq!(vm.eval("String(childPagehides)").unwrap(), "1");
 
     vm.with_default_context_scope(|scope, host_ptr| {
         let host = unsafe { &mut *host_ptr };
@@ -433,5 +433,5 @@ frame.srcdoc = '<p>opaque replacement';
     })
     .expect("closing before replacement realm initialization must not enter the facade");
     assert_eq!(vm.child_frame_realm_store.len(), 0);
-    assert_eq!(vm.eval("String(childUnloads)").unwrap(), "1");
+    assert_eq!(vm.eval("String(childPagehides)").unwrap(), "1");
 }

@@ -48,7 +48,7 @@ pub(crate) enum ChildDocumentLoadApplication {
         followup: Option<Box<AppliedChildDocumentLoadCompletion>>,
         body_activity: ChildDocumentLoadBodyActivity,
     },
-    /// The terminal was authorized before entering JS, but an unload handler
+    /// The terminal was authorized before entering JS, but a lifecycle handler
     /// replaced its navigation target. The returned terminal may still carry a
     /// historical Network fact, but must not commit or clean up the replacement.
     SupersededDuringApplication {

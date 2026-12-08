@@ -2897,23 +2897,29 @@ fn child_document_open_context_preflight_failure_preserves_current_document() {
     );
 }
 #[test]
-fn child_document_open_revalidates_owner_after_descendant_unload_reentry() {
-    let mut vm = new_storage_test_vm("https://document-open-unload-reentry.test/");
+fn child_document_open_revalidates_owner_after_descendant_pagehide_reentry() {
+    let mut vm = new_storage_html_test_vm("https://document-open-pagehide-reentry.test/");
+
+    vm.eval(
+        r#"
+globalThis.frame = document.createElement("iframe");
+document.body.appendChild(frame);
+frame.contentDocument.body.innerHTML =
+  "<p id='before'>before</p><iframe srcdoc='<p>descendant</p>'></iframe>";
+"#,
+    )
+    .expect("descendant frame navigation should queue");
+    vm.drain_pending_child_frame_work_for_test();
 
     let result = vm
         .eval(
             r#"
 (() => {
-  const root = document.documentElement || document.appendChild(document.createElement("html"));
-  const body = document.body || root.appendChild(document.createElement("body"));
-  const frame = document.createElement("iframe");
-  body.appendChild(frame);
   const childDocument = frame.contentDocument;
-  childDocument.body.innerHTML = "<p id='before'>before</p>";
-
-  const descendant = childDocument.createElement("iframe");
-  childDocument.body.appendChild(descendant);
-  descendant.contentWindow.addEventListener("unload", () => {
+  const descendant = childDocument.querySelector("iframe");
+  let pagehideCalls = 0;
+  descendant.contentWindow.addEventListener("pagehide", () => {
+    pagehideCalls++;
     childDocument.open();
     childDocument.write("<p id='inner-open'>inner</p>");
     childDocument.close();
@@ -2924,6 +2930,7 @@ fn child_document_open_revalidates_owner_after_descendant_unload_reentry() {
   childDocument.close();
 
   return [
+    pagehideCalls,
     childDocument.getElementById("before") === null,
     childDocument.getElementById("inner-open") === null,
     childDocument.getElementById("outer-open").textContent,
@@ -2931,11 +2938,11 @@ fn child_document_open_revalidates_owner_after_descendant_unload_reentry() {
 })()
 "#,
         )
-        .expect("reentrant descendant unload document.open should not stale-commit an owner plan");
+        .expect("reentrant document.open from descendant pagehide should complete");
 
     assert_eq!(
-        result, "true|true|outer",
-        "the outer document.open must resume on the current owner after unload-script reentry",
+        result, "1|true|true|outer",
+        "the outer document.open must resume on the current owner after pagehide reentry",
     );
 }
 #[test]

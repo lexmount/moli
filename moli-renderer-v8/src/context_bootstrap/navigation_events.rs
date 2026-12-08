@@ -529,16 +529,6 @@ pub(crate) fn dispatch_beforeunload_for_runtime_owner<'s>(
     dispatch_unload_lifecycle_event_for_runtime_owner(scope, owner, "beforeunload", event);
 }
 
-pub(crate) fn dispatch_unload_for_runtime_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-) {
-    let Some(event) = construct_original_event(scope, "unload") else {
-        return;
-    };
-    dispatch_unload_lifecycle_event_for_runtime_owner(scope, owner, "unload", event);
-}
-
 pub(crate) fn dispatch_pagehide_for_runtime_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,

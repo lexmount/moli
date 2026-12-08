@@ -2387,17 +2387,7 @@ async fn child_window_load_replacement_stops_old_delivery_before_owner_output() 
           parent.__childLoadPhaseReplacement;
       });
       addEventListener("pagehide", () => parent.__childLoadPhaseEvents.push("old-pagehide"));
-      addEventListener("unload", event => {
-        parent.__childLoadPhaseEvents.push("old-unload");
-        const path = event.composedPath();
-        parent.__childUnloadDispatchState = JSON.stringify([
-          event.target === document,
-          event.srcElement === document,
-          event.currentTarget === window,
-          event.eventPhase === Event.AT_TARGET,
-          path.length === 1 && path[0] === window,
-        ]);
-      });
+      addEventListener("unload", () => parent.__childLoadPhaseEvents.push("old-unload"));
       addEventListener("pageshow", () => parent.__childLoadPhaseEvents.push("old-pageshow"));
     <\/script>
     <body data-version="old">old</body>`;
@@ -2516,14 +2506,8 @@ async fn child_window_load_replacement_stops_old_delivery_before_owner_output() 
     assert_eq!(
         vm.eval("__childLoadPhaseEvents.join('|')")
             .expect("replacement child load-phase trace should evaluate"),
-        "old-window|old-pagehide|old-unload|new-window|frame:new|new-pageshow",
-        "started old load must unload once in pagehide-before-unload order before replacement"
-    );
-    assert_eq!(
-        vm.eval("__childUnloadDispatchState")
-            .expect("child unload dispatch state should evaluate"),
-        "[true,true,true,true,true]",
-        "unload exposes the Document while invoking the child Window"
+        "old-window|old-pagehide|new-window|frame:new|new-pageshow",
+        "the outgoing document must dispatch pagehide once before replacement"
     );
     let snapshots = vm.take_completed_child_frame_navigation_loads();
     assert_eq!(snapshots.len(), 1);
@@ -2564,9 +2548,9 @@ async fn child_window_load_replacement_stops_old_delivery_before_owner_output() 
     .await;
     assert_eq!(
         vm.eval("__childLoadPhaseEvents.join('|')")
-            .expect("second replacement unload trace should evaluate"),
-        "old-window|old-pagehide|old-unload|new-window|frame:new|new-pageshow|new-pagehide|new-unload",
-        "each replacement document must own a fresh exactly-once unload lifecycle"
+            .expect("second replacement lifecycle trace should evaluate"),
+        "old-window|old-pagehide|new-window|frame:new|new-pageshow|new-pagehide",
+        "each outgoing document must dispatch its own pagehide"
     );
     let second_replacement_tree = vm.child_browsing_context_frame_tree_snapshot_for_protocol();
     assert_eq!(second_replacement_tree.len(), 1);
