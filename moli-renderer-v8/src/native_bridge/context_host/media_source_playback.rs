@@ -8,7 +8,7 @@ use moli_web_mime::MediaSourceTracks;
 use parking_lot::Mutex;
 
 use super::media_element_events::PendingMediaElementEventPayload;
-use super::video_playback::{FragmentPlayback, MAX_VIDEO_BYTES};
+use super::video_playback::{FragmentPlayback, FragmentState, MAX_VIDEO_BYTES};
 use super::{MediaLoadSequenceId, OwnerDispatchScope, PageScriptHost};
 use crate::context_bootstrap::media_source_playback as bindings;
 use crate::document_runtime::DomHandle;
@@ -158,8 +158,7 @@ impl PageScriptHost {
             has_video: false,
             audio: None,
             duration: None,
-            waiting: true,
-            end_of_stream: false,
+            state: FragmentState::Waiting,
         });
         bindings::attach(scope, local, media);
         ensure!(
@@ -215,6 +214,7 @@ impl PageScriptHost {
 
     pub(crate) fn add_media_source_tracks(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
         tracks: MediaSourceTracks,
     ) -> bool {
@@ -237,7 +237,8 @@ impl PageScriptHost {
             fragment.audio = Some(audio);
         }
         fragment.has_video |= tracks.has_video();
-        fragment.update_ranges(false);
+        fragment.update_ranges();
+        self.update_video_clock(scope, media);
         true
     }
 
@@ -320,10 +321,9 @@ impl PageScriptHost {
         let video = self.video_playbacks.get_mut(&media)?;
         video.worker.as_ref()?.end().ok()?;
         let fragment = video.fragment.as_mut()?;
-        fragment.end_of_stream = true;
-        fragment.waiting = false;
+        fragment.state = FragmentState::Ended;
         let duration = fragment.end_time();
-        fragment.update_ranges(true);
+        fragment.update_ranges();
         fragment.duration = Some(duration);
         let source = fragment.source.clone();
         let sequence = video.sequence;
@@ -332,13 +332,19 @@ impl PageScriptHost {
         Some(duration)
     }
 
-    pub(crate) fn set_media_source_duration(&mut self, media: DomHandle, duration: f64) {
+    pub(crate) fn set_media_source_duration(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media: DomHandle,
+        duration: f64,
+    ) {
         if let Some(fragment) = self
             .video_playbacks
             .get_mut(&media)
             .and_then(|video| video.fragment.as_mut())
         {
             fragment.duration = Some(duration);
+            self.update_video_clock(scope, media);
         }
     }
 }
@@ -398,8 +404,14 @@ pub(super) fn apply_media_source_event(
                     {
                         fragment.duration = Some(metadata.duration.unwrap_or(f64::INFINITY));
                     }
-                    fragment.update_ranges(false);
-                    fragment.waiting = fragment.ranges.is_empty();
+                    fragment.update_ranges();
+                    if fragment.state != FragmentState::Ended {
+                        fragment.state = if fragment.ranges.is_empty() {
+                            FragmentState::Waiting
+                        } else {
+                            FragmentState::Open
+                        };
+                    }
                     true
                 }
                 Err(error) => {

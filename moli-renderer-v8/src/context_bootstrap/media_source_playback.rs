@@ -287,7 +287,7 @@ fn set_duration<'s>(
         return;
     };
     publish_duration(scope, source, value);
-    unsafe { &mut *host }.set_media_source_duration(media, value);
+    unsafe { &mut *host }.set_media_source_duration(scope, media, value);
 }
 
 fn open_source<'s>(
@@ -336,7 +336,7 @@ fn add_source_buffer<'s>(
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
-    if !unsafe { &mut *host }.add_media_source_tracks(media, tracks) {
+    if !unsafe { &mut *host }.add_media_source_tracks(scope, media, tracks) {
         return super::constructors::throw_dom_exception_value(
             scope,
             "The MediaSource already has a buffer for these tracks.",

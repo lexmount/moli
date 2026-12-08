@@ -20,6 +20,21 @@ use crate::mp4::{as_seconds, open_mp4, read_track_packet};
 
 const MAX_PCM_SAMPLES: usize = MAX_TRACK_BYTES / std::mem::size_of::<i16>();
 
+/// One media timeline and its acknowledged playable end, shared with the audio callback.
+#[derive(Clone, Copy)]
+pub struct PlaybackClock {
+    pub anchor: Instant,
+    pub position: f64,
+    pub rate: f64,
+    pub limit: f64,
+}
+
+impl PlaybackClock {
+    pub fn position_at(self, now: Instant) -> f64 {
+        (self.position + now.duration_since(self.anchor).as_secs_f64() * self.rate).min(self.limit)
+    }
+}
+
 /// Shares the media element's clock and gain with the audio output callback.
 #[derive(Clone, Default)]
 pub struct AudioPlayback(Arc<Mutex<AudioState>>);
@@ -30,12 +45,12 @@ struct AudioState {
     channels: usize,
     blocks: BTreeMap<i64, Vec<i16>>,
     sample_count: usize,
-    clock: Option<(Instant, f64, f64)>,
+    clock: Option<PlaybackClock>,
     gain: f32,
 }
 
 impl AudioPlayback {
-    pub fn set_clock(&self, clock: Option<(Instant, f64, f64)>) {
+    pub fn set_clock(&self, clock: Option<PlaybackClock>) {
         self.0.lock().clock = clock;
     }
 
@@ -255,33 +270,62 @@ fn aac_stream(format: &rsmpeg::avformat::AVFormatContextInput) -> Result<(usize,
 
 #[cfg(any(test, target_os = "macos"))]
 impl AudioState {
-    fn frame(&self, time: f64) -> [f32; 2] {
-        let position = time * f64::from(self.rate);
-        let index = position.floor() as i64;
-        let Some((&start, block)) = self.blocks.range(..=index).next_back() else {
-            return [0.0; 2];
-        };
-        let frames = block.len() / self.channels;
-        let offset = index.saturating_sub(start) as usize;
-        if offset >= frames {
-            return [0.0; 2];
-        }
-        let next = (offset + 1).min(frames - 1);
-        let fraction = (position - position.floor()) as f32;
-        let sample = |channel| {
-            let a = f32::from(block[offset * self.channels + channel]);
-            let b = f32::from(block[next * self.channels + channel]);
-            (a + (b - a) * fraction) * (self.gain / 32768.0)
-        };
-        [sample(0), sample(self.channels - 1)]
+    fn frames(&self, start: f64, step: f64, limit: f64) -> impl Iterator<Item = [f32; 2]> + '_ {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let start = start * f64::from(self.rate);
+        let step = step * f64::from(self.rate);
+        let limit = limit * f64::from(self.rate);
+        let first = start.floor() as i64;
+        let mut current = self.blocks.range(..=first).next_back();
+        let mut following = self.blocks.range((Excluded(first), Unbounded)).peekable();
+        let gain = self.gain / 32768.0;
+        (0_usize..).map(move |index| {
+            let position = start + index as f64 * step;
+            if position >= limit {
+                return [0.0; 2];
+            }
+            let floor = position.floor();
+            let index = floor as i64;
+            // Both output channels share this walk over blocks, including
+            // when resampling skips across a gap or an overlapping block.
+            while following.peek().is_some_and(|(start, _)| **start <= index) {
+                current = following.next();
+            }
+            let Some((&start, block)) = current else {
+                return [0.0; 2];
+            };
+            let frames = block.len() / self.channels;
+            let offset = index.saturating_sub(start) as usize;
+            if offset >= frames {
+                return [0.0; 2];
+            }
+            let next = (offset + 1).min(frames - 1);
+            let fraction = (position - floor) as f32;
+            let sample = |channel| {
+                let a = f32::from(block[offset * self.channels + channel]);
+                let b = f32::from(block[next * self.channels + channel]);
+                (a + (b - a) * fraction) * gain
+            };
+            [sample(0), sample(self.channels - 1)]
+        })
     }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn callback_start(anchor: Instant, now: Instant, host_offset: f64) -> f64 {
+    let elapsed = now.checked_duration_since(anchor).map_or_else(
+        || -(anchor - now).as_secs_f64(),
+        |elapsed| elapsed.as_secs_f64(),
+    );
+    elapsed + host_offset
 }
 
 #[cfg(target_os = "macos")]
 fn open_output(playback: AudioPlayback) -> Result<coreaudio::audio_unit::AudioUnit> {
     use coreaudio::audio_unit::{
         AudioUnit, Element, IOType, SampleFormat, Scope,
-        audio_format::LinearPcmFlags,
+        audio_format::{AudioTimeStampFlags, LinearPcmFlags},
         render_callback::{Args, data::NonInterleaved},
     };
     use objc2_core_audio::{AudioConvertHostTimeToNanos, AudioGetCurrentHostTime};
@@ -299,36 +343,58 @@ fn open_output(playback: AudioPlayback) -> Result<coreaudio::audio_unit::AudioUn
             }
             return Ok(());
         };
-        let Some((anchor, position, speed)) = state.clock.filter(|_| state.gain != 0.0) else {
+        let Some(clock) = state.clock.filter(|_| state.gain != 0.0) else {
             for plane in args.data.channels_mut() {
                 plane.fill(0.0);
             }
             return Ok(());
         };
-        // Convert the device's requested presentation time to the media clock's time base.
-        let delay = unsafe {
-            AudioConvertHostTimeToNanos(
-                args.time_stamp
-                    .mHostTime
-                    .saturating_sub(AudioGetCurrentHostTime()),
-            )
-        } as f64
-            / 1_000_000_000.0;
-        let time = position + (anchor.elapsed().as_secs_f64() + delay) * speed;
-        let step = speed / format.sample_rate;
-        for (channel, plane) in args.data.channels_mut().enumerate() {
-            if channel >= 2 {
-                plane.fill(0.0);
-                continue;
+        // A late callback still fills the device's requested sample span.
+        // Preserve the sign to avoid jumping ahead by the callback lateness.
+        let now = Instant::now();
+        let flags = AudioTimeStampFlags::from_bits_truncate(args.time_stamp.mFlags.0);
+        let host_offset = if flags.contains(AudioTimeStampFlags::HOST_TIME_VALID) {
+            let host_now = unsafe { AudioGetCurrentHostTime() };
+            let host_time = args.time_stamp.mHostTime;
+            let nanos = unsafe { AudioConvertHostTimeToNanos(host_time.abs_diff(host_now)) };
+            let seconds = std::time::Duration::from_nanos(nanos).as_secs_f64();
+            if host_time < host_now {
+                -seconds
+            } else {
+                seconds
             }
-            for (index, sample) in plane.iter_mut().enumerate() {
-                let stereo = state.frame(time + index as f64 * step);
-                *sample = if format.channels == 1 {
-                    (stereo[0] + stereo[1]) * 0.5
-                } else {
-                    stereo[channel]
-                };
+        } else {
+            0.0
+        };
+        let start = callback_start(clock.anchor, now, host_offset);
+        // On play, seek, or a rate change, the span may begin before this
+        // clock anchor. Leave that portion silent and start on the right sample.
+        let leading_silence = (-start * format.sample_rate).ceil() as usize;
+        let step = clock.rate / format.sample_rate;
+        let time =
+            clock.position + (start + leading_silence as f64 / format.sample_rate) * clock.rate;
+        let mut planes = args.data.channels_mut();
+        let Some(left) = planes.next() else {
+            return Ok(());
+        };
+        let split = leading_silence.min(left.len());
+        let (silence, left) = left.split_at_mut(split);
+        silence.fill(0.0);
+        let frames = state.frames(time, step, clock.limit);
+        if let Some(right) = planes.next() {
+            let (silence, right) = right.split_at_mut(split);
+            silence.fill(0.0);
+            for ((left, right), [l, r]) in left.iter_mut().zip(right).zip(frames) {
+                *left = l;
+                *right = r;
             }
+        } else {
+            for (out, [l, r]) in left.iter_mut().zip(frames) {
+                *out = (l + r) * 0.5;
+            }
+        }
+        for plane in planes {
+            plane.fill(0.0);
         }
         Ok(())
     })?;
@@ -355,9 +421,13 @@ mod tests {
         assert!(ranges[0].1 > 2.5);
         let state = playback.0.lock();
         assert_eq!((state.rate, state.channels), (44100, 2));
-        assert_eq!(state.frame(0.25), [0.0, 0.0]);
-        let values: Vec<_> = (0..40)
-            .map(|i| state.frame(1.0 + f64::from(i) / 44100.0))
+        assert_eq!(
+            state.frames(0.25, 0.0, f64::INFINITY).next(),
+            Some([0.0, 0.0])
+        );
+        let values: Vec<_> = state
+            .frames(1.0, 1.0 / 44100.0, f64::INFINITY)
+            .take(40)
             .collect();
         assert!(
             values
@@ -371,6 +441,90 @@ mod tests {
         );
         drop(state);
         playback.set_gain(0.0);
-        assert_eq!(playback.0.lock().frame(1.0), [0.0, 0.0]);
+        assert_eq!(
+            playback.0.lock().frames(1.0, 0.0, f64::INFINITY).next(),
+            Some([0.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn stereo_resampling_crosses_pcm_blocks_and_leaves_gaps_silent() {
+        let state = AudioState {
+            rate: 4,
+            channels: 2,
+            blocks: BTreeMap::from([(0, vec![0, 8192, 16384, -8192]), (3, vec![-16384, 16384])]),
+            gain: 1.0,
+            ..AudioState::default()
+        };
+        assert_eq!(
+            state
+                .frames(0.125, 0.125, f64::INFINITY)
+                .take(7)
+                .collect::<Vec<_>>(),
+            [
+                [0.25, 0.0],
+                [0.5, -0.25],
+                [0.5, -0.25],
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [-0.5, 0.5],
+                [-0.5, 0.5],
+            ]
+        );
+    }
+
+    #[test]
+    fn pcm_stops_at_the_acknowledged_end_until_the_clock_resumes() {
+        let playback = AudioPlayback::default();
+        let anchor = Instant::now();
+        playback.set_clock(Some(PlaybackClock {
+            anchor,
+            position: 0.0,
+            rate: 1.0,
+            limit: 1.0,
+        }));
+        {
+            let mut state = playback.0.lock();
+            state.rate = 4;
+            state.channels = 1;
+            state.gain = 1.0;
+            // The decoder can insert PCM before the Page consumes the append result.
+            state.blocks.insert(0, vec![16384; 8]);
+            let clock = state.clock.unwrap();
+            assert_eq!(
+                state
+                    .frames(0.75, 0.25, clock.limit)
+                    .take(3)
+                    .collect::<Vec<_>>(),
+                [[0.5; 2], [0.0; 2], [0.0; 2]]
+            );
+        }
+
+        let anchor = anchor + std::time::Duration::from_secs(8);
+        playback.set_clock(Some(PlaybackClock {
+            anchor,
+            position: 1.0,
+            rate: 1.0,
+            limit: 2.0,
+        }));
+        let state = playback.0.lock();
+        let clock = state.clock.unwrap();
+        let now = anchor + std::time::Duration::from_millis(250);
+        assert_eq!(clock.position_at(now), 1.25);
+        assert_eq!(
+            state
+                .frames(clock.position_at(now), 0.25, clock.limit)
+                .next(),
+            Some([0.5; 2])
+        );
+    }
+
+    #[test]
+    fn audio_positions_follow_the_device_timestamp_for_late_callbacks() {
+        let anchor = Instant::now();
+        let now = anchor + std::time::Duration::from_millis(100);
+        assert!((callback_start(anchor, now, -0.030) - 0.070).abs() < 1e-9);
+        assert!((callback_start(anchor, now, 0.030) - 0.130).abs() < 1e-9);
+        assert!((callback_start(now, anchor, 0.030) + 0.070).abs() < 1e-9);
     }
 }
