@@ -38,6 +38,15 @@ impl PageIndex {
         }
         self.active.iter().copied()
     }
+
+    pub fn candidates(
+        index: Option<&mut Self>,
+        band: Range<f64>,
+        len: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let all = 0..if index.is_none() { len } else { 0 };
+        all.chain(index.map(|index| index.advance(band)).into_iter().flatten())
+    }
 }
 
 #[cfg(test)]

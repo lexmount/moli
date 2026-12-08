@@ -247,15 +247,74 @@ fn page_index_bounds_paths_decorations_and_shadows() {
 }
 
 #[test]
-fn page_index_reuses_raster_groups_across_page_edges() {
-    use moli_layout::{PaintBlendMode, PaintBrush, PaintCompositeMode, PaintFillRule, PaintFilter};
+fn page_index_bounds_svg_tiles_and_text_shadows() {
+    use moli_layout::{
+        PaintBrush, PaintSize, PaintSvgImage, PaintTextShadow, PaintTileAxis, PaintTileGrid,
+        PaintTileSource, PaintTiles,
+    };
 
-    let mut snapshot = PaintSnapshot::new(PaintViewport::new(300, 900, 1.0), PaintColor::WHITE);
+    let mut snapshot = snapshot();
+    let svg = moli_svg_dom::SvgImageDocument::parse(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#,
+        url::Url::parse("about:blank").unwrap(),
+    )
+    .unwrap()
+    .layout(PaintSize::new(10.0, 10.0))
+    .unwrap();
+    assert!(svg.clips_viewport());
+    let image = snapshot.add_svg_image(svg);
+    snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+        image,
+        destination: PaintRect::new(20.0, 20.0, 50.0, 50.0),
+        transform: PaintTransform2D::translation(0.0, 500.0),
+    }));
+    snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Brush(PaintBrush::Solid(PaintColor::BLACK)),
+        source_rect: PaintRect::new(0.0, 0.0, 15.0, 15.0),
+        grid: PaintTileGrid {
+            x: PaintTileAxis::new(10.0, 15.0, 20.0, 3),
+            y: PaintTileAxis::new(110.0, 15.0, 20.0, 2),
+            coverage: PaintRect::new(0.0, 0.0, 100.0, 600.0),
+            snap_tiles: true,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+    for (baseline, label) in [(299.0, "Across"), (450.0, "Below")] {
+        let run = text(&mut snapshot, label, baseline, false);
+        snapshot.push_fragment(PaintFragment::TextShadow(PaintTextShadow {
+            run,
+            color: PaintColor::BLACK,
+            offset: PaintPoint::new(0.0, 5.0),
+            blur_radius: 2.0,
+        }));
+    }
+
+    let mut glyphs = Default::default();
+    let stream = PdfPaintStream::prepare(&snapshot, &snapshot.fragments, &mut glyphs).unwrap();
+    let mut index = stream.page_index(&snapshot, 600.0, &mut glyphs);
+    assert_eq!(index.advance(0.0..300.0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(index.advance(300.0..600.0).collect::<Vec<_>>(), [0, 2, 3]);
+    let indexed = pdf_snapshot(&snapshot, &options()).unwrap();
+    let full_scan = encode(&snapshot, &options(), None, false).unwrap();
+    assert!(
+        indexed == full_scan,
+        "indexed PDF differs from the full scan"
+    );
+}
+
+#[test]
+fn page_index_reuses_raster_groups_across_page_edges() {
+    use moli_layout::{
+        PaintBlendMode, PaintBrush, PaintCompositeMode, PaintFillRule, PaintFilter, PaintLink,
+        PaintLinkTarget,
+    };
+
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(300, 1200, 1.0), PaintColor::WHITE);
     let layer = |filter| PaintFragment::PushLayer {
         opacity: 1.0,
         blend_mode: PaintBlendMode::Normal,
         composite: PaintCompositeMode::SrcOver,
-        clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 900.0)),
+        clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 1200.0)),
         transform: PaintTransform2D::IDENTITY,
         filter: Some(filter),
     };
@@ -268,16 +327,26 @@ fn page_index_reuses_raster_groups_across_page_edges() {
     });
     snapshot.push_fragment(PaintFragment::PopLayer);
     snapshot.push_fragment(layer(PaintFilter::Opacity(0.5)));
-    let run = text(&mut snapshot, "Filtered label", 650.0, false);
+    let run = text(&mut snapshot, "Filtered label", 950.0, false);
     snapshot.push_fragment(PaintFragment::GlyphRun(run));
     snapshot.push_fragment(PaintFragment::PopLayer);
+    snapshot.links.push(PaintLink {
+        before_fragment: snapshot.fragments.len(),
+        rect: PaintRect::new(10.0, 280.0, 50.0, 40.0),
+        transform: PaintTransform2D::IDENTITY,
+        target: PaintLinkTarget {
+            url: "https://example.com/doc#target".into(),
+            destination: Some(PaintPoint::new(20.0, 955.0)),
+        },
+    });
 
     let mut glyphs = Default::default();
     let stream = PdfPaintStream::prepare(&snapshot, &snapshot.fragments, &mut glyphs).unwrap();
-    let mut index = stream.page_index(&snapshot, 900.0, &mut glyphs);
+    let mut index = stream.page_index(&snapshot, 1200.0, &mut glyphs);
     assert_eq!(index.advance(0.0..300.0).collect::<Vec<_>>(), [0]);
     assert_eq!(index.advance(300.0..600.0).collect::<Vec<_>>(), [0]);
-    assert_eq!(index.advance(600.0..900.0).collect::<Vec<_>>(), [3]);
+    assert_eq!(index.advance(600.0..900.0).count(), 0);
+    assert_eq!(index.advance(900.0..1200.0).collect::<Vec<_>>(), [3]);
     let pdf = document(&snapshot, &options());
     let selected = document(
         &snapshot,
@@ -287,7 +356,7 @@ fn page_index_reuses_raster_groups_across_page_edges() {
         },
     );
     assert_eq!(extracted(&pdf, &[1, 2]), "");
-    assert_eq!(extracted(&pdf, &[3]), "Filtered label");
+    assert_eq!(extracted(&pdf, &[4]), "Filtered label");
     let cross_page_blur = |pdf: &lopdf::Document, page| {
         let content = pdf.get_page_content(pdf.get_pages()[&page]);
         let decoded = lopdf::content::Content::decode(&content).unwrap();
@@ -295,6 +364,18 @@ fn page_index_reuses_raster_groups_across_page_edges() {
         content
     };
     assert_eq!(cross_page_blur(&pdf, 2), cross_page_blur(&selected, 1));
+
+    let options = PdfOptions {
+        page_ranges: vec![0..=1, 3..=3],
+        ..options()
+    };
+    let breaks = PrintBreaks {
+        forced: vec![550.0],
+        ..Default::default()
+    };
+    let indexed = pdf_print_snapshot(&snapshot, &options, &breaks, 1.0).unwrap();
+    let full_scan = encode(&snapshot, &options, Some((&breaks, 1.0)), false).unwrap();
+    assert!(indexed == full_scan, "indexed PDF differs on sparse pages");
 }
 
 #[test]

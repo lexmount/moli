@@ -108,7 +108,7 @@ impl From<crate::PaintError> for PdfError {
 /// Writes embedded, subsetted fonts and native drawing commands. Device pixel
 /// ratio does not affect page geometry. Fits an existing snapshot to the paper.
 pub fn pdf_snapshot(snapshot: &PaintSnapshot, options: &PdfOptions) -> Result<Vec<u8>, PdfError> {
-    encode(snapshot, options, None)
+    encode(snapshot, options, None, true)
 }
 
 /// Prints a page-width layout. `points_per_pixel` includes the print scale and
@@ -119,13 +119,14 @@ pub fn pdf_print_snapshot(
     breaks: &PrintBreaks,
     points_per_pixel: f64,
 ) -> Result<Vec<u8>, PdfError> {
-    encode(snapshot, options, Some((breaks, points_per_pixel)))
+    encode(snapshot, options, Some((breaks, points_per_pixel)), true)
 }
 
 fn encode(
     snapshot: &PaintSnapshot,
     options: &PdfOptions,
     print: Option<(&PrintBreaks, f64)>,
+    index_pages: bool,
 ) -> Result<Vec<u8>, PdfError> {
     crate::validation::validate_fragment_stream(snapshot)?;
     validation::validate(snapshot)?;
@@ -174,7 +175,8 @@ fn encode(
     };
     let canvas = PdfPaintStream::prepare(snapshot, canvas, &mut fonts.glyphs)?;
     let contents = PdfPaintStream::prepare(snapshot, contents, &mut fonts.glyphs)?;
-    let mut index = (selected.len() > 1).then(|| {
+    let index_pages = index_pages && selected.len() > 1;
+    let mut index = index_pages.then(|| {
         contents.page_index(
             snapshot,
             (printable_width / scale).max(pages.band(page_count - 1).end),
@@ -189,7 +191,7 @@ fn encode(
         .collect();
     let mut page_links = links::PageLinks {
         regions: &regions,
-        index: links::page_index(&regions),
+        index: index_pages.then(|| links::page_index(&regions)),
         selected: &selected,
         pages: &pages,
         scale,
@@ -239,11 +241,9 @@ fn encode(
             if fill_canvas {
                 painter.fill_canvas();
             }
-            let result = if let Some(index) = index {
-                painter.paint(stream, index.advance(source.y0..source.y1))
-            } else {
-                painter.paint(stream, 0..stream.fragments.len())
-            };
+            let candidates =
+                index::PageIndex::candidates(index, source.y0..source.y1, stream.fragments.len());
+            let result = painter.paint(stream, candidates);
             drop(painter);
             surface.pop();
             surface.pop();

@@ -194,7 +194,7 @@ fn deduplicate(regions: Vec<LinkRegion>) -> Vec<LinkRegion> {
 
 pub(super) struct PageLinks<'a> {
     pub regions: &'a [LinkRegion],
-    pub index: PageIndex,
+    pub index: Option<PageIndex>,
     pub selected: &'a BTreeMap<usize, usize>,
     pub pages: &'a super::PdfPages,
     pub scale: f64,
@@ -207,7 +207,12 @@ impl PageLinks<'_> {
             self.options.margin_left,
             self.options.margin_top - source.y0 * self.scale,
         )) * Affine::scale(self.scale);
-        for index in self.index.advance(source.y0..source.y1) {
+        let candidates = PageIndex::candidates(
+            self.index.as_mut(),
+            source.y0..source.y1,
+            self.regions.len(),
+        );
+        for index in candidates {
             let region = &self.regions[index];
             let polygon = clip_rect(region.polygon.clone(), source);
             if area(&polygon).abs() <= 1e-6 {

@@ -5,7 +5,7 @@ use std::ops::Range;
 use anyrender_vello_cpu::GlyphMeasurer;
 use moli_layout::{
     PaintBlendMode, PaintCompositeMode, PaintFilter, PaintFragment, PaintImage, PaintShape,
-    PaintSnapshot, PaintStroke, PaintSvgImage, PaintTransform2D,
+    PaintSnapshot, PaintStroke, PaintSvgImage, PaintTextShadow, PaintTransform2D,
 };
 use peniko::kurbo::{Affine, Rect};
 
@@ -79,6 +79,28 @@ pub(super) fn primitive_bounds(
                 .and_then(to_backend_rect),
             *transform,
         ),
+        PaintFragment::SvgImage(image) => {
+            let Some((svg, transform)) = crate::scene::positioned_svg_image(snapshot, image) else {
+                return PaintBounds::Unknown;
+            };
+            if !svg.clips_viewport() {
+                return PaintBounds::Unknown;
+            }
+            let size = svg.size();
+            (
+                Some(Rect::new(
+                    0.0,
+                    0.0,
+                    f64::from(size.width),
+                    f64::from(size.height),
+                )),
+                transform,
+            )
+        }
+        PaintFragment::Tiles(tiles) => (
+            crate::scene::tiles::grid_coverage(tiles.grid, snapshot.pixel_grid()),
+            tiles.transform,
+        ),
         PaintFragment::Stroke(stroke) => {
             if stroke.width <= 0.0 || stroke.color.alpha <= 0.0 {
                 return PaintBounds::Empty;
@@ -95,6 +117,9 @@ pub(super) fn primitive_bounds(
         PaintFragment::BoxShadow(shadow) => {
             let bounds = box_shadow_bounds(shadow);
             return PaintBounds::from_rect(bounds.expand());
+        }
+        PaintFragment::TextShadow(shadow) => {
+            return PaintBounds::from_rect(text_shadow_bounds(shadow).expand());
         }
         _ => return PaintBounds::Unknown,
     };
@@ -125,6 +150,23 @@ fn box_shadow_bounds(shadow: &moli_layout::PaintBoxShadow) -> Rect {
     let scale = f64::from(EFFECT_RASTER_SCALE);
     let bounds = crate::raster::box_shadow_bounds(shadow, scale);
     Affine::scale(scale.recip()).transform_rect_bbox(bounds)
+}
+
+fn text_shadow_bounds(shadow: &PaintTextShadow) -> Rect {
+    let mut bounds = Rect::ZERO;
+    for (i, glyph) in shadow.run.glyphs.iter().enumerate() {
+        let point = Rect::new(
+            glyph.x.into(),
+            glyph.y.into(),
+            glyph.x.into(),
+            glyph.y.into(),
+        );
+        bounds = if i == 0 { point } else { bounds.union(point) };
+    }
+    let padding = (shadow.run.font_size * 2.0
+        + shadow.blur_radius * 3.0
+        + shadow.offset.x.abs().max(shadow.offset.y.abs())) as f64;
+    to_backend_transform(shadow.run.transform).transform_rect_bbox(bounds.inflate(padding, padding))
 }
 
 /// The allocation extent for one raster primitive. An unknown extent uses
@@ -180,23 +222,7 @@ pub(super) fn raster_fragment_bounds(
             return super::text::ink_bounds(snapshot, run, glyphs).map(Some);
         }
         PaintFragment::BoxShadow(shadow) => return Ok(Some(box_shadow_bounds(shadow))),
-        PaintFragment::TextShadow(shadow) => {
-            let mut bounds = Rect::ZERO;
-            for (i, glyph) in shadow.run.glyphs.iter().enumerate() {
-                let point = Rect::new(
-                    glyph.x.into(),
-                    glyph.y.into(),
-                    glyph.x.into(),
-                    glyph.y.into(),
-                );
-                bounds = if i == 0 { point } else { bounds.union(point) };
-            }
-            let padding = (shadow.run.font_size * 2.0
-                + shadow.blur_radius * 3.0
-                + shadow.offset.x.abs().max(shadow.offset.y.abs()))
-                as f64;
-            (bounds.inflate(padding, padding), shadow.run.transform)
-        }
+        PaintFragment::TextShadow(shadow) => return Ok(Some(text_shadow_bounds(shadow))),
         _ => return Ok(None),
     };
     Ok(Some(
