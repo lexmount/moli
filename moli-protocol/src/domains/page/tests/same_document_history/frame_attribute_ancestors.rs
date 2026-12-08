@@ -135,10 +135,7 @@ async fn rejected_frame_src_preserves_pending_navigation_and_only_retries_on_mut
         let (mut page, requests) = ancestor_page().await;
         let pending = probe(&mut page, "pending", method, 0).await;
         assert_eq!(pending["url"], "/frame-child.html?pending", "{pending}");
-        assert_eq!(
-            pending["events"],
-            json!(["beforeunload", "pagehide", "unload"])
-        );
+        assert_eq!(pending["events"], json!(["beforeunload", "pagehide"]));
         assert_eq!(pending["loads"], 1);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
 
@@ -175,10 +172,7 @@ async fn ancestor_url_attribute_rule_preserves_query_and_location_navigation_bou
         assert_eq!(result["url"], url, "{result}");
         assert_eq!(result["sameDocument"], false);
         assert_eq!(result["loads"], 1);
-        assert_eq!(
-            result["events"],
-            json!(["beforeunload", "pagehide", "unload"])
-        );
+        assert_eq!(result["events"], json!(["beforeunload", "pagehide"]));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 }

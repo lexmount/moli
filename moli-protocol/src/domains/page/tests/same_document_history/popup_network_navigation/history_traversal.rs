@@ -241,7 +241,7 @@ async fn popup_cross_document_history_traversal_events_and_cancellation_in_local
             if aborted {
                 events.extend(["abort", "error:AbortError"]);
             }
-            events.extend(["pagehide", "unload"]);
+            events.push("pagehide");
             assert_eq!(
                 snapshot["events"],
                 json!(events),
@@ -368,7 +368,6 @@ async fn popup_cross_document_history_traversal_close_during_callbacks_in_local_
                     "abort",
                     "error:AbortError",
                     "pagehide",
-                    "unload"
                 ]),
                 "{snapshot}"
             );
@@ -383,13 +382,7 @@ async fn popup_cross_document_history_traversal_close_during_callbacks_in_local_
         } else {
             assert_eq!(
                 snapshot["events"],
-                json!([
-                    "beforeunload",
-                    "navigate",
-                    "pagehide",
-                    "beforeunload",
-                    "unload"
-                ]),
+                json!(["beforeunload", "navigate", "pagehide", "beforeunload",]),
                 "{snapshot}"
             );
             assert_eq!(snapshot["aborted"], json!([false]));

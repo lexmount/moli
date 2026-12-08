@@ -1,16 +1,16 @@
 use super::*;
 
 #[tokio::test]
-async fn websocket_navigation_unload_outputs_precede_renderer_replacement() {
-    assert_navigation_unload_output_order(false).await;
+async fn websocket_navigation_pagehide_outputs_precede_renderer_replacement() {
+    assert_navigation_dismissal_output_order(false).await;
 }
 
 #[tokio::test]
-async fn websocket_navigation_unload_debugger_pause_can_resume() {
-    assert_navigation_unload_output_order(true).await;
+async fn websocket_navigation_pagehide_debugger_pause_can_resume() {
+    assert_navigation_dismissal_output_order(true).await;
 }
 
-async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
+async fn assert_navigation_dismissal_output_order(pause_in_pagehide: bool) {
     let navigation_received = Arc::new(tokio::sync::Notify::new());
     let release_response = Arc::new(tokio::sync::Notify::new());
     let received = navigation_received.clone();
@@ -87,7 +87,7 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
                 console.log('old-document-error:' + e.error.message);
                 reportUnload('error:' + e.error.message);
             });
-            addEventListener('unload', () => { throw new Error('unload-handler-error'); });
+            addEventListener('pagehide', () => { throw new Error('pagehide-handler-error'); });
             fetch('/navigation-received').then(() => console.log('pending-trace:' + JSON.stringify(trace)));
             return 'armed';
         })()"#,
@@ -99,7 +99,7 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
             .any(|message| message["id"] == 8 && message["result"]["result"]["value"] == "armed"),
         "{setup:?}"
     );
-    if pause_in_unload {
+    if pause_in_pagehide {
         send_cdp_command(
             &mut socket,
             11,
@@ -114,7 +114,7 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
             "Runtime.evaluate",
             Some(&session.session_id),
             json!({
-                "expression": "addEventListener('unload', () => { debugger; console.log('unload-after-debugger'); })"
+                "expression": "addEventListener('pagehide', () => { debugger; console.log('pagehide-after-debugger'); })"
             }),
         )
         .await;
@@ -144,7 +144,7 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
         "{messages:?}"
     );
     release_response.notify_one();
-    if pause_in_unload {
+    if pause_in_pagehide {
         messages.extend(
             recv_until_match(&mut socket, |message| {
                 message["sessionId"] == session.session_id && message["method"] == "Debugger.paused"
@@ -188,14 +188,14 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
         .iter()
         .position(|message| message["method"] == "Page.frameNavigated")
         .expect("replacement must commit");
-    if pause_in_unload {
+    if pause_in_pagehide {
         let resumed_handler = messages
             .iter()
             .position(|message| {
                 message["method"] == "Runtime.consoleAPICalled"
-                    && message["params"]["args"][0]["value"] == "unload-after-debugger"
+                    && message["params"]["args"][0]["value"] == "pagehide-after-debugger"
             })
-            .expect("unload handler must continue after Debugger.resume");
+            .expect("pagehide handler must continue after Debugger.resume");
         assert!(resumed_handler < commit, "{messages:?}");
     }
     for (method, expected) in [
@@ -203,13 +203,12 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
             "Runtime.consoleAPICalled",
             vec![
                 "old-document-pagehide",
-                "old-document-unload",
-                "old-document-error:unload-handler-error",
+                "old-document-error:pagehide-handler-error",
             ],
         ),
         (
             "Runtime.bindingCalled",
-            vec!["pagehide", "unload", "error:unload-handler-error"],
+            vec!["pagehide", "error:pagehide-handler-error"],
         ),
     ] {
         let observed = messages
@@ -248,7 +247,7 @@ async fn assert_navigation_unload_output_order(pause_in_unload: bool) {
             "JSON.stringify(unloadAtFirstScript)"
         )
         .await,
-        r#"["pagehide","visibilitychange","window-visibility:true:true","unload","error:unload-handler-error:true"]"#
+        r#"["pagehide","error:pagehide-handler-error:true","visibilitychange","window-visibility:true:true"]"#
     );
     let _ = socket.close(None).await;
     abort_test_cdp_server(server).await;

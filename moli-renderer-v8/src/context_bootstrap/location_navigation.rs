@@ -583,13 +583,12 @@ fn navigate_location_object_with_options<'s>(
         .as_ref()
         .map(|source| source.url().clone());
     let navigation_source = match (kind, download_source_document, resolved.scheme()) {
-        (_, Some(document), "file") => {
-            context_host_ptr_for_navigation_owner(scope, owner).and_then(|host_ptr| {
+        (_, Some(document), "file") => context_host_ptr_for_navigation_owner(scope, owner)
+            .and_then(|host_ptr| {
                 let host = unsafe { &*host_ptr };
                 let source = host.owner_dispatch_scope_for_node(document)?;
                 host.local_file_navigation_source(source)
-            })
-        }
+            }),
         (LocationNavigationKind::Assign, _, "http" | "https") if from_address_bar => {
             Some(LocationNavigationSource::AddressBar)
         }

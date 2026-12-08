@@ -103,10 +103,10 @@ pub use request::{
     BrowserNavigationRequestKind, BrowserRequestMetadata, CookieHeaderPolicy,
     NavigationRequestDestination, Request, RequestAuth, RequestAuthScheme, RequestAuthTarget,
     RequestCacheMode, RequestCredentialsMode, RequestHeaderOverride, RequestLoadMetadata,
-    RequestMode, RequestOverrides,
-    RequestPriorityHints, RequestRedirectCheck, RequestRedirectHandling, RequestRedirectMode,
-    RequestRedirectPolicy, RequestResourceType, ResourceLoadPriority, ScriptFetchRequestMetadata,
-    ScriptFetchSchedulerPriority, SubresourceRequestMetadata,
+    RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectCheck,
+    RequestRedirectHandling, RequestRedirectMode, RequestRedirectPolicy, RequestResourceType,
+    ResourceLoadPriority, ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority,
+    SubresourceRequestMetadata,
 };
 mod mixed_content;
 pub use mixed_content::RequestMixedContentPolicy;

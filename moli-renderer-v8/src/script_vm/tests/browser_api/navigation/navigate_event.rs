@@ -387,7 +387,7 @@ fn cross_document_navigation_dispatches_pagehide_without_unload_or_timer() {
 
 #[test]
 fn main_document_stream_operations_are_suppressed_only_during_unload() {
-    for event in ["beforeunload", "pagehide", "unload"] {
+    for event in ["beforeunload", "pagehide"] {
         for operation in ["open", "write", "writeln"] {
             let mut vm = new_unload_lifecycle_test_vm("https://document-open-unload.test/source");
             vm
@@ -453,9 +453,9 @@ fn main_document_unload_is_once_only_and_cancels_retired_window_timers() {
         assert_eq!(
             vm.eval("unloadLog.join('|')").unwrap(),
             if visible {
-                "pagehide:true|visibility:true:true|window-visibility:true:true|unload:true:true"
+                "pagehide:true|visibility:true:true|window-visibility:true:true"
             } else {
-                "pagehide:true|unload:true:true"
+                "pagehide:true"
             }
         );
         assert!(

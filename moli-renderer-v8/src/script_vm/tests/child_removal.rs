@@ -44,9 +44,8 @@ globalThis.__oldWindows = __frames.map(frame => frame.contentWindow);
 globalThis.__dismissalEvents = [];
 for (const [index, win] of __oldWindows.entries()) {{
   win.addEventListener('beforeunload', () => __dismissalEvents.push(index + ':beforeunload'));
-  win.addEventListener('pagehide', () => __dismissalEvents.push(index + ':pagehide'));
-  win.addEventListener('unload', () => {{
-    __dismissalEvents.push(index + ':unload');
+  win.addEventListener('pagehide', () => {{
+    __dismissalEvents.push(index + ':pagehide');
     if (index === 0) {{
       __frames[1].remove();
       if ({reinsert}) document.body.append(__frames[1]);
@@ -59,7 +58,7 @@ __removed.remove();
         .expect("removal reentry must not revive or skip a retiring sibling");
         assert_eq!(
             vm.eval("JSON.stringify(__dismissalEvents)").unwrap(),
-            r#"["0:pagehide","0:unload","1:pagehide","1:unload"]"#,
+            r#"["0:pagehide","1:pagehide"]"#,
             "sibling dismissal with reinsert={reinsert}"
         );
         assert_eq!(
@@ -92,7 +91,7 @@ __removed.remove();
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn child_removal_unload_self_removal_does_not_repeat_dismissal() {
+async fn child_removal_pagehide_self_removal_does_not_repeat_dismissal() {
     let server = StaticHttpServer::spawn(2).await;
     let loader = static_http_loader(std::iter::empty::<String>());
     let mut vm =
@@ -102,7 +101,7 @@ async fn child_removal_unload_self_removal_does_not_repeat_dismissal() {
         r#"
 globalThis.__dismissalEvents = [];
 for (const [index, frame] of __frames.entries()) {
-  frame.contentWindow.addEventListener('unload', () => {
+  frame.contentWindow.addEventListener('pagehide', () => {
     __dismissalEvents.push(index);
     frame.remove();
   });
@@ -110,7 +109,7 @@ for (const [index, frame] of __frames.entries()) {
 __removed.remove();
 "#,
     )
-    .expect("self removal during unload should settle once");
+    .expect("self removal during pagehide should settle once");
     assert_eq!(
         vm.eval("JSON.stringify(__dismissalEvents)").unwrap(),
         "[0,1]"
@@ -121,7 +120,7 @@ __removed.remove();
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn child_removal_unload_starts_keepalive_in_retiring_realm_and_posts_to_parent() {
+async fn child_removal_pagehide_starts_keepalive_in_retiring_realm_and_posts_to_parent() {
     let server = StaticHttpServer::spawn_with_responder(
         2,
         "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n",
@@ -129,7 +128,7 @@ async fn child_removal_unload_starts_keepalive_in_retiring_realm_and_posts_to_pa
             if index == 0 {
                 r#"<!doctype html><body><script>
 addEventListener('beforeunload', () => ++parent.__unexpectedBeforeUnload);
-addEventListener('unload', () => {
+addEventListener('pagehide', () => {
   fetch('/kept', {keepalive:true, method:'POST', body:'retiring child'})
     .then(() => ++parent.__retiredPromiseCallbacks, () => ++parent.__retiredPromiseCallbacks);
   parent.postMessage('removed-child', '*');
@@ -160,13 +159,13 @@ __frame.src = '/child';
 document.body.append(__frame);
 "#,
     )
-    .expect("the child must install its own realm's unload handler");
+    .expect("the child must install its own realm's pagehide handler");
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
         "String(__loaded)",
         "true",
-        "child unload Fetch setup",
+        "child pagehide Fetch setup",
     )
     .await;
     vm.eval("__frame.remove()")
@@ -176,7 +175,7 @@ document.body.append(__frame);
         &loader,
         "String(__removedChildMessage)",
         "removed-child",
-        "unload message to live parent",
+        "pagehide message to live parent",
     )
     .await;
     let requests = tokio::time::timeout(std::time::Duration::from_secs(8), server.finish())
