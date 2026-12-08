@@ -1695,13 +1695,20 @@ mod tests {
         assert_eq!(host.document_target_element(document), Some(id));
         assert!(host.name_index.borrow().is_none());
 
+        // Mutations preserve the selected target. A fresh URL lookup must
+        // resolve the current ID and name candidates in tree order.
         assert!(host.remove_child(document, id));
+        assert_eq!(host.document_target_element(document), Some(id));
+        assert!(host.update_document_target_from_url(document));
         assert_eq!(host.document_target_element(document), Some(first));
         assert!(host.insert_before(document, second, Some(first)));
+        assert!(host.update_document_target_from_url(document));
         assert_eq!(host.document_target_element(document), Some(second));
         assert!(host.remove_attribute(second, "name"));
+        assert!(host.update_document_target_from_url(document));
         assert_eq!(host.document_target_element(document), Some(first));
         assert!(host.remove_attribute(first, "name"));
+        assert!(host.update_document_target_from_url(document));
         assert_eq!(host.document_target_element(document), None);
     }
 
@@ -1744,6 +1751,8 @@ mod tests {
         assert!(host.set_document_url(url::Url::parse("https://example.test/#%74op").unwrap()));
         assert_eq!(host.document_target_element(document), Some(top));
         assert!(host.remove_child(document, top));
+        assert_eq!(host.document_target_element(document), Some(top));
+        assert!(host.update_document_target_from_url(document));
         assert_eq!(host.document_target_element(document), None);
         assert_eq!(
             host.resolve_fragment_target(document, "%54oP"),
@@ -1765,6 +1774,8 @@ mod tests {
         assert!(host.set_document_url(url::Url::parse("https://example.test/#a%20b").unwrap()));
         assert_eq!(host.document_target_element(document), Some(literal));
         assert!(host.remove_child(document, literal));
+        assert_eq!(host.document_target_element(document), Some(literal));
+        assert!(host.update_document_target_from_url(document));
         assert_eq!(host.document_target_element(document), Some(decoded));
     }
 

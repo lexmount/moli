@@ -186,8 +186,21 @@ fn import_detached_document_children_from_host<'s>(
             adopt_attached_imported_node_as_detached(scope, document, imported_object, document)?;
         }
     }
-    unsafe { &mut *runtime_ptr }.initialize_style_element_sources_for_document(document_handle);
+    finish_detached_document(unsafe { &mut *runtime_ptr }, document_handle);
     Some(())
+}
+
+fn finish_detached_document(runtime: &mut PageScriptHost, document_handle: DomHandle) {
+    if runtime
+        .dom_host()
+        .document_target_element(document_handle)
+        .is_none()
+    {
+        runtime
+            .dom_host_mut()
+            .update_document_target_from_url(document_handle);
+    }
+    runtime.initialize_style_element_sources_for_document(document_handle);
 }
 
 /// The parser owns construction until EOF. Only publish the document and
@@ -225,7 +238,7 @@ pub(crate) fn build_inert_document<'s>(
             adopt_attached_imported_node_as_detached(scope, document, object, document)?;
         }
     }
-    unsafe { &mut *runtime_ptr }.initialize_style_element_sources_for_document(handle);
+    finish_detached_document(unsafe { &mut *runtime_ptr }, handle);
     Some(document)
 }
 
