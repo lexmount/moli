@@ -1,8 +1,4 @@
-//! Native scheduled-source bindings for the partial audio backend.
-//!
-//! Store source properties and scheduling state without sending newly exposed
-//! sources through the legacy oscillator fingerprint. PCM playback and timed
-//! `ended` dispatch still need a rendering backend.
+//! Native scheduled-source bindings and source controls for offline audio.
 
 use super::*;
 use crate::event_target::simple_object_event_set_handler;
@@ -550,13 +546,6 @@ fn onended_setter<'s>(
     simple_object_event_set_handler(scope, args.this(), "ended", ONENDED, args.get(0));
 }
 
-pub fn needs_rendering_backend<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::ConstantSourceNode::is_instance(scope, node)
-}
-
 pub(super) fn render_buffer_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
@@ -608,4 +597,11 @@ pub(super) fn buffer_source_parameters<'s>(
     [PLAYBACK_RATE, DETUNE].map(|slot| {
         web_audio_object_slot(scope, node, slot).expect("AudioBufferSourceNode parameter")
     })
+}
+
+pub(super) fn constant_source_offset<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    web_audio_object_slot(scope, node, OFFSET).expect("ConstantSourceNode offset parameter")
 }

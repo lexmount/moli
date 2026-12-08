@@ -4,6 +4,7 @@
 mod biquad;
 mod buffer_source;
 mod compressor;
+mod constant_source;
 mod fft;
 mod filter_channels;
 pub mod format;
@@ -18,6 +19,7 @@ mod wave_shaper;
 pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
 pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
+pub use constant_source::ConstantSource;
 pub use fft::spectrum;
 pub use iir::{
     IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,
