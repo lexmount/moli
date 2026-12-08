@@ -184,7 +184,17 @@ fn import_detached_document_children_from_host<'s>(
             adopt_attached_imported_node_as_detached(scope, document, imported_object, document)?;
         }
     }
-    unsafe { &mut *runtime_ptr }.initialize_style_element_sources_for_document(document_handle);
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime
+        .dom_host()
+        .document_target_element(document_handle)
+        .is_none()
+    {
+        runtime
+            .dom_host_mut()
+            .update_document_target_from_url(document_handle);
+    }
+    runtime.initialize_style_element_sources_for_document(document_handle);
     Some(())
 }
 
@@ -205,6 +215,8 @@ pub(crate) fn build_inert_document<'s>(
     };
     let host = unsafe { &mut *runtime_ptr }.dom_host_mut();
     let handle = host.parse_inert_document(metadata, parse)?;
+    // The inert parser builds its tree without regular insertion callbacks.
+    host.update_document_target_from_url(handle);
     let lazy = host.dom().len() - handle.index() > EAGER_DOCUMENT_WRAPPER_LIMIT;
     let roots = host.child_handles(handle).collect::<Vec<_>>();
     let document = wrap_detached_document(scope, kind, content_type, handle)?;
