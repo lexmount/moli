@@ -3,12 +3,8 @@ use v8::RegExpCreationFlags;
 use crate::custom_elements::is_form_associated_custom_element_handle;
 use crate::webidl;
 use moli_dom::forms::{
-    FormControlValidity, form_control_type_supports_intrinsic_validation, input_range_overflow,
-    input_range_underflow, input_step as form_input_step, input_step_base as form_input_step_base,
-    input_type_value_mismatch, normalize_custom_validation_message, number_aligns_to_step,
-    number_step_mismatch, parse_input_numeric_value as parse_input_numeric_value_for_type,
-    text_control_suffers_too_long as form_text_control_suffers_too_long,
-    text_control_suffers_too_short as form_text_control_suffers_too_short,
+    FormControlValidity, form_control_type_supports_intrinsic_validation,
+    normalize_custom_validation_message,
 };
 use moli_v8_util::NativeRegExp;
 use moli_webapi::validity_state::ValidityStateDeclaration;
@@ -262,7 +258,7 @@ pub(in crate::native_bridge) fn control_validity_pseudo_state(
     if !element_matches_validity_pseudo(runtime, handle, element) {
         return None;
     }
-    let valid = control_is_readonly_barred_from_constraint_validation(element)
+    let valid = element.is_readonly_barred_from_constraint_validation()
         || control_validity(scope, runtime_ptr, handle).valid();
     Some(!valid)
 }
@@ -362,83 +358,18 @@ fn control_validity(
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return ControlValidity::default();
     };
-    ControlValidity {
-        value_missing: control_suffers_required_value_missing(runtime, handle, element),
-        type_mismatch: control_suffers_type_mismatch(runtime, handle, element),
-        pattern_mismatch: control_suffers_pattern_mismatch(scope, element),
-        too_long: control_suffers_too_long(runtime, handle, element),
-        too_short: control_suffers_too_short(runtime, handle, element),
-        range_underflow: control_suffers_range_underflow(runtime, handle, element),
-        range_overflow: control_suffers_range_overflow(runtime, handle, element),
-        step_mismatch: control_suffers_step_mismatch(runtime, handle, element),
-        bad_input: control_suffers_bad_input(runtime, handle, element),
-        custom_error: !element.custom_validation_message().is_empty(),
-    }
-}
-
-fn control_suffers_bad_input(
-    _runtime: &PageScriptHost,
-    _handle: DomHandle,
-    element: &Element,
-) -> bool {
-    element.is_html_input()
-        && element.input_type() == InputType::Number
-        && element_type_supports_intrinsic_validation(element)
-        && element.input_bad_input()
+    let mut validity = runtime.dom_host().builtin_form_control_validity(handle);
+    validity.pattern_mismatch = control_suffers_pattern_mismatch(scope, element);
+    validity
 }
 
 fn control_will_validate(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return false;
-    };
     if is_form_associated_custom_element_handle(runtime, handle) {
         return element_internals_will_validate_for_handle(runtime, handle);
     }
-    element_is_constraint_validation_candidate(runtime, handle, element)
-}
-
-fn control_suffers_required_value_missing(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    if !element_type_supports_intrinsic_validation(element) {
-        return false;
-    }
-
-    if element.is_html_input() && element.input_type() == InputType::Radio {
-        return radio_group_suffers_required_value_missing(runtime, handle);
-    }
-
-    if !element.has_attribute("required")
-        || required_value_missing_is_suppressed_for_immutable_control(runtime, handle, element)
-    {
-        return false;
-    }
-
-    match element.local_name() {
-        "input" => input_suffers_required_value_missing(runtime, handle, element),
-        "select" => select_suffers_required_value_missing(runtime, handle),
-        "textarea" => text_control_value(runtime, handle).is_empty(),
-        _ => false,
-    }
-}
-
-fn element_is_constraint_validation_candidate(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    if form_control_is_effectively_disabled(runtime, handle) {
-        return false;
-    }
-    if control_has_datalist_ancestor(runtime, handle) {
-        return false;
-    }
-    if control_is_readonly_barred_from_constraint_validation(element) {
-        return false;
-    }
-    element_type_supports_intrinsic_validation_with_tree(runtime, handle, element)
+    runtime
+        .dom_host()
+        .builtin_form_control_will_validate(handle)
 }
 
 fn element_matches_validity_pseudo(
@@ -473,73 +404,10 @@ fn element_type_supports_intrinsic_validation_with_tree(
     )
 }
 
-fn control_is_readonly_barred_from_constraint_validation(element: &Element) -> bool {
-    if !element.has_attribute("readonly") {
-        return false;
-    }
-    element.is_html_textarea() || element.is_html_input()
-}
-
-fn required_value_missing_is_suppressed_for_immutable_control(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let immutable =
-        element.has_attribute("readonly") || form_control_is_effectively_disabled(runtime, handle);
-    immutable
-        && (element.is_html_textarea()
-            || (element.is_html_input() && element.input_type().supports_readonly()))
-}
-
 pub(crate) fn control_has_datalist_ancestor(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        let Some(parent_element) = runtime.dom_host().node(parent).and_then(Node::as_element)
-        else {
-            current = runtime.dom_host().parent_node(parent);
-            continue;
-        };
-        if parent_element.is_html_element("datalist") {
-            return true;
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    false
-}
-
-fn input_suffers_required_value_missing(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    match element.input_type() {
-        InputType::Checkbox => !element.checked(),
-        InputType::Radio => {
-            !element.attribute("name").unwrap_or_default().is_empty()
-                && !radio_group_has_checked_control(runtime, handle)
-        }
-        _ => element.input_value().is_empty(),
-    }
-}
-
-fn control_suffers_type_mismatch(
-    _runtime: &PageScriptHost,
-    _handle: DomHandle,
-    element: &Element,
-) -> bool {
-    if !element.is_html_input() || !element_type_supports_intrinsic_validation(element) {
-        return false;
-    }
-    let value = element.input_value();
-    if value.is_empty() {
-        return false;
-    }
-    input_type_value_mismatch(
-        element.input_type(),
-        &value,
-        element.has_attribute("multiple"),
-    )
+    runtime
+        .dom_host()
+        .form_control_has_datalist_ancestor(handle)
 }
 
 fn control_suffers_pattern_mismatch(scope: &mut v8::PinScope<'_, '_>, element: &Element) -> bool {
@@ -591,186 +459,6 @@ fn pattern_mismatches_value(
     v8_string(scope, value)
         .and_then(|subject| pattern.is_match(scope, subject))
         .is_some_and(|matched| !matched)
-}
-
-fn control_suffers_too_long(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    if !element.input_value_user_edited()
-        || !text_control_length_validation_applies(runtime, handle, element)
-    {
-        return false;
-    }
-    form_text_control_suffers_too_long(
-        &text_control_value(runtime, handle),
-        element.attribute("maxlength"),
-    )
-}
-
-fn control_suffers_too_short(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    if !element.input_value_user_edited()
-        || !text_control_length_validation_applies(runtime, handle, element)
-    {
-        return false;
-    }
-    form_text_control_suffers_too_short(
-        &text_control_value(runtime, handle),
-        element.attribute("minlength"),
-    )
-}
-
-fn text_control_length_validation_applies(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    element_is_constraint_validation_candidate(runtime, handle, element)
-        && (element.is_html_textarea()
-            || (element.is_html_input() && element.input_type().supports_text_length_validation()))
-}
-
-fn control_suffers_range_underflow(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let Some(value) = input_value_for_numeric_validity(runtime, handle, element) else {
-        return false;
-    };
-    input_range_underflow(
-        element.input_type(),
-        value,
-        element.attribute("min"),
-        element.attribute("max"),
-    )
-}
-
-fn control_suffers_range_overflow(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let Some(value) = input_value_for_numeric_validity(runtime, handle, element) else {
-        return false;
-    };
-    input_range_overflow(
-        element.input_type(),
-        value,
-        element.attribute("min"),
-        element.attribute("max"),
-    )
-}
-
-fn control_suffers_step_mismatch(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let Some(value) = input_value_for_numeric_validity(runtime, handle, element) else {
-        return false;
-    };
-    if let Some(mismatch) = control_suffers_number_step_mismatch(element) {
-        return mismatch;
-    }
-    let Some(step) = input_step(element) else {
-        return false;
-    };
-    let base = input_step_base(element);
-    !number_aligns_to_step(value, base, step)
-}
-
-fn control_suffers_number_step_mismatch(element: &Element) -> Option<bool> {
-    if !element.is_html_input() || element.input_type() != InputType::Number {
-        return None;
-    }
-    number_step_mismatch(
-        &element.input_value(),
-        element.attribute("step"),
-        element.attribute("min"),
-        element.attribute("value"),
-    )
-}
-
-fn input_value_for_numeric_validity(
-    _runtime: &PageScriptHost,
-    _handle: DomHandle,
-    element: &Element,
-) -> Option<f64> {
-    if !element.is_html_input() || !element_type_supports_intrinsic_validation(element) {
-        return None;
-    }
-    parse_input_numeric_value(element, &element.input_value())
-}
-
-pub(in crate::native_bridge::element::forms) fn parse_input_numeric_value(
-    element: &Element,
-    value: &str,
-) -> Option<f64> {
-    parse_input_numeric_value_for_type(element.input_type(), value)
-}
-
-pub(in crate::native_bridge::element::forms) fn input_step(element: &Element) -> Option<f64> {
-    form_input_step(element.input_type(), element.attribute("step"))
-}
-
-pub(in crate::native_bridge::element::forms) fn input_step_base(element: &Element) -> f64 {
-    form_input_step_base(
-        element.input_type(),
-        element.attribute("min"),
-        element.attribute("value"),
-    )
-}
-
-fn radio_group_has_checked_control(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .radio_group_members(handle)
-        .into_iter()
-        .any(|candidate| {
-            runtime
-                .dom_host()
-                .node(candidate)
-                .and_then(Node::as_element)
-                .is_some_and(Element::checked)
-        })
-}
-
-fn radio_group_suffers_required_value_missing(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let members = runtime.dom_host().radio_group_members(handle);
-    let has_required = members.iter().any(|candidate| {
-        runtime
-            .dom_host()
-            .node(*candidate)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("required"))
-    });
-    has_required
-        && !members.into_iter().any(|candidate| {
-            runtime
-                .dom_host()
-                .node(candidate)
-                .and_then(Node::as_element)
-                .is_some_and(Element::checked)
-        })
-}
-
-fn select_suffers_required_value_missing(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let selected_options = runtime.dom_host().select_selected_option_elements(handle);
-    if selected_options.is_empty() {
-        return true;
-    }
-
-    let placeholder = runtime
-        .dom_host()
-        .dom()
-        .select_placeholder_label_option(handle);
-    selected_options.len() == 1 && Some(selected_options[0]) == placeholder
 }
 
 pub(in crate::native_bridge) fn dispatch_invalid_event(

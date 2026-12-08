@@ -41,6 +41,7 @@ impl ScriptVm {
                 let runtime = unsafe { &mut *runtime_ptr };
                 let changed = runtime.set_input_value(handle, text);
                 if changed {
+                    runtime.set_user_validity(handle, true);
                     if let Some(event) = construct_simple_event(scope, "input", true, false, false)
                     {
                         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
@@ -140,6 +141,7 @@ impl ScriptVm {
             }
             let after = runtime.dom_host().select_selected_option_elements(handle);
             if before != after {
+                runtime.set_user_validity(handle, true);
                 if let Some(event) = construct_simple_event(scope, "input", true, false, false) {
                     let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
                 }

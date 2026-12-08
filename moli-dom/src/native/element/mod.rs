@@ -785,20 +785,28 @@ impl Element {
         self.control_state().input_value_dirty()
     }
 
-    pub fn user_validity(&self) -> bool {
-        self.control_state().user_validity
-    }
-
-    pub(crate) fn set_user_validity(&mut self, value: bool) -> bool {
-        if self.user_validity() == value {
-            return false;
-        }
-        self.control_state_mut().user_validity = value;
-        true
-    }
-
     pub fn input_value_user_edited(&self) -> bool {
         self.control_state().input_value_user_edited()
+    }
+
+    pub fn user_validity(&self) -> bool {
+        self.control_state().user_validity()
+    }
+
+    pub fn user_validity_pending(&self) -> bool {
+        self.control_state().user_validity_pending()
+    }
+
+    pub fn supports_user_validity(&self) -> bool {
+        self.is_html_input()
+            || self.is_html_select()
+            || self.is_html_textarea()
+            || self.is_html_button()
+            || self.is_form_associated_custom_element()
+    }
+
+    pub fn is_readonly_barred_from_constraint_validation(&self) -> bool {
+        self.has_attribute("readonly") && (self.is_html_input() || self.is_html_textarea())
     }
 
     pub fn input_bad_input(&self) -> bool {
@@ -970,6 +978,20 @@ impl Element {
             return false;
         }
         self.control_state_mut().set_autofilled(autofilled)
+    }
+
+    pub(super) fn set_user_validity(&mut self, user_validity: bool) -> bool {
+        if (self.user_validity() == user_validity && !self.user_validity_pending())
+            || !self.supports_user_validity()
+        {
+            return false;
+        }
+        self.control_state_mut().set_user_validity(user_validity);
+        true
+    }
+
+    pub(super) fn mark_user_validity_pending(&mut self) {
+        self.control_state_mut().mark_user_validity_pending();
     }
 
     pub fn set_input_value_from_user_edit(&mut self, value: impl Into<DomStringValue>) -> bool {

@@ -2549,19 +2549,6 @@ impl PageScriptHost {
             .retained_current_element_state(unsafe { &*dom_host }, element)
     }
 
-    pub(crate) fn set_user_validity(&mut self, handle: DomHandle, value: bool) -> bool {
-        let old_state = self.retained_current_element_state(handle);
-        let changed = self.dom_host_mut().set_user_validity(handle, value);
-        if changed {
-            self.note_element_state_style_activity_with_old_state(
-                handle,
-                StyloElementState::USER_VALID | StyloElementState::USER_INVALID,
-                old_state,
-            );
-        }
-        changed
-    }
-
     pub(crate) fn set_select_value(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -2863,6 +2850,31 @@ impl PageScriptHost {
             );
             self.invalidate_validity_snapshots(containers);
         }
+    }
+
+    pub(crate) fn set_user_validity(&mut self, handle: DomHandle, user_validity: bool) -> bool {
+        if self
+            .dom_host()
+            .node(handle)
+            .and_then(Node::as_element)
+            .is_none_or(|element| {
+                !element.supports_user_validity()
+                    || (element.user_validity() == user_validity
+                        && !element.user_validity_pending())
+            })
+        {
+            return false;
+        }
+        let old_state = self.retained_current_element_state(handle);
+        if !self.dom_host_mut().set_user_validity(handle, user_validity) {
+            return false;
+        }
+        self.note_element_state_style_activity_with_old_state(
+            handle,
+            StyloElementState::USER_VALID | StyloElementState::USER_INVALID,
+            old_state,
+        );
+        true
     }
 
     pub(crate) fn retained_old_states_for_validity_container_change(

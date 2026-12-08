@@ -150,6 +150,7 @@ pub(crate) fn perform_text_input(
             text,
             input_type,
             caret_start,
+            true,
         );
     }
     let Some(editing_host) = contenteditable_editing_host(runtime, edit_target) else {

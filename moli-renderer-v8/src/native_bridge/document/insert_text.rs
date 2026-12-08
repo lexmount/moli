@@ -128,6 +128,7 @@ pub(super) fn exec_command_insert_text(
             replacement,
             input_type,
             None,
+            false,
         );
     }
     let mut inputs = SmallVec::<[Option<&str>; 1]>::new();
