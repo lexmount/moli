@@ -1,8 +1,8 @@
-use moli_cookie_jar::StoredCookieQueryReport;
 use moli_core::page::{
     PendingSubresourceFetchInfo, SubresourceNetworkRequestHandle, SubresourceRequestInitiatorType,
     SubresourceResourceType,
 };
+use moli_page_types::SubresourceRequestData;
 use serde_json::Value;
 use url::Url;
 
@@ -67,15 +67,9 @@ pub(crate) struct TargetSubresourceFetchPauseNetworkOutput {
     loader_id: String,
     timestamp: f64,
     document_url: Url,
-    request_url: Url,
-    method: String,
-    request_headers: Vec<(String, String)>,
-    request_body: Option<String>,
-    request_body_bytes: Option<bytes::Bytes>,
-    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
+    request: SubresourceRequestData,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
-    request_cookie_report: Option<StoredCookieQueryReport>,
     blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
     fetch_request_id: Option<String>,
     child_document: Option<moli_core::page::ChildDocumentFetchRequest>,
@@ -99,15 +93,9 @@ impl TargetSubresourceFetchPauseNetworkOutput {
             loader_id,
             timestamp,
             document_url,
-            request_url: info.url.clone(),
-            method: info.method.clone(),
-            request_headers: info.request_headers.to_byte_strings(),
-            request_body: info.request_body.clone(),
-            request_body_bytes: info.request_body_bytes.clone(),
-            load_metadata: info.load_metadata,
+            request: info.request_data(),
             resource_type: info.resource_type,
             request_initiator_type: SubresourceRequestInitiatorType::Script,
-            request_cookie_report: info.request_cookie_report.clone(),
             blocked_intercepts: Vec::new(),
             fetch_request_id: None,
             child_document: None,
@@ -199,36 +187,12 @@ impl TargetSubresourceFetchPauseNetworkOutput {
         &self.document_url
     }
 
-    pub(crate) fn request_url(&self) -> &Url {
-        &self.request_url
-    }
-
-    pub(crate) fn method(&self) -> &str {
-        &self.method
-    }
-
-    pub(crate) fn request_headers(&self) -> &[(String, String)] {
-        &self.request_headers
-    }
-
-    pub(crate) fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
-        self.load_metadata
-    }
-
-    pub(crate) fn request_body(&self) -> Option<&str> {
-        self.request_body.as_deref()
-    }
-
-    pub(crate) fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.request_body_bytes.as_ref()
+    pub(crate) fn request(&self) -> &SubresourceRequestData {
+        &self.request
     }
 
     pub(crate) fn resource_type(&self) -> SubresourceResourceType {
         self.resource_type
-    }
-
-    pub(crate) fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
-        self.request_cookie_report.as_ref()
     }
 
     pub(crate) fn blocked_intercepts(&self) -> &[DevToolsNetworkInterceptId] {
@@ -292,19 +256,13 @@ mod tests {
             output.document_url().as_str(),
             "https://example.com/override"
         );
-        assert_eq!(output.request_url().as_str(), "https://example.com/api");
-        assert_eq!(output.method(), "POST");
+        assert_eq!(output.request(), &info.request_data());
+        assert_eq!(output.request().url.as_str(), "https://example.com/api");
         assert_eq!(
-            output.request_headers(),
-            &[("content-type".to_owned(), "text/plain".to_owned())]
-        );
-        assert_eq!(output.request_body(), Some("payload"));
-        assert_eq!(
-            output.request_body_bytes().unwrap().as_ptr(),
+            output.request().body_bytes.as_ref().unwrap().as_ptr(),
             info.request_body_bytes.as_ref().unwrap().as_ptr(),
             "the pause output must share the original upload allocation"
         );
         assert_eq!(output.resource_type(), SubresourceResourceType::Fetch);
-        assert!(output.request_cookie_report().is_none());
     }
 }

@@ -505,17 +505,20 @@ impl ScriptVm {
             None => response,
         };
         let response_info = PendingSubresourceResponseInfo {
-            load_metadata: pending
-                .info
-                .load_metadata_after_redirects(&response.redirect_chain),
             internal_id,
-            url: request_url.clone(),
+            request: moli_page_types::SubresourceRequestData {
+                url: request_url.clone(),
+                method: request_method.clone(),
+                headers: request_headers.clone(),
+                body: request_body.clone(),
+                body_bytes: None,
+                load_metadata: pending
+                    .info
+                    .load_metadata_after_redirects(&response.redirect_chain),
+                cookie_report: response.request_cookie_report.clone(),
+            },
             final_url: response.final_url.clone(),
-            method: request_method.clone(),
-            request_headers: request_headers.clone(),
-            request_body: request_body.clone(),
             resource_type: pending.info.resource_type,
-            request_cookie_report: response.request_cookie_report.clone(),
             network_request_headers: response
                 .network_request_headers()
                 .map(|headers| headers.to_vec()),

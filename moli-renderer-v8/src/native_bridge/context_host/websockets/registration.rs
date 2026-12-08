@@ -214,15 +214,18 @@ impl PageScriptHost {
         });
         self.record_pending_subresource_continue_event(
             PendingSubresourceContinueEvent::ResponsePaused(PendingSubresourceResponseInfo {
-                load_metadata: None,
                 internal_id,
-                url: url.clone(),
+                request: moli_page_types::SubresourceRequestData {
+                    url: url.clone(),
+                    method: "GET".to_owned(),
+                    headers: request_headers,
+                    body: None,
+                    body_bytes: None,
+                    load_metadata: None,
+                    cookie_report: None,
+                },
                 final_url: url,
-                method: "GET".to_owned(),
-                request_headers,
-                request_body: None,
                 resource_type: SubresourceResourceType::WebSocket,
-                request_cookie_report: None,
                 network_request_headers: None,
                 response_status,
                 response_headers: response_headers.into_iter().collect(),

@@ -49,6 +49,7 @@ pub(crate) struct ControlledResourceLoad {
 }
 
 use super::loaded_response::LoadedResponse;
+use moli_page_types::SubresourceRequestData;
 
 impl LoadedResponse {
     async fn deliver(
@@ -343,6 +344,18 @@ impl ControlledResourceLoad {
             )
             .expect("native resource load has a handle")
             .with_redirect(redirect)
+    }
+
+    fn response_pause_request(&self, head: &moli_fetch::ResponseHead) -> SubresourceRequestData {
+        SubresourceRequestData {
+            url: self.request.url.clone(),
+            method: self.request.method.clone(),
+            headers: self.request.request_headers.clone(),
+            body: self.info.request_body.clone(),
+            body_bytes: None,
+            load_metadata: Some(self.request.load_metadata()),
+            cookie_report: head.request_cookie_report.clone(),
+        }
     }
 
     fn check_request(&mut self) -> Result<(), String> {
@@ -644,14 +657,9 @@ impl ControlledResourceLoad {
                 let pause = pause.with_response_body(response.body.clone());
                 if !self.interception.publish_continue(
                     PendingSubresourceContinueEvent::AuthRequired(PendingSubresourceAuthInfo {
-                        load_metadata: Some(self.request.load_metadata()),
                         internal_id: self.info.internal_id,
-                        url: self.request.url.clone(),
-                        method: self.request.method.clone(),
-                        request_headers: self.request.request_headers.clone(),
-                        request_body: self.info.request_body.clone(),
+                        request: self.response_pause_request(&response.head),
                         resource_type: self.info.resource_type,
-                        request_cookie_report: response.head.request_cookie_report.clone(),
                         network_request_headers: network_request_headers.clone(),
                         challenge,
                         intercept_response,
@@ -690,15 +698,10 @@ impl ControlledResourceLoad {
                 if !self.interception.publish_continue(
                     PendingSubresourceContinueEvent::ResponsePaused(
                         PendingSubresourceResponseInfo {
-                            load_metadata: Some(self.request.load_metadata()),
                             internal_id: self.info.internal_id,
-                            url: self.request.url.clone(),
+                            request: self.response_pause_request(&response.head),
                             final_url: response.head.final_url.clone(),
-                            method: self.request.method.clone(),
-                            request_headers: self.request.request_headers.clone(),
-                            request_body: self.info.request_body.clone(),
                             resource_type: self.info.resource_type,
-                            request_cookie_report: response.head.request_cookie_report.clone(),
                             network_request_headers: network_request_headers.clone(),
                             response_status: response.head.status,
                             response_headers: response.head.headers.clone(),

@@ -22,6 +22,7 @@ use moli_fetch::{
     RedirectSource, RequestHeaderOverride, RequestOverrides, ResponseHead, StreamingRawResponse,
     url_pattern_matches,
 };
+use moli_page_types::SubresourceRequestData;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub enum FetchRequestStage {
@@ -1903,21 +1904,22 @@ impl PendingSubresourceFetchRequest {
             return;
         };
         if let Some(url) = url {
-            chain.url = url;
+            chain.request.url = url;
             chain.url_overridden = true;
         }
         if let Some(method) = method {
-            chain.method = method;
+            chain.request.method = method;
             chain.method_overridden = true;
         }
         if let Some(body) = body {
-            chain.body = Some(String::from_utf8_lossy(&body).into_owned());
+            chain.request.body = Some(String::from_utf8_lossy(&body).into_owned());
+            chain.request.body_bytes = Some(body.clone());
             chain.body_override = Some(body);
         }
         if let Some(headers) = headers {
-            chain.headers = headers.headers().clone();
+            chain.request.headers = headers.headers().clone();
             chain.header_override = Some(headers);
-            chain.request_cookie_report = None;
+            chain.request.cookie_report = None;
         }
     }
 
@@ -1933,8 +1935,10 @@ impl PendingSubresourceFetchRequest {
             return (None, None, None, None);
         };
         (
-            chain.url_overridden.then(|| chain.url.clone()),
-            chain.method_overridden.then(|| chain.method.clone()),
+            chain.url_overridden.then(|| chain.request.url.clone()),
+            chain
+                .method_overridden
+                .then(|| chain.request.method.clone()),
             chain.body_override.clone().map(Some),
             chain.header_override.clone(),
         )
@@ -1954,17 +1958,12 @@ impl PendingSubresourceFetchRequest {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingSubresourceFetchRequestStageChain {
+    pub request: SubresourceRequestData,
     pub header_override: Option<moli_fetch::RequestHeaderOverride>,
-    pub url: Url,
     pub(crate) url_overridden: bool,
-    pub method: String,
     pub(crate) method_overridden: bool,
-    pub headers: moli_fetch::RequestHeaders,
-    pub body: Option<String>,
     /// None preserves the renderer's upload; Some(empty) explicitly clears it.
     pub body_override: Option<bytes::Bytes>,
-    pub request_cookie_report: Option<StoredCookieQueryReport>,
-    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub remaining_sessions: Vec<PendingSubresourceFetchRequestStage>,
 }
 
@@ -2012,12 +2011,7 @@ pub struct PendingSubresourceFetchAuthRequest {
     pub document_url: Url,
     pub resource_type: SubresourceResourceType,
     pub websocket_socket_id: Option<u64>,
-    pub url: Url,
-    pub method: String,
-    pub request_headers: moli_fetch::RequestHeaders,
-    pub request_body: Option<String>,
-    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
-    pub request_cookie_report: Option<StoredCookieQueryReport>,
+    pub request: SubresourceRequestData,
     pub challenge: FetchAuthChallenge,
     pub intercept_response: bool,
     pub(crate) response_stage_decisions: Vec<FetchResponseDecision>,
@@ -2064,12 +2058,7 @@ pub struct PendingSubresourceFetchResponseRequest {
     pub document_url: Url,
     pub resource_type: SubresourceResourceType,
     pub websocket_socket_id: Option<u64>,
-    pub url: Url,
-    pub method: String,
-    pub request_headers: moli_fetch::RequestHeaders,
-    pub request_body: Option<String>,
-    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
-    pub request_cookie_report: Option<StoredCookieQueryReport>,
+    pub request: SubresourceRequestData,
     pub response_status: u16,
     pub response_headers: Vec<(String, Vec<u8>)>,
     /// Exact paused response body for `Fetch.getResponseBody` and IO streams.

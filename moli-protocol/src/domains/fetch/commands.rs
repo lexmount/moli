@@ -844,8 +844,9 @@ fn start_devtools_fulfill_intercepted_request_command(
         let register_synthetic_websocket =
             pending.resource_type == SubresourceResourceType::WebSocket && response_code == 101;
         if pending.resource_type != SubresourceResourceType::WebSocket
-            && let Some(request) = pending.request_stage_pause_state()
+            && let Some(chain) = pending.request_stage_pause_state()
         {
+            let request = &chain.request;
             let handlers = super::subresource::subresource_response_handlers(
                 conn,
                 owner,
@@ -857,16 +858,11 @@ fn start_devtools_fulfill_intercepted_request_command(
             if !handlers.is_empty() {
                 let mut response = super::subresource::pending_subresource_response(
                     &pending,
-                    &PendingSubresourceResponseInfo {
-                        load_metadata: request.load_metadata,
+                    PendingSubresourceResponseInfo {
                         internal_id: pending.internal_id,
-                        url: request.url.clone(),
+                        request: request.clone(),
                         final_url: request.url.clone(),
-                        method: request.method.clone(),
-                        request_headers: request.headers.clone(),
-                        request_body: request.body.clone(),
                         resource_type: pending.resource_type,
-                        request_cookie_report: request.request_cookie_report.clone(),
                         network_request_headers: None,
                         response_status: response_code,
                         response_headers: Vec::new(),
@@ -1706,16 +1702,19 @@ mod protocol_neutral_tests {
             request_stage_intercepts: Vec::new(),
             response_stage_decisions: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
-                load_metadata: None,
+                request: moli_page_types::SubresourceRequestData {
+                    url: Url::parse("https://example.test/api").unwrap(),
+                    method: "GET".to_owned(),
+                    headers: vec![("x-old".to_owned(), "1".to_owned())].into(),
+                    body: None,
+                    body_bytes: None,
+                    load_metadata: None,
+                    cookie_report: None,
+                },
                 header_override: None,
-                url: Url::parse("https://example.test/api").unwrap(),
                 url_overridden: false,
-                method: "GET".to_owned(),
                 method_overridden: true,
-                headers: vec![("x-old".to_owned(), "1".to_owned())].into(),
-                body: None,
                 body_override: None,
-                request_cookie_report: None,
                 remaining_sessions: vec![PendingSubresourceFetchRequestStage {
                     session_id: Some("SID-attached".to_owned()),
                     owner_kind: PendingSubresourceFetchOwnerKind::Fetch,
@@ -1860,7 +1859,15 @@ mod protocol_neutral_tests {
             .target_page_residence_identity_for_session(Some("SID-primary"))
             .expect("test target should expose a Page residence identity");
         let mut pending = PendingSubresourceFetchResponseRequest {
-            load_metadata: None,
+            request: moli_page_types::SubresourceRequestData {
+                url: Url::parse("https://example.test/api").unwrap(),
+                method: "GET".to_owned(),
+                headers: vec![("accept".to_owned(), "application/json".to_owned())].into(),
+                body: None,
+                body_bytes: None,
+                load_metadata: None,
+                cookie_report: None,
+            },
             residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
             owner_session_id: Some("SID-primary".to_owned()),
             action_session_id: Some("SID-primary".to_owned()),
@@ -1872,11 +1879,6 @@ mod protocol_neutral_tests {
             document_url: Url::parse("https://example.test/page").unwrap(),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
-            url: Url::parse("https://example.test/api").unwrap(),
-            method: "GET".to_owned(),
-            request_headers: vec![("accept".to_owned(), "application/json".to_owned())].into(),
-            request_body: None,
-            request_cookie_report: None,
             response_status: 200,
             response_headers: vec![("content-type".to_owned(), b"application/json".to_vec())],
             response_body: CapturedBody::from_bytes(br#"{"ok":true}"#.to_vec()),
@@ -2014,16 +2016,19 @@ mod protocol_neutral_tests {
             request_stage_intercepts: Vec::new(),
             response_stage_decisions: Vec::new(),
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
-                load_metadata: None,
+                request: moli_page_types::SubresourceRequestData {
+                    url: Url::parse("https://example.test/api").unwrap(),
+                    method: "GET".to_owned(),
+                    headers: Vec::new().into(),
+                    body: None,
+                    body_bytes: None,
+                    load_metadata: None,
+                    cookie_report: None,
+                },
                 header_override: None,
-                url: Url::parse("https://example.test/api").unwrap(),
                 url_overridden: false,
-                method: "GET".to_owned(),
                 method_overridden: true,
-                headers: Vec::new().into(),
-                body: None,
                 body_override: None,
-                request_cookie_report: None,
                 remaining_sessions: vec![PendingSubresourceFetchRequestStage {
                     session_id: Some("BIDI-SID".to_owned()),
                     owner_kind: PendingSubresourceFetchOwnerKind::NetworkOrBidi,

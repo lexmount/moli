@@ -77,14 +77,17 @@ impl ScriptVm {
                     let challenged_body =
                         challenged_request.body.as_ref().and(request_body.clone());
                     let info = PendingSubresourceAuthInfo {
-                        load_metadata,
                         internal_id,
-                        url: response.final_url.clone(),
-                        method: challenged_request.method,
-                        request_headers: challenged_request.request_headers,
-                        request_body: challenged_body,
+                        request: moli_page_types::SubresourceRequestData {
+                            url: response.final_url.clone(),
+                            method: challenged_request.method,
+                            headers: challenged_request.request_headers,
+                            body: challenged_body,
+                            body_bytes: None,
+                            load_metadata,
+                            cookie_report: response.request_cookie_report.clone(),
+                        },
                         resource_type,
-                        request_cookie_report: response.request_cookie_report.clone(),
                         network_request_headers: response
                             .network_request_headers()
                             .map(|headers| headers.to_vec()),
@@ -144,15 +147,18 @@ impl ScriptVm {
                         trace_started,
                     );
                     let info = PendingSubresourceResponseInfo {
-                        load_metadata,
                         internal_id,
-                        url: request_url.clone(),
+                        request: moli_page_types::SubresourceRequestData {
+                            url: request_url.clone(),
+                            method: request_method.clone(),
+                            headers: request_headers.clone(),
+                            body: request_body.clone(),
+                            body_bytes: None,
+                            load_metadata,
+                            cookie_report: response.request_cookie_report.clone(),
+                        },
                         final_url: response.final_url.clone(),
-                        method: request_method.clone(),
-                        request_headers: request_headers.clone(),
-                        request_body: request_body.clone(),
                         resource_type,
-                        request_cookie_report: response.request_cookie_report.clone(),
                         network_request_headers: response
                             .network_request_headers()
                             .map(|headers| headers.to_vec()),

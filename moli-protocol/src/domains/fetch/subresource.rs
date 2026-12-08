@@ -22,29 +22,26 @@ use moli_core::RendererDevToolsPageCommand;
 use moli_core::page::{
     PendingSubresourceResponseInfo, RendererSyntheticResponseBody, SubresourceRequestInitiatorType,
 };
+use moli_page_types::SubresourceRequestData;
 
 use super::subresource_continuation::PreparedSubresourceAutoContinue;
 
 fn subresource_request_paused_payload(
     request_id: &str,
     pending: &PendingSubresourceFetchRequest,
-    url: &Url,
-    method: &str,
-    request_headers: &[(String, String)],
-    request_body: Option<&str>,
-    request_cookie_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
+    request: &SubresourceRequestData,
 ) -> Value {
     json!({
         "requestId": request_id,
         "frameId": pending.frame_id,
         "request": network::cdp_request_payload(
-            url.as_str(),
-            method,
-            request_headers,
-            request_body,
-            request_cookie_report,
+            request.url.as_str(),
+            &request.method,
+            &request.headers.to_byte_strings(),
+            request.body.as_deref(),
+            request.cookie_report.as_ref(),
             pending.resource_type.into(),
-            pending.request_stage_pause_state().and_then(|stage| stage.load_metadata),
+            request.load_metadata,
         ),
         "resourceType": pending.resource_type.as_cdp_fetch_interception_type(),
         "networkId": pending.network_request_id,
@@ -388,18 +385,15 @@ fn prepare_subresource_fetch_pause_sources(
                 blocked_intercepts: blocked_intercepts.clone(),
             });
         }
+        let request = info.request_data();
+        let mut payload = subresource_request_paused_payload(&request_id, &pending, &request);
         let mut pending = pending;
         pending.request_stage_chain = Some(Box::new(PendingSubresourceFetchRequestStageChain {
-            load_metadata: info.load_metadata,
+            request,
             header_override: None,
-            url: info.url.clone(),
             url_overridden: false,
-            method: info.method.clone(),
             method_overridden: false,
-            headers: info.request_headers.clone(),
-            body: info.request_body.clone(),
             body_override: None,
-            request_cookie_report: info.request_cookie_report.clone(),
             remaining_sessions,
         }));
         let network_output =
@@ -417,15 +411,6 @@ fn prepare_subresource_fetch_pause_sources(
             .with_fetch_request_id(request_id.clone())
             .with_child_document(child_document)
             .with_redirect(redirect);
-        let mut payload = subresource_request_paused_payload(
-            &request_id,
-            &pending,
-            &info.url,
-            &info.method,
-            &info.request_headers.to_byte_strings(),
-            info.request_body.as_deref(),
-            info.request_cookie_report.as_ref(),
-        );
         if let Some(previous) = redirected_request_id {
             payload["redirectedRequestId"] = json!(previous);
         }
@@ -479,7 +464,7 @@ pub(crate) fn emit_subresource_fetch_pause_outputs(
                 owner,
                 network.frame_id(),
                 network.loader_id(),
-                network.request_url().as_str(),
+                network.request().url.as_str(),
                 crate::domains::page::NavigationStartInitiator::RendererChildFrame,
             );
         }
@@ -497,7 +482,7 @@ pub(crate) fn emit_subresource_fetch_pause_outputs(
                 conn,
                 owner,
                 &network_request_id,
-                output.network_output().request_body_bytes(),
+                output.network_output().request().body_bytes.as_ref(),
                 network_session_ids,
             );
         }
@@ -587,7 +572,7 @@ fn subresource_request_paused_event(
             .map(str::to_owned),
         load_metadata: pending
             .request_stage_pause_state()
-            .and_then(|stage| stage.load_metadata),
+            .and_then(|stage| stage.request.load_metadata),
         blocked_intercepts,
         ..fetch_pause_network_request(
             &pending.frame_id,
@@ -660,12 +645,6 @@ pub(super) fn next_chained_subresource_request_pause_event(
     conn: &mut CdpConnection,
     mut pending: PendingSubresourceFetchRequest,
 ) -> Option<BackgroundProtocolEvent> {
-    let chain = pending.request_stage_pause_state()?;
-    let url = chain.url.clone();
-    let method = chain.method.clone();
-    let headers = chain.headers.clone();
-    let body = chain.body.clone();
-    let request_cookie_report = chain.request_cookie_report.clone();
     let previous_owner_session_id = pending.owner_session_id.clone();
     let next = pending.pop_next_request_stage_pause()?;
     let next_session_has_route = next
@@ -683,11 +662,7 @@ pub(super) fn next_chained_subresource_request_pause_event(
     let mut payload = subresource_request_paused_payload(
         &next.request_id,
         &pending,
-        &url,
-        &method,
-        &headers.to_byte_strings(),
-        body.as_deref(),
-        request_cookie_report.as_ref(),
+        &pending.request_stage_pause_state()?.request,
     );
     if let Some(previous) = &next.redirected_request_id {
         payload["redirectedRequestId"] = json!(previous);
@@ -716,10 +691,12 @@ pub(super) fn next_chained_subresource_request_pause_event(
 
 pub(in crate::domains) fn pending_subresource_response(
     pending: &PendingSubresourceFetchRequest,
-    response_info: &PendingSubresourceResponseInfo,
+    response_info: PendingSubresourceResponseInfo,
 ) -> PendingSubresourceFetchResponseRequest {
+    let mut request = response_info.request;
+    request.url = response_info.final_url;
     PendingSubresourceFetchResponseRequest {
-        load_metadata: response_info.load_metadata,
+        request,
         residence: pending.residence.clone(),
         owner_session_id: pending.owner_session_id.clone(),
         action_session_id: pending.action_session_id.clone(),
@@ -731,13 +708,8 @@ pub(in crate::domains) fn pending_subresource_response(
         document_url: pending.document_url.clone(),
         resource_type: pending.resource_type,
         websocket_socket_id: pending.websocket_socket_id,
-        url: response_info.final_url.clone(),
-        method: response_info.method.clone(),
-        request_headers: response_info.request_headers.clone(),
-        request_body: response_info.request_body.clone(),
-        request_cookie_report: response_info.request_cookie_report.clone(),
         response_status: response_info.response_status,
-        response_headers: response_info.response_headers.clone(),
+        response_headers: response_info.response_headers,
         response_body: crate::conn::CapturedBody::from_subresource_response_body(
             &response_info.response_body,
         ),

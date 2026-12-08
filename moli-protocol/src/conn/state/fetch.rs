@@ -2362,7 +2362,15 @@ mod tests {
         owner_kind: PendingSubresourceFetchOwnerKind,
     ) -> PendingSubresourceFetchAuthRequest {
         PendingSubresourceFetchAuthRequest {
-            load_metadata: None,
+            request: moli_page_types::SubresourceRequestData {
+                url: test_url("auth"),
+                method: "GET".to_owned(),
+                headers: Vec::new().into(),
+                body: None,
+                body_bytes: None,
+                load_metadata: None,
+                cookie_report: None,
+            },
             residence: crate::conn::PendingSubresourceFetchResidence::Page(test_page_owner()),
             owner_session_id: owner_session_id.map(str::to_owned),
             action_session_id: owner_session_id.map(str::to_owned),
@@ -2374,11 +2382,6 @@ mod tests {
             document_url: test_url("page"),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
-            url: test_url("auth"),
-            method: "GET".to_owned(),
-            request_headers: Vec::new().into(),
-            request_body: None,
-            request_cookie_report: None,
             challenge: FetchAuthChallenge {
                 origin: "https://example.test".to_owned(),
                 source: "Server".to_owned(),
@@ -2408,7 +2411,15 @@ mod tests {
         owner_kind: PendingSubresourceFetchOwnerKind,
     ) -> PendingSubresourceFetchResponseRequest {
         PendingSubresourceFetchResponseRequest {
-            load_metadata: None,
+            request: moli_page_types::SubresourceRequestData {
+                url: test_url("response"),
+                method: "GET".to_owned(),
+                headers: Vec::new().into(),
+                body: None,
+                body_bytes: None,
+                load_metadata: None,
+                cookie_report: None,
+            },
             residence: crate::conn::PendingSubresourceFetchResidence::Page(test_page_owner()),
             owner_session_id: owner_session_id.map(str::to_owned),
             action_session_id: owner_session_id.map(str::to_owned),
@@ -2420,11 +2431,6 @@ mod tests {
             document_url: test_url("page"),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
-            url: test_url("response"),
-            method: "GET".to_owned(),
-            request_headers: Vec::new().into(),
-            request_body: None,
-            request_cookie_report: None,
             response_status: 200,
             response_headers: Vec::new(),
             response_body: CapturedBody::from_bytes(Vec::new()),
@@ -2569,16 +2575,19 @@ mod tests {
 
         let mut pending_b = pending_subresource_fetch(2, Some("SID-B"));
         pending_b.request_stage_chain = Some(Box::new(PendingSubresourceFetchRequestStageChain {
-            load_metadata: None,
+            request: moli_page_types::SubresourceRequestData {
+                url: test_url("api"),
+                method: "GET".to_owned(),
+                headers: Vec::new().into(),
+                body: None,
+                body_bytes: None,
+                load_metadata: None,
+                cookie_report: None,
+            },
             header_override: None,
-            url: test_url("api"),
             url_overridden: false,
-            method: "GET".to_owned(),
             method_overridden: true,
-            headers: Vec::new().into(),
-            body: None,
             body_override: None,
-            request_cookie_report: None,
             remaining_sessions: vec![
                 PendingSubresourceFetchRequestStage {
                     session_id: Some("SID-A".to_owned()),
@@ -2746,16 +2755,19 @@ mod tests {
         );
         network_owned_pending.request_stage_chain =
             Some(Box::new(PendingSubresourceFetchRequestStageChain {
-                load_metadata: None,
+                request: moli_page_types::SubresourceRequestData {
+                    url: test_url("api"),
+                    method: "GET".to_owned(),
+                    headers: Vec::new().into(),
+                    body: None,
+                    body_bytes: None,
+                    load_metadata: None,
+                    cookie_report: None,
+                },
                 header_override: None,
-                url: test_url("api"),
                 url_overridden: false,
-                method: "GET".to_owned(),
                 method_overridden: true,
-                headers: Vec::new().into(),
-                body: None,
                 body_override: None,
-                request_cookie_report: None,
                 remaining_sessions: vec![
                     PendingSubresourceFetchRequestStage {
                         session_id: Some("SID-A".to_owned()),
