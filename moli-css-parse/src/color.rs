@@ -308,6 +308,7 @@ mod tests {
         let text = parse_canvas_color("CanvasText", no_foreground).unwrap();
         assert_eq!(absolute_srgb_bytes(text.absolute), [0, 0, 0, 255]);
         for value in [
+            "rgb(from AccentColor r g b)",
             "light-dark(red, blue)",
             "oklch(invalid)",
             "rgb(1, 2, 3, 1, 0)",
