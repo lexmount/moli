@@ -12,13 +12,12 @@ use crate::{
         get_private_object, get_private_value, set_private_value, string_from_utf16_units_lossy,
         throw_type_error, v8_string, v8_value_to_dom_string_u16, v8str,
     },
-    webidl,
+    web_api_interfaces, webidl,
     webidl_iterator::{
         SetlikeWebIdlIteratorKind, SetlikeWebIdlIteratorMethod, call_setlike_webidl_for_each,
         new_setlike_webidl_iterator,
     },
 };
-use crate::{web_api_interfaces, webidl};
 use dom::ElementState as StyloElementState;
 use moli_dom::forms::FormControlValidity;
 use moli_webapi::validity_state::{
