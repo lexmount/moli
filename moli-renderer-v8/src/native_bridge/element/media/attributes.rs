@@ -691,7 +691,22 @@ pub(crate) fn dispatch_media_load_event_phase(
         | MediaLoadEventPhase::Progress
         | MediaLoadEventPhase::Suspend => {}
         MediaLoadEventPhase::LoadedMetadata => {
-            let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 1);
+            let host = unsafe { &mut *runtime_ptr };
+            let start = host
+                .dom_host()
+                .node(handle)
+                .and_then(crate::dom::native::Node::as_element)
+                .map_or(
+                    0.0,
+                    crate::dom::native::Element::media_default_start_position,
+                );
+            let _ = host
+                .dom_host_mut()
+                .set_media_default_start_position(handle, 0.0);
+            let _ = host.set_media_ready_state(handle, 1);
+            if start > 0.0 {
+                super::state::seek_media_to(scope, runtime_ptr, handle, start);
+            }
         }
         MediaLoadEventPhase::LoadedData => {
             let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 2);

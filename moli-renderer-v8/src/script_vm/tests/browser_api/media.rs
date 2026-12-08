@@ -946,7 +946,7 @@ fn media_numeric_setters_parse_webidl_values() {
   };
   const currentTimeObject = `${video.currentTime}:${currentTimeCalls}`;
   video.currentTime = -4;
-  const currentTimeLowerClamp = video.currentTime;
+  const currentTimeNegativeDefault = video.currentTime;
   const currentTimeSymbol = probe(() => { video.currentTime = Symbol('time'); });
   const currentTimeInfinity = probe(() => { video.currentTime = Infinity; });
 
@@ -961,7 +961,7 @@ fn media_numeric_setters_parse_webidl_values() {
     playbackRateThrowing,
     playbackRateNaN,
     currentTimeObject,
-    currentTimeLowerClamp,
+    currentTimeNegativeDefault,
     currentTimeSymbol,
     currentTimeInfinity
   ].join('|');
@@ -972,7 +972,7 @@ fn media_numeric_setters_parse_webidl_values() {
 
     assert_eq!(
         result,
-        "0.25:1|throw:IndexSizeError|throw:IndexSizeError|0.25|throw:TypeError|throw:TypeError|1.5:1|throw:RangeError|throw:TypeError|3.5:1|0|throw:TypeError|throw:TypeError"
+        "0.25:1|throw:IndexSizeError|throw:IndexSizeError|0.25|throw:TypeError|throw:TypeError|1.5:1|throw:RangeError|throw:TypeError|3.5:1|-4|throw:TypeError|throw:TypeError"
     );
 }
 
@@ -1117,6 +1117,51 @@ async fn media_pseudo_classes_update_has_ancestor_styles() {
 }
 
 #[tokio::test]
+async fn media_current_time_before_metadata_is_a_default_start_position() {
+    use base64::Engine;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-default-start.test/",
+        &loader,
+    );
+    let initial = vm
+        .eval(
+            r#"
+        const media = document.createElement('audio');
+        const mediaEvents = [];
+        for (const type of ['loadedmetadata', 'seeking', 'seeked']) {
+            media.addEventListener(type, () => mediaEvents.push(type));
+        }
+        media.currentTime = -2;
+        const negative = [media.currentTime, media.seeking];
+        media.currentTime = 1;
+        media.load();
+        JSON.stringify([negative, media.currentTime, media.seeking, media.cloneNode().currentTime])
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "[[-2,false],1,false,0]");
+    let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+        "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+    ));
+    vm.eval(&format!("media.src = 'data:audio/mp4;base64,{audio}'"))
+        .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "mediaEvents.join(',')",
+        "loadedmetadata,seeking,seeked",
+        "apply the default position when metadata becomes available",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify([media.currentTime, media.seeking])")
+            .unwrap(),
+        "[1,false]"
+    );
+}
+
+#[tokio::test]
 async fn media_seek_completion_ignores_stale_seek_tokens() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -1133,6 +1178,8 @@ async fn media_seek_completion_ignores_stale_seek_tokens() {
     html.appendChild(document.createElement('body'));
   }
   const video = document.createElement('video');
+  video.play();
+  video.pause();
   document.body.appendChild(video);
   let seekingEvents = 0;
   let seekedEvents = 0;
@@ -1201,6 +1248,8 @@ async fn slotted_media_state_invalidates_shadow_stylesheet_source() {
   shadow.appendChild(style);
   shadow.appendChild(document.createElement('slot'));
   const video = document.createElement('video');
+  video.play();
+  video.pause();
   host.appendChild(video);
   document.body.appendChild(host);
   const before = [video.matches(':seeking'), getComputedStyle(video).color].join(',');

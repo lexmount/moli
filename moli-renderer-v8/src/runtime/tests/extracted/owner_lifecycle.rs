@@ -2455,6 +2455,8 @@ async fn owner_scheduler_dispatches_media_events_without_timer_or_observation_co
 <script>
 globalThis.__lmOwnerMediaEventLog = [];
 const media = document.getElementById("owner-media");
+media.play();
+media.pause();
 for (const type of ["seeking", "seeked"]) {
   media.addEventListener(type, () => {
     __lmOwnerMediaEventLog.push(type);

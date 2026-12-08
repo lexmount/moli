@@ -17,6 +17,8 @@ async fn media_element_event_body_leaves_reactions_and_runtime_scripts_for_selec
             r#"
 globalThis.__mediaEventTaskBoundary = [];
 const media = document.createElement("video");
+media.play();
+media.pause();
 media.addEventListener("seeking", () => {
   __mediaEventTaskBoundary.push("callback");
   Promise.resolve().then(() => {
@@ -92,6 +94,8 @@ async fn media_event_is_document_exact_across_document_open() {
             r#"
 globalThis.__documentExactMediaEvents = [];
 const retiredMedia = document.createElement("video");
+retiredMedia.play();
+retiredMedia.pause();
 for (const type of ["seeking", "seeked"]) {
   retiredMedia.addEventListener(type, () => __documentExactMediaEvents.push(`retired:${type}`));
 }
@@ -203,6 +207,8 @@ async fn media_seek_events_preserve_fifo_and_exact_seek_token() {
             r#"
 globalThis.__documentExactMediaEvents = [];
 const currentMedia = document.createElement("video");
+currentMedia.play();
+currentMedia.pause();
 for (const type of ["seeking", "seeked"]) {
   currentMedia.addEventListener(type, () => __documentExactMediaEvents.push(`current:${type}`));
 }
@@ -277,6 +283,8 @@ async fn media_event_completion_syncs_a_microtask_created_child_after_the_checkp
             r#"
 globalThis.__mediaEventChildOrder = [];
 const media = document.createElement("video");
+media.play();
+media.pause();
 media.addEventListener("seeking", () => {
   __mediaEventChildOrder.push("callback");
   Promise.resolve().then(() => {
