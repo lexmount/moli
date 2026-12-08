@@ -377,7 +377,8 @@ mod tests {
         let player = Player::new(rate);
         let source = BufferSource::new(
             vec![vec![0.0, 0.5, 1.0, 0.5]],
-            [1.0, 0.0].map(|value| Param::new(value, Vec::new(), false)),
+            [1.0, 0.0]
+                .map(|value| Param::new(value, Vec::new(), rate, f64::MIN..=f64::MAX, true)),
             BufferSourceOptions {
                 schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, rate),
                 sample_rate: rate,

@@ -251,7 +251,7 @@ mod tests {
         let source = |offset| {
             BufferSource::new(
                 Arc::clone(&samples),
-                [Param::new(1.0, vec![], true), Param::new(0.0, vec![], true)],
+                [Param::constant(1.0, true), Param::constant(0.0, true)],
                 BufferSourceOptions {
                     schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
                     sample_rate: 8000.0,
@@ -277,12 +277,19 @@ mod tests {
 
     #[test]
     fn buffer_source_samples_rate_and_detune_once_per_quantum() {
+        use crate::dsp::{AutomationEvent, AutomationKind};
+
+        let step = |initial, frame: u32, value| {
+            let event = AutomationEvent {
+                time: f64::from(frame) / 8000.0,
+                value,
+                kind: AutomationKind::SetValue,
+            };
+            Param::new(initial, vec![event], 8000.0, f64::MIN..=f64::MAX, true)
+        };
         let mut source = BufferSource::new(
             vec![(0..10).map(|i| i as f32).collect()],
-            [
-                Param::new(1.0, vec![(2, 2.0)], true),
-                Param::new(0.0, vec![(4, -1200.0)], true),
-            ],
+            [step(1.0, 2, 2.0), step(0.0, 4, -1200.0)],
             BufferSourceOptions {
                 schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
                 sample_rate: 8000.0,
@@ -310,10 +317,7 @@ mod tests {
         let render = |samples, loop_points| {
             let mut source = BufferSource::new(
                 vec![samples],
-                [
-                    Param::new(1.0, Vec::new(), true),
-                    Param::new(0.0, Vec::new(), true),
-                ],
+                [Param::constant(1.0, true), Param::constant(0.0, true)],
                 BufferSourceOptions {
                     schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
                     sample_rate: 4000.0,
