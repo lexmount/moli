@@ -35,7 +35,8 @@ use crate::{
     runtime::RendererPendingPopupActivation,
     types::{
         LoadedChildDocument, LoadedChildScriptSource, PopupClassicScriptLoadCompletion,
-        PopupDocumentLoadCompletion, PopupDocumentLoadOutcome,
+        PopupDocumentLoadCompletion, PopupDocumentLoadOutcome, ScriptKind, ScriptMode,
+        ScriptSourceKind,
     },
     util::{
         context_host_ptr_from_global_bridge, define_non_enumerable_static_property,
@@ -49,6 +50,7 @@ use crate::{
 use anyhow::Result;
 use moli_encoding::decode_html_document_with_fallback;
 use moli_fetch::Request;
+use moli_script::{ScriptSchedulingInput, classify_script_mode};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
 use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
@@ -168,12 +170,18 @@ struct LightweightPopupClassicScriptContinuation {
     task: LightweightPopupNavigationTaskToken,
     document_handle: DomHandle,
     document_url: Url,
+    head_write_position: LightweightPopupWritePosition,
     scripts: Vec<DomHandle>,
     next_script_index: usize,
     response_content_security_policies: Vec<ContentSecurityPolicy>,
     response_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
     response_content_security_reporting_endpoints:
         crate::content_security_policy::ContentSecurityPolicyReportingEndpoints,
+}
+
+struct LightweightPopupClassicScript {
+    handle: DomHandle,
+    write_state: LightweightPopupScriptWriteState,
 }
 
 enum LightweightPopupClassicScriptAdvance {
@@ -198,7 +206,7 @@ struct LightweightPopupDocumentProjectionApplication {
 
 pub(super) struct PendingLightweightPopupClassicScriptLoad {
     target: LightweightPopupClassicScriptFetchTarget,
-    script_handle: DomHandle,
+    script: LightweightPopupClassicScript,
     request_url: Url,
     continuation: LightweightPopupClassicScriptContinuation,
     cancel_handle: moli_fetch::FetchCancelHandle,
@@ -344,7 +352,7 @@ struct LightweightPopupDocumentRecord {
     storage_scope: LightweightPopupStorageScope,
     wrapper: Option<v8::Global<v8::Object>>,
     handle: Option<DomHandle>,
-    parser_write_position: Option<LightweightPopupWritePosition>,
+    script_write_state: Option<LightweightPopupScriptWriteState>,
     script_globals: HashMap<String, v8::Global<v8::Value>>,
     incomplete_child_frame_loads: HashSet<DomHandle>,
     pending_load_event: Option<LightweightPopupNavigationTaskToken>,
@@ -356,6 +364,12 @@ struct LightweightPopupDocumentRecord {
 struct LightweightPopupWritePosition {
     parent: DomHandle,
     before: Option<DomHandle>,
+}
+
+#[derive(Clone, Copy)]
+enum LightweightPopupScriptWriteState {
+    Parser(LightweightPopupWritePosition),
+    IgnoreDestructiveWrites,
 }
 
 struct LightweightPopupDocumentCommit {
@@ -943,7 +957,7 @@ impl PageScriptHost {
                         storage_scope,
                         wrapper: None,
                         handle: None,
-                        parser_write_position: None,
+                        script_write_state: None,
                         script_globals: HashMap::new(),
                         incomplete_child_frame_loads: HashSet::new(),
                         pending_load_event: None,
@@ -2078,7 +2092,7 @@ impl PageScriptHost {
                     storage_scope: commit.storage_scope,
                     wrapper: None,
                     handle: None,
-                    parser_write_position: None,
+                    script_write_state: None,
                     script_globals: HashMap::new(),
                     incomplete_child_frame_loads: HashSet::new(),
                     pending_load_event: None,
@@ -3213,10 +3227,18 @@ impl PageScriptHost {
                 PopupDocumentLoadBodyActivity::NoPageCodeOrEventDispatch,
             );
         };
+        // The popup projects its HTML before running scripts. All head writes
+        // go before the same original body content, even across a script fetch.
+        let body =
+            detached_html_document_body_handle(self, document_handle).unwrap_or(document_handle);
         let continuation = LightweightPopupClassicScriptContinuation {
             task,
             document_handle,
             document_url: document.url.clone(),
+            head_write_position: LightweightPopupWritePosition {
+                parent: body,
+                before: self.dom_host().first_child(body),
+            },
             scripts: self.dom_host().script_handles_in_subtree(document_handle),
             next_script_index: 0,
             response_content_security_policies: response_content_security_policies.to_vec(),
@@ -3256,6 +3278,13 @@ impl PageScriptHost {
             }
 
             let script_src = self.child_document_native_script_attribute(script, "src");
+            let Some(prepared_script) = self.prepare_lightweight_popup_classic_script(
+                &continuation,
+                script,
+                ScriptSourceKind::from_script_src(&script_src),
+            ) else {
+                continue;
+            };
             let source = if let Some(src) = script_src.as_deref() {
                 if src.is_empty() {
                     continue;
@@ -3314,7 +3343,7 @@ impl PageScriptHost {
                     };
                     self.start_lightweight_popup_classic_script_load(
                         continuation,
-                        script,
+                        prepared_script,
                         script_url,
                         loader,
                         request,
@@ -3369,62 +3398,83 @@ impl PageScriptHost {
             body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
             self.execute_lightweight_popup_classic_script_source(
                 scope,
-                task,
-                script,
-                &continuation.document_url,
+                &continuation,
+                prepared_script,
                 &source,
             );
         }
         LightweightPopupClassicScriptAdvance::Completed(body_activity)
     }
 
+    fn prepare_lightweight_popup_classic_script(
+        &self,
+        continuation: &LightweightPopupClassicScriptContinuation,
+        handle: DomHandle,
+        source_kind: ScriptSourceKind,
+    ) -> Option<LightweightPopupClassicScript> {
+        let dom = self.dom_host();
+        let element = dom.element(handle)?;
+        let mode = classify_script_mode(ScriptSchedulingInput {
+            parser_inserted: true,
+            allow_parser_blocking_modes: true,
+            force_async: false,
+            async_attribute_present: element.has_attribute("async"),
+            defer_attribute_present: element.is_html_script() && element.has_attribute("defer"),
+            kind: ScriptKind::Classic,
+            source_kind,
+        })
+        .expect("classic popup scripts have an execution mode");
+        let write_state = if mode == ScriptMode::Normal {
+            let position = dom
+                .node(handle)
+                .and_then(Node::parent_node)
+                .filter(|&parent| !dom.is_html_element_named(parent, "head"))
+                .map(|parent| LightweightPopupWritePosition {
+                    parent,
+                    before: dom.next_sibling(handle),
+                })
+                .unwrap_or(continuation.head_write_position);
+            LightweightPopupScriptWriteState::Parser(position)
+        } else {
+            LightweightPopupScriptWriteState::IgnoreDestructiveWrites
+        };
+        Some(LightweightPopupClassicScript {
+            handle,
+            write_state,
+        })
+    }
+
     fn execute_lightweight_popup_classic_script_source(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        task: LightweightPopupNavigationTaskToken,
-        script: DomHandle,
-        document_url: &Url,
+        continuation: &LightweightPopupClassicScriptContinuation,
+        script: LightweightPopupClassicScript,
         source: &str,
     ) {
+        let task = continuation.task;
         let popup_id = task.popup_id();
         let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
             return;
         };
-        let Some((document, document_handle)) = self
+        let Some(document) = self
             .lightweight_popup_document_record(popup_id)
-            .and_then(|record| record.wrapper.as_ref().zip(record.handle))
-            .map(|(wrapper, handle)| (v8::Local::new(scope, wrapper), handle))
+            .and_then(|record| record.wrapper.as_ref())
+            .map(|wrapper| v8::Local::new(scope, wrapper))
         else {
             return;
         };
         let current_script = crate::native_bridge::document::detached_native_object_for_handle(
             scope,
             self as *mut PageScriptHost,
-            script,
+            script.handle,
         );
-        // The popup projects its HTML before executing the scripts. Keep the
-        // next parsed sibling as the insertion position for repeated writes.
-        let dom = self.dom_host();
-        let position = dom
-            .node(script)
-            .and_then(Node::parent_node)
-            .filter(|&parent| !dom.is_html_element_named(parent, "head"))
-            .map(|parent| LightweightPopupWritePosition {
-                parent,
-                before: dom.next_sibling(script),
-            })
-            .unwrap_or_else(|| {
-                let parent = detached_html_document_body_handle(self, document_handle)
-                    .unwrap_or(document_handle);
-                LightweightPopupWritePosition {
-                    parent,
-                    before: dom.first_child(parent),
-                }
-            });
-        let Some(record) = self.lightweight_popup_document_record_mut(popup_id) else {
+        let Some(record) = self
+            .lightweight_popup_document_record_mut(popup_id)
+            .filter(|record| record.owner == task.document_owner())
+        else {
             return;
         };
-        let previous_position = record.parser_write_position.replace(position);
+        let previous_write_state = record.script_write_state.replace(script.write_state);
         let result = self.execute_lightweight_popup_window_script_source(
             scope,
             popup_id,
@@ -3438,12 +3488,12 @@ impl PageScriptHost {
             .lightweight_popup_document_record_mut(popup_id)
             .filter(|record| record.owner == task.document_owner())
         {
-            record.parser_write_position = previous_position;
+            record.script_write_state = previous_write_state;
         }
         if let Err(error) = result {
             tracing::debug!(
                 popup_id,
-                url = %document_url,
+                url = %continuation.document_url,
                 error = %error,
                 "lightweight popup script execution failed"
             );
@@ -3507,7 +3557,7 @@ impl PageScriptHost {
     fn start_lightweight_popup_classic_script_load(
         &mut self,
         continuation: LightweightPopupClassicScriptContinuation,
-        script_handle: DomHandle,
+        script: LightweightPopupClassicScript,
         script_url: Url,
         loader: crate::network::context::DocumentResourceLoader,
         request: Request,
@@ -3523,7 +3573,7 @@ impl PageScriptHost {
             load_id,
             PendingLightweightPopupClassicScriptLoad {
                 target,
-                script_handle,
+                script,
                 request_url: script_url.clone(),
                 continuation,
                 cancel_handle: cancel_handle.clone(),
@@ -3611,9 +3661,8 @@ impl PageScriptHost {
                     body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
                     self.execute_lightweight_popup_classic_script_source(
                         scope,
-                        task,
-                        pending.script_handle,
-                        &pending.continuation.document_url,
+                        &pending.continuation,
+                        pending.script,
                         &fetched_source.source,
                     );
                 }
@@ -4966,13 +5015,13 @@ fn lightweight_popup_document_handle_for_callback<'s>(
     Some((host_ptr, handle))
 }
 
-fn lightweight_popup_parser_write_position(
+fn lightweight_popup_script_write_state(
     host: &PageScriptHost,
     document: DomHandle,
-) -> Option<LightweightPopupWritePosition> {
+) -> Option<LightweightPopupScriptWriteState> {
     let popup_id = host.lightweight_popup_id_for_document_handle(document)?;
     host.lightweight_popup_document_record(popup_id)?
-        .parser_write_position
+        .script_write_state
 }
 
 fn lightweight_popup_document_write_session_active<'s>(
@@ -5030,7 +5079,10 @@ fn lightweight_popup_document_open_callback<'s>(
     let document = args.this();
     if let Some((host_ptr, document_handle)) =
         lightweight_popup_document_handle_for_callback(scope, document)
-        && lightweight_popup_parser_write_position(unsafe { &*host_ptr }, document_handle).is_none()
+        && !matches!(
+            lightweight_popup_script_write_state(unsafe { &*host_ptr }, document_handle),
+            Some(LightweightPopupScriptWriteState::Parser(_))
+        )
     {
         open_lightweight_popup_document_stream(scope, host_ptr, document, document_handle);
     }
@@ -5076,21 +5128,27 @@ fn lightweight_popup_document_write_or_writeln_callback<'s>(
     if append_newline {
         html.push('\n');
     }
-    let parser_position =
-        lightweight_popup_parser_write_position(unsafe { &*host_ptr }, document_handle);
-    if parser_position.is_none()
-        && !lightweight_popup_document_write_session_active(scope, document)
-    {
-        open_lightweight_popup_document_stream(scope, host_ptr, document, document_handle);
-    }
-    let position = parser_position.or_else(|| {
+    let write_state = lightweight_popup_script_write_state(unsafe { &*host_ptr }, document_handle);
+    let position = if let Some(LightweightPopupScriptWriteState::Parser(position)) = write_state {
+        Some(position)
+    } else {
+        if !lightweight_popup_document_write_session_active(scope, document) {
+            if matches!(
+                write_state,
+                Some(LightweightPopupScriptWriteState::IgnoreDestructiveWrites)
+            ) {
+                rv.set_undefined();
+                return;
+            }
+            open_lightweight_popup_document_stream(scope, host_ptr, document, document_handle);
+        }
         detached_html_document_body_handle(unsafe { &*host_ptr }, document_handle).map(|parent| {
             LightweightPopupWritePosition {
                 parent,
                 before: None,
             }
         })
-    });
+    };
     if let Some(position) = position {
         insert_detached_html_document_stream_html(
             scope,
