@@ -150,7 +150,13 @@ fn count_queuing_strategy_size_getter<'s>(
         );
         return;
     }
-    if let Some(function) = cached_count_queuing_strategy_size_function(scope) {
+    if let Some(function) = cached_size_function(
+        scope,
+        args.this(),
+        COUNT_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
+        count_queuing_strategy_size_callback,
+        0,
+    ) {
         rv.set(function.into());
         return;
     }
@@ -175,7 +181,13 @@ fn byte_length_queuing_strategy_size_getter<'s>(
         );
         return;
     }
-    if let Some(function) = cached_byte_length_queuing_strategy_size_function(scope) {
+    if let Some(function) = cached_size_function(
+        scope,
+        args.this(),
+        BYTE_LENGTH_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
+        byte_length_queuing_strategy_size_callback,
+        1,
+    ) {
         rv.set(function.into());
         return;
     }
@@ -220,54 +232,28 @@ fn byte_length_queuing_strategy_high_water_mark_getter<'s>(
     rv.set(value);
 }
 
-fn cached_count_queuing_strategy_size_function<'s>(
+fn cached_size_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    strategy: v8::Local<'s, v8::Object>,
+    slot: &str,
+    callback: impl v8::MapFnTo<v8::FunctionCallback>,
+    length: i32,
 ) -> Option<v8::Local<'s, v8::Function>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(function) =
-        get_private_value(scope, global, COUNT_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT)
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    let context = strategy.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    // The context keeps its extras object when navigation reuses the WindowProxy.
+    let cache = context.get_extras_binding_object(scope);
+    if let Some(function) = get_private_value(scope, cache, slot)
+        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
         return Some(function);
     }
-    let function = v8::Function::builder(count_queuing_strategy_size_callback)
-        .length(0)
+    let function = v8::Function::builder(callback)
+        .length(length)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)?;
     function.set_name(v8str(scope, "size"));
-    set_private_value(
-        scope,
-        global,
-        COUNT_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
-        function.into(),
-    );
-    Some(function)
-}
-
-fn cached_byte_length_queuing_strategy_size_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Function>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(function) = get_private_value(
-        scope,
-        global,
-        BYTE_LENGTH_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
-    )
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    {
-        return Some(function);
-    }
-    let function = v8::Function::builder(byte_length_queuing_strategy_size_callback)
-        .length(1)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)?;
-    function.set_name(v8str(scope, "size"));
-    set_private_value(
-        scope,
-        global,
-        BYTE_LENGTH_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
-        function.into(),
-    );
+    set_private_value(scope, cache, slot, function.into());
     Some(function)
 }
 

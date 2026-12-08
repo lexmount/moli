@@ -373,6 +373,54 @@ fn queuing_strategies_cache_size_per_realm_and_preserve_getter_effects() {
 }
 
 #[test]
+fn queuing_strategy_size_stays_in_its_realm_after_window_proxy_reuse() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let original = v8::Context::new(scope, Default::default());
+    let retained = {
+        let scope = &mut v8::ContextScope::new(scope, original);
+        install_values(scope);
+        eval(
+            scope,
+            r#"(() => {
+            const count = new CountQueuingStrategy({highWaterMark:1});
+            const bytes = new ByteLengthQueuingStrategy({highWaterMark:1});
+            return {count, bytes, cachedCount: count.size, prototype: Function.prototype};
+        })()"#,
+        )
+        .to_object(scope)
+        .unwrap()
+    };
+    let window_proxy = original.global(scope);
+    original.detach_global();
+    let replacement = v8::Context::new(
+        scope,
+        v8::ContextOptions {
+            global_object: Some(window_proxy.into()),
+            ..Default::default()
+        },
+    );
+    let scope = &mut v8::ContextScope::new(scope, replacement);
+    install_values(scope);
+    publish(scope, "retained", retained);
+    eval(
+        scope,
+        r#"(() => {
+        const getSize = type => Object.getOwnPropertyDescriptor(type.prototype, 'size').get;
+        const count = getSize(CountQueuingStrategy).call(retained.count);
+        const bytes = getSize(ByteLengthQueuingStrategy).call(retained.bytes);
+        check(count === retained.cachedCount && count() === 1);
+        check(Object.getPrototypeOf(count) === retained.prototype);
+        check(Object.getPrototypeOf(bytes) === retained.prototype && bytes({byteLength:17}) === 17);
+        check(Object.getPrototypeOf(new CountQueuingStrategy({highWaterMark:1}).size) === Function.prototype);
+        check(Object.getPrototypeOf(new ByteLengthQueuingStrategy({highWaterMark:1}).size) === Function.prototype);
+    })()"#,
+    );
+}
+
+#[test]
 fn shared_new_target_fallback_uses_the_target_realm_without_repeating_proxy_getters() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
