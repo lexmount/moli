@@ -31,6 +31,8 @@ use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment,
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};
 use std::sync::Arc;
+#[cfg(feature = "pdf")]
+pub(crate) use text::text_decoration_bounds;
 use text::{paint_glyph_run, paint_text_decoration, paint_text_shadow};
 
 pub(crate) fn paint_fragment(

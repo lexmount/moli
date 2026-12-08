@@ -245,7 +245,7 @@ pub(super) fn paint_text_decoration(
             );
         }
         PaintTextDecorationStyle::Wavy => {
-            let amplitude = (thickness * 1.5).max(1.0);
+            let amplitude = decoration_wave_amplitude(thickness);
             let half_wave = (thickness * 2.0).max(2.0);
             let mut path = BezPath::new();
             path.move_to((x, y));
@@ -265,6 +265,28 @@ pub(super) fn paint_text_decoration(
             );
         }
     }
+}
+
+fn decoration_wave_amplitude(thickness: f64) -> f64 {
+    (thickness * 1.5).max(1.0)
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn text_decoration_bounds(decoration: &PaintTextDecoration) -> Option<Rect> {
+    let width = f64::from(finite_nonnegative(decoration.width));
+    let thickness = f64::from(finite_nonnegative(decoration.thickness));
+    if width == 0.0 || thickness == 0.0 || decoration.color.alpha <= 0.0 {
+        return None;
+    }
+    let x = f64::from(finite_or_zero(decoration.x));
+    let y = f64::from(finite_or_zero(decoration.y));
+    // Include the line caps and double-line spacing. Very thin waves still
+    // have a minimum amplitude in the painter.
+    let mut outset = thickness * 4.0;
+    if decoration.style == PaintTextDecorationStyle::Wavy {
+        outset = outset.max(decoration_wave_amplitude(thickness) + thickness * 0.5);
+    }
+    Some(Rect::new(x, y, x + width, y).inflate(outset, outset))
 }
 
 fn backend_glyph_embolden(embolden: moli_layout::PaintPoint) -> Vec2 {
