@@ -63,6 +63,7 @@ pub(super) fn dispatch_service_worker_xhr(
         &prepared.resolved_url,
     )?;
 
+    let native_request = prepared.request();
     let request_cookie_report = observe_subresource_request_cookie_report(
         prepared.resource_loader.request_client(),
         &prepared.document_url,
@@ -90,7 +91,7 @@ pub(super) fn dispatch_service_worker_xhr(
         prepared.network_partition_key.clone(),
         prepared.policy_context,
         PendingSubresourceFetchInfo {
-            load_metadata: None,
+            load_metadata: Some(native_request.load_metadata()),
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id.clone(),
@@ -117,7 +118,7 @@ pub(super) fn dispatch_service_worker_xhr(
         prepared.credentials_mode,
         RequestRedirectMode::Follow,
         None,
-        crate::service_worker_runtime::service_worker_fetch_request_metadata(&prepared.request()),
+        crate::service_worker_runtime::service_worker_fetch_request_metadata(&native_request),
     );
     let dispatch = ServiceWorkerFetchDispatch {
         internal_id,

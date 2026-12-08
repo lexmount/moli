@@ -5,6 +5,8 @@ use super::document_response_chain::{expect_command_success, pause_for};
 use super::fetch_pause_removal::attach_fetch_handler;
 use super::*;
 
+const FETCH_WITH_LOAD_METADATA: &str = "fetch('/probe', {priority: 'low', referrerPolicy: 'no-referrer'}).then(async response => JSON.stringify([response.status, response.headers.get('x-handler'), await response.text()]))";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RequestDecision {
     FirstOnly,
@@ -200,7 +202,7 @@ async fn websocket_cdp_subresource_response_stage_honors_each_request_override()
 #[tokio::test]
 async fn websocket_cdp_subresource_response_chain_retains_edits_and_replacements() {
     let expressions = [
-        "fetch('/probe').then(async response => JSON.stringify([response.status, response.headers.get('x-handler'), await response.text()]))",
+        FETCH_WITH_LOAD_METADATA,
         "new Promise(resolve => { const worker = new Worker('/worker.js'); worker.onmessage = event => resolve(event.data); })",
     ];
     for (expression, release) in expressions.into_iter().zip([
@@ -486,6 +488,12 @@ async fn verify_response_stage_overrides(expression: &str, decision: RequestDeci
             pause_for(&mut first, &first_session, &url, Some(response_status)).await;
         assert_eq!(first_response["requestId"], *first_id);
         assert_eq!(first_response["networkId"], *network_id);
+        if fulfill_at_request && expression == FETCH_WITH_LOAD_METADATA {
+            for event in [&second_request, &first_response] {
+                assert_eq!(event["request"]["initialPriority"], "Low");
+                assert_eq!(event["request"]["referrerPolicy"], "no-referrer");
+            }
+        }
         let params = if both || release_last_at_response {
             json!({"requestId": first_id, "responseCode": 201, "responseHeaders": [{"name": "x-handler", "value": "first"}]})
         } else {
