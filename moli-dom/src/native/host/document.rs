@@ -1585,13 +1585,10 @@ impl DomHost {
     }
 
     pub fn document_target_element(&self, document_handle: DomHandle) -> Option<DomHandle> {
-        let target = self
-            .node(document_handle)
+        self.node(document_handle)
             .and_then(Node::as_document)
-            .and_then(Document::css_target)?;
-        let target_node = self.node(target)?;
-        (target_node.is_element() && target_node.owner_document() == Some(document_handle))
-            .then_some(target)
+            .and_then(Document::css_target)
+            .filter(|&target| self.node(target).is_some_and(Node::is_element))
     }
 
     pub fn set_document_target_element(
@@ -1645,14 +1642,19 @@ impl DomHost {
         }
     }
 
-    fn update_owner_document_target_for_node(&mut self, handle: DomHandle) {
-        if let Some(document_handle) = self.owner_document_handle(handle) {
+    /// Discover a fragment target while its initial Document is still being parsed.
+    /// A target already selected by navigation survives DOM mutations.
+    pub fn update_document_target_while_loading(&mut self, document_handle: DomHandle) {
+        if self
+            .node(document_handle)
+            .and_then(Node::as_document)
+            .is_some_and(|document| {
+                document.css_target().is_none()
+                    && document.ready_state() == DocumentReadyState::Loading
+            })
+        {
             self.update_document_target_from_url(document_handle);
         }
-    }
-
-    pub(super) fn update_target_after_indicated_part_mutation(&mut self, handle: DomHandle) {
-        self.update_owner_document_target_for_node(handle);
     }
 
     fn resolve_document_target_from_url(&self, document_handle: DomHandle) -> Option<DomHandle> {

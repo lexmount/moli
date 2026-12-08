@@ -271,7 +271,17 @@ fn import_detached_document_children_from_host_with_reaction_policy<'s>(
             adopt_attached_imported_node_as_detached(scope, document, imported_object, document)?;
         }
     }
-    unsafe { &mut *runtime_ptr }.initialize_style_element_sources_for_document(document_handle);
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime
+        .dom_host()
+        .document_target_element(document_handle)
+        .is_none()
+    {
+        runtime
+            .dom_host_mut()
+            .update_document_target_from_url(document_handle);
+    }
+    runtime.initialize_style_element_sources_for_document(document_handle);
     Some(())
 }
 
