@@ -8,19 +8,19 @@ const MAX_SAMPLE_OPERATIONS: usize = 128 * 1024 * 1024;
 const SAMPLE_BYTES: usize = size_of::<f32>();
 
 #[derive(Clone, Copy)]
-pub(in crate::web_audio) enum ChannelMode {
+pub enum ChannelMode {
     Max,
     ClampedMax,
     Explicit,
 }
 
-pub(in crate::web_audio) struct Channels {
-    pub(in crate::web_audio) count: usize,
-    pub(in crate::web_audio) mode: ChannelMode,
-    pub(in crate::web_audio) speakers: bool,
+pub struct Channels {
+    pub count: usize,
+    pub mode: ChannelMode,
+    pub speakers: bool,
 }
 
-pub(in crate::web_audio) enum Processor {
+pub enum Processor {
     Silent,
     Oscillator(Box<Oscillator>),
     Compressor(Box<Compressor>),
@@ -29,13 +29,13 @@ pub(in crate::web_audio) enum Processor {
     Unsupported { generates_signal: bool },
 }
 
-pub(in crate::web_audio) struct Node {
-    pub(in crate::web_audio) inputs: Vec<usize>,
-    pub(in crate::web_audio) channels: Channels,
-    pub(in crate::web_audio) processor: Processor,
+pub struct Node {
+    pub inputs: Vec<usize>,
+    pub channels: Channels,
+    pub processor: Processor,
 }
 
-pub(in crate::web_audio) enum Observation {
+pub enum Observation {
     Waveform(Vec<f32>),
     OscillatorParameters([f32; 2]),
     Compressor {
@@ -44,29 +44,33 @@ pub(in crate::web_audio) enum Observation {
     },
 }
 
-pub(in crate::web_audio) enum RenderError {
+pub enum RenderError {
     Unsupported,
     Capacity,
 }
 
-pub(in crate::web_audio) struct Rendered {
-    pub(in crate::web_audio) channels: Vec<Vec<u8>>,
-    pub(in crate::web_audio) observations: Vec<(usize, Observation)>,
+pub struct Rendered {
+    pub channels: Vec<Vec<u8>>,
+    pub observations: Vec<(usize, Observation)>,
 }
 
-pub(in crate::web_audio) struct RenderFrames {
+pub struct RenderFrames {
     output: usize,
-    pub(in crate::web_audio) processing: usize,
+    processing: usize,
     quantum: usize,
 }
 
 impl RenderFrames {
-    pub(in crate::web_audio) fn new(output: usize, quantum: usize) -> Option<Self> {
+    pub fn new(output: usize, quantum: usize) -> Option<Self> {
         Some(Self {
             output,
             processing: output.checked_next_multiple_of(quantum)?,
             quantum,
         })
+    }
+
+    pub fn processing_frames(&self) -> usize {
+        self.processing
     }
 }
 
@@ -76,7 +80,7 @@ struct ChannelWidths {
     output: usize,
 }
 
-pub(in crate::web_audio) fn render(
+pub fn render(
     mut nodes: Vec<Node>,
     destination: usize,
     frames: RenderFrames,
@@ -429,7 +433,7 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web_audio::dsp::{Param, Waveform};
+    use crate::dsp::Param;
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {

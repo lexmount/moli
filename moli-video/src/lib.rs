@@ -4,14 +4,14 @@
     target_pointer_width = "64"
 ))]
 
-mod audio;
 mod fragmented;
+mod fragmented_audio;
 mod h264;
 mod mp4;
 mod worker;
 
-pub use audio::{AudioPlayback, PlaybackClock};
 pub use fragmented::FragmentAppend;
 pub use h264::VideoFrame;
+pub use moli_audio::playback::{AudioPlayback, PlaybackClock};
 pub use mp4::{Mp4Decoder, VideoMetadata};
 pub use worker::{DecodeRequest, DecodeResult, VideoWorker};

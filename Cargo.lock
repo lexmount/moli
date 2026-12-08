@@ -4824,6 +4824,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "coreaudio-rs",
+ "objc2-core-audio",
+ "parking_lot",
+ "symphonia",
+]
+
+[[package]]
 name = "moli-bounded-buffer"
 version = "0.1.0"
 
@@ -6031,13 +6042,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "coreaudio-rs",
+ "moli-audio",
  "moli-image",
  "moli-web-mime",
- "objc2-core-audio",
  "parking_lot",
  "rsmpeg",
- "symphonia",
 ]
 
 [[package]]
@@ -6091,6 +6100,7 @@ dependencies = [
  "fastrand",
  "flate2",
  "http",
+ "moli-audio",
  "moli-browser-profile",
  "moli-canvas",
  "moli-fetch-types",

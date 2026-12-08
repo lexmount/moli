@@ -3,19 +3,22 @@
 
 mod compressor;
 mod fft;
+mod iir;
 mod oscillator;
 mod render;
 
-pub(super) use compressor::Compressor;
-pub(super) use fft::spectrum;
-pub(super) use oscillator::{Oscillator, Waveform};
-pub(super) use render::{
-    ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, render,
+pub use compressor::Compressor;
+pub use fft::spectrum;
+pub use iir::frequency_response as iir_frequency_response;
+pub use oscillator::{Oscillator, Waveform};
+pub use render::{
+    ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,
+    render,
 };
 
-pub(super) const MAX_FFT_SIZE: usize = 32768;
+pub const MAX_FFT_SIZE: usize = 32768;
 
-pub(super) struct Param {
+pub struct Param {
     value: f32,
     current_value: f32,
     events: std::iter::Peekable<std::vec::IntoIter<(usize, f32)>>,
@@ -23,7 +26,7 @@ pub(super) struct Param {
 }
 
 impl Param {
-    pub(super) fn new(value: f32, events: Vec<(usize, f32)>, k_rate: bool) -> Self {
+    pub fn new(value: f32, events: Vec<(usize, f32)>, k_rate: bool) -> Self {
         Self {
             value,
             current_value: value,
@@ -63,6 +66,6 @@ impl Param {
     }
 }
 
-pub(super) fn first_frame(time: f64, sample_rate: f64) -> usize {
+pub fn first_frame(time: f64, sample_rate: f64) -> usize {
     (time * sample_rate).ceil() as usize
 }
