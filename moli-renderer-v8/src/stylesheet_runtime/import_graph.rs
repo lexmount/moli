@@ -6,10 +6,11 @@
 use super::*;
 use crate::live_stylesheet::{
     MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS, MAX_DATA_STYLESHEET_IMPORT_URL_BYTES,
-    decode_data_stylesheet, import_url_identity,
+    decode_data_stylesheet,
 };
 use crate::stylesheet_blocking::{StylesheetFetchOptions, StylesheetFetcher};
 use futures_util::future::{BoxFuture, join_all};
+use moli_css_parse::stylesheet_import_url_identity as import_url_identity;
 use style::context::QuirksMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -764,12 +764,6 @@ fn font_feature_values_rule_has_entry(
 pub(crate) const MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS: usize = 16;
 pub(crate) const MAX_DATA_STYLESHEET_IMPORT_URL_BYTES: usize = 16 * 1024;
 
-pub(crate) fn import_url_identity(url: &url::Url) -> url::Url {
-    let mut identity = url.clone();
-    identity.set_fragment(None);
-    identity
-}
-
 pub(crate) fn decode_data_stylesheet(url: &url::Url) -> Option<String> {
     if url.as_str().len() > MAX_DATA_STYLESHEET_IMPORT_URL_BYTES {
         return None;
