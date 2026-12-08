@@ -748,3 +748,49 @@ scrollTo(0, 15);
     .await
     .expect("rendering-update post-checkpoint child synchronization test should run");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn opening_dialog_consumes_its_documents_pending_autofocus() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        for method in ["show", "showModal"] {
+            let document_url = Url::parse("https://example.com/dialog-autofocus-on-open")?;
+            let (mut page_vm, _resource_source, _owner_wake_rx) =
+                page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+            page_vm.vm_mut().eval(
+                r#"
+document.body.innerHTML = '<input autofocus><dialog id="testDialog"><input><input id="dialogFocus" autofocus></dialog>';
+globalThis.dialogFocusCount = 0;
+dialogFocus.addEventListener('focus', () => dialogFocusCount++);
+"installed"
+"#,
+            )?;
+            dispatch_main_document_domcontentloaded_for_rendering_test(&mut page_vm).await?;
+            let claimed = page_vm
+                .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
+                .expect("the outside candidate should publish an autofocus task");
+            assert_eq!(
+                page_vm.vm_mut().eval(&format!(
+                    "testDialog.{method}(); document.activeElement === dialogFocus"
+                ))?,
+                "true",
+                "opening should focus the dialog's autofocus descendant synchronously"
+            );
+            page_vm.vm_mut().eval("dialogFocus.blur()")?;
+            page_vm
+                .run_claimed_selected_page_task_for_test(claimed, &loader)
+                .await?;
+            assert_eq!(
+                page_vm.vm_mut().eval(
+                    "JSON.stringify([document.activeElement === document.body, dialogFocusCount])"
+                )?,
+                "[true,1]",
+                "the pending document task should not focus either candidate again"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("dialog autofocus should consume its own document's pending autofocus");
+}

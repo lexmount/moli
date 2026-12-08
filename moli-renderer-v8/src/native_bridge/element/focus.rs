@@ -331,7 +331,39 @@ fn delegated_focus_target(runtime: &PageScriptHost, handle: DomHandle) -> Option
     first_delegates_focus_target(runtime, root)
 }
 
+pub(super) fn focus_dialog_autofocus_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    dialog: DomHandle,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if !runtime.dom_host().is_connected(dialog)
+        || !runtime.dom_host().has_attribute_ns(dialog, None, "open")
+    {
+        return;
+    }
+    let dialog_autofocus = runtime
+        .dom_host()
+        .has_attribute_ns(dialog, None, "autofocus")
+        && is_focusable(runtime, dialog);
+    let selected = if dialog_autofocus {
+        Some(dialog)
+    } else {
+        first_delegates_focus_descendant(runtime, dialog, true)
+    };
+    let Some(target) = selected else {
+        return;
+    };
+    if runtime.dom_host().owner_document_handle(dialog) == Some(runtime.document_handle()) {
+        runtime.mark_autofocus_processed();
+    }
+    focus_element(scope, runtime_ptr, target);
+}
+
 fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
+    if runtime.autofocus_processed() {
+        return None;
+    }
     let mut stack = runtime
         .dom_host()
         .child_handles(runtime.document_handle())
