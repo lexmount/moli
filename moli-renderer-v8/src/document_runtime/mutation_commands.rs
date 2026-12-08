@@ -2113,6 +2113,7 @@ impl DocumentRuntime {
             }
         }
         self.set_select_explicit_none(scope, host_ptr, handle, target.is_none());
+        let _ = self.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, handle);
     }
 
     pub(crate) fn set_select_value(
