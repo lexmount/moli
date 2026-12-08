@@ -577,7 +577,7 @@ fn start_media_load(
             ))]
             unsafe { &mut *runtime_ptr }.reset_video_playback(scope, handle);
             let followup = unsafe { &mut *runtime_ptr }
-                .complete_pending_media_load_local_resource_if_matches(handle, pending.id(), true);
+                .skip_pending_media_load_local_resource_if_matches(handle, pending.id());
             queue_media_load_terminal_followup_if_ready(
                 scope,
                 runtime_ptr,
@@ -628,6 +628,8 @@ pub(crate) enum MediaLoadEventPhase {
     LoadedData,
     CanPlay,
     CanPlayThrough,
+    Progress,
+    Suspend,
     Error,
 }
 
@@ -639,17 +641,21 @@ impl MediaLoadEventPhase {
             Self::LoadedData => "loadeddata",
             Self::CanPlay => "canplay",
             Self::CanPlayThrough => "canplaythrough",
+            Self::Progress => "progress",
+            Self::Suspend => "suspend",
             Self::Error => "error",
         }
     }
 
-    fn next(self) -> Option<Self> {
+    fn next(self, downloaded: bool) -> Option<Self> {
         match self {
             Self::LoadStart => Some(Self::LoadedMetadata),
             Self::LoadedMetadata => Some(Self::LoadedData),
             Self::LoadedData => Some(Self::CanPlay),
             Self::CanPlay => Some(Self::CanPlayThrough),
-            Self::CanPlayThrough | Self::Error => None,
+            Self::CanPlayThrough if downloaded => Some(Self::Progress),
+            Self::Progress => Some(Self::Suspend),
+            Self::CanPlayThrough | Self::Suspend | Self::Error => None,
         }
     }
 }
@@ -680,7 +686,10 @@ pub(crate) fn dispatch_media_load_event_phase(
         return false;
     }
     match phase {
-        MediaLoadEventPhase::LoadStart | MediaLoadEventPhase::CanPlayThrough => {}
+        MediaLoadEventPhase::LoadStart
+        | MediaLoadEventPhase::CanPlayThrough
+        | MediaLoadEventPhase::Progress
+        | MediaLoadEventPhase::Suspend => {}
         MediaLoadEventPhase::LoadedMetadata => {
             let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 1);
         }
@@ -744,7 +753,10 @@ pub(crate) fn dispatch_media_load_event_phase(
     {
         return dispatched;
     }
-    let Some(next) = phase.next() else {
+    let downloaded = unsafe { &*runtime_ptr }
+        .pending_media_load_sequence(handle)
+        .is_some_and(|pending| pending.downloaded());
+    let Some(next) = phase.next(downloaded) else {
         let _ = unsafe { &mut *runtime_ptr }
             .finish_pending_media_load_sequence_if_matches(handle, sequence);
         return dispatched;

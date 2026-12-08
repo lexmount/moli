@@ -644,6 +644,7 @@ pub(crate) enum PendingMediaLoadNetworkState {
     Unbound,
     Pending(u64),
     Ready,
+    PolicySkipped,
     Failed,
 }
 
@@ -677,11 +678,16 @@ impl PendingMediaLoadSequence {
         self.owner
     }
 
+    pub(crate) fn downloaded(self) -> bool {
+        self.network_state == PendingMediaLoadNetworkState::Ready
+    }
+
     pub(crate) fn network_request_id(self) -> Option<u64> {
         match self.network_state {
             PendingMediaLoadNetworkState::Pending(internal_id) => Some(internal_id),
             PendingMediaLoadNetworkState::Unbound
             | PendingMediaLoadNetworkState::Ready
+            | PendingMediaLoadNetworkState::PolicySkipped
             | PendingMediaLoadNetworkState::Failed => None,
         }
     }
