@@ -839,6 +839,7 @@ pub struct NetworkRequestExtraInfo {
 /// Redirect records share this snapshot and its immutable upload bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchedRequest {
+    pub load_metadata: Option<crate::RequestLoadMetadata>,
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<bytes::Bytes>,

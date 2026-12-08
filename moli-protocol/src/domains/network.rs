@@ -83,8 +83,8 @@ use cookies::{
 #[cfg(test)]
 pub(crate) use events::emit_cdp_network_automation_event;
 pub(crate) use events::{
-    emit_body_finished, emit_loading_failed, emit_loading_finished, emit_request_will_be_sent,
-    emit_request_will_be_sent_extra_info, emit_response_received,
+    cdp_request_payload, emit_body_finished, emit_loading_failed, emit_loading_finished,
+    emit_request_will_be_sent, emit_request_will_be_sent_extra_info, emit_response_received,
     emit_response_received_extra_info, emit_response_received_without_extra_info_event,
     fetch_subresource_initial_request_network_events, headers_as_json_object,
     request_headers_as_json_object,

@@ -1145,6 +1145,7 @@ pub struct SubresourceRequestSnapshot {
     request_headers: moli_fetch::RequestHeaders,
     request_body: Option<String>,
     request_body_bytes: Option<bytes::Bytes>,
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     keepalive: bool,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
@@ -1247,6 +1248,7 @@ impl SubresourceRequestSnapshot {
             request_headers,
             request_body,
             request_body_bytes,
+            load_metadata: None,
             keepalive: false,
             resource_type,
             request_initiator_type,
@@ -1275,6 +1277,15 @@ impl SubresourceRequestSnapshot {
     pub fn with_keepalive(mut self, keepalive: bool) -> Self {
         self.keepalive = keepalive;
         self
+    }
+
+    pub fn with_load_metadata(mut self, metadata: moli_fetch::RequestLoadMetadata) -> Self {
+        self.load_metadata = Some(metadata);
+        self
+    }
+
+    pub fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
+        self.load_metadata
     }
 
     pub fn frame_id(&self) -> Option<&str> {

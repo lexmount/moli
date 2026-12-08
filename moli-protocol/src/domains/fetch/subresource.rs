@@ -34,25 +34,21 @@ fn subresource_request_paused_payload(
     request_body: Option<&str>,
     request_cookie_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
 ) -> Value {
-    let mut payload = json!({
+    json!({
         "requestId": request_id,
         "frameId": pending.frame_id,
-        "request": {
-            "url": url.as_str(),
-            "method": method,
-            "headers": network::request_headers_as_json_object(
-                request_headers,
-                request_cookie_report,
-            ),
-            "hasPostData": request_body.is_some(),
-        },
+        "request": network::cdp_request_payload(
+            url.as_str(),
+            method,
+            request_headers,
+            request_body,
+            request_cookie_report,
+            pending.resource_type.into(),
+            None,
+        ),
         "resourceType": pending.resource_type.as_cdp_fetch_interception_type(),
         "networkId": pending.network_request_id,
-    });
-    if let Some(request_body) = request_body {
-        payload["request"]["postData"] = json!(request_body);
-    }
-    payload
+    })
 }
 
 struct PendingSubresourceFetchPauseSource {

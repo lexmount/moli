@@ -14,7 +14,7 @@ pub fn effective_referrer_policy<'a>(
         .unwrap_or(DEFAULT_REFERRER_POLICY)
 }
 
-const VALID_REFERRER_POLICIES: &[&str] = &[
+pub(crate) const VALID_REFERRER_POLICIES: &[&str] = &[
     "no-referrer",
     "no-referrer-when-downgrade",
     "origin",

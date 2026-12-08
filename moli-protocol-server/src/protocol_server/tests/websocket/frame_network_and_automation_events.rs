@@ -941,10 +941,12 @@ async fn websocket_cdp_network_and_websocket_outputs_are_session_isolated_withou
 
 #[tokio::test]
 async fn websocket_cdp_parser_script_network_events_capture_response_body() {
+    const PAGE_HTML: &str = r#"<!doctype html><html><body><script src="/script.js" referrerpolicy="no-referrer"></script></body></html>"#;
+
     async fn page() -> impl IntoResponse {
         (
             [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
-            r#"<!doctype html><html><body><script src="/script.js"></script></body></html>"#,
+            PAGE_HTML,
         )
     }
 
@@ -1110,6 +1112,23 @@ async fn websocket_cdp_parser_script_network_events_capture_response_body() {
         .as_str()
         .expect("main document request id")
         .to_owned();
+    let document_request = navigation_messages
+        .iter()
+        .find(|message| {
+            message["sessionId"] == json!(session_id)
+                && message["method"] == "Network.requestWillBeSent"
+                && message["params"]["requestId"] == main_request_id
+        })
+        .expect("main document requestWillBeSent");
+    assert_eq!(document_request["params"]["type"], "Document");
+    assert_eq!(
+        document_request["params"]["request"]["initialPriority"],
+        "VeryHigh"
+    );
+    assert_eq!(
+        document_request["params"]["request"]["referrerPolicy"],
+        "strict-origin-when-cross-origin"
+    );
     assert_eq!(
         navigate_loader_id, main_request_id,
         "Page.navigate loaderId and main document Network requestId should share the navigation token"
@@ -1159,8 +1178,8 @@ async fn websocket_cdp_parser_script_network_events_capture_response_body() {
         .find(|message| message["id"] == json!(15_u64))
         .and_then(|message| message["result"]["body"].as_str())
         .expect("main document response body");
-    assert!(
-        main_body.contains(r#"<script src="/script.js"></script>"#),
+    assert_eq!(
+        main_body, PAGE_HTML,
         "main document body should be readable after Network.loadingFinished: {main_response_body:?}"
     );
     navigation_messages.extend(main_response_body);
@@ -1181,6 +1200,11 @@ async fn websocket_cdp_parser_script_network_events_capture_response_body() {
                     && message["params"]["response"]["url"] == json!(script_url)
             });
             if let (Some(request), Some(response)) = (request, response) {
+                assert_eq!(request["params"]["request"]["initialPriority"], "VeryHigh");
+                assert_eq!(
+                    request["params"]["request"]["referrerPolicy"],
+                    "no-referrer"
+                );
                 let request_id = request["params"]["requestId"]
                     .as_str()
                     .expect("script request id");

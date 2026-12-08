@@ -69,6 +69,7 @@ fn only_cancelled_navigation_preserves_the_document() {
 
 fn dispatched_get_request() -> std::sync::Arc<moli_fetch::DispatchedRequest> {
     std::sync::Arc::new(moli_fetch::DispatchedRequest {
+        load_metadata: None,
         method: "GET".to_owned(),
         headers: vec![("Accept".to_owned(), "text/html".to_owned())],
         body: None,

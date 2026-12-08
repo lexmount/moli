@@ -152,6 +152,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
     method: &str,
     request_body: Option<&str>,
     request_headers: &[(String, String)],
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     request_initiator_type: SubresourceRequestInitiatorType,
     redirect_response: Option<(
         &Url,
@@ -239,6 +240,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
             event.clone(),
             session_id,
             include_observed_metadata,
+            load_metadata,
         );
     }
 }

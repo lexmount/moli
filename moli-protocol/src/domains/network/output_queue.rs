@@ -1387,6 +1387,7 @@ pub(crate) struct TargetSubresourceRequestOutput {
     request_headers: Vec<(String, String)>,
     request_body: Option<String>,
     request_body_bytes: Option<bytes::Bytes>,
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
     request_cookie_report: Option<StoredCookieQueryReport>,
@@ -1412,6 +1413,7 @@ impl TargetSubresourceRequestOutput {
             request_headers: request.request_headers().to_byte_strings(),
             request_body: request.request_body().map(str::to_owned),
             request_body_bytes: request.request_body_bytes().cloned(),
+            load_metadata: request.load_metadata(),
             resource_type: request.resource_type(),
             request_initiator_type: request.request_initiator_type(),
             request_cookie_report: request.request_cookie_report().cloned(),
@@ -1420,6 +1422,10 @@ impl TargetSubresourceRequestOutput {
 
     pub(crate) fn redirect(&self) -> Option<&moli_core::page::NavigationRedirect> {
         self.redirect.as_deref()
+    }
+
+    pub(crate) fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
+        self.load_metadata
     }
     pub(crate) fn delivery_order_index(&self) -> usize {
         self.delivery_order_index

@@ -115,6 +115,7 @@ fn emit_subresource_redirect_events(
                     body.as_deref(),
                     &request.headers,
                     resource_type,
+                    request.load_metadata,
                     initiator,
                     Some((
                         &redirect.from_url,
@@ -326,6 +327,7 @@ fn emit_complete_subresource_network_delivery_record(
                 output.request_body(),
                 output.request_headers(),
                 resource_type,
+                None,
                 output.request_initiator_type(),
                 None,
                 false,
@@ -508,6 +510,7 @@ fn emit_staged_subresource_request_started(
                 output.request_body(),
                 output.request_headers(),
                 resource_type,
+                output.load_metadata(),
                 output.request_initiator_type(),
                 output.redirect().map(|redirect| {
                     (
