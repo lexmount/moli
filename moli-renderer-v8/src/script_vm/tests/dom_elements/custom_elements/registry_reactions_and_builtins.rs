@@ -824,6 +824,47 @@ fn document_import_node_options_and_registry_fallback() {
 }
 
 #[test]
+fn document_import_node_uses_the_target_documents_scoped_registry() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const target = document.implementation.createHTMLDocument();
+              const registry = new CustomElementRegistry();
+              class ImportedElement extends HTMLElement {}
+              registry.define("wpt-import-scoped-target", ImportedElement);
+              registry.initialize(target);
+
+              const source = document.createElement("wpt-import-scoped-target", {
+                customElementRegistry: null
+              });
+              const child = source.cloneNode();
+              source.append(child);
+              const imported = target.importNode(source, true);
+              return JSON.stringify({
+                root: imported instanceof ImportedElement,
+                child: imported.firstElementChild instanceof ImportedElement,
+                registry: imported.customElementRegistry === registry &&
+                  imported.firstElementChild.customElementRegistry === registry,
+                owner: imported.ownerDocument === target &&
+                  imported.firstElementChild.ownerDocument === target,
+                source: source.customElementRegistry === null &&
+                  child.customElementRegistry === null
+              });
+            })()
+            "#,
+        )
+        .expect("Document.importNode scoped registry probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"root":true,"child":true,"registry":true,"owner":true,"source":true}"#,
+    );
+}
+
+#[test]
 fn document_import_node_retargets_cross_document_registry_associations() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
