@@ -32,6 +32,14 @@ pub(crate) struct RoundedBorderPaths {
 }
 
 impl RoundedBorderPaths {
+    fn within_tolerance(radius: f32, transform: Affine) -> bool {
+        let [a, b, c, d, ..] = transform.as_coeffs();
+        let axis_stretch = (a.abs() + c.abs()).max(b.abs() + d.abs()).max(1.0);
+        // A single quarter-circle cubic has radial error below 0.000273 times
+        // the radius. At 256 px per axis the combined error is below 0.1 px.
+        f64::from(radius) * axis_stretch <= 256.0
+    }
+
     fn fill(
         &mut self,
         scene: &mut impl PaintScene,
@@ -320,6 +328,7 @@ fn paint_uniform_solid_border(
         && f64::from(radius.x) >= width
         && corners.iter().all(|&corner| corner == radius)
         && 2.0 * width < rect.width().min(rect.height())
+        && RoundedBorderPaths::within_tolerance(radius.x, transform)
     {
         // The circular contours have radii r and r - width. Reuse their
         // local outline without expanding a centerline stroke for each box.
