@@ -1910,14 +1910,16 @@ fn fragment_adoption_keeps_nested_registry_boundaries_across_documents() {
               const host = document.createElement("div");
               const shadow = host.attachShadow({mode: "open", customElementRegistry: outer});
               const fragment = document.createDocumentFragment();
-              const root = document.createElement("section");
+              // Insertion preserves the registry assigned at construction.
+              const root = document.createElement("section", {customElementRegistry: outer});
               const nested = document.createElement("div", {customElementRegistry: inner});
-              const child = document.createElement("span");
-              const sibling = document.createElement("p");
+              const child = document.createElement("span", {customElementRegistry: inner});
+              const sibling = document.createElement("p", {customElementRegistry: outer});
               const nullRoot = sibling.attachShadow({mode: "open", customElementRegistry: null});
-              const leaf = document.createElement("em");
+              const leaf = document.createElement("em", {customElementRegistry: null});
               nullRoot.appendChild(leaf);
-              nested.appendChild(child);
+              const ordinary = document.createElement("span");
+              nested.append(child, ordinary);
               root.appendChild(nested);
               root.appendChild(sibling);
               fragment.appendChild(root);
@@ -1925,6 +1927,7 @@ fn fragment_adoption_keeps_nested_registry_boundaries_across_documents() {
               const before = [
                 root.customElementRegistry === outer,
                 child.customElementRegistry === inner,
+                ordinary.customElementRegistry === customElements,
                 sibling.customElementRegistry === outer,
                 leaf.customElementRegistry === null
               ];
@@ -1936,7 +1939,7 @@ fn fragment_adoption_keeps_nested_registry_boundaries_across_documents() {
             "#,
         )
         .expect("fragment registry probe should evaluate");
-    assert_eq!(result, "[[true,true,true,true],true,true,true]");
+    assert_eq!(result, "[[true,true,true,true,true],true,true,true]");
 }
 
 #[test]

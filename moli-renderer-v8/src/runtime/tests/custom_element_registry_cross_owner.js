@@ -6,7 +6,8 @@
   const host = doc.createElement('div');
   const root = host.attachShadow({mode: 'open', customElementRegistry: registry});
   const name = 'cross-popup-late-upgrade';
-  const node = doc.createElement(name);
+  const node = doc.createElement(name, {customElementRegistry: null});
+  registry.initialize(node);
   root.append(node);
   doc.body.append(host);
   const calls = [];
@@ -15,7 +16,7 @@
   }
   try {
     rows.push({case: 'association', rootRegistry: root.customElementRegistry === registry,
-      inheritedRegistry: node.customElementRegistry === registry,
+      initializedRegistry: node.customElementRegistry === registry,
       ownerDocument: node.ownerDocument === doc});
     registry.define(name, Element);
     rows.push({case: 'late-upgrade', instance: node instanceof Element,
