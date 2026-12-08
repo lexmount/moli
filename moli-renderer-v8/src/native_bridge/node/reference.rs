@@ -125,10 +125,19 @@ impl<'s> NativeNodeReference<'s> {
                     && left.value(scope) == right.value(scope)
             }
             (Self::Tree { node: left, .. }, Self::Tree { node: right, .. }) => {
-                let left_dom = unsafe { &*left.runtime_ptr }.dom_host().dom();
-                let right_dom = unsafe { &*right.runtime_ptr }.dom_host().dom();
+                let left_host = unsafe { &*left.runtime_ptr };
+                let right_host = unsafe { &*right.runtime_ptr };
+                let left_dom = left_host.dom_host().dom();
+                let right_dom = right_host.dom_host().dom();
                 match (left_dom.node(left.handle), right_dom.node(right.handle)) {
-                    (Some(left), Some(right)) => left.is_equal_node_in(left_dom, right, right_dom),
+                    (Some(left), Some(right)) => left.is_equal_node_with_overrides(
+                        left_dom,
+                        right,
+                        right_dom,
+                        |left, right| {
+                            left_host.character_data_utf16_overrides_equal(left, right_host, right)
+                        },
+                    ),
                     _ => false,
                 }
             }
