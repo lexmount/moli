@@ -126,7 +126,12 @@ impl Segment {
     }
 }
 
-fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec<Segment> {
+fn sort_events(events: &mut [AutomationEvent]) {
+    // Keep insertion order among events scheduled for the same time.
+    events.sort_by(|a, b| a.time.partial_cmp(&b.time).expect("finite automation time"));
+}
+
+fn segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec<Segment> {
     let mut current = Segment::step(0.0, f64::from(value));
     let mut segments = Vec::with_capacity(events.len() + 1);
     for (index, event) in events.iter().enumerate() {
@@ -194,11 +199,6 @@ pub fn cancel_scheduled_values(events: &mut Vec<AutomationEvent>, time: f64) {
     });
 }
 
-fn sort_events(events: &mut [AutomationEvent]) {
-    // Keep insertion order among events scheduled for the same time.
-    events.sort_by(|a, b| a.time.partial_cmp(&b.time).expect("finite automation time"));
-}
-
 pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64) {
     sort_events(events);
     let keep = events.partition_point(|event| event.time <= time);
@@ -232,16 +232,12 @@ pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64)
         // The first event after the hold can define the current ramp.
         // Later events only affect segments that will be discarded.
         let end = (keep + 1).min(events.len());
-        let held_value = automation_segments(value, &events[..end], 1.0)
+        let value = segments(value, &events[..end], 1.0)
             .into_iter()
             .rfind(|segment| segment.start <= time)
             .expect("AudioParam timeline starts at zero")
             .value_at(time);
-        AutomationEvent {
-            time,
-            value: held_value,
-            kind,
-        }
+        AutomationEvent { time, value, kind }
     });
     events.truncate(keep);
     events.extend(hold);
@@ -258,19 +254,7 @@ pub struct Param {
 }
 
 impl Param {
-    pub fn new(value: f32, events: Vec<(usize, f32)>, k_rate: bool) -> Self {
-        let events = events
-            .into_iter()
-            .map(|(frame, value)| AutomationEvent {
-                time: frame as f64,
-                value: f64::from(value),
-                kind: AutomationKind::SetValue,
-            })
-            .collect();
-        Self::with_automation(value, events, 1.0, f64::MIN..=f64::MAX, k_rate)
-    }
-
-    pub fn with_automation(
+    pub fn new(
         value: f32,
         mut events: Vec<AutomationEvent>,
         rate: f64,
@@ -281,7 +265,7 @@ impl Param {
             Vec::new()
         } else {
             sort_events(&mut events);
-            automation_segments(value, &events, rate)
+            segments(value, &events, rate)
         };
         Self {
             value,
@@ -292,6 +276,11 @@ impl Param {
             limits,
             k_rate,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn constant(value: f32, k_rate: bool) -> Self {
+        Self::new(value, Vec::new(), 1.0, f64::MIN..=f64::MAX, k_rate)
     }
 
     fn advance_to(&mut self, frame: usize) {
@@ -323,7 +312,7 @@ impl Param {
         if self.k_rate {
             return None;
         }
-        match self.segment.curve {
+        match &self.segment.curve {
             Curve::Constant(_) => self.segments.peek().map(|next| next.start.ceil() as usize),
             _ => Some(self.frame.saturating_add(1)),
         }
@@ -335,14 +324,13 @@ impl Param {
 }
 
 #[cfg(test)]
-mod exponential_tests {
+mod tests {
     use super::*;
 
     #[test]
     fn unscheduled_parameters_clamp_without_pending_segments() {
         for k_rate in [false, true] {
-            let mut parameter =
-                Param::with_automation(4.0, Vec::new(), 48_000.0, -2.0..=2.0, k_rate);
+            let mut parameter = Param::new(4.0, Vec::new(), 48_000.0, -2.0..=2.0, k_rate);
             assert_eq!(parameter.segments.len(), 0);
             for frame in [0, 128, 256] {
                 parameter.begin_quantum(frame);
@@ -351,7 +339,17 @@ mod exponential_tests {
                 assert_eq!(parameter.next_change(), None);
             }
         }
-        let mut scheduled = Param::new(0.25, vec![(128, 0.75)], false);
+        let mut scheduled = Param::new(
+            0.25,
+            vec![AutomationEvent {
+                time: 128.0,
+                value: 0.75,
+                kind: AutomationKind::SetValue,
+            }],
+            1.0,
+            f64::MIN..=f64::MAX,
+            false,
+        );
         scheduled.begin_quantum(0);
         assert_eq!(scheduled.at(127), 0.25);
         assert_eq!(scheduled.next_change(), Some(128));
@@ -360,53 +358,8 @@ mod exponential_tests {
         assert_eq!(scheduled.next_change(), None);
     }
 
-    fn ramp(initial_value: f64, value: f64) -> AutomationEvent {
-        AutomationEvent {
-            time: 4.0,
-            value,
-            kind: AutomationKind::ExponentialRamp { initial_value },
-        }
-    }
-
-    #[test]
-    fn exponential_ramps_sample_geometrically_unless_zero_or_crossing_signs() {
-        for (start, end, samples) in [
-            (1., 16., [1., 2., 4., 8., 16.]),
-            (-1., -16., [-1., -2., -4., -8., -16.]),
-            (0., 4., [0., 0., 0., 0., 4.]),
-            (-1., 4., [-1., -1., -1., -1., 4.]),
-        ] {
-            let mut parameter =
-                Param::with_automation(0., vec![ramp(start, end)], 1., -100.0..=100.0, false);
-            assert_eq!(std::array::from_fn(|i| parameter.at(i)), samples);
-        }
-    }
-
-    #[test]
-    fn holding_an_exponential_ramp_keeps_the_original_prefix() {
-        let mut events = vec![
-            AutomationEvent {
-                time: 0.,
-                value: 1.,
-                kind: AutomationKind::SetValue,
-            },
-            ramp(3., 16.),
-        ];
-        cancel_and_hold(3., &mut events, 2.);
-        let mut parameter = Param::with_automation(3., events, 1., -100.0..=100.0, false);
-        assert_eq!(
-            std::array::from_fn(|i| parameter.at(i)),
-            [1., 2., 4., 4., 4.]
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
     fn ramp(from: f32, to: f32, k_rate: bool) -> Param {
-        Param::with_automation(
+        Param::new(
             from,
             vec![AutomationEvent {
                 time: 2000.0,
@@ -442,6 +395,129 @@ mod tests {
         assert_eq!(param.at(1500), f32::MAX / 2.0);
         assert_eq!(param.at(2000), f32::MAX);
     }
+
+    #[test]
+    fn cancelling_future_events_retains_an_earlier_scheduled_target() {
+        let mut events = vec![
+            AutomationEvent {
+                time: 5.0,
+                value: 7.0,
+                kind: AutomationKind::SetValue,
+            },
+            AutomationEvent {
+                time: 2.0,
+                value: 3.0,
+                kind: AutomationKind::SetTarget { time_constant: 1.0 },
+            },
+        ];
+        cancel_scheduled_values(&mut events, 4.0);
+        let mut param = Param::new(1.0, events, 1.0, -16.0..=16.0, false);
+        assert_eq!(param.at(2), 1.0);
+        assert_eq!(param.at(5), (3.0 - 2.0 * (-3.0f64).exp()) as f32);
+    }
+
+    #[test]
+    fn held_exponential_ramp_keeps_its_shape_and_anchors_the_next_ramp() {
+        let mut events = vec![AutomationEvent {
+            time: 4.0,
+            value: 16.0,
+            kind: AutomationKind::ExponentialRamp { initial_value: 1.0 },
+        }];
+        cancel_and_hold(1.0, &mut events, 2.0);
+        events.push(AutomationEvent {
+            time: 4.0,
+            value: 12.0,
+            kind: AutomationKind::LinearRamp { initial_value: 1.0 },
+        });
+        let mut param = Param::new(1.0, events, 1.0, -16.0..=16.0, false);
+        let values: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
+        assert_eq!(values, [1.0, 2.0, 4.0, 8.0, 12.0]);
+    }
+
+    #[test]
+    fn a_ramp_after_a_shortened_curve_starts_at_the_held_float_sample() {
+        let mut events = vec![AutomationEvent {
+            time: 0.0,
+            value: 0.0,
+            kind: AutomationKind::ValueCurve {
+                values: Arc::from([0.0, 1.0]),
+                duration: 3.0,
+                end_time: 3.0,
+            },
+        }];
+        cancel_and_hold(0.0, &mut events, 1.0);
+        let held = f64::from(1.0_f32 / 3.0);
+        events.push(AutomationEvent {
+            time: 3.0,
+            value: -held,
+            kind: AutomationKind::LinearRamp { initial_value: 0.0 },
+        });
+        let mut param = Param::new(0.0, events, 1.0, -1.0..=1.0, false);
+        assert_eq!(param.at(1), held as f32);
+        assert_eq!(param.at(2), 0.0);
+        assert_eq!(param.at(3), -held as f32);
+    }
+
+    #[test]
+    fn shortened_value_curve_retains_sample_spacing() {
+        let mut events = vec![AutomationEvent {
+            time: 1.0,
+            value: 0.0,
+            kind: AutomationKind::ValueCurve {
+                values: Arc::from([1.0, 3.0, 7.0]),
+                duration: 4.0,
+                end_time: 5.0,
+            },
+        }];
+        cancel_and_hold(0.0, &mut events, 4.0);
+        let mut param = Param::new(0.0, events, 1.0, -16.0..=16.0, false);
+        let values: Vec<_> = (0..7).map(|frame| param.at(frame)).collect();
+        assert_eq!(values, [0.0, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0]);
+    }
+}
+
+#[cfg(test)]
+mod exponential_tests {
+    use super::*;
+
+    fn ramp(initial_value: f64, value: f64) -> AutomationEvent {
+        AutomationEvent {
+            time: 4.0,
+            value,
+            kind: AutomationKind::ExponentialRamp { initial_value },
+        }
+    }
+
+    #[test]
+    fn exponential_ramps_sample_geometrically_unless_zero_or_crossing_signs() {
+        for (start, end, samples) in [
+            (1., 16., [1., 2., 4., 8., 16.]),
+            (-1., -16., [-1., -2., -4., -8., -16.]),
+            (0., 4., [0., 0., 0., 0., 4.]),
+            (-1., 4., [-1., -1., -1., -1., 4.]),
+        ] {
+            let mut parameter = Param::new(0., vec![ramp(start, end)], 1., -100.0..=100.0, false);
+            assert_eq!(std::array::from_fn(|i| parameter.at(i)), samples);
+        }
+    }
+
+    #[test]
+    fn holding_an_exponential_ramp_keeps_the_original_prefix() {
+        let mut events = vec![
+            AutomationEvent {
+                time: 0.,
+                value: 1.,
+                kind: AutomationKind::SetValue,
+            },
+            ramp(3., 16.),
+        ];
+        cancel_and_hold(3., &mut events, 2.);
+        let mut parameter = Param::new(3., events, 1., -100.0..=100.0, false);
+        assert_eq!(
+            std::array::from_fn(|i| parameter.at(i)),
+            [1., 2., 4., 4., 4.]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -456,7 +532,7 @@ mod target_tests {
             kind: AutomationKind::LinearRamp { initial_value: 0.0 },
         }];
         cancel_and_hold(0.0, &mut events, 5.0);
-        let mut param = Param::with_automation(0.0, events, 1.0, -1.0..=1.0, false);
+        let mut param = Param::new(0.0, events, 1.0, -1.0..=1.0, false);
         for frame in 0..=7 {
             assert_eq!(param.at(frame), frame.min(5) as f32 / 6.0, "frame {frame}");
         }
@@ -472,7 +548,7 @@ mod target_tests {
 
     #[test]
     fn targets_start_at_the_preceding_value_and_zero_is_a_step() {
-        let mut param = Param::with_automation(
+        let mut param = Param::new(
             0.0,
             vec![
                 target(0.0, 1.0, 0.5),
@@ -507,7 +583,7 @@ mod target_tests {
         });
         cancel_and_hold(2.0, &mut events, 2.0);
         assert_eq!(events.len(), 1);
-        let mut param = Param::with_automation(2.0, events, 1.0, -16.0..=16.0, false);
+        let mut param = Param::new(2.0, 2.0, events, 1.0, -16.0..=16.0, false);
         assert_eq!(
             [param.at(0), param.at(1), param.at(2), param.at(1024)],
             [2., 4., 6., 6.]
@@ -515,7 +591,7 @@ mod target_tests {
 
         let mut events = vec![target(0., 0., 1.)];
         cancel_and_hold(1., &mut events, 2.);
-        let mut param = Param::with_automation(1., events, 1., -16.0..=16.0, false);
+        let mut param = Param::new(1., 1., events, 1., -16.0..=16.0, false);
         assert_eq!(param.at(2), (-2.0f64).exp() as f32);
         assert_eq!(param.at(1024), param.at(2048));
     }
@@ -541,7 +617,7 @@ mod target_tests {
                 },
             ];
             cancel_and_hold(0.0, &mut events, 2.0);
-            let mut param = Param::with_automation(0.0, events, 1.0, -16.0..=16.0, false);
+            let mut param = Param::new(0.0, events, 1.0, -16.0..=16.0, false);
             let samples: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
             assert_eq!(samples, [4.0, 5.0, 6.0, 6.0, 6.0]);
         }
@@ -551,73 +627,10 @@ mod target_tests {
     fn cancel_and_hold_keeps_the_prefix_of_a_target() {
         let mut events = vec![target(0.0, 0.0, 1.0), target(3.0, 7.0, 1.0)];
         cancel_and_hold(1.0, &mut events, 1.5);
-        let mut param = Param::with_automation(1.0, events, 8.0, f64::MIN..=f64::MAX, false);
+        let mut param = Param::new(1.0, events, 8.0, f64::MIN..=f64::MAX, false);
         for frame in 0..32 {
             let time = (frame.min(12) as f32) / 8.0;
             assert!((param.at(frame) - (-time).exp()).abs() < 1e-6);
         }
-    }
-}
-
-#[cfg(test)]
-mod value_curve_tests {
-    use super::*;
-    #[test]
-    fn held_exponential_ramp_keeps_its_shape_and_anchors_the_next_ramp() {
-        let mut events = vec![AutomationEvent {
-            time: 4.0,
-            value: 16.0,
-            kind: AutomationKind::ExponentialRamp { initial_value: 1.0 },
-        }];
-        cancel_and_hold(1.0, &mut events, 2.0);
-        events.push(AutomationEvent {
-            time: 4.0,
-            value: 12.0,
-            kind: AutomationKind::LinearRamp { initial_value: 1.0 },
-        });
-        let mut param = Param::with_automation(1.0, events, 1.0, -16.0..=16.0, false);
-        let values: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
-        assert_eq!(values, [1.0, 2.0, 4.0, 8.0, 12.0]);
-    }
-
-    #[test]
-    fn a_ramp_after_a_shortened_curve_starts_at_the_held_float_sample() {
-        let mut events = vec![AutomationEvent {
-            time: 0.0,
-            value: 0.0,
-            kind: AutomationKind::ValueCurve {
-                values: Arc::from([0.0, 1.0]),
-                duration: 3.0,
-                end_time: 3.0,
-            },
-        }];
-        cancel_and_hold(0.0, &mut events, 1.0);
-        let held = f64::from(1.0_f32 / 3.0);
-        events.push(AutomationEvent {
-            time: 3.0,
-            value: -held,
-            kind: AutomationKind::LinearRamp { initial_value: 0.0 },
-        });
-        let mut param = Param::with_automation(0.0, events, 1.0, -1.0..=1.0, false);
-        assert_eq!(param.at(1), held as f32);
-        assert_eq!(param.at(2), 0.0);
-        assert_eq!(param.at(3), -held as f32);
-    }
-
-    #[test]
-    fn shortened_value_curve_retains_sample_spacing() {
-        let mut events = vec![AutomationEvent {
-            time: 1.0,
-            value: 0.0,
-            kind: AutomationKind::ValueCurve {
-                values: Arc::from([1.0, 3.0, 7.0]),
-                duration: 4.0,
-                end_time: 5.0,
-            },
-        }];
-        cancel_and_hold(0.0, &mut events, 4.0);
-        let mut param = Param::with_automation(0.0, events, 1.0, -16.0..=16.0, false);
-        let values: Vec<_> = (0..7).map(|frame| param.at(frame)).collect();
-        assert_eq!(values, [0.0, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0]);
     }
 }

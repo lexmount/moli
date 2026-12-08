@@ -1,5 +1,5 @@
 use super::panner::{equal_power_gains, pan_channels};
-use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, oscillator::WaveTables};
+use super::{Compressor, ConstantSource, MAX_FFT_SIZE, Oscillator, Param, oscillator::WaveTables};
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
@@ -36,6 +36,7 @@ pub enum Processor {
     Gain(Box<Param>),
     BufferSource(Box<super::BufferSource>),
     Oscillator(Box<Oscillator>),
+    ConstantSource(Box<ConstantSource>),
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
     Biquad(Box<super::Biquad>),
@@ -64,6 +65,7 @@ pub enum Observation {
     BiquadParameters([f32; 4]),
     StereoPan(f32),
     PannerParameters([f32; 15]),
+    ConstantSourceOffset(f32),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -205,6 +207,12 @@ pub fn render(
                         &mut remaining_work,
                     )?;
                 }
+                Processor::ConstantSource(source) => {
+                    if quantum_offset == 0 {
+                        source.begin_quantum(start);
+                    }
+                    source.render(start, &mut buffer[0][..block_length]);
+                }
                 Processor::Compressor(compressor) => {
                     if quantum_offset == 0 {
                         compressor.begin_quantum(start);
@@ -290,6 +298,9 @@ pub fn render(
             Processor::StereoPanner(pan) if active[id] => {
                 Some((id, Observation::StereoPan(pan.current_value())))
             }
+            Processor::ConstantSource(source) if active[id] => {
+                Some((id, Observation::ConstantSourceOffset(source.offset())))
+            }
             Processor::Compressor(compressor) if active[id] => Some((
                 id,
                 Observation::Compressor {
@@ -311,7 +322,7 @@ impl Node {
     fn channel_widths(&self, input_width: usize) -> ChannelWidths {
         let input = match self.processor {
             Processor::BufferSource(ref source) => source.channel_count(),
-            Processor::Oscillator(_) | Processor::Silent => 1,
+            Processor::Oscillator(_) | Processor::ConstantSource(_) | Processor::Silent => 1,
             _ => self.channels.mix_width(input_width),
         };
         // These processors have stereo output even when their input is mono.
@@ -364,7 +375,7 @@ fn prepare(
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|&input| active[input]);
         active[id] = match node.processor {
-            Processor::Oscillator(_) => true,
+            Processor::Oscillator(_) | Processor::ConstantSource(_) => true,
             Processor::BufferSource(ref source) => source.generates_signal(),
             Processor::Silent | Processor::Unsupported { .. } => false,
             Processor::WaveShaper(ref shaper) => {
@@ -458,7 +469,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             outputs[input].push(id);
         }
         match node.processor {
-            Processor::Oscillator(_) => signals.push(id),
+            Processor::Oscillator(_) | Processor::ConstantSource(_) => signals.push(id),
             Processor::BufferSource(ref source) if source.generates_signal() => signals.push(id),
             Processor::Unsupported {
                 generates_signal: true,
@@ -522,13 +533,18 @@ fn cyclic_nodes(order: &[usize], outputs: &[Vec<usize>], seen: &mut [bool]) -> V
 
 pub(super) type Block = [f32; BLOCK];
 
-pub(super) fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) {
+pub(super) fn apply_gain(
+    gain: &mut Param,
+    start: usize,
+    end: usize,
+    output: &mut [impl AsMut<[f32]>],
+) {
     let mut frame = start;
     while frame < end {
         let value = gain.at(frame);
         let span_end = end.min(gain.next_change().unwrap_or(end));
         for channel in &mut *output {
-            for sample in &mut channel[frame - start..span_end - start] {
+            for sample in &mut channel.as_mut()[frame - start..span_end - start] {
                 *sample *= value;
             }
         }
@@ -643,7 +659,7 @@ mod tests {
             (2, -1.0, [5.0, 0.0]),
             (2, 1.0, [0.0, 5.0]),
         ] {
-            let mut pan = Param::new(position, Vec::new(), false);
+            let mut pan = Param::constant(position, false);
             let mut output = [[2.0; BLOCK], [3.0; BLOCK]];
             apply_stereo_pan(&mut pan, 0, 1, channels, &mut output);
             assert_eq!([output[0][0], output[1][0]], expected);
@@ -680,8 +696,8 @@ mod tests {
         assert!(dependency_order(&nodes).is_ok());
         nodes[6].processor = Processor::Oscillator(Box::new(Oscillator::new(
             Waveform::Sine,
-            Param::new(440.0, Vec::new(), false),
-            Param::new(0.0, Vec::new(), false),
+            Param::constant(440.0, false),
+            Param::constant(0.0, false),
             0.0,
             f64::INFINITY,
             8192.0,
@@ -731,7 +747,7 @@ mod tests {
             assert_eq!((widths.input, widths.output), (expected, expected));
         }
         node.channels.mode = ChannelMode::ClampedMax;
-        node.processor = Processor::StereoPanner(Box::new(Param::new(0.0, Vec::new(), false)));
+        node.processor = Processor::StereoPanner(Box::new(Param::constant(0.0, false)));
         let widths = node.channel_widths(1);
         assert_eq!((widths.input, widths.output), (1, 2));
     }
@@ -749,8 +765,8 @@ mod tests {
         };
         let oscillator = Oscillator::new(
             Waveform::Sine,
-            Param::new(440.0, Vec::new(), false),
-            Param::new(0.0, Vec::new(), false),
+            Param::constant(440.0, false),
+            Param::constant(0.0, false),
             0.0,
             f64::INFINITY,
             8192.0,
