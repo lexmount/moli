@@ -1,6 +1,121 @@
 use super::*;
 
 #[tokio::test]
+async fn popup_head_scripts_share_the_parser_write_position() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm =
+        new_page_task_executor_test_vm_with_loader("https://popup-head-write.test/", &loader);
+    vm.eval(
+        r#"
+globalThis.popupHeadWriteResult = null;
+const html = `<!doctype html><head>
+  <script>document.write('<p id="a">A</p>');<\/script>
+  <script defer>
+    document.writeln('<p id="b">B</p>');
+    window.addEventListener('load', () => {
+      opener.popupHeadWriteResult = Array.from(document.querySelectorAll('p'), p => p.id).join(',');
+    });
+  <\/script>
+</head><body><p id="tail">T</p>`;
+globalThis.popupHeadUrl = URL.createObjectURL(new Blob([html], {type:'text/html'}));
+globalThis.popupHeadWindow = open(popupHeadUrl);
+"#,
+    )
+    .expect("open a popup with two head scripts");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(popupHeadWriteResult !== null)",
+        "true",
+        "popup load after both head scripts write",
+    )
+    .await;
+    let result = vm
+        .eval("popupHeadWindow.close(); URL.revokeObjectURL(popupHeadUrl); popupHeadWriteResult")
+        .expect("read the head script write order");
+    assert_eq!(result, "a,b,tail");
+}
+
+#[tokio::test]
+async fn popup_nonblocking_external_scripts_can_explicitly_open_document() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).await.unwrap();
+            let mut header = String::new();
+            loop {
+                header.clear();
+                if reader.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                    break;
+                }
+            }
+            let path = request.split_whitespace().nth(1).unwrap();
+            let (mime, body) = match path {
+                "/defer.html" => (
+                    "text/html",
+                    r#"<!doctype html><p id="old">old</p><script defer src="/defer.js"></script>"#,
+                ),
+                "/async.html" => (
+                    "text/html",
+                    r#"<!doctype html><p id="old">old</p><script async src="/async.js"></script>"#,
+                ),
+                "/defer.js" | "/async.js" => (
+                    "application/javascript",
+                    r#"
+document.write('<p id="ignored">ignored</p>');
+const kept = document.getElementById('old') !== null && document.getElementById('ignored') === null;
+document.open();
+const opened = document.getElementById('old') === null;
+document.write('<p id="replacement">replacement</p>');
+document.close();
+opener.popupExternalOpenResult = JSON.stringify([kept, opened, document.getElementById('replacement') !== null]);
+"#,
+                ),
+                _ => panic!("unexpected popup request {request}"),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        &format!("http://{addr}/opener.html"),
+        &loader,
+    );
+    let mut results = Vec::new();
+    for mode in ["defer", "async"] {
+        vm.eval(&format!(
+            "globalThis.popupExternalOpenResult = null; globalThis.popupExternalWindow = open('http://{addr}/{mode}.html');"
+        ))
+        .expect("open a popup with an external script");
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "String(popupExternalOpenResult !== null)",
+            "true",
+            "popup external script reports document.open result",
+        )
+        .await;
+        results.push(
+            vm.eval("popupExternalWindow.close(); popupExternalOpenResult")
+                .expect("read the popup external script result"),
+        );
+    }
+    server.await.unwrap();
+    assert_eq!(results, ["[true,true,true]", "[true,true,true]"]);
+}
+
+#[tokio::test]
 async fn popup_parser_write_keeps_existing_nodes_and_listeners() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm =
