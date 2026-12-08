@@ -1001,6 +1001,30 @@ fn mouse_hover_dispatches_pointer_boundary_before_mouse_boundary() {
 }
 
 #[test]
+fn mouse_hover_follows_the_slot_of_a_text_hit() {
+    let mut vm = new_rendered_test_vm(
+        "https://hover-slot.test/",
+        r#"<!doctype html>
+<style>body { margin: 0; font: 20px/32px monospace; }</style>
+<div id="host">slotted text</div>"#,
+    );
+    vm.eval(
+        "document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<div><slot></slot></div>'",
+    )
+    .expect("install the shadow tree");
+    vm.publish_layout_for_test().expect("publish slotted text");
+    vm.dispatch_mouse_event_at_point(8.0, 12.0, "mousemove", -1, Some(0), 0.0, 0.0)
+        .expect("hover the slotted text");
+    assert_eq!(
+        vm.eval(
+            "document.getElementById('host').shadowRoot.querySelector('slot').matches(':hover')"
+        )
+        .expect("read hover state"),
+        "true"
+    );
+}
+
+#[test]
 fn mouse_hover_persists_stylo_state_and_reflows_dropdown_on_fresh_paint() {
     let mut vm = new_rendered_test_vm(
         "https://hover-dropdown.test/",

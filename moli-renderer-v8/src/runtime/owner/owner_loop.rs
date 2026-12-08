@@ -1333,7 +1333,6 @@ impl RendererOwnerHandle {
                 self.wait_live_page_child_frame_lifecycle_turn(token, deadline, capture_policy)
                     .await
             }
-            #[cfg(feature = "molio")]
             RenderRuntimeTurn::CompleteBackgroundLocationNavigation { token, handoff } => {
                 Box::pin(self.complete_background_location_navigation_turn(token, handoff)).await
             }

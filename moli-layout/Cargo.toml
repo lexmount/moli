@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 
-[features]
-molio = []
-
 [dependencies]
 brotlic = "0.8.2"
 cssparser = "0.38"

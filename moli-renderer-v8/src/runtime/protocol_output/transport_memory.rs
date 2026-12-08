@@ -226,7 +226,6 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
                     .saturating_add(headers_charge(&response.headers))
                     .saturating_add(response.body.transport_charge_bytes());
             }
-            #[cfg(feature = "molio")]
             if let Some(initiator) = &event.navigation_initiator {
                 total = total.saturating_add(string_charge(initiator.url().as_str()));
             }

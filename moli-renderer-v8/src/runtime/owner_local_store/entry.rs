@@ -1,8 +1,8 @@
-use crate::runtime::page_vm::PageVmSourceDocumentCommit;
+use crate::runtime::{page_vm::PageVmSourceDocumentCommit, viewport_frames::ViewportFrames};
 
-#[cfg(feature = "molio")]
-use super::navigation_follow::BackgroundLocationNavigation;
-use super::navigation_follow::CommittedNavigationBootstrapCompletion;
+use super::navigation_follow::{
+    BackgroundLocationNavigation, CommittedNavigationBootstrapCompletion,
+};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -70,7 +70,6 @@ pub(in crate::runtime) struct LivePageEntry {
     pub(in crate::runtime) slot: RendererPageSlotHandle,
     pub(super) top_level_navigation_dispatch: RendererTopLevelNavigationDispatch,
     pub(super) renderer_navigation_follow: RendererNavigationFollowState,
-    #[cfg(feature = "molio")]
     pub(super) background_location_navigation: Option<Box<BackgroundLocationNavigation>>,
     // Keep executable continuation state before `vm`: Rust drops fields in
     // declaration order, so an exceptional entry drop still releases any
@@ -95,8 +94,7 @@ pub(in crate::runtime) struct LivePageEntry {
 pub(in crate::runtime) struct CommittedNavigationEntry {
     entry: LivePageEntry,
     navigation: Box<PageVmCommittedNavigationBootstrap>,
-    #[cfg(feature = "molio")]
-    viewport_frames: Option<Box<crate::runtime::page_viewport::ViewportFrameState>>,
+    viewport_frames: ViewportFrames,
 }
 
 /// A checked-out Page entry whose final active `PageVm` has been consumed by
@@ -118,8 +116,7 @@ impl CommittedNavigationEntry {
         Self {
             entry,
             navigation,
-            #[cfg(feature = "molio")]
-            viewport_frames: None,
+            viewport_frames: Default::default(),
         }
     }
 
@@ -127,7 +124,6 @@ impl CommittedNavigationEntry {
     /// A panic during detachment, lifecycle termination or source retirement
     /// must return this type to the owner instead of restoring a live Page.
     pub(super) fn commit_source(&mut self, commit: PageVmSourceDocumentCommit) {
-        #[cfg(feature = "molio")]
         self.entry.cancel_background_location_navigation();
         let reused_initial_window = match commit {
             PageVmSourceDocumentCommit::ReplaceWindow(commit) => {
@@ -161,13 +157,7 @@ impl CommittedNavigationEntry {
                 .take()
                 .expect("committed navigation must retain its source PageVm until retirement")
         };
-        #[cfg(feature = "molio")]
-        {
-            self.viewport_frames = page_vm.take_viewport_frames();
-            if let Some(frames) = self.viewport_frames.as_mut() {
-                frames.discard_document();
-            }
-        }
+        self.viewport_frames = ViewportFrames::detach(&mut page_vm);
         #[cfg(test)]
         self.navigation
             .inject_commit_panic_for_test("x-moli-test-panic-during-source-retirement");
@@ -225,9 +215,8 @@ impl CommittedNavigationEntry {
                 "committed bootstrap finalization must reject outcomes without a replacement PageVm"
             ),
         };
-        #[cfg(feature = "molio")]
-        if let Some(frames) = self.viewport_frames.take() {
-            self.entry.page_vm_mut().restore_viewport_frames(frames);
+        if self.viewport_frames.is_subscribed() {
+            std::mem::take(&mut self.viewport_frames).attach(self.entry.page_vm_mut());
         }
         Ok(completion)
     }
@@ -331,7 +320,6 @@ impl LivePageEntry {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow: RendererNavigationFollowState::Idle,
-            #[cfg(feature = "molio")]
             background_location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
@@ -357,7 +345,6 @@ impl LivePageEntry {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow: RendererNavigationFollowState::Idle,
-            #[cfg(feature = "molio")]
             background_location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
@@ -434,7 +421,6 @@ impl LivePageEntry {
         requested: Option<crate::page_task_queue::RendererTopLevelNavigationHandoff>,
     ) -> bool {
         let current = self.renderer_owned_pending_navigation_handoff();
-        #[cfg(feature = "molio")]
         if let Some(current) = current
             && requested.is_none_or(|requested| requested == current)
             && self
@@ -447,7 +433,6 @@ impl LivePageEntry {
         self.renderer_navigation_follow.claim(current, requested)
     }
 
-    #[cfg(feature = "molio")]
     pub(in crate::runtime) fn cancel_background_location_navigation(&mut self) {
         if self.background_location_navigation.take().is_some() {
             self.renderer_navigation_follow = RendererNavigationFollowState::Idle;

@@ -306,7 +306,6 @@ impl RendererOutputRecord {
     }
 }
 
-#[cfg(feature = "molio")]
 impl super::RendererOutputPublication {
     pub(super) fn prepare_desktop_downloads(&mut self, limit: usize) {
         use std::cmp::Reverse;

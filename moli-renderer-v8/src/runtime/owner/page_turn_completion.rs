@@ -136,7 +136,6 @@ impl RendererOwnerHandle {
             | RenderRuntimeTurn::WaitLivePageSubresourceResponse { .. }
             | RenderRuntimeTurn::WaitLivePageChildFrameLifecycle { .. }
             | RenderRuntimeTurn::ClaimLivePageTopLevelNavigationHandoff { .. } => {}
-            #[cfg(feature = "molio")]
             RenderRuntimeTurn::CompleteBackgroundLocationNavigation { .. } => {}
             RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
@@ -476,7 +475,6 @@ impl RendererOwnerHandle {
         download: RendererPendingDownloadActivation,
     ) -> RenderRuntimeDispatchOutcome {
         entry.settle_renderer_navigation_follow(true);
-        #[cfg(feature = "molio")]
         let desktop_downloads = self
             .state
             .browser_context_runtime
@@ -484,7 +482,6 @@ impl RendererOwnerHandle {
         match completion {
             LivePagePendingNavigationCompletion::Background
             | LivePagePendingNavigationCompletion::PublishedPageCreation { .. } => {
-                #[cfg(feature = "molio")]
                 if desktop_downloads {
                     entry.page_vm().append_renderer_output_records(vec![
                         PendingRendererOutputRecord::owner_action(

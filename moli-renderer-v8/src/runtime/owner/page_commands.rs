@@ -1,4 +1,3 @@
-#[cfg(feature = "molio")]
 use crate::runtime::owner_local_store::run_entry_on_bound_owner_local_store_local_task;
 
 use super::*;
@@ -208,18 +207,13 @@ impl RendererOwnerHandle {
         command: RendererPageCommand,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
-        let entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
             Ok(entry) => entry,
             Err(error) => return Err(error).into(),
         };
-        #[cfg(feature = "molio")]
-        let entry = {
-            let mut entry = entry;
-            if matches!(command, RendererPageCommand::StopDocumentLifecycle) {
-                entry.cancel_background_location_navigation();
-            }
-            entry
-        };
+        if matches!(command, RendererPageCommand::StopDocumentLifecycle) {
+            entry.cancel_background_location_navigation();
+        }
         if live_page_command_requires_materialized_child_realms(&command)
             && entry
                 .page_vm()
@@ -420,14 +414,11 @@ impl RendererOwnerHandle {
             }
             Some(DocumentLifecycleTurnReadiness::Idle) | None => None,
         };
-        #[cfg(feature = "molio")]
-        let navigation_handoff = if entry.page_vm().viewport_frames.is_some() {
+        let navigation_handoff = if entry.page_vm().viewport_frames.is_subscribed() {
             entry.renderer_owned_pending_navigation_handoff()
         } else {
             entry.pending_javascript_navigation_handoff()
         };
-        #[cfg(not(feature = "molio"))]
-        let navigation_handoff = entry.pending_javascript_navigation_handoff();
         let post_response_work = RendererPostResponseOwnerWork {
             document_lifecycle: deferred_document,
             navigation_handoff,
@@ -1083,7 +1074,6 @@ impl RendererOwnerHandle {
                 )
                 .await;
         }
-        #[cfg(feature = "molio")]
         if matches!(completion, LivePagePendingNavigationCompletion::Background)
             && entry
                 .page_vm()
@@ -1138,7 +1128,6 @@ impl RendererOwnerHandle {
         .await
     }
 
-    #[cfg(feature = "molio")]
     pub(super) async fn complete_background_location_navigation_turn(
         &self,
         token: RendererPageToken,

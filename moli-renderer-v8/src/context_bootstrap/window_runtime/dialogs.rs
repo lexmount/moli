@@ -365,7 +365,6 @@ pub(crate) fn window_open_callback<'s>(
             creator_child_handle,
             &parsed.target_name,
             if parsed.raw_url.is_empty() { "" } else { &url },
-            #[cfg(feature = "molio")]
             popup_disposition,
             &navigation_initiator.origin(),
             entered_base_url,
@@ -389,13 +388,9 @@ pub(crate) fn window_open_callback<'s>(
                 let javascript_navigation = opened.queue_navigation(
                     scope,
                     if parsed.raw_url.is_empty() { "" } else { &url },
-                    #[cfg(feature = "molio")]
                     &navigation_initiator,
-                    #[cfg(feature = "molio")]
                     navigation_owner,
-                    #[cfg(feature = "molio")]
                     None,
-                    #[cfg(feature = "molio")]
                     false,
                 );
                 let window_event = opened.pending_page.is_some().then_some(window_open_event);

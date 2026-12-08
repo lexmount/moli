@@ -14,11 +14,9 @@ pub(crate) struct InputSurfaceHit {
     pub(crate) target: Option<DomHandle>,
     pub(crate) control: Option<LayoutScrollbarHit<DomHandle>>,
     /// The painted source before mapping it to an element for DOM events.
-    #[cfg(feature = "molio")]
     pub(crate) painted_source: Option<PaintedInputSource>,
 }
 
-#[cfg(feature = "molio")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PaintedInputSource {
     pub(crate) node: DomHandle,
@@ -26,7 +24,7 @@ pub(crate) struct PaintedInputSource {
     pub(crate) is_text: bool,
 }
 
-#[cfg(feature = "molio")]
+#[cfg(feature = "devtools")]
 impl InputSurfaceHit {
     pub(crate) fn hover_source(&self) -> Option<DomHandle> {
         self.painted_source
@@ -135,7 +133,6 @@ pub(crate) fn input_surface_hit_test(
                 },
             ),
             control: None,
-            #[cfg(feature = "molio")]
             painted_source: None,
         });
     }
@@ -190,7 +187,6 @@ fn input_surface_hit_test_in_tree(
                     return Ok(InputSurfaceHit {
                         target: None,
                         control: Some(control),
-                        #[cfg(feature = "molio")]
                         painted_source: None,
                     });
                 }
@@ -217,14 +213,12 @@ fn input_surface_hit_test_in_tree(
         return Ok(InputSurfaceHit {
             target: use_viewport_target.then_some(tree.source_root()),
             control: None,
-            #[cfg(feature = "molio")]
             painted_source: None,
         });
     };
     let target_hit = InputSurfaceHit {
         target: Some(target),
         control: None,
-        #[cfg(feature = "molio")]
         painted_source: Some(PaintedInputSource {
             node: layout_hit.source,
             pseudo: layout_hit

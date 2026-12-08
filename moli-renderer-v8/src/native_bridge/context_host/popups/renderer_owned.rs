@@ -36,10 +36,10 @@ impl<'s> OpenedRendererWindow<'s> {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         href: &str,
-        #[cfg(feature = "molio")] initiator: &crate::runtime::RendererNavigationInitiator,
-        #[cfg(feature = "molio")] navigation_owner: Option<AuxiliaryNavigationOwner>,
-        #[cfg(feature = "molio")] source_element: Option<v8::Local<'s, v8::Object>>,
-        #[cfg(feature = "molio")] user_initiated: bool,
+        initiator: &crate::runtime::RendererNavigationInitiator,
+        navigation_owner: Option<AuxiliaryNavigationOwner>,
+        source_element: Option<v8::Local<'s, v8::Object>>,
+        user_initiated: bool,
     ) -> bool {
         let Ok(url) = Url::parse(href) else {
             return false;
@@ -51,7 +51,6 @@ impl<'s> OpenedRendererWindow<'s> {
             unsafe { &mut *host }.record_pending_location_navigation(url, None);
             return true;
         }
-        #[cfg(feature = "molio")]
         if navigation_owner == Some(AuxiliaryNavigationOwner::Renderer)
             && (self.pending_page.is_none() || !moli_url::is_about_blank(&url))
         {
@@ -148,7 +147,7 @@ impl PageScriptHost {
         creator_child_handle: Option<DomHandle>,
         target_name: &str,
         href: &str,
-        #[cfg(feature = "molio")] disposition: crate::runtime::RendererPopupDisposition,
+        disposition: crate::runtime::RendererPopupDisposition,
         initiator_origin: &moli_url::WebOrigin,
         creator_base_url: Url,
         mut policy: DocumentPolicyContainer,
@@ -268,7 +267,6 @@ impl PageScriptHost {
             crate::runtime::RendererBrowsingContextName::default()
         };
         name.set(trackable_lightweight_popup_window_name(target_name).unwrap_or_default());
-        #[cfg(feature = "molio")]
         let document_activity = match (
             self.browser_context_runtime.auxiliary_navigation_owner(),
             disposition,
@@ -308,7 +306,6 @@ impl PageScriptHost {
             document_default_language: None,
             document_last_modified: None,
             document_settings: moli_page_types::DocumentSettings {
-                #[cfg(feature = "molio")]
                 document_activity,
                 script_execution_disabled: !policy.sandbox.allows_scripts,
                 debugger_enabled: self.dom_debugger_state.debugger_pauses_enabled(),

@@ -1687,7 +1687,6 @@ where
                         geometry_source,
                         principal_source,
                         hit_source,
-                        #[cfg(feature = "molio")]
                         pseudo: layout_box.pseudo,
                         css_sizing,
                         svg_layout: None,
