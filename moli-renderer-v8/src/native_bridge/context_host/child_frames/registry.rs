@@ -874,6 +874,14 @@ impl PageScriptHost {
                     self.disconnect_shared_worker_clients_for_child_context(handle);
                     self.clear_custom_element_registry_associations_for_child_context(handle);
                     self.clear_child_browsing_context_current_document(handle);
+                    // A hidden frame has no placement in either parent snapshot, so
+                    // an incremental publication may skip frame geometry entirely.
+                    if self.layout_policy.is_realtime() {
+                        let surface = self.viewport_surface().unwrap_or_default();
+                        self.document_layout_state
+                            .borrow_mut()
+                            .initialize_frame_viewport(handle, surface.device_pixel_ratio as f32);
+                    }
                     let initialization = self.initialize_child_frame_with_initial_empty_document(
                         handle,
                         initial_empty_document_init.expect(
@@ -1382,8 +1390,7 @@ impl PageScriptHost {
         self.child_browsing_context_document_handles
             .retain(|handle, _| live_handles.contains(handle));
         self.compact_child_custom_element_registries();
-        self.child_window_event_listeners
-            .retain(|handle, _| live_handles.contains(handle));
+        self.clear_child_window_listeners_matching(|child| !live_handles.contains(&child));
         self.child_web_storage_opaque_context_nonces
             .retain(|handle, _| live_handles.contains(handle));
         self.pending_child_document_navigations

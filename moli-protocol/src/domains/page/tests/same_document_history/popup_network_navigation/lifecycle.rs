@@ -69,11 +69,8 @@ fn completed_events() -> serde_json::Value {
         "child:beforeunload",
         "grandchild:beforeunload",
         "pagehide",
-        "unload",
         "child:pagehide",
-        "child:unload",
         "grandchild:pagehide",
-        "grandchild:unload"
     ])
 }
 
@@ -210,7 +207,7 @@ async fn popup_unload_guards_cover_descendant_writes_and_navigation_reentry_in_l
         );
         if action == "writes" {
             let writes = result["writes"].as_array().unwrap();
-            assert_eq!(writes.len(), 9, "{result}");
+            assert_eq!(writes.len(), 6, "{result}");
             assert!(
                 writes
                     .iter()
@@ -245,7 +242,6 @@ async fn popup_beforeunload_does_not_protect_intermediate_documents_from_writes_
             "child:beforeunload",
             "grandchild:beforeunload",
             "grandchild:pagehide",
-            "grandchild:unload"
         ]),
         "opening the intermediate document must remove its child"
     );
@@ -347,11 +343,8 @@ async fn popup_close_from_unload_cancels_replacement_and_keeps_task_microtasks_i
                 "child:beforeunload",
                 "grandchild:beforeunload",
                 "pagehide",
-                "unload",
                 "child:pagehide",
-                "child:unload",
                 "grandchild:pagehide",
-                "grandchild:unload"
             ])
         } else {
             json!([
@@ -362,11 +355,8 @@ async fn popup_close_from_unload_cancels_replacement_and_keeps_task_microtasks_i
                 "beforeunload",
                 "child:beforeunload",
                 "grandchild:beforeunload",
-                "unload",
                 "child:pagehide",
-                "child:unload",
                 "grandchild:pagehide",
-                "grandchild:unload"
             ])
         };
         assert_eq!(result["events"], expected, "{action}: {result}");

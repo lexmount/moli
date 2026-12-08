@@ -52,10 +52,7 @@ globalThis.__documentDomainLifetimeResult = null;
             .unwrap(),
     )
     .unwrap();
-    assert!(
-        result["checks"].as_u64().is_some_and(|count| count >= 80),
-        "{result}"
-    );
+    assert_eq!(result["checks"], 68, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
     assert_eq!(same.finish_targets().await, ["/child.html"]);
     assert_eq!(

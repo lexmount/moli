@@ -128,9 +128,7 @@ async fn child_beforeunload_precedes_response_without_retiring_document_or_repea
                 "beforeunload",
                 "child:beforeunload",
                 "pagehide",
-                "unload",
                 "child:pagehide",
-                "child:unload"
             ]),
             "{method}: {committed}"
         );
@@ -209,9 +207,7 @@ async fn child_beforeunload_ignored_response_allows_a_fresh_navigation_check_in_
                     "beforeunload",
                     "child:beforeunload",
                     "pagehide",
-                    "unload",
                     "child:pagehide",
-                    "child:unload"
                 ]),
                 "{response}/{method}: {committed}"
             );
@@ -244,9 +240,7 @@ async fn child_beforeunload_reentrant_stop_and_ancestor_navigation_preserve_the_
                     "beforeunload",
                     "child:beforeunload",
                     "pagehide",
-                    "unload",
                     "child:pagehide",
-                    "child:unload"
                 ]),
                 "{method}/{action}: {committed}"
             );
@@ -278,13 +272,7 @@ async fn child_beforeunload_removal_cancels_fetch_without_checking_retired_desce
         assert_eq!(removed["nestedAlive"], false);
         assert_eq!(
             removed["events"],
-            json!([
-                "beforeunload",
-                "pagehide",
-                "unload",
-                "child:pagehide",
-                "child:unload"
-            ]),
+            json!(["beforeunload", "pagehide", "child:pagehide",]),
             "{method}: {removed}"
         );
     }

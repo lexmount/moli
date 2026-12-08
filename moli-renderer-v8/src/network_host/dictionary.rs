@@ -123,6 +123,7 @@ fn start_dictionary_fetch(
             network_partition_key,
             policy_context,
             PendingSubresourceFetchInfo {
+                load_metadata: Some(request.load_metadata()),
                 internal_id: 0,
                 network_request_handle: None,
                 frame_id: frame_id.clone(),

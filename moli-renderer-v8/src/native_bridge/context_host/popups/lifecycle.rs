@@ -2,8 +2,7 @@ use super::{LightweightPopupNavigationTaskToken, PageScriptHost};
 use crate::context_bootstrap::{
     PageSwapNavigation, dispatch_beforeunload_for_runtime_owner,
     dispatch_pagehide_for_runtime_owner, dispatch_pageswap_for_runtime_owner,
-    navigation_unload_event_active,
-    replace_navigation_unload_event_active,
+    navigation_unload_event_active, replace_navigation_unload_event_active,
 };
 
 impl PageScriptHost {

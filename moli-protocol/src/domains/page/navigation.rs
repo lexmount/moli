@@ -2812,7 +2812,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         request_load_policy == NavigationRequestLoadPolicy::Reload,
         navigation_history,
     );
-    let mut navigation_state = NavigationDispatchState {
+    let navigation_state = NavigationDispatchState {
         load_metadata: navigation_initiator
             .as_ref()
             .map(|initiator| initiator.load_metadata()),
