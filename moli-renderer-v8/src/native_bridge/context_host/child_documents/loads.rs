@@ -918,6 +918,7 @@ impl PageScriptHost {
             return None;
         };
         let info = PendingSubresourceFetchInfo {
+            load_metadata: Some(request.request().load_metadata()),
             internal_id: 0,
             network_request_handle: None,
             frame_id: Some(fetch.network_attribution.frame_id().to_owned()),

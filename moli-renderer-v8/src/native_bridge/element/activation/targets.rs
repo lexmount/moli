@@ -826,10 +826,25 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
             );
             return true;
         }
-        let file_source = if url.scheme() == "file" {
-            runtime.local_file_navigation_source(dispatch_scope)
-        } else {
-            None
+        let navigation_source = match url.scheme() {
+            "file" => runtime.local_file_navigation_source(dispatch_scope),
+            "http" | "https" => runtime
+                .dom_host()
+                .owner_document_handle(source_handle)
+                .zip(runtime.document_policy_container_for_inheritance(dispatch_scope))
+                .map(|(document, policy)| LocationNavigationSource::Document {
+                    initiator: hyperlink_navigation_initiator(
+                        runtime,
+                        source_handle,
+                        dispatch_scope,
+                        &runtime.document_url_for_handle(document),
+                        &policy,
+                        hyperlink_popup_relations(runtime, source_handle, "_self")
+                            .suppress_referrer,
+                    ),
+                    initial_document_environment: None,
+                }),
+            _ => None,
         };
         let can_intercept = moli_url::same_origin(runtime.document_url(), &url);
         // Every top-target hyperlink dispatches once after resolving its owner.
@@ -850,7 +865,7 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
             runtime_ptr,
             resolved_url,
             history,
-            file_source,
+            navigation_source,
         );
     }
     navigate_target_window_location(scope, target_window, resolved_url)

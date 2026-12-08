@@ -1886,6 +1886,7 @@ fn materialized_navigation_test_state(
     requested_url: &str,
 ) -> NavigationDispatchState {
     NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         navigation_initiator: None,
         initial_document_environment: None,

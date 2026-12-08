@@ -173,6 +173,7 @@ impl PendingSubresourceFetchState {
         self.info.request_headers = request.request_headers.clone();
         self.info.request_body_bytes = request.body.clone();
         self.info.request_body = request.body_text().map(|text| text.into_owned());
+        self.info.load_metadata = Some(request.load_metadata());
         self.redirect_headers = request.redirect_headers().cloned();
         match &mut self.continuation {
             PendingSubresourceContinuation::Fetch(fetch) => {

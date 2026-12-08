@@ -68,6 +68,7 @@ fn pending_auth(
         .expect("test request should belong to an installed Page")
         .clone();
     PendingSubresourceFetchAuthRequest {
+        load_metadata: None,
         residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
         owner_session_id: pending.owner_session_id,
         action_session_id: pending.action_session_id,
@@ -106,6 +107,7 @@ fn pending_response(
         .expect("test request should belong to an installed Page")
         .clone();
     PendingSubresourceFetchResponseRequest {
+        load_metadata: None,
         residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
         owner_session_id: pending.owner_session_id,
         action_session_id: pending.action_session_id,

@@ -216,6 +216,7 @@ impl ResourceRequestClient {
             let (request_headers, request_cookie_report) =
                 self.prepare_subresource_request_observation(request.clone());
             let info = PendingSubresourceFetchInfo {
+                load_metadata: None,
                 internal_id: super::interception_control::next_subresource_request_id(),
                 network_request_handle: Some(handle),
                 frame_id,

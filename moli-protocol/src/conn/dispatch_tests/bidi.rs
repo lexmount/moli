@@ -207,6 +207,7 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                 interception_session_id: Some("bidi-session-1".to_owned()),
                 document_navigation_token: None,
                 navigation: NavigationDispatchState {
+                    load_metadata: None,
                     web_mcp_invocation: None,
                     navigation_initiator: None,
                     initial_document_environment: None,

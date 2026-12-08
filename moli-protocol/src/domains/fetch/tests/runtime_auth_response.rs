@@ -190,7 +190,7 @@ async fn runtime_fetch_subresource_intercept_response_pauses_after_response_unti
         "params": {
             "expression": r#"(() => {
   globalThis.__lm_fetch_stage = "pending";
-  fetch('/api')
+  fetch('/api', {priority: 'low', referrerPolicy: 'same-origin'})
     .then(response => response.text())
     .then(text => { globalThis.__lm_fetch_stage = text; });
   return "scheduled";
@@ -288,6 +288,10 @@ async fn runtime_fetch_subresource_intercept_response_pauses_after_response_unti
         .expect("network request id")
         .to_owned();
     assert_eq!(request["params"]["type"], "Fetch");
+    for event in [&request, &request_paused, &response_paused] {
+        assert_eq!(event["params"]["request"]["initialPriority"], "Low");
+        assert_eq!(event["params"]["request"]["referrerPolicy"], "same-origin");
+    }
     assert_chromium_successful_http_extra_info(&mut ctx, &network_request_id, &addr.to_string())
         .await;
     let response = ctx
@@ -1462,7 +1466,7 @@ async fn runtime_fetch_subresource_auth_required_then_continue_with_auth_resolve
         "params": {
             "expression": r#"(() => {
   globalThis.__lm_fetch_auth_result = "pending";
-  fetch('/protected')
+  fetch('/protected', {priority: 'low', referrerPolicy: 'no-referrer'})
     .then(response => response.text())
     .then(text => { globalThis.__lm_fetch_auth_result = text; })
     .catch(err => { globalThis.__lm_fetch_auth_result = String(err); });
@@ -1511,6 +1515,11 @@ async fn runtime_fetch_subresource_auth_required_then_continue_with_auth_resolve
     assert_eq!(auth_required["params"]["requestId"], request_id);
     assert!(auth_required["params"].get("networkId").is_none());
     assert_eq!(auth_required["params"]["resourceType"], "XHR");
+    assert_eq!(auth_required["params"]["request"]["initialPriority"], "Low");
+    assert_eq!(
+        auth_required["params"]["request"]["referrerPolicy"],
+        "no-referrer"
+    );
     assert_eq!(auth_required["params"]["authChallenge"]["scheme"], "basic");
     assert_eq!(
         auth_required["params"]["authChallenge"]["realm"],

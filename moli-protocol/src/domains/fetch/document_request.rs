@@ -120,6 +120,7 @@ impl PreparedInterceptedNavigationRequest {
             network::record_main_document_request_body(conn, &pending.navigation);
             let prepared = prepare_request_executor(conn, &mut pending, auth);
             Some(prepared.map(|mut prepared| {
+                pending.navigation.load_metadata = Some(prepared.request().load_metadata());
                 prepared.set_manual_redirects(true);
                 prepared
             }))

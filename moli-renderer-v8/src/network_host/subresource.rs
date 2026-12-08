@@ -142,6 +142,7 @@ impl PreparedSubresourceFetch {
         .with_browser_request_metadata(options.metadata)
         .with_subframe_context(frame_id.is_some());
         let pending_info = PendingSubresourceFetchInfo {
+            load_metadata: Some(request.load_metadata()),
             internal_id: 0,
             network_request_handle: None,
             frame_id: frame_id.clone(),

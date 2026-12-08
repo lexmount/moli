@@ -2657,6 +2657,7 @@ pub struct NetworkRequestEvent {
     pub method: Option<String>,
     pub request_headers: Vec<(String, String)>,
     pub request_body: Option<String>,
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_initiator_type: Option<String>,
     pub bidi_request_initiator_type: Option<String>,
     pub redirect_response: Option<NetworkRedirectResponseEvent>,

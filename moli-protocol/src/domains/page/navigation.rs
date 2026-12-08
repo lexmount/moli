@@ -2674,6 +2674,9 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         &preflight.document_loader_id,
     );
     let mut navigation_state = NavigationDispatchState {
+        load_metadata: navigation_initiator
+            .as_ref()
+            .map(|initiator| initiator.load_metadata()),
         web_mcp_invocation,
         navigation_initiator,
         initial_document_environment,

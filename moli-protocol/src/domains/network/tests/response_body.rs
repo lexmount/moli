@@ -508,6 +508,7 @@ async fn get_request_post_data_returns_main_document_navigation_post_body() {
 
     let requested_url = Url::parse("http://127.0.0.1:1/post").unwrap();
     let navigation_state = NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         navigation_initiator: None,
         initial_document_environment: None,
@@ -604,6 +605,7 @@ async fn get_request_post_data_uses_text_projection_while_bidi_collector_keeps_t
 
     let requested_url = Url::parse("http://127.0.0.1:1/upload").unwrap();
     let navigation_state = NavigationDispatchState {
+        load_metadata: None,
         web_mcp_invocation: None,
         navigation_initiator: None,
         initial_document_environment: None,

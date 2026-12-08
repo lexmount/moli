@@ -81,7 +81,8 @@ impl ScriptVm {
                 .with_negotiated_http_version(response.negotiated_http_version)
                 .with_network_request_headers(network_request_headers)
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                .with_request_body_bytes(pending.info.request_body_bytes.clone());
+                .with_request_body_bytes(pending.info.request_body_bytes.clone())
+                .with_load_metadata(pending.info.load_metadata);
                 if let Some(status_text) = response_status_text.as_deref() {
                     network_record = network_record.with_response_status_text(status_text);
                 }
@@ -105,7 +106,8 @@ impl ScriptVm {
                     error_text.to_owned(),
                 )
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                .with_request_body_bytes(pending.info.request_body_bytes.clone());
+                .with_request_body_bytes(pending.info.request_body_bytes.clone())
+                .with_load_metadata(pending.info.load_metadata);
                 if let Some(handle) = pending.info.network_request_handle {
                     network_record = network_record.with_request_handle(handle);
                 }
@@ -689,6 +691,7 @@ impl ScriptVm {
                         )
                         .with_request_initiator_type(request_initiator_type)
                         .with_request_body_bytes(pending.info.request_body_bytes.clone())
+                        .with_load_metadata(pending.info.load_metadata)
                     } else {
                         crate::types::SubresourceNetworkRecord::success_with_body(
                             pending.info.frame_id.clone(),
@@ -718,6 +721,7 @@ impl ScriptVm {
                         )
                         .with_request_initiator_type(request_initiator_type)
                         .with_request_body_bytes(pending.info.request_body_bytes.clone())
+                        .with_load_metadata(pending.info.load_metadata)
                     });
                     if !opaque_response_blocked
                         && let Some(status_text) = response_status_text.as_deref()

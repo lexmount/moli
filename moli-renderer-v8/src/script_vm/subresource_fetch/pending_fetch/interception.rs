@@ -505,6 +505,9 @@ impl ScriptVm {
             None => response,
         };
         let response_info = PendingSubresourceResponseInfo {
+            load_metadata: pending
+                .info
+                .load_metadata_after_redirects(&response.redirect_chain),
             internal_id,
             url: request_url.clone(),
             final_url: response.final_url.clone(),

@@ -39,6 +39,7 @@ pub(super) fn record_intercepted_fetch(
         prepared.network_partition_key,
         prepared.policy_context,
         PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id,
@@ -225,6 +226,7 @@ pub(super) fn spawn_network_fetch(
         prepared.network_partition_key.clone(),
         prepared.policy_context,
         PendingSubresourceFetchInfo {
+            load_metadata: Some(request.load_metadata()),
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id.clone(),

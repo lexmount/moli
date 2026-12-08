@@ -400,6 +400,7 @@ fn report_subresource_fetch_info(
     request: &Request,
 ) -> PendingSubresourceFetchInfo {
     PendingSubresourceFetchInfo {
+        load_metadata: Some(request.load_metadata()),
         internal_id: 0,
         network_request_handle: None,
         frame_id,

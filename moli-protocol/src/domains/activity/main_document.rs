@@ -683,6 +683,7 @@ mod tests {
 
     fn navigation_state() -> NavigationDispatchState {
         NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             navigation_initiator: None,
             initial_document_environment: None,

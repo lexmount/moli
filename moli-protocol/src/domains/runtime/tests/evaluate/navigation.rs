@@ -667,6 +667,7 @@ async fn page_navigate_network_failure_commits_error_document() {
     let stale_body_completion = BackgroundNavigationCompletion::main_document_body(
         old_document_token.clone(),
         crate::conn::NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             navigation_initiator: None,
             initial_document_environment: None,

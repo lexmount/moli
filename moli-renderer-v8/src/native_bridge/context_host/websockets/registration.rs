@@ -128,6 +128,7 @@ impl PageScriptHost {
                     connect_options: context,
                 },
                 PendingSubresourceFetchInfo {
+                    load_metadata: None,
                     internal_id: 0,
                     network_request_handle: None,
                     frame_id: frame_id.clone(),
@@ -213,6 +214,7 @@ impl PageScriptHost {
         });
         self.record_pending_subresource_continue_event(
             PendingSubresourceContinueEvent::ResponsePaused(PendingSubresourceResponseInfo {
+                load_metadata: None,
                 internal_id,
                 url: url.clone(),
                 final_url: url,

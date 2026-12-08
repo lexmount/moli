@@ -506,6 +506,70 @@ async fn continued_navigation_redirect_cookie_and_header_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn renderer_navigation_events_report_the_document_or_link_referrer_policy() {
+    tokio::task::LocalSet::new().run_until(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen, mut referrers) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new()
+            .route("/source", get(|| async {
+                (
+                    [(CONTENT_TYPE.as_str(), "text/html")],
+                    r#"<meta name="referrer" content="origin"><a id="next" href="/destination" referrerpolicy="no-referrer">Next</a>"#,
+                )
+            }))
+            .route("/destination", get(move |headers: HeaderMap| async move {
+                let referrer = headers.get("referer").map(|value| value.to_str().unwrap().to_owned());
+                seen.send(referrer).unwrap();
+                ([(CONTENT_TYPE.as_str(), "text/html")], "<title>destination</title>")
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let source = format!("http://{addr}/source");
+        let destination = format!("http://{addr}/destination");
+        let origin = format!("http://{addr}/");
+
+        for (expression, policy, referrer) in [
+            ("location.assign('/destination')", "origin", Some(origin.as_str())),
+            ("document.getElementById('next').click()", "no-referrer", None),
+        ] {
+            let mut ctx = TestContext::new();
+            ctx.enable_background_navigation_scheduler_for_test();
+            with_loaded_http_document(&mut ctx, &source, "SID-1", "TID-1").await;
+            enable_runtime_async(&mut ctx, "SID-1", 1).await;
+            ctx.sent.clear();
+            ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1"})).await;
+            ctx.expect_result(2, json!({}), Some("SID-1"));
+            ctx.process_async(json!({
+                "id": 3, "method": "Runtime.evaluate", "sessionId": "SID-1",
+                "params": {"expression": expression},
+            })).await;
+            let pause = wait_for_request_paused(&mut ctx, &destination, "renderer navigation pause").await;
+            let start = ctx.sent.iter().find(|event| {
+                event["method"] == "Network.requestWillBeSent"
+                    && event["params"]["requestId"] == pause["params"]["networkId"]
+                    && event["params"]["request"]["url"] == destination
+            }).expect("initial Network request for the document pause");
+            assert_eq!(start["params"]["type"], "Document");
+            for event in [&pause, start] {
+                assert_eq!(event["params"]["request"]["initialPriority"], "VeryHigh");
+                assert_eq!(event["params"]["request"]["referrerPolicy"], policy);
+            }
+            ctx.process_and_wait_for_response_async(json!({
+                "id": 4, "method": "Fetch.continueRequest", "sessionId": "SID-1",
+                "params": {"requestId": pause["params"]["requestId"]},
+            })).await;
+            ctx.expect_result(4, json!({}), Some("SID-1"));
+            wait_until_scheduler_message(&mut ctx, "renderer navigation response", |event| {
+                event["method"] == "Network.responseReceived"
+                    && event["params"]["response"]["url"] == destination
+            }).await;
+            assert_eq!(referrers.try_recv().unwrap().as_deref(), referrer);
+        }
+        server.abort();
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn main_navigation_redirects_emit_extra_info_even_if_destination_is_aborted() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

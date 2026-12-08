@@ -2362,6 +2362,7 @@ mod tests {
         owner_kind: PendingSubresourceFetchOwnerKind,
     ) -> PendingSubresourceFetchAuthRequest {
         PendingSubresourceFetchAuthRequest {
+            load_metadata: None,
             residence: crate::conn::PendingSubresourceFetchResidence::Page(test_page_owner()),
             owner_session_id: owner_session_id.map(str::to_owned),
             action_session_id: owner_session_id.map(str::to_owned),
@@ -2407,6 +2408,7 @@ mod tests {
         owner_kind: PendingSubresourceFetchOwnerKind,
     ) -> PendingSubresourceFetchResponseRequest {
         PendingSubresourceFetchResponseRequest {
+            load_metadata: None,
             residence: crate::conn::PendingSubresourceFetchResidence::Page(test_page_owner()),
             owner_session_id: owner_session_id.map(str::to_owned),
             action_session_id: owner_session_id.map(str::to_owned),
@@ -2445,6 +2447,7 @@ mod tests {
             response_stage_request_id: request_id.to_owned(),
             document_navigation_token: None,
             navigation: NavigationDispatchState {
+                load_metadata: None,
                 web_mcp_invocation: None,
                 navigation_initiator: None,
                 initial_document_environment: None,
@@ -2566,6 +2569,7 @@ mod tests {
 
         let mut pending_b = pending_subresource_fetch(2, Some("SID-B"));
         pending_b.request_stage_chain = Some(Box::new(PendingSubresourceFetchRequestStageChain {
+            load_metadata: None,
             header_override: None,
             url: test_url("api"),
             url_overridden: false,
@@ -2742,6 +2746,7 @@ mod tests {
         );
         network_owned_pending.request_stage_chain =
             Some(Box::new(PendingSubresourceFetchRequestStageChain {
+                load_metadata: None,
                 header_override: None,
                 url: test_url("api"),
                 url_overridden: false,

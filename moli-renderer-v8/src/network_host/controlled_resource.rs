@@ -107,11 +107,12 @@ impl ControlledResourceLoad {
     pub(crate) fn new(
         interception: crate::network::interception_output::ResourceInterceptionContext,
         request: Request,
-        info: PendingSubresourceFetchInfo,
+        mut info: PendingSubresourceFetchInfo,
         load: ResourceLoadLease,
         cancel: FetchCancelHandle,
         request_initiator_type: SubresourceRequestInitiatorType,
     ) -> Self {
+        info.load_metadata = Some(request.load_metadata());
         Self {
             policy_context: Default::default(),
             observe_request: interception.is_worker(),
@@ -294,6 +295,7 @@ impl ControlledResourceLoad {
             self.load.request_client().web_security_disabled(),
         );
         self.info.request_body_bytes = self.request.body.clone();
+        self.info.load_metadata = Some(self.request.load_metadata());
         self.info.request_body = self
             .request
             .body
@@ -333,26 +335,14 @@ impl ControlledResourceLoad {
         &self,
         redirect: Option<crate::types::NavigationRedirect>,
     ) -> crate::types::SubresourceRequestSnapshot {
-        crate::types::SubresourceRequestSnapshot::new(
-            self.info
-                .network_request_handle
-                .expect("native resource load has a handle"),
-            self.info.frame_id.clone(),
-            self.info.document_url.clone(),
-            self.info.url.clone(),
-            self.info.method.clone(),
-            self.info.request_headers.clone(),
-            self.info.request_body.clone(),
-            self.info.resource_type,
-            self.request_initiator_type,
-            self.info.request_cookie_report.clone(),
-        )
-        .with_request_body_bytes(self.info.request_body_bytes.clone())
-        .with_load_metadata(self.request.load_metadata())
-        .with_redirect(redirect)
-        .with_keepalive(
-            self.load.disposition() == crate::network::loads::ResourceLoadDisposition::Keepalive,
-        )
+        self.info
+            .request_snapshot(
+                self.request_initiator_type,
+                self.load.disposition()
+                    == crate::network::loads::ResourceLoadDisposition::Keepalive,
+            )
+            .expect("native resource load has a handle")
+            .with_redirect(redirect)
     }
 
     fn check_request(&mut self) -> Result<(), String> {
@@ -654,6 +644,7 @@ impl ControlledResourceLoad {
                 let pause = pause.with_response_body(response.body.clone());
                 if !self.interception.publish_continue(
                     PendingSubresourceContinueEvent::AuthRequired(PendingSubresourceAuthInfo {
+                        load_metadata: Some(self.request.load_metadata()),
                         internal_id: self.info.internal_id,
                         url: self.request.url.clone(),
                         method: self.request.method.clone(),
@@ -699,6 +690,7 @@ impl ControlledResourceLoad {
                 if !self.interception.publish_continue(
                     PendingSubresourceContinueEvent::ResponsePaused(
                         PendingSubresourceResponseInfo {
+                            load_metadata: Some(self.request.load_metadata()),
                             internal_id: self.info.internal_id,
                             url: self.request.url.clone(),
                             final_url: response.head.final_url.clone(),

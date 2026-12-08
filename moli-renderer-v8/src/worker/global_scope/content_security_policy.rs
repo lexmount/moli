@@ -147,6 +147,7 @@ fn send_worker_content_security_policy_report_for_state(
         return;
     };
     let info = PendingSubresourceFetchInfo {
+        load_metadata: None,
         internal_id: crate::network::interception_control::next_subresource_request_id(),
         network_request_handle: Some(
             crate::network::interception_control::next_subresource_network_handle(),

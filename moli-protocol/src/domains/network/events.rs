@@ -291,6 +291,7 @@ pub(crate) fn emit_request_will_be_sent(
     emit_network_before_request_sent(
         out,
         NetworkRequestEvent {
+            load_metadata,
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: (!frame_id.is_empty()).then(|| DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),
@@ -348,7 +349,6 @@ pub(crate) fn emit_request_will_be_sent(
         },
         session_id,
         emit_request_extra_info,
-        load_metadata,
     );
     if emit_request_extra_info && let Some(cookie_access_report) = cookie_access_report {
         emit_request_will_be_sent_extra_info(
@@ -372,6 +372,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
             && (output.child_document().is_none() || redirect.response_extra_info.is_some())
     });
     let event = NetworkRequestEvent {
+        load_metadata: output.load_metadata(),
         target_id: DevToolsTargetId::from(output.frame_id()),
         frame_id: Some(DevToolsFrameId::from(output.frame_id())),
         request_id: DevToolsRequestId::from(output.network_request_id()),
@@ -442,7 +443,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     // Chromium's pause-side requestWillBeSent omits the transport Cookie
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.
-    emit_network_before_request_sent(&mut events, event, session_id, false, None);
+    emit_network_before_request_sent(&mut events, event, session_id, false);
     if let Some(redirect) = redirect_with_extra_info {
         emit_redirect_response_received_extra_info(
             &mut events,
@@ -637,6 +638,7 @@ fn emit_response_received_with_extra_info_delivery(
     emit_cdp_network_automation_event(
         out,
         AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: (!frame_id.is_empty()).then(|| DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),
@@ -728,6 +730,7 @@ pub(crate) fn emit_loading_finished(
     emit_cdp_network_automation_event(
         out,
         AutomationEvent::NetworkResponseCompleted(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: (!frame_id.is_empty()).then(|| DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),
@@ -835,6 +838,7 @@ pub(crate) fn emit_loading_failed(
     emit_cdp_network_automation_event(
         out,
         AutomationEvent::NetworkFetchError(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: (!frame_id.is_empty()).then(|| DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),
@@ -879,7 +883,7 @@ pub(crate) fn emit_cdp_network_automation_event(
 ) {
     match event {
         AutomationEvent::NetworkBeforeRequestSent(network_event) => {
-            emit_network_before_request_sent(out, network_event, session_id, true, None);
+            emit_network_before_request_sent(out, network_event, session_id, true);
         }
         AutomationEvent::NetworkResponseStarted(network_event) => {
             let params = {
@@ -999,7 +1003,6 @@ pub(super) fn emit_network_before_request_sent(
     network_event: NetworkRequestEvent,
     session_id: Option<&str>,
     include_cookie_header_from_access_report: bool,
-    load_metadata: Option<RequestLoadMetadata>,
 ) {
     let cookie_header_report = include_cookie_header_from_access_report
         .then_some(network_event.request_cookie_report.as_ref())
@@ -1018,7 +1021,7 @@ pub(super) fn emit_network_before_request_sent(
             network_event.request_body.as_deref(),
             cookie_header_report,
             resource_type,
-            load_metadata,
+            network_event.load_metadata,
         ),
         "timestamp": network_event.timestamp.unwrap_or_default(),
         "wallTime": network_event.wall_time.unwrap_or_default(),
@@ -1118,7 +1121,7 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
         network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other),
-        None,
+        network_event.load_metadata,
     )
 }
 
@@ -1540,6 +1543,7 @@ mod tests {
     #[test]
     fn fetch_pause_network_output_emits_initial_request_with_network_id() {
         let info = PendingSubresourceFetchInfo {
+            load_metadata: None,
             internal_id: 1,
             network_request_handle: None,
             frame_id: Some("FRAME-1".to_owned()),
@@ -1996,6 +2000,7 @@ mod tests {
         emit_cdp_network_automation_event(
             &mut events,
             AutomationEvent::NetworkFetchError(NetworkRequestEvent {
+                load_metadata: None,
                 target_id: DevToolsTargetId::from("FRAME-1"),
                 frame_id: Some(DevToolsFrameId::from("FRAME-1")),
                 request_id: DevToolsRequestId::from("REQ-42"),

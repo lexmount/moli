@@ -2557,6 +2557,7 @@ async fn streaming_subresource_finish_preserves_response_head_cache_state() {
                             redirect_headers: None,
                             request_origin: moli_url::WebOrigin::from_url(&document_url),
                             info: crate::types::PendingSubresourceFetchInfo {
+                                load_metadata: None,
                                 internal_id,
                                 network_request_handle: None,
                                 frame_id: None,
@@ -2717,6 +2718,7 @@ async fn async_subresource_failure_network_error_override_preserves_fetch_reject
                         redirect_headers: None,
                         request_origin: moli_url::WebOrigin::from_url(&document_url),
                         info: crate::types::PendingSubresourceFetchInfo {
+                            load_metadata: None,
                             internal_id,
                             network_request_handle: None,
                             frame_id: Some("FRAME-1".to_owned()),
@@ -2858,6 +2860,7 @@ async fn streaming_fetch_body_error_records_response_started_then_body_failed() 
                                     .expect("document URL should parse")),
                             ),
                             info: crate::types::PendingSubresourceFetchInfo {
+                                load_metadata: None,
                                 internal_id,
                                 network_request_handle: Some(request_handle),
                                 frame_id: Some("FRAME-1".to_owned()),
@@ -3033,6 +3036,7 @@ fn install_streaming_fetch_response_fixture(
                         redirect_headers: None,
                         request_origin,
                         info: crate::types::PendingSubresourceFetchInfo {
+                            load_metadata: None,
                             internal_id,
                             network_request_handle,
                             frame_id: None,
@@ -3131,6 +3135,7 @@ async fn streaming_fetch_body_cancel_aborts_streaming_subresource() {
                                     .expect("document URL should parse")),
                             ),
                             info: crate::types::PendingSubresourceFetchInfo {
+                                load_metadata: None,
                                 internal_id,
                                 network_request_handle: None,
                                 frame_id: None,
@@ -3787,6 +3792,7 @@ async fn streaming_xhr_materialization_failure_errors_body_source_before_close()
                                 .expect("document URL should parse")),
                         ),
                         info: crate::types::PendingSubresourceFetchInfo {
+                            load_metadata: None,
                             internal_id,
                             network_request_handle: None,
                             frame_id: None,

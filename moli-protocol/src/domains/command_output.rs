@@ -1059,6 +1059,7 @@ fn network_request_event_from_cdp_params(params: &Value, request_id: &str) -> Ne
             .and_then(Value::as_bool)
             .unwrap_or(false);
     NetworkRequestEvent {
+        load_metadata: None,
         target_id: frame_id
             .as_ref()
             .map(|id| DevToolsTargetId::from(id.as_str()))

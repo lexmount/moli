@@ -423,6 +423,19 @@ pub struct RequestLoadMetadata {
     pub referrer_policy: &'static str,
 }
 
+impl RequestLoadMetadata {
+    pub fn new(initial_priority: ResourceLoadPriority, referrer_policy: &str) -> Self {
+        Self {
+            initial_priority,
+            referrer_policy: crate::referrer_policy::VALID_REFERRER_POLICIES
+                .iter()
+                .copied()
+                .find(|candidate| *candidate == referrer_policy)
+                .unwrap_or(crate::DEFAULT_REFERRER_POLICY),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RequestResourceType {
     CssStyleSheet,
@@ -1003,19 +1016,12 @@ impl Request {
     }
 
     pub fn load_metadata(&self) -> RequestLoadMetadata {
-        let policy = self.effective_referrer_policy();
-        RequestLoadMetadata {
-            initial_priority: if self.is_navigation_request() {
-                ResourceLoadPriority::VeryHigh
-            } else {
-                crate::runtime::request_fetch_load_priority(self)
-            },
-            referrer_policy: crate::referrer_policy::VALID_REFERRER_POLICIES
-                .iter()
-                .copied()
-                .find(|candidate| *candidate == policy)
-                .unwrap_or(crate::DEFAULT_REFERRER_POLICY),
-        }
+        let priority = if self.is_navigation_request() {
+            ResourceLoadPriority::VeryHigh
+        } else {
+            crate::runtime::request_fetch_load_priority(self)
+        };
+        RequestLoadMetadata::new(priority, self.effective_referrer_policy())
     }
 
     /// Computes Referer from the selected source without consulting cookie state.

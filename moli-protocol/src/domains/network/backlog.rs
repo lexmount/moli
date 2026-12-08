@@ -327,7 +327,7 @@ fn emit_complete_subresource_network_delivery_record(
                 output.request_body(),
                 output.request_headers(),
                 resource_type,
-                None,
+                output.load_metadata(),
                 output.request_initiator_type(),
                 None,
                 false,
@@ -1396,7 +1396,15 @@ mod tests {
                 body.clone(),
                 headers.clone(),
             )
-            .unwrap();
+            .unwrap()
+            .with_fetch_priority_hint(Some(moli_fetch::FetchPriorityHint::Low))
+            .with_subresource_request_metadata(
+                moli_fetch::SubresourceRequestMetadata {
+                    referrer_policy: Some("origin".to_owned()),
+                    ..Default::default()
+                },
+            );
+            let load_metadata = Some(dispatched.load_metadata());
             let redirects = statuses
                 .iter()
                 .enumerate()
@@ -1437,7 +1445,8 @@ mod tests {
                 Vec::new(),
                 SubresourceResponseBody::from_bytes(b"complete".to_vec()),
                 Vec::new(),
-            );
+            )
+            .with_load_metadata(load_metadata);
             let handle = SubresourceNetworkRequestHandle::new(1);
             let request = SubresourceRequestSnapshot::new(
                 handle,
@@ -1450,7 +1459,8 @@ mod tests {
                 SubresourceResourceType::Xhr,
                 SubresourceRequestInitiatorType::Script,
                 None,
-            );
+            )
+            .with_load_metadata(load_metadata);
             let response = SubresourceResponseStarted::new(
                 handle,
                 redirects,
@@ -1484,6 +1494,8 @@ mod tests {
                 assert_eq!(requests.len(), expected.len());
                 for (message, &expected_method) in requests.iter().zip(expected) {
                     let request = &message["params"]["request"];
+                    assert_eq!(request["initialPriority"], "Low");
+                    assert_eq!(request["referrerPolicy"], "origin");
                     assert_eq!(
                         request["method"].as_str(),
                         Some(expected_method),

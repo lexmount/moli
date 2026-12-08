@@ -167,6 +167,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
     include_observed_metadata: bool,
 ) {
     let event = NetworkRequestEvent {
+        load_metadata,
         target_id: DevToolsTargetId::from(frame_id),
         frame_id: Some(DevToolsFrameId::from(frame_id)),
         request_id: DevToolsRequestId::from(request_id),
@@ -240,7 +241,6 @@ pub(super) fn emit_main_document_request_will_be_sent(
             event.clone(),
             session_id,
             include_observed_metadata,
-            load_metadata,
         );
     }
 }
@@ -299,6 +299,7 @@ pub(super) fn emit_main_document_response_received(
     emit_cdp_network_automation_event(
         output,
         AutomationEvent::NetworkResponseStarted(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: Some(DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),
@@ -370,6 +371,7 @@ pub(super) fn emit_loading_failed(
     emit_cdp_network_automation_event(
         output,
         AutomationEvent::NetworkFetchError(NetworkRequestEvent {
+            load_metadata: None,
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: Some(DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),

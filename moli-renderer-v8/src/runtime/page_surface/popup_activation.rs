@@ -72,6 +72,13 @@ impl RendererNavigationInitiator {
         }
     }
 
+    pub fn load_metadata(&self) -> moli_fetch::RequestLoadMetadata {
+        moli_fetch::RequestLoadMetadata::new(
+            moli_fetch::ResourceLoadPriority::VeryHigh,
+            &self.data.referrer_policy,
+        )
+    }
+
     pub fn document_referrer(&self, destination: &url::Url) -> String {
         moli_fetch::referrer_value(
             &self.data.url,

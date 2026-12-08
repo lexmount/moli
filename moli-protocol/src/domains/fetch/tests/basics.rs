@@ -53,6 +53,7 @@ fn pending_subresource_fetch_auth(
     owner_session_id: &str,
 ) -> PendingSubresourceFetchAuthRequest {
     PendingSubresourceFetchAuthRequest {
+        load_metadata: None,
         residence: crate::conn::PendingSubresourceFetchResidence::Page(
             crate::conn::TargetPageResidenceIdentity::new_for_test(
                 "BID-session-fetch".to_owned(),
@@ -1251,6 +1252,7 @@ async fn disable_clears_fetch_state() {
             interception_session_id: None,
             document_navigation_token: None,
             navigation: crate::conn::NavigationDispatchState {
+                load_metadata: None,
                 web_mcp_invocation: None,
                 navigation_initiator: None,
                 initial_document_environment: None,
@@ -1293,6 +1295,7 @@ async fn disable_clears_fetch_state() {
                 response_stage_request_id: "INT-1".to_owned(),
                 document_navigation_token: None,
                 navigation: crate::conn::NavigationDispatchState {
+                    load_metadata: None,
                     web_mcp_invocation: None,
                     navigation_initiator: None,
                     initial_document_environment: None,
@@ -1539,6 +1542,7 @@ async fn continue_with_auth_rejects_invalid_response_without_consuming_pending_a
                 response_stage_request_id: "INT-8".to_owned(),
                 document_navigation_token: None,
                 navigation: crate::conn::NavigationDispatchState {
+                    load_metadata: None,
                     web_mcp_invocation: None,
                     navigation_initiator: None,
                     initial_document_environment: None,
@@ -1621,6 +1625,7 @@ async fn continue_with_auth_unsupported_challenge_preserves_pending_auth_navigat
                 response_stage_request_id: "INT-9".to_owned(),
                 document_navigation_token: None,
                 navigation: crate::conn::NavigationDispatchState {
+                    load_metadata: None,
                     web_mcp_invocation: None,
                     navigation_initiator: None,
                     initial_document_environment: None,
@@ -1805,6 +1810,7 @@ fn emit_auth_required_preserves_request_headers_and_post_data_shape() {
         interception_session_id: Some("SID-1".to_owned()),
         document_navigation_token: None,
         navigation: crate::conn::NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             navigation_initiator: None,
             initial_document_environment: None,
@@ -1875,6 +1881,7 @@ async fn untracked_fetch_actions_acknowledge_the_handler_and_abort_only_the_orig
                 .unwrap()
         });
         let navigation = NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             navigation_initiator: None,
             initial_document_environment: None,

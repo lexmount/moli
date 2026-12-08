@@ -1834,6 +1834,7 @@ fn no_content_navigation_retains_response_metadata_with_live_progress() {
         let owner = CommandOwnerScope::for_session("SID-1");
         assert!(main_document_network_observed(&conn, &owner));
         let state = NavigationDispatchState {
+            load_metadata: None,
             web_mcp_invocation: None,
             navigation_initiator: None,
             initial_document_environment: None,
