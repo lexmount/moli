@@ -107,6 +107,7 @@ jobs:
           persist-credentials: false
 
       - name: Install packaging dependencies
+        if: matrix.arch != 'armv7'
         shell: bash
         run: |
           set -eu
@@ -116,17 +117,9 @@ jobs:
           apt-get update
           apt-get install --yes --no-install-recommends binutils cmake libclang-dev python3
 
-      - name: Install ARMv7 cross-build dependencies
+      - name: Set up Linux ARMv7
         if: matrix.arch == 'armv7'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dpkg --add-architecture armhf
-          apt-get update
-          apt-get install --yes --no-install-recommends \
-            g++-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-i386 libfontconfig-dev:armhf \
-            libclang1-22 libclang-common-22-dev lld-22 pkg-config qemu-user xz-utils
-          rustup target add armv7-unknown-linux-gnueabihf
+        uses: ./.github/actions/setup-linux-armv7
 
       - name: Validate shell installer
         shell: bash
@@ -145,23 +138,10 @@ jobs:
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
-          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS: -Clink-arg=-fuse-ld=lld -Clink-arg=-B/usr/lib/llvm-22/bin/
-          BINDGEN_EXTRA_CLANG_ARGS_armv7_unknown_linux_gnueabihf: -isystem /usr/arm-linux-gnueabihf/include
-          PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf: /
-          PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf: /usr/lib/arm-linux-gnueabihf/pkgconfig
-          LIBCLANG_PATH: /usr/lib/llvm-22/lib
-          RUSTY_V8_BINDGEN_RESOURCE_DIR: /usr/lib/llvm-22/lib/clang/22
         run: |
           set -euo pipefail
-          scripts/build-linux-armv7-v8.sh
-
-          v8_artifacts="$PWD/target/linux-armv7-v8/artifacts"
-          export RUSTY_V8_ARCHIVE="$v8_artifacts/librusty_v8.a"
-          export RUSTY_V8_ARCHIVE_SHA256="$(awk '$2 == "librusty_v8.a" { print $1 }' "$v8_artifacts/SHA256SUMS")"
-          export RUSTY_V8_SRC_BINDING_PATH="$v8_artifacts/src_binding.rs"
           target=armv7-unknown-linux-gnueabihf
-          runner=(qemu-arm -cpu cortex-a7 -L /usr/arm-linux-gnueabihf)
+          read -r -a runner <<< "$CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER"
           python3 scripts/release.py --version "$RELEASE_VERSION" --target "$target" --runner "${runner[*]}"
 
           package_dir=$(mktemp -d)

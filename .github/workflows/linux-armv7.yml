@@ -1,0 +1,57 @@
+name: Linux ARMv7
+
+on:
+  pull_request:
+    paths: &armv7_paths
+      - .cargo/**
+      - .github/actions/setup-linux-armv7/**
+      - .github/workflows/linux-armv7.yml
+      - .github/workflows/release.yml
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain
+      - scripts/build-linux-armv7-v8.sh
+      - moli/Cargo.toml
+      - moli-crypto/**
+      - moli-renderer-v8/**
+      - moli-v8-*/**
+      - vendor/deno_v8-*/**
+      - vendor/v8-*/**
+  push:
+    branches: [main]
+    paths: *armv7_paths
+  workflow_dispatch:
+
+concurrency:
+  group: linux-armv7-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: ARMv7 build and runtime
+    runs-on: ubuntu-latest
+    container: rust:1.100.0-bookworm
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Linux ARMv7
+        uses: ./.github/actions/setup-linux-armv7
+
+      - name: Check the Moli ARMv7 build
+        run: cargo check --locked --target armv7-unknown-linux-gnueabihf --package moli
+
+      - name: Run V8 and certificate tests on Cortex-A7
+        run: >-
+          cargo test --locked --release --target armv7-unknown-linux-gnueabihf
+          --package moli-v8-test-util --package moli-crypto
