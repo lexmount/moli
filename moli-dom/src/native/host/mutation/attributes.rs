@@ -355,9 +355,13 @@ impl DomHost {
         name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
-        if name.eq_ignore_ascii_case("form") {
+        let checked_radio_owner = if name.eq_ignore_ascii_case("form") {
+            let owner = self.checked_radio_form_owner_snapshot(handle);
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-        }
+            owner
+        } else {
+            None
+        };
         let records_enabled = self.mutation_records_enabled();
         let Some(AttributeBeforeMutation {
             local_name,
@@ -477,6 +481,9 @@ impl DomHost {
                 );
             }
             self.finish_focus_mutation(focus_before, &mut effects);
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                checked_radio_owner.as_slice(),
+            );
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         if prior_value.as_deref() == Some(value) {
@@ -487,6 +494,9 @@ impl DomHost {
                 prior_value.clone(),
                 value,
                 records_enabled,
+            );
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                checked_radio_owner.as_slice(),
             );
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
@@ -606,9 +616,14 @@ impl DomHost {
         value: &str,
     ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
-        if namespace.is_none() && local_name.eq_ignore_ascii_case("form") {
+        let checked_radio_owner = if namespace.is_none() && local_name.eq_ignore_ascii_case("form")
+        {
+            let owner = self.checked_radio_form_owner_snapshot(handle);
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-        }
+            owner
+        } else {
+            None
+        };
         let records_enabled = self.mutation_records_enabled();
         let prior_value = self
             .get_attribute_ns(handle, namespace, local_name)
@@ -641,6 +656,9 @@ impl DomHost {
                 records_enabled,
             );
             self.finish_focus_mutation(focus_before, &mut effects);
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                checked_radio_owner.as_slice(),
+            );
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         if prior_value.as_deref() == Some(value) {
@@ -651,6 +669,9 @@ impl DomHost {
                 prior_value.clone(),
                 value,
                 records_enabled,
+            );
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                checked_radio_owner.as_slice(),
             );
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
@@ -718,9 +739,13 @@ impl DomHost {
             return DomAttributeMutationOutcome::default();
         };
         let namespace = namespace.as_deref();
-        if prior_value.is_some() && name.eq_ignore_ascii_case("form") {
+        let checked_radio_owner = if prior_value.is_some() && name.eq_ignore_ascii_case("form") {
+            let owner = self.checked_radio_form_owner_snapshot(handle);
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-        }
+            owner
+        } else {
+            None
+        };
         let prior_slot_name = if name.eq_ignore_ascii_case("slot") {
             self.node(handle)
                 .and_then(Node::as_element)
@@ -796,6 +821,9 @@ impl DomHost {
                 );
             }
             self.finish_focus_mutation(focus_before, &mut effects);
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                checked_radio_owner.as_slice(),
+            );
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
@@ -821,9 +849,16 @@ impl DomHost {
         let prior_value = self
             .get_attribute_ns(handle, namespace, local_name)
             .map(Arc::from);
-        if prior_value.is_some() && namespace.is_none() && local_name.eq_ignore_ascii_case("form") {
+        let checked_radio_owner = if prior_value.is_some()
+            && namespace.is_none()
+            && local_name.eq_ignore_ascii_case("form")
+        {
+            let owner = self.checked_radio_form_owner_snapshot(handle);
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-        }
+            owner
+        } else {
+            None
+        };
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
@@ -850,6 +885,9 @@ impl DomHost {
                 records_enabled,
             );
             self.finish_focus_mutation(focus_before, &mut effects);
+            self.normalize_checked_radio_groups_after_form_owner_changes(
+                checked_radio_owner.as_slice(),
+            );
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)

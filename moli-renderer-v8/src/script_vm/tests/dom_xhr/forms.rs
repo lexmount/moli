@@ -6505,3 +6505,39 @@ fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
         .expect("wrapped select placeholder validity should evaluate");
     assert_eq!(result, "true|true|true|true|true");
 }
+
+#[test]
+fn checked_radio_reconciles_peers_when_its_form_attribute_changes() {
+    let mut vm = new_storage_html_test_vm("https://radio-form-attribute.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  function probe(mutation, removal) {
+    const host = document.createElement('div');
+    host.innerHTML = '<form id="first"></form><form id="second"></form>' +
+      '<input type="radio" name="group" form="first"><input type="radio" name="group"' +
+      (removal ? '' : ' form="second"') + '>';
+    document.body.appendChild(host);
+    try {
+      const [moved, peer] = host.querySelectorAll('input');
+      moved.checked = true;
+      peer.checked = true;
+      const separate = moved.form !== peer.form && moved.checked && peer.checked;
+      mutation(moved);
+      return separate && moved.form === peer.form &&
+        moved.matches(':checked') && !peer.matches(':checked') && !peer.checked;
+    } finally { host.remove(); }
+  }
+  return JSON.stringify([
+    probe(radio => radio.setAttribute('form', 'second'), false),
+    probe(radio => radio.setAttributeNS(null, 'form', 'second'), false),
+    probe(radio => radio.removeAttribute('form'), true),
+    probe(radio => radio.removeAttributeNS(null, 'form'), true),
+  ]);
+})()
+"#,
+        )
+        .expect("an explicitly reassociated checked radio should uncheck its new peer");
+    assert_eq!(result, "[true,true,true,true]");
+}

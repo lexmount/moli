@@ -800,6 +800,24 @@ impl DomHost {
         changed_handles
     }
 
+    fn is_checked_radio(&self, handle: DomHandle) -> bool {
+        self.node(handle)
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.is_html_input()
+                    && element.input_type() == InputType::Radio
+                    && element.checked()
+            })
+    }
+
+    pub(super) fn checked_radio_form_owner_snapshot(
+        &self,
+        handle: DomHandle,
+    ) -> Option<(DomHandle, Option<DomHandle>)> {
+        self.is_checked_radio(handle)
+            .then(|| (handle, self.form_control_owner(handle)))
+    }
+
     pub(super) fn checked_radio_form_owner_snapshots_in_subtrees(
         &self,
         roots: &[DomHandle],
@@ -808,13 +826,7 @@ impl DomHost {
             .iter()
             .flat_map(|root| {
                 self.collect_matching_elements(*root, true, |candidate| {
-                    self.node(candidate)
-                        .and_then(Node::as_element)
-                        .is_some_and(|element| {
-                            element.is_html_input()
-                                && element.input_type() == InputType::Radio
-                                && element.checked()
-                        })
+                    self.is_checked_radio(candidate)
                 })
             })
             .map(|radio| (radio, self.form_control_owner(radio)))
@@ -827,15 +839,9 @@ impl DomHost {
     ) {
         let mut changed_handles = Vec::new();
         for &(radio, previous_form_owner) in snapshots.iter().rev() {
-            let is_still_checked_radio =
-                self.node(radio)
-                    .and_then(Node::as_element)
-                    .is_some_and(|element| {
-                        element.is_html_input()
-                            && element.input_type() == InputType::Radio
-                            && element.checked()
-                    });
-            if !is_still_checked_radio || self.form_control_owner(radio) == previous_form_owner {
+            if !self.is_checked_radio(radio)
+                || self.form_control_owner(radio) == previous_form_owner
+            {
                 continue;
             }
             changed_handles.extend(self.uncheck_checked_radio_peers(radio, true, None));
