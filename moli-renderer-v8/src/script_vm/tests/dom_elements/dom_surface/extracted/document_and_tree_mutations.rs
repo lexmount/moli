@@ -222,6 +222,29 @@ fn main_document_large_static_nodelist_indices_survive_isolate_gc() {
 
     assert_eq!(result, "1100|1100|true");
 }
+
+#[test]
+fn text_node_factories_preserve_unpaired_utf16() {
+    let mut vm = new_storage_html_test_vm("https://text-node-factories.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.implementation.createHTMLDocument('');
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const text = '\uD800a\uDFFF';
+  return [document, html, xml].every(doc => {
+    let conversions = 0;
+    const node = doc.createTextNode({toString() { ++conversions; return text; }});
+    return node.ownerDocument === doc && node.data === text && node.length === 3 && conversions === 1;
+  }) && new Text(text).data === text && new Text().data === '' && new Text(undefined).data === '';
+})()
+"#,
+        )
+        .expect("Text factories preserve original DOMString code units");
+    assert_eq!(result, "true");
+}
+
 #[test]
 fn document_title_getter_walks_full_tree_and_setter_respects_head() {
     let mut vm = new_parsed_test_vm(

@@ -23,7 +23,7 @@ pub(in crate::native_bridge) fn node_create_text_node_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let handle = runtime.create_text_node_for_document(document_handle, &parsed.data);
+    let handle = runtime.create_text_node_with_utf16(Some(document_handle), parsed.data.0);
     runtime.capture_node_creation_stack_trace(scope, handle);
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), Some(handle));
 }

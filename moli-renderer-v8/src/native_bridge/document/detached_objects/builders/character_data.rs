@@ -1,11 +1,13 @@
 use super::*;
-use crate::util::context_host_ptr_from_global_bridge;
+use crate::dom::native::DomStringValue;
+use crate::util::{context_host_ptr_from_global_bridge, v8_string_from_utf16_units};
 
 pub(in crate::native_bridge::document) fn build_detached_text_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner_document: v8::Local<'s, v8::Object>,
-    data: &str,
+    data: impl Into<DomStringValue>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let data = data.into();
     let context = owner_document.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let object = new_detached_node_object(scope, "Text")?;
@@ -19,15 +21,21 @@ pub(in crate::native_bridge::document) fn build_detached_text_object<'s>(
         && let Some(owner_document_handle) = detached_native_handle(scope, owner_document)
     {
         define_detached_state(scope, object, state);
-        let handle =
-            unsafe { &mut *runtime_ptr }.create_text_node_for_document(owner_document_handle, data);
+        let host = unsafe { &mut *runtime_ptr };
+        let handle = match data.as_str() {
+            Some(data) => host.create_text_node_for_document(owner_document_handle, data),
+            None => host.create_text_node_with_utf16(
+                Some(owner_document_handle),
+                data.utf16_units().into_owned(),
+            ),
+        };
         define_detached_native_handle(scope, object, handle);
     } else {
-        let _ = state.set(
-            scope,
-            v8str(scope, "data").into(),
-            v8_string(scope, data)?.into(),
-        );
+        let value = match data.as_str() {
+            Some(data) => v8_string(scope, data)?,
+            None => v8_string_from_utf16_units(scope, &data.utf16_units())?,
+        };
+        let _ = state.set(scope, v8str(scope, "data").into(), value.into());
         define_detached_state(scope, object, state);
     }
     install_detached_character_data_instance_properties(scope, object);
