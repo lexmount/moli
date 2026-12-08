@@ -348,6 +348,7 @@ impl ControlledResourceLoad {
             self.info.request_cookie_report.clone(),
         )
         .with_request_body_bytes(self.info.request_body_bytes.clone())
+        .with_load_metadata(self.request.load_metadata())
         .with_redirect(redirect)
         .with_keepalive(
             self.load.disposition() == crate::network::loads::ResourceLoadDisposition::Keepalive,

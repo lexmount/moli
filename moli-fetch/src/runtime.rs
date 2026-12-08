@@ -3161,7 +3161,7 @@ fn send_cached_raw_body_chunks(
     Ok(())
 }
 
-fn request_fetch_load_priority(request: &Request) -> crate::ResourceLoadPriority {
+pub(crate) fn request_fetch_load_priority(request: &Request) -> crate::ResourceLoadPriority {
     let fetch_priority_hint = request.priority_hints.fetch_priority;
     let base_resource_priority = request_base_resource_priority(request);
     if request.subresource_request_metadata().is_none() {

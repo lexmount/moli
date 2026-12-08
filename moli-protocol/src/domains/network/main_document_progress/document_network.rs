@@ -265,6 +265,7 @@ pub(super) fn document_hop_progress_events(
                 method: request.method.clone(),
                 request_body: request.body_text().map(|text| text.into_owned()),
                 request_headers: request.headers.clone(),
+                load_metadata: request.load_metadata,
                 request_initiator_type: SubresourceRequestInitiatorType::Other,
                 redirect_response: Box::new(Some(MainDocumentRedirectResponse {
                     url: redirect.from_url.clone(),

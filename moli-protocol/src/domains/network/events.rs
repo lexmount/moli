@@ -8,8 +8,9 @@ use moli_core::page::{
     NavigationRedirect, SubresourceRequestInitiatorType, WebSocketFrameDirection,
     WebSocketFrameOpcode,
 };
+use moli_fetch::{RequestLoadMetadata, RequestResourceType, ResourceLoadPriority};
 use moli_protocol_cdp_defs::LocalCdpEvent;
-use moli_web_mime::response_header_value;
+use moli_web_mime::{mime_charset, response_header_value};
 use serde_json::map::Entry;
 use serde_json::{Value, json};
 use url::Url;
@@ -270,6 +271,7 @@ pub(crate) fn emit_request_will_be_sent(
     request_body: Option<&str>,
     request_headers: &[(String, String)],
     resource_type: DevToolsNetworkResourceType,
+    load_metadata: Option<RequestLoadMetadata>,
     request_initiator_type: SubresourceRequestInitiatorType,
     redirect_response: Option<(
         &Url,
@@ -346,6 +348,7 @@ pub(crate) fn emit_request_will_be_sent(
         },
         session_id,
         emit_request_extra_info,
+        load_metadata,
     );
     if emit_request_extra_info && let Some(cookie_access_report) = cookie_access_report {
         emit_request_will_be_sent_extra_info(
@@ -439,7 +442,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     // Chromium's pause-side requestWillBeSent omits the transport Cookie
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.
-    emit_network_before_request_sent(&mut events, event, session_id, false);
+    emit_network_before_request_sent(&mut events, event, session_id, false, None);
     if let Some(redirect) = redirect_with_extra_info {
         emit_redirect_response_received_extra_info(
             &mut events,
@@ -876,16 +879,18 @@ pub(crate) fn emit_cdp_network_automation_event(
 ) {
     match event {
         AutomationEvent::NetworkBeforeRequestSent(network_event) => {
-            emit_network_before_request_sent(out, network_event, session_id, true);
+            emit_network_before_request_sent(out, network_event, session_id, true, None);
         }
         AutomationEvent::NetworkResponseStarted(network_event) => {
             let params = {
+                let content_type =
+                    response_header_value(&network_event.response_headers, "content-type");
                 let response_mime_type = network_event
                     .response_mime_type
-                    .clone()
-                    .or_else(|| {
-                        response_header_value(&network_event.response_headers, "content-type")
-                    })
+                    .as_deref()
+                    .or(content_type.as_deref())
+                    .unwrap_or_default();
+                let charset = mime_charset(content_type.as_deref().unwrap_or(response_mime_type))
                     .unwrap_or_default();
                 let response_protocol =
                     network_event.response_protocol.clone().unwrap_or_else(|| {
@@ -911,6 +916,7 @@ pub(crate) fn emit_cdp_network_automation_event(
                             .unwrap_or_else(|| http_status_text(network_event.status.unwrap_or_default())),
                         "headers": headers_as_json_object(&network_event.response_headers),
                         "mimeType": response_mime_type,
+                        "charset": charset,
                         "connectionReused": false,
                         "connectionId": 0,
                         "encodedDataLength": network_event.encoded_data_length.unwrap_or_default(),
@@ -993,23 +999,27 @@ pub(super) fn emit_network_before_request_sent(
     network_event: NetworkRequestEvent,
     session_id: Option<&str>,
     include_cookie_header_from_access_report: bool,
+    load_metadata: Option<RequestLoadMetadata>,
 ) {
     let cookie_header_report = include_cookie_header_from_access_report
         .then_some(network_event.request_cookie_report.as_ref())
         .flatten();
+    let resource_type = network_event
+        .resource_type
+        .unwrap_or(DevToolsNetworkResourceType::Other);
     let mut params = json!({
         "requestId": network_event.request_id.as_str(),
         "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
         "documentURL": network_event.document_url.as_deref().unwrap_or_default(),
-        "request": {
-            "url": network_event.url.as_str(),
-            "method": network_event.method.as_deref().unwrap_or_default(),
-            "headers": request_headers_as_json_object(
-                &network_event.request_headers,
-                cookie_header_report,
-            ),
-            "hasPostData": network_event.request_body.is_some(),
-        },
+        "request": cdp_request_payload(
+            &network_event.url,
+            network_event.method.as_deref().unwrap_or_default(),
+            &network_event.request_headers,
+            network_event.request_body.as_deref(),
+            cookie_header_report,
+            resource_type,
+            load_metadata,
+        ),
         "timestamp": network_event.timestamp.unwrap_or_default(),
         "wallTime": network_event.wall_time.unwrap_or_default(),
         "initiator": {
@@ -1019,17 +1029,11 @@ pub(super) fn emit_network_before_request_sent(
                 .unwrap_or("other")
         },
         "redirectHasExtraInfo": network_event.redirect_has_extra_info,
-        "type": network_event
-            .resource_type
-            .map(DevToolsNetworkResourceType::as_cdp_type)
-            .unwrap_or_default(),
+        "type": resource_type.as_cdp_type(),
         "hasUserGesture": false,
     });
     if let Some(frame_id) = network_event.frame_id.as_ref() {
         params["frameId"] = json!(frame_id.as_str());
-    }
-    if let Some(request_body) = network_event.request_body.as_ref() {
-        params["request"]["postData"] = json!(request_body);
     }
     if let Some(redirect_response) = network_event.redirect_response.as_ref() {
         params["redirectResponse"] = network_redirect_response_payload(redirect_response);
@@ -1060,8 +1064,8 @@ pub fn fetch_auth_required_params(network_event: &NetworkRequestEvent) -> Value 
         "request": fetch_request_payload(network_event),
         "resourceType": network_event
             .resource_type
-            .map(DevToolsNetworkResourceType::as_cdp_type)
-            .unwrap_or_default(),
+            .unwrap_or(DevToolsNetworkResourceType::Other)
+            .as_cdp_type(),
         "authChallenge": fetch_auth_challenge_payload(network_event),
     })
 }
@@ -1073,8 +1077,8 @@ pub fn fetch_request_paused_params(network_event: &NetworkRequestEvent) -> Value
         "request": fetch_request_payload(network_event),
         "resourceType": network_event
             .resource_type
-            .map(DevToolsNetworkResourceType::as_cdp_type)
-            .unwrap_or_default(),
+            .unwrap_or(DevToolsNetworkResourceType::Other)
+            .as_cdp_type(),
     });
     if let Some(network_id) = network_event.network_id.as_ref() {
         params["networkId"] = json!(network_id.as_str());
@@ -1105,19 +1109,70 @@ pub fn fetch_request_paused_params(network_event: &NetworkRequestEvent) -> Value
 }
 
 fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
-    let mut request = json!({
-        "url": network_event.url.as_str(),
-        "method": network_event.method.as_deref().unwrap_or_default(),
-        "headers": request_headers_as_json_object(
-            &network_event.request_headers,
-            network_event.request_cookie_report.as_ref(),
-        ),
-        "hasPostData": network_event.request_body.is_some(),
+    cdp_request_payload(
+        &network_event.url,
+        network_event.method.as_deref().unwrap_or_default(),
+        &network_event.request_headers,
+        network_event.request_body.as_deref(),
+        network_event.request_cookie_report.as_ref(),
+        network_event
+            .resource_type
+            .unwrap_or(DevToolsNetworkResourceType::Other),
+        None,
+    )
+}
+
+pub(crate) fn cdp_request_payload(
+    url: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    cookie_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
+    resource_type: DevToolsNetworkResourceType,
+    load_metadata: Option<RequestLoadMetadata>,
+) -> Value {
+    let load_metadata = load_metadata.unwrap_or_else(|| RequestLoadMetadata {
+        initial_priority: default_request_priority(resource_type),
+        referrer_policy: moli_fetch::DEFAULT_REFERRER_POLICY,
     });
-    if let Some(request_body) = network_event.request_body.as_ref() {
-        request["postData"] = json!(request_body);
+    let initial_priority = match load_metadata.initial_priority {
+        ResourceLoadPriority::VeryLow => "VeryLow",
+        ResourceLoadPriority::Low => "Low",
+        ResourceLoadPriority::Medium => "Medium",
+        ResourceLoadPriority::High => "High",
+        ResourceLoadPriority::VeryHigh => "VeryHigh",
+    };
+    let mut request = json!({
+        "url": url,
+        "method": method,
+        "headers": request_headers_as_json_object(headers, cookie_report),
+        "hasPostData": body.is_some(),
+        "initialPriority": initial_priority,
+        "referrerPolicy": load_metadata.referrer_policy,
+    });
+    if let Some(body) = body {
+        request["postData"] = json!(body);
     }
     request
+}
+
+// Some producers only retain the DevTools classification and wire headers.
+fn default_request_priority(resource_type: DevToolsNetworkResourceType) -> ResourceLoadPriority {
+    let request_type = match resource_type {
+        DevToolsNetworkResourceType::Document => return ResourceLoadPriority::VeryHigh,
+        DevToolsNetworkResourceType::Stylesheet => RequestResourceType::CssStyleSheet,
+        DevToolsNetworkResourceType::Image => RequestResourceType::Image,
+        DevToolsNetworkResourceType::Media => RequestResourceType::Media,
+        DevToolsNetworkResourceType::Font => RequestResourceType::Font,
+        DevToolsNetworkResourceType::Script => RequestResourceType::Script,
+        DevToolsNetworkResourceType::TextTrack => RequestResourceType::TextTrack,
+        DevToolsNetworkResourceType::Prefetch => RequestResourceType::LinkPrefetch,
+        DevToolsNetworkResourceType::Manifest => RequestResourceType::Manifest,
+        DevToolsNetworkResourceType::Ping => RequestResourceType::Ping,
+        DevToolsNetworkResourceType::CspViolationReport => RequestResourceType::CspReport,
+        _ => RequestResourceType::Raw,
+    };
+    request_type.default_load_priority()
 }
 
 fn fetch_auth_challenge_payload(network_event: &NetworkRequestEvent) -> Value {
@@ -1309,6 +1364,7 @@ pub(crate) fn build_response_payload_with_status_text(
         "statusText": status_text,
         "headers": headers_as_json_object(response_headers),
         "mimeType": mime_type,
+        "charset": mime_charset(&mime_type).unwrap_or_default(),
         "connectionReused": false,
         "connectionId": 0,
         "encodedDataLength": encoded_data_length,
@@ -1345,6 +1401,7 @@ fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) ->
         "statusText": status_text,
         "headers": headers_as_json_object(&response.response_headers),
         "mimeType": mime_type,
+        "charset": mime_charset(&mime_type).unwrap_or_default(),
         "connectionReused": false,
         "connectionId": 0,
         "encodedDataLength": response.encoded_data_length,
@@ -1416,6 +1473,7 @@ mod tests {
                 None,
                 &[],
                 DevToolsNetworkResourceType::Script,
+                None,
                 SubresourceRequestInitiatorType::Script,
                 None,
                 false,
@@ -1521,6 +1579,11 @@ mod tests {
         );
         assert_eq!(out[0]["params"]["request"]["method"], json!("POST"));
         assert_eq!(out[0]["params"]["request"]["postData"], json!("body"));
+        assert_eq!(out[0]["params"]["request"]["initialPriority"], "High");
+        assert_eq!(
+            out[0]["params"]["request"]["referrerPolicy"],
+            "strict-origin-when-cross-origin"
+        );
         assert_eq!(out[0]["params"]["type"], json!("Fetch"));
         assert!(matches!(
             sidecar.as_ref(),
@@ -1656,11 +1719,15 @@ mod tests {
             None,
             &[],
             DevToolsNetworkResourceType::Fetch,
+            Some(moli_fetch::RequestLoadMetadata {
+                initial_priority: moli_fetch::ResourceLoadPriority::Low,
+                referrer_policy: "no-referrer",
+            }),
             SubresourceRequestInitiatorType::Script,
             Some((
                 &redirect_url,
                 302,
-                &[],
+                &[("Content-Type".into(), b"text/plain; charset=utf-8".to_vec())],
                 true,
                 Some(moli_fetch::NegotiatedHttpVersion::Http2),
             )),
@@ -1684,6 +1751,11 @@ mod tests {
 
         let (request, request_sidecar) = events.remove(0).into_parts();
         assert_eq!(request["method"], json!("Network.requestWillBeSent"));
+        assert_eq!(request["params"]["request"]["initialPriority"], "Low");
+        assert_eq!(
+            request["params"]["request"]["referrerPolicy"],
+            "no-referrer"
+        );
         assert_eq!(
             request["params"]["redirectResponse"]["fromDiskCache"],
             json!(true)
@@ -1692,6 +1764,7 @@ mod tests {
             request["params"]["redirectResponse"]["protocol"],
             json!("h2")
         );
+        assert_eq!(request["params"]["redirectResponse"]["charset"], "utf-8");
         assert!(matches!(
             request_sidecar,
             Some(AutomationEvent::NetworkBeforeRequestSent(event))

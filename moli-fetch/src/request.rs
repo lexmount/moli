@@ -416,6 +416,13 @@ impl ResourceLoadPriority {
     }
 }
 
+/// Loading metadata captured alongside the request sent to DevTools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestLoadMetadata {
+    pub initial_priority: ResourceLoadPriority,
+    pub referrer_policy: &'static str,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RequestResourceType {
     CssStyleSheet,
@@ -995,6 +1002,22 @@ impl Request {
         )
     }
 
+    pub fn load_metadata(&self) -> RequestLoadMetadata {
+        let policy = self.effective_referrer_policy();
+        RequestLoadMetadata {
+            initial_priority: if self.is_navigation_request() {
+                ResourceLoadPriority::VeryHigh
+            } else {
+                crate::runtime::request_fetch_load_priority(self)
+            },
+            referrer_policy: crate::referrer_policy::VALID_REFERRER_POLICIES
+                .iter()
+                .copied()
+                .find(|candidate| *candidate == policy)
+                .unwrap_or(crate::DEFAULT_REFERRER_POLICY),
+        }
+    }
+
     /// Computes Referer from the selected source without consulting cookie state.
     pub fn referrer_header_value(&self, request_url: &Url) -> Option<String> {
         let referrer_url = match &self.referrer_source {
@@ -1357,6 +1380,7 @@ impl Request {
         headers: Vec<(String, String)>,
     ) -> std::sync::Arc<crate::DispatchedRequest> {
         std::sync::Arc::new(crate::DispatchedRequest {
+            load_metadata: Some(self.load_metadata()),
             method: self.method.clone(),
             headers,
             body: self.body.clone(),

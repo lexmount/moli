@@ -572,6 +572,7 @@ impl ResourceLoadLease {
                 cookie_report,
             )
             .with_request_body_bytes(request.body.clone())
+            .with_load_metadata(request.load_metadata())
         })
     }
 

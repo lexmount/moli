@@ -876,6 +876,7 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
             diagnostic.request_body.as_deref(),
             &diagnostic.request_headers,
             resource_type,
+            None,
             SubresourceRequestInitiatorType::Other,
             None,
             false,

@@ -88,6 +88,7 @@ pub(super) fn register_dedicated_worker_target(
             None,
             &[],
             DevToolsNetworkResourceType::Script,
+            None,
             SubresourceRequestInitiatorType::Other,
             None,
             false,
