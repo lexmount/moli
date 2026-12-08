@@ -19,6 +19,10 @@ impl ConstantSource {
         self.offset.begin_quantum(frame);
     }
 
+    pub(super) fn is_playing(&self, start: usize, end: usize) -> bool {
+        self.start < end && self.stop > start
+    }
+
     pub(super) fn offset(&self) -> f32 {
         self.offset.current_value()
     }
