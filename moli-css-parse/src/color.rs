@@ -330,6 +330,7 @@ mod tests {
             "\\63 urrentcolor",
             "color-mix(in srgb, currentcolor 50%, red 50%)",
             "CanvasText",
+            "rgb(from AccentColor r g b)",
             "light-dark(red, blue)",
             "oklch(invalid)",
             "rgb(1, 2, 3, 1, 0)",
