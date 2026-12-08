@@ -338,21 +338,16 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
 pub(super) fn reset_media_load_state(
     runtime: &mut PageScriptHost,
     handle: crate::document_runtime::DomHandle,
-) -> bool {
+) {
+    runtime.discard_pending_media_load_reset_events(handle);
     let _ = runtime.cancel_pending_media_load_sequence(handle);
     runtime.dom_host_mut().set_media_current_src(handle, "");
-    let error_changed = runtime.set_media_error_code(handle, None);
-    let paused_changed = runtime.set_media_paused(handle, true);
-    let time_changed = runtime.set_media_current_time(handle, 0.0);
-    let seeking_changed = runtime.set_media_seeking(handle, false);
-    let ready_changed = runtime.set_media_ready_state(handle, 0);
-    let network_changed = runtime.set_media_network_state(handle, 0);
-    error_changed
-        || paused_changed
-        || time_changed
-        || seeking_changed
-        || ready_changed
-        || network_changed
+    let _ = runtime.set_media_error_code(handle, None);
+    let _ = runtime.set_media_paused(handle, true);
+    let _ = runtime.set_media_current_time(handle, 0.0);
+    let _ = runtime.set_media_seeking(handle, false);
+    let _ = runtime.set_media_ready_state(handle, 0);
+    let _ = runtime.set_media_network_state(handle, 0);
 }
 
 pub(crate) fn queue_revealed_lazy_media_loads(

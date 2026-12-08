@@ -22,6 +22,10 @@ pub(super) enum PendingMediaElementEventPayload {
         sequence: MediaLoadSequenceId,
         phase: MediaLoadEventPhase,
     },
+    LoadReset {
+        media_handle: DomHandle,
+        event_type: &'static str,
+    },
     TextTrackListEvent {
         list: v8::Global<v8::Object>,
         track: v8::Global<v8::Object>,
@@ -134,6 +138,33 @@ impl PageScriptHost {
                 event_type,
             },
         )
+    }
+
+    pub(crate) fn discard_pending_media_load_reset_events(&mut self, media_handle: DomHandle) {
+        self.media_element_events.retain(|pending| {
+            !matches!(
+                pending.payload(),
+                PendingMediaElementEventPayload::LoadReset { media_handle: handle, .. }
+                    if *handle == media_handle
+            )
+        });
+    }
+
+    pub(crate) fn queue_media_load_reset_event(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media_handle: DomHandle,
+        event_type: &'static str,
+    ) {
+        self.queue_media_element_event_for_node(
+            scope,
+            media_handle,
+            RendererPageMediaElementEventTaskKind::LoadReset,
+            PendingMediaElementEventPayload::LoadReset {
+                media_handle,
+                event_type,
+            },
+        );
     }
 
     fn queue_media_element_event_for_node(
@@ -272,6 +303,21 @@ impl PageScriptHost {
                 sequence,
                 phase,
             ),
+            PendingMediaElementEventPayload::LoadReset {
+                media_handle,
+                event_type,
+            } => crate::native_bridge::element::construct_simple_event(
+                scope, event_type, false, false, false,
+            )
+            .is_some_and(|event| {
+                crate::native_bridge::element::dispatch_public_event(
+                    scope,
+                    host_ptr,
+                    media_handle,
+                    event,
+                );
+                true
+            }),
             PendingMediaElementEventPayload::TextTrackListEvent {
                 list,
                 track,
@@ -350,6 +396,7 @@ impl PageScriptHost {
             PendingMediaElementEventPayload::VolumeChange { .. }
             | PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::SeekCompletion { .. }
+            | PendingMediaElementEventPayload::LoadReset { .. }
             | PendingMediaElementEventPayload::TextTrackListEvent { .. } => {}
         }
     }
