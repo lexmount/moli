@@ -38,9 +38,27 @@ pub(crate) fn enqueue_form_association_callback_if_needed(
         return false;
     }
 
-    unsafe { &mut *host_ptr }
-        .custom_elements_mut_for_node_handle(handle)
+    let host = unsafe { &mut *host_ptr };
+    host.custom_elements_mut_for_node_handle(handle)
         .set_form_association_state(handle, current_form);
+    if host.dom_host().element(handle).is_some_and(|element| {
+        !element.internals_form_validity().valid()
+            && host
+                .dom_host()
+                .dom()
+                .form_associated_custom_element_will_validate(handle)
+    }) {
+        for form in [previous_form.flatten(), current_form]
+            .into_iter()
+            .flatten()
+        {
+            host.note_element_state_style_activity_with_old_state(
+                form,
+                dom::ElementState::VALIDITY_STATES,
+                None,
+            );
+        }
+    }
     // Association changes affect the schema even without a JS callback.
     for form in previous_form.flatten().into_iter().chain(current_form) {
         crate::context_bootstrap::web_mcp::note_form_owner(unsafe { &mut *host_ptr }, form);

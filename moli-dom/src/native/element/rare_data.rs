@@ -5,7 +5,7 @@ use thin_vec::ThinVec;
 
 use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState, Prefix, SvgUserTransform};
-use crate::forms::{InputType, InputValueSanitizationContext};
+use crate::forms::{FormControlValidity, InputType, InputValueSanitizationContext};
 use crate::native::{DomStringValue, ElementReference, NativeNodeId, SourceLocation};
 
 static EMPTY_CONTROL_STATE: LazyLock<ElementControlState> =
@@ -33,23 +33,27 @@ struct ElementRareDataPayload {
     keep_custom_element_registry_null: bool,
     parser_associated_form_owner: Option<NativeNodeId>,
     template_contents: Option<NativeNodeId>,
-    // Different namespaces can use the same qualified name on one element.
-    attribute_utf16_units: ThinVec<(Namespace, LocalName, Box<[u16]>)>,
-    attribute_source_locations: ThinVec<(Namespace, LocalName, Arc<SourceLocation>)>,
 }
 
 #[derive(Debug, Clone, Default)]
 struct ElementAssociations {
+    // Different namespaces can use the same qualified name on one element.
+    attribute_utf16_units: ThinVec<(Namespace, LocalName, Box<[u16]>)>,
+    attribute_source_locations: ThinVec<(Namespace, LocalName, Arc<SourceLocation>)>,
     reference: Option<ElementReference>,
     internals_reference_attributes: ThinVec<(LocalName, Box<[ElementReference]>)>,
     internals_content_attributes: ThinVec<(LocalName, DomStringValue)>,
+    internals_form_validity: Option<FormControlValidity>,
 }
 
 impl ElementAssociations {
     fn is_empty(&self) -> bool {
         self.reference.is_none()
+            && self.attribute_utf16_units.is_empty()
+            && self.attribute_source_locations.is_empty()
             && self.internals_reference_attributes.is_empty()
             && self.internals_content_attributes.is_empty()
+            && self.internals_form_validity.is_none()
     }
 }
 
@@ -64,8 +68,6 @@ impl ElementRareDataPayload {
             && !self.keep_custom_element_registry_null
             && self.parser_associated_form_owner.is_none()
             && self.template_contents.is_none()
-            && self.attribute_utf16_units.is_empty()
-            && self.attribute_source_locations.is_empty()
     }
 }
 
@@ -76,9 +78,7 @@ impl ElementRareData {
 
     pub(super) fn ensure_reference(&mut self) -> ElementReference {
         *self
-            .payload_mut()
-            .associations
-            .get_or_insert_with(Box::default)
+            .associations_mut()
             .reference
             .get_or_insert_with(ElementReference::new)
     }
@@ -101,11 +101,7 @@ impl ElementRareData {
         references: Option<Vec<ElementReference>>,
     ) {
         if let Some(references) = references {
-            let attributes = &mut self
-                .payload_mut()
-                .associations
-                .get_or_insert_with(Box::default)
-                .internals_reference_attributes;
+            let attributes = &mut self.associations_mut().internals_reference_attributes;
             let references = references.into_boxed_slice();
             if let Some((_, current)) = attributes
                 .iter_mut()
@@ -121,10 +117,7 @@ impl ElementRareData {
             associations
                 .internals_reference_attributes
                 .retain(|(attribute, _)| AsRef::<str>::as_ref(attribute) != name);
-            if associations.is_empty() {
-                payload.associations = None;
-            }
-            self.release_empty_payload();
+            self.release_empty_associations();
         }
     }
 
@@ -146,11 +139,7 @@ impl ElementRareData {
         value: Option<DomStringValue>,
     ) {
         if let Some(value) = value {
-            let attributes = &mut self
-                .payload_mut()
-                .associations
-                .get_or_insert_with(Box::default)
-                .internals_content_attributes;
+            let attributes = &mut self.associations_mut().internals_content_attributes;
             if let Some((_, current)) = attributes
                 .iter_mut()
                 .find(|(attribute, _)| AsRef::<str>::as_ref(attribute) == name)
@@ -165,10 +154,7 @@ impl ElementRareData {
             associations
                 .internals_content_attributes
                 .retain(|(attribute, _)| AsRef::<str>::as_ref(attribute) != name);
-            if associations.is_empty() {
-                payload.associations = None;
-            }
-            self.release_empty_payload();
+            self.release_empty_associations();
         }
     }
 
@@ -279,6 +265,8 @@ impl ElementRareData {
     pub(super) fn attribute_utf16_units(&self, attribute: &Attribute) -> Option<&[u16]> {
         self.payload
             .as_deref()?
+            .associations
+            .as_deref()?
             .attribute_utf16_units
             .iter()
             .find(|(namespace, local_name, _)| {
@@ -298,7 +286,7 @@ impl ElementRareData {
         }
 
         if let Some(units) = units {
-            let values = &mut self.payload_mut().attribute_utf16_units;
+            let values = &mut self.associations_mut().attribute_utf16_units;
             if let Some((_, _, current)) = values.iter_mut().find(|(namespace, local_name, _)| {
                 AsRef::<str>::as_ref(namespace) == attribute.namespace()
                     && AsRef::<str>::as_ref(local_name) == attribute.local_name()
@@ -311,15 +299,17 @@ impl ElementRareData {
                     units,
                 ));
             }
-        } else if let Some(payload) = self.payload.as_deref_mut() {
-            payload
+        } else if let Some(payload) = self.payload.as_deref_mut()
+            && let Some(associations) = payload.associations.as_deref_mut()
+        {
+            associations
                 .attribute_utf16_units
                 .retain(|(namespace, local_name, _)| {
                     AsRef::<str>::as_ref(namespace) != attribute.namespace()
                         || AsRef::<str>::as_ref(local_name) != attribute.local_name()
                 });
+            self.release_empty_associations();
         }
-        self.release_empty_payload();
         true
     }
 
@@ -329,6 +319,8 @@ impl ElementRareData {
         local_name: &str,
     ) -> Option<&Arc<SourceLocation>> {
         self.payload
+            .as_deref()?
+            .associations
             .as_deref()?
             .attribute_source_locations
             .iter()
@@ -344,7 +336,7 @@ impl ElementRareData {
         location: Option<Arc<SourceLocation>>,
     ) {
         if let Some(location) = location {
-            let values = &mut self.payload_mut().attribute_source_locations;
+            let values = &mut self.associations_mut().attribute_source_locations;
             if let Some((_, _, current)) = values.iter_mut().find(|(namespace, name, _)| {
                 AsRef::<str>::as_ref(namespace) == attribute.namespace()
                     && AsRef::<str>::as_ref(name) == attribute.local_name()
@@ -357,14 +349,16 @@ impl ElementRareData {
                     location,
                 ));
             }
-        } else if let Some(payload) = self.payload.as_deref_mut() {
-            payload
+        } else if let Some(payload) = self.payload.as_deref_mut()
+            && let Some(associations) = payload.associations.as_deref_mut()
+        {
+            associations
                 .attribute_source_locations
                 .retain(|(namespace, name, _)| {
                     AsRef::<str>::as_ref(namespace) != attribute.namespace()
                         || AsRef::<str>::as_ref(name) != attribute.local_name()
                 });
-            self.release_empty_payload();
+            self.release_empty_associations();
         }
     }
 
@@ -425,6 +419,22 @@ impl ElementRareData {
             .as_deref()
             .and_then(|payload| payload.custom_element_state)
             .unwrap_or(CustomElementState::Uncustomized)
+    }
+
+    pub(super) fn internals_form_validity(&self) -> Option<FormControlValidity> {
+        self.payload
+            .as_deref()?
+            .associations
+            .as_deref()?
+            .internals_form_validity
+    }
+
+    pub(super) fn set_internals_form_validity(&mut self, validity: FormControlValidity) -> bool {
+        if self.internals_form_validity() == Some(validity) {
+            return false;
+        }
+        self.associations_mut().internals_form_validity = Some(validity);
+        true
     }
 
     pub(super) fn keeps_custom_element_registry_null(&self) -> bool {
@@ -575,6 +585,24 @@ impl ElementRareData {
             .get_or_insert_with(|| Box::new(ElementRareDataPayload::default()))
     }
 
+    fn associations_mut(&mut self) -> &mut ElementAssociations {
+        self.payload_mut()
+            .associations
+            .get_or_insert_with(Box::default)
+    }
+
+    fn release_empty_associations(&mut self) {
+        if let Some(payload) = self.payload.as_deref_mut()
+            && payload
+                .associations
+                .as_deref()
+                .is_some_and(ElementAssociations::is_empty)
+        {
+            payload.associations = None;
+            self.release_empty_payload();
+        }
+    }
+
     fn release_empty_payload(&mut self) {
         if self
             .payload
@@ -590,4 +618,30 @@ impl ElementRareData {
 fn rare_header_contains_only_component_pointers_and_associations() {
     assert_eq!(size_of::<ElementRareData>(), size_of::<usize>());
     assert!(size_of::<ElementRareDataPayload>() <= 56);
+}
+
+#[test]
+fn attribute_metadata_releases_only_after_the_last_entry_is_removed() {
+    let mut data = ElementRareData::default();
+    let attribute = Attribute::new("onclick".into(), String::new(), None, String::new());
+    let location = Arc::new(SourceLocation::new("document", 2, 7));
+    data.set_attribute_source_location(&attribute, Some(location.clone()));
+    assert!(data.set_attribute_utf16_units(&attribute, Some(Box::new([0xd800]))));
+    let mut cloned = data.clone();
+
+    assert!(data.set_attribute_utf16_units(&attribute, None));
+    assert_eq!(
+        data.attribute_source_location("", "onclick"),
+        Some(&location)
+    );
+    data.set_attribute_source_location(&attribute, None);
+    assert!(!data.is_materialized());
+
+    cloned.set_attribute_source_location(&attribute, None);
+    assert_eq!(
+        cloned.attribute_utf16_units(&attribute),
+        Some([0xd800].as_slice())
+    );
+    assert!(cloned.set_attribute_utf16_units(&attribute, None));
+    assert!(!cloned.is_materialized());
 }

@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FormControlValidity {
     pub value_missing: bool,
     pub type_mismatch: bool,
