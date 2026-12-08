@@ -857,6 +857,61 @@ fn iframe_document_navigation_replaces_custom_elements_registry() {
 }
 
 #[test]
+fn reused_iframe_window_keeps_separate_registries_for_both_documents() {
+    let mut vm = new_storage_test_vm("https://iframe-registry-reuse.test/");
+    vm.eval(
+        r#"
+        (() => {
+          const frame = document.createElement('iframe');
+          frame.srcdoc = '<title>replacement</title>';
+          (document.body || document.documentElement || document).appendChild(frame);
+          const child = frame.contentWindow;
+          child.initialWindowMarker = true;
+          const initialDocument = frame.contentDocument;
+          const initialRegistry = child.customElements;
+          const candidate = initialDocument.body.appendChild(
+            initialDocument.createElement('x-registry-reuse'));
+          class InitialDefinition extends child.HTMLElement {}
+          initialRegistry.define('x-initial-definition', InitialDefinition);
+          globalThis.registryReuse = {frame, initialDocument, initialRegistry, candidate, InitialDefinition};
+        })()
+        "#,
+    )
+    .expect("initial registry setup should evaluate");
+    vm.drain_pending_child_frame_work_for_test();
+
+    let result = vm.eval(
+        r#"
+        (() => {
+          const {frame, initialDocument, initialRegistry, candidate, InitialDefinition} = registryReuse;
+          const child = frame.contentWindow;
+          const currentRegistry = child.customElements;
+          const replacement = frame.contentDocument;
+          const currentCandidate = replacement.body.appendChild(replacement.createElement('x-registry-reuse'));
+          class RetainedDefinition extends child.HTMLElement {}
+          initialRegistry.define('x-registry-reuse', RetainedDefinition);
+          return JSON.stringify({
+            reusedWindow: child.initialWindowMarker === true,
+            oldRegistry: initialDocument.customElementRegistry === initialRegistry &&
+              candidate.customElementRegistry === initialRegistry &&
+              initialRegistry.get('x-initial-definition') === InitialDefinition,
+            newRegistry: currentRegistry !== initialRegistry &&
+              replacement.customElementRegistry === currentRegistry &&
+              currentCandidate.customElementRegistry === currentRegistry,
+            isolatedDefinition: initialRegistry.get('x-registry-reuse') === RetainedDefinition &&
+              currentRegistry.get('x-registry-reuse') === undefined &&
+              !(candidate instanceof RetainedDefinition) && !(currentCandidate instanceof RetainedDefinition)
+          });
+        })()
+        "#,
+    ).expect("registry observations after Window reuse should evaluate");
+    assert_eq!(
+        result,
+        r#"{"reusedWindow":true,"oldRegistry":true,"newRegistry":true,"isolatedDefinition":true}"#,
+    );
+}
+
+#[test]
 fn child_document_open_installs_replacement_stream_before_disconnected_reactions() {
     let mut vm = new_storage_test_vm("https://child-open-ce-reaction.test/");
 

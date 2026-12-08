@@ -22,7 +22,10 @@ pub(in crate::native_bridge) fn rebind_child_window_document_environment<'s>(
     handle: DomHandle,
 ) -> anyhow::Result<()> {
     install_child_css_runtime_state(scope, window, handle)?;
-    custom_elements::rebind_materialized_child_custom_elements_registry(scope, window, handle)
+    let document = context_host_ptr_from_global_bridge(scope)
+        .and_then(|host| unsafe { &*host }.child_browsing_context_document_handle(handle))
+        .ok_or_else(|| anyhow::anyhow!("missing Document for the rebound child registry"))?;
+    custom_elements::rebind_materialized_child_custom_elements_registry(scope, window, document)
 }
 
 fn install_child_css_runtime_state<'s>(
