@@ -2012,3 +2012,29 @@ fn css_rule_css_text_reset_uses_pdb_canonical_declarations() {
         "div { color: rgba(0, 128, 0, 0.5); width: 0px; }|color: rgba(0, 128, 0, 0.5); width: 0px;|0% { background-color: rgba(0, 128, 0, 0.5); opacity: 1; }|background-color: rgba(0, 128, 0, 0.5); opacity: 1;"
     );
 }
+
+#[test]
+fn css_rule_style_reads_shorthands_with_pending_substitutions() {
+    let mut vm = new_storage_test_vm("https://pending-rule-declarations.test/");
+    let result = vm.eval(r#"
+(() => {
+  const values = [['background', 'var(--paint)'], ['border', 'var(--edge) solid black'],
+    ['container', 'var(--name)'], ['columns', 'var(--columns)'], ['grid-template', 'var(--tracks)']];
+  return values.every(([name, value]) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div {' + name + ': ' + value + ' !important; color: red}');
+    const style = sheet.cssRules[0].style;
+    if (style.getPropertyValue(name) !== value || style.getPropertyPriority(name) !== 'important') {
+      return false;
+    }
+    const copy = new CSSStyleSheet();
+    copy.replaceSync('div {' + style.cssText + '}');
+    const copyStyle = copy.cssRules[0].style;
+    return copyStyle.getPropertyValue(name) === value &&
+      copyStyle.getPropertyPriority(name) === 'important' &&
+      copyStyle.getPropertyValue('color') === 'red';
+  });
+})()
+"#).expect("rule shorthand queries should evaluate");
+    assert_eq!(result, "true");
+}
