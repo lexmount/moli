@@ -1,14 +1,26 @@
 use super::{DomHandle, DomMutationEffects};
 use crate::native::host::StylesheetCandidateChanges;
+use thin_vec::ThinVec;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomStylesheetOwnerTransitions {
     pub(super) changes: Vec<DomStylesheetOwnerChange>,
+    preferred_set_changed_documents: ThinVec<DomHandle>,
 }
 
 impl DomStylesheetOwnerTransitions {
     pub fn changes(&self) -> &[DomStylesheetOwnerChange] {
         &self.changes
+    }
+
+    pub fn preferred_set_changed_documents(&self) -> &[DomHandle] {
+        &self.preferred_set_changed_documents
+    }
+
+    fn record_preferred_set_change(&mut self, document: DomHandle) {
+        if !self.preferred_set_changed_documents.contains(&document) {
+            self.preferred_set_changed_documents.push(document);
+        }
     }
 
     fn push(&mut self, change: DomStylesheetOwnerChange) {
@@ -26,6 +38,9 @@ impl DomStylesheetOwnerTransitions {
     pub(super) fn merge(&mut self, other: Self) {
         for change in other.changes {
             self.push(change);
+        }
+        for document in other.preferred_set_changed_documents {
+            self.record_preferred_set_change(document);
         }
     }
 }
@@ -149,6 +164,9 @@ impl DomMutationEffects {
         &mut self,
         changes: StylesheetCandidateChanges,
     ) {
+        for &document in changes.preferred_set_changed_documents() {
+            self.stylesheet_owners.record_preferred_set_change(document);
+        }
         for change in changes.into_owner_changes() {
             self.mark_stylesheet_owner_change(change);
         }

@@ -86,6 +86,7 @@ struct DocumentMetadata {
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
     source_response_status: Option<u16>,
+    preferred_stylesheet_set_name: Option<Box<str>>,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
@@ -221,6 +222,18 @@ impl Document {
 
     pub fn meta_referrer_policy(&self) -> Option<&str> {
         self.metadata.meta_referrer_policy
+    }
+
+    pub fn preferred_stylesheet_set_name(&self) -> Option<&str> {
+        self.arena_state.preferred_stylesheet_set_name.as_deref()
+    }
+
+    pub(super) fn set_preferred_stylesheet_set_name(&mut self, name: &str) -> bool {
+        if self.preferred_stylesheet_set_name() == Some(name) {
+            return false;
+        }
+        self.arena_state.preferred_stylesheet_set_name = Some(name.into());
+        true
     }
 
     pub fn default_language(&self) -> Option<&str> {

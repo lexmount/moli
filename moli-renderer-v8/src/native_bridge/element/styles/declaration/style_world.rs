@@ -328,6 +328,11 @@ pub(super) fn active_stylesheet_handles(
     if runtime.author_styles_disabled() {
         return Vec::new();
     }
+    let default_style = runtime
+        .dom_host()
+        .node(root)
+        .and_then(Node::as_document)
+        .and_then(|document| document.preferred_stylesheet_set_name());
     let mut handles = runtime
         .dom_host()
         .stylesheet_candidate_handles_for_tree_scope(root)
@@ -342,24 +347,26 @@ pub(super) fn active_stylesheet_handles(
                     .dom_host()
                     .get_attribute(*handle, "disabled")
                     .is_none();
-            let link =
-                element.is_html_element("link") && link_stylesheet_is_enabled(runtime, *handle);
+            let link = element.is_html_element("link")
+                && link_stylesheet_is_enabled(runtime, *handle, default_style);
             (style || link)
                 && (include_detached || stylesheet_is_active_in_scope(runtime, root, *handle))
                 && stylesheet_owner_type_is_supported(element)
         })
         .collect::<Vec<_>>();
-    let preferred_title = handles
-        .iter()
-        .filter_map(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute(*handle, "title")
-                .filter(|title| !title.is_empty())
-                .map(|title| (*handle, title))
-        })
-        .min_by_key(|(handle, _)| handle.index())
-        .map(|(_, title)| title);
+    let preferred_title = default_style.map(str::to_owned).or_else(|| {
+        handles
+            .iter()
+            .filter_map(|handle| {
+                runtime
+                    .dom_host()
+                    .get_attribute(*handle, "title")
+                    .filter(|title| !title.is_empty())
+                    .map(|title| (*handle, title))
+            })
+            .min_by_key(|(handle, _)| handle.index())
+            .map(|(_, title)| title)
+    });
     if let Some(preferred_title) = preferred_title {
         handles.retain(|handle| {
             runtime
@@ -432,7 +439,11 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
         .with_owner_media_text(&media)
 }
 
-fn link_stylesheet_is_enabled(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+fn link_stylesheet_is_enabled(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    default_style: Option<&str>,
+) -> bool {
     if runtime
         .dom_host()
         .get_attribute(handle, "disabled")
@@ -449,6 +460,7 @@ fn link_stylesheet_is_enabled(runtime: &PageScriptHost, handle: DomHandle) -> bo
         return false;
     }
     !link_rel_includes_token(rel, "alternate")
+        || default_style.is_some_and(|name| title.as_deref() == Some(name))
         || runtime
             .dom_host()
             .node(handle)

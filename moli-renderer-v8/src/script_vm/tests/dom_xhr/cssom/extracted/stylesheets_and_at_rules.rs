@@ -2140,6 +2140,42 @@ fn retained_stylesheet_list_tracks_nested_candidate_tree_scope_transitions() {
     assert_eq!(result, "0|1|0|1|0");
 }
 #[test]
+fn default_style_pragma_selects_the_document_stylesheet_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://default-style-pragma.test/",
+        r#"<!doctype html>
+        <meta http-equiv="default-style" content="second">
+        <style title="first">body { color: red; }</style>
+        <style title="second">body { color: blue; }</style>
+        <style>body { font-weight: 700; }</style>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.body);
+  const initial = style.color;
+  document.querySelector('meta').remove();
+
+  const replacement = document.createElement('meta');
+  replacement.httpEquiv = 'Default-Style';
+  replacement.content = 'first';
+  const shadow = document.body.appendChild(document.createElement('div'))
+    .attachShadow({ mode: 'open' });
+  shadow.append(replacement);
+  const shadowValue = style.color;
+  document.head.append(replacement);
+  replacement.remove();
+  return [initial, shadowValue, style.color, style.fontWeight, document.styleSheets.length]
+    .join('|');
+})()
+"#,
+        )
+        .expect("default-style should affect the Document and persist after removal");
+    assert_eq!(result, "rgb(0, 0, 255)|rgb(0, 0, 255)|rgb(255, 0, 0)|700|3");
+}
+
+#[test]
 fn preferred_stylesheet_title_uses_add_order_not_tree_order() {
     let mut vm = new_storage_test_vm("https://stylesheet-title-reversed.test/");
 
