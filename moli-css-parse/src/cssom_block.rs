@@ -5,7 +5,10 @@ use style::{
         declaration_entry, parse_declarations, property_declaration_name, property_value_by_id,
         with_detached_style_context,
     },
-    properties::{PropertyDeclarationBlock, PropertyId, SourcePropertyDeclarationUpdate},
+    properties::{
+        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
+        SourcePropertyDeclarationUpdate,
+    },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
 };
@@ -67,6 +70,55 @@ impl CssDeclarationBlock {
                 read(block.read_with(&SharedRwLock::read_only().read()))
             }
         }
+    }
+
+    pub fn has_pending_substitutions(&self) -> bool {
+        self.with_declarations(|block| {
+            block
+                .declarations()
+                .iter()
+                .any(|declaration| matches!(declaration, PropertyDeclaration::WithVariables(..)))
+        })
+    }
+
+    /// Whether a pending longhand is still part of a serializable shorthand.
+    pub fn property_has_serializable_pending_shorthand(&self, name: &str) -> bool {
+        let Some(longhand) = PropertyId::parse_enabled_for_all_content(name)
+            .ok()
+            .and_then(|property| {
+                property
+                    .as_shorthand()
+                    .err()
+                    .and_then(|declaration| declaration.as_longhand())
+            })
+        else {
+            return false;
+        };
+        self.with_declarations(|block| {
+            matches!(
+                block.get(PropertyDeclarationId::Longhand(longhand)),
+                Some((PropertyDeclaration::WithVariables(_), _))
+            ) && longhand.shorthands().any(|shorthand| {
+                let property = PropertyId::NonCustom(
+                    style::properties::NonCustomPropertyId::from_shorthand(shorthand),
+                );
+                !property_value_by_id(block, &property).is_empty()
+            })
+        })
+    }
+
+    /// Copy native declarations in the requested CSSOM order.
+    pub fn select_properties<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        self.with_declarations(|source| {
+            let mut selected = PropertyDeclarationBlock::new();
+            for name in names {
+                let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
+                let declaration_id = property.as_shorthand().err()?;
+                let (declaration, importance) = source.get(declaration_id)?;
+                selected.push(declaration.clone(), importance);
+            }
+            Some(Self::new(selected))
+        })
     }
 
     fn mutate<T>(&mut self, operation: impl FnOnce(&mut PropertyDeclarationBlock) -> T) -> T {
