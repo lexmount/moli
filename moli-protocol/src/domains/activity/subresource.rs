@@ -179,9 +179,7 @@ pub(crate) fn prepare_subresource_continue_action(
             let Some(ClaimedSubresourceContinueRequest::InFlight(in_flight)) = request else {
                 return None;
             };
-            let mut pending_response =
-                fetch::pending_subresource_response(&in_flight.pending, &response_info);
-            pending_response.response_chain.remaining = fetch::subresource_response_handlers(
+            let handlers = fetch::subresource_response_handlers(
                 conn,
                 command_owner,
                 &in_flight.pending,
@@ -189,6 +187,9 @@ pub(crate) fn prepare_subresource_continue_action(
                 in_flight.request_id.as_deref(),
                 false,
             );
+            let mut pending_response =
+                fetch::pending_subresource_response(&in_flight.pending, response_info);
+            pending_response.response_chain.remaining = handlers;
             if let Some(event) = fetch::next_subresource_response_pause_event(
                 conn,
                 command_owner,
@@ -215,7 +216,7 @@ pub(crate) fn prepare_subresource_continue_action(
                 &in_flight.pending.frame_id,
             )
             .map(|snapshot| {
-                snapshot.matching_auth_required_pause_sessions(session_id, &auth_info.url)
+                snapshot.matching_auth_required_pause_sessions(session_id, &auth_info.request.url)
             })
             .unwrap_or_default()
             .into_iter();
@@ -237,11 +238,11 @@ pub(crate) fn prepare_subresource_continue_action(
                         .0
                 }
             };
-            let mut pending_auth = pending_auth_request(&in_flight.pending, &auth_info);
+            let mut pending_auth = pending_auth_request(&in_flight.pending, auth_info);
             fetch::populate_auth_challenge_origin(
                 conn,
                 command_owner,
-                &pending_auth.url,
+                &pending_auth.request.url,
                 &mut pending_auth.challenge,
             );
             pending_auth.owner_session_id =
@@ -302,10 +303,10 @@ fn routable_stage_owner_session_id(
 
 fn pending_auth_request(
     pending: &PendingSubresourceFetchRequest,
-    auth_info: &PendingSubresourceAuthInfo,
+    auth_info: PendingSubresourceAuthInfo,
 ) -> PendingSubresourceFetchAuthRequest {
     PendingSubresourceFetchAuthRequest {
-        load_metadata: auth_info.load_metadata,
+        request: auth_info.request,
         residence: pending.residence.clone(),
         owner_session_id: pending.owner_session_id.clone(),
         action_session_id: pending.action_session_id.clone(),
@@ -317,16 +318,11 @@ fn pending_auth_request(
         document_url: pending.document_url.clone(),
         resource_type: pending.resource_type,
         websocket_socket_id: pending.websocket_socket_id,
-        url: auth_info.url.clone(),
-        method: auth_info.method.clone(),
-        request_headers: auth_info.request_headers.clone(),
-        request_body: auth_info.request_body.clone(),
-        request_cookie_report: auth_info.request_cookie_report.clone(),
         challenge: FetchAuthChallenge {
             origin: String::new(),
-            source: auth_info.challenge.source.clone(),
-            scheme: auth_info.challenge.scheme.clone(),
-            realm: auth_info.challenge.realm.clone(),
+            source: auth_info.challenge.source,
+            scheme: auth_info.challenge.scheme,
+            realm: auth_info.challenge.realm,
         },
         intercept_response: auth_info.intercept_response,
         response_stage_decisions: pending.response_stage_decisions.clone(),

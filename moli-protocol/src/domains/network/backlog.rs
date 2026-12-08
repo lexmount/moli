@@ -280,6 +280,7 @@ fn emit_complete_subresource_network_delivery_record(
     let initial_output_len = out.len();
     let request_id = delivery_output.request_id();
     let output = delivery_output.metadata();
+    let request = output.request();
     // The same native handshake record also feeds the dedicated WebSocket
     // delivery below. Publishing it as an ordinary HTTP request would give
     // clients an extra inflight request for a long-lived socket.
@@ -309,10 +310,11 @@ fn emit_complete_subresource_network_delivery_record(
         conn,
         owner,
         request_id,
-        output.request_body_bytes(),
+        request.body_bytes.as_ref(),
         event_session_ids,
     );
     if !request_was_announced_by_fetch_pause {
+        let request_headers = request.headers.to_byte_strings();
         for event_session_id in event_session_ids {
             emit_request_will_be_sent(
                 out,
@@ -322,19 +324,19 @@ fn emit_complete_subresource_network_delivery_record(
                 loader_id,
                 timestamp,
                 record_document_url,
-                output.url(),
-                output.method(),
-                output.request_body(),
-                output.request_headers(),
+                &request.url,
+                &request.method,
+                request.body.as_deref(),
+                &request_headers,
                 resource_type,
-                output.load_metadata(),
+                request.load_metadata,
                 output.request_initiator_type(),
                 None,
                 false,
                 output
                     .network_request_headers()
                     .is_none()
-                    .then(|| output.request_cookie_report())
+                    .then_some(request.cookie_report.as_ref())
                     .flatten(),
                 true,
                 &[],
@@ -342,7 +344,7 @@ fn emit_complete_subresource_network_delivery_record(
         }
     }
     if let Some(network_request_headers) = output.network_request_headers() {
-        let request_cookie_report = output.request_cookie_report().cloned().unwrap_or_default();
+        let request_cookie_report = request.cookie_report.clone().unwrap_or_default();
         for event_session_id in event_session_ids {
             emit_request_will_be_sent_extra_info(
                 out,
@@ -457,14 +459,14 @@ fn capture_staged_subresource_request(
         return;
     }
     let request_id = delivery_output.request_id();
-    let output = delivery_output.output();
-    if output.resource_type() != moli_core::page::SubresourceResourceType::WebSocket {
+    let request = delivery_output.output().snapshot();
+    if request.resource_type() != moli_core::page::SubresourceResourceType::WebSocket {
         record_subresource_pending_response_body(conn, owner, request_id, event_session_ids);
         record_subresource_request_body(
             conn,
             owner,
             request_id,
-            output.request_body_bytes(),
+            request.request_body_bytes(),
             event_session_ids,
         );
     }
@@ -485,17 +487,19 @@ fn emit_staged_subresource_request_started(
     }
     let request_id = delivery_output.request_id();
     let output = delivery_output.output();
-    let record_frame_id = output.frame_id().unwrap_or(frame_id);
+    let request = output.snapshot();
+    let record_frame_id = request.frame_id().unwrap_or(frame_id);
     let loader_id = output.loader_id();
     let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
-    let resource_type = output.resource_type().into();
+    let resource_type = request.resource_type().into();
     // The staged start and final delivery share the same announcement. Only
     // final delivery retires it, including when Network has no subscribers.
     let request_was_announced_by_fetch_pause = conn
         .runtime_session_owner_slot_for_owner(owner)
         .is_some_and(|runtime_slot| runtime_slot.request_was_announced_by_fetch_pause(request_id));
     capture_staged_subresource_request(conn, delivery_output, event_session_ids, owner);
-    if !request_was_announced_by_fetch_pause || output.redirect().is_some() {
+    if !request_was_announced_by_fetch_pause || request.redirect().is_some() {
+        let request_headers = request.request_headers().to_byte_strings();
         for event_session_id in event_session_ids {
             emit_request_will_be_sent(
                 out,
@@ -504,15 +508,15 @@ fn emit_staged_subresource_request_started(
                 record_frame_id,
                 loader_id,
                 timestamp,
-                output.document_url(),
-                output.url(),
-                output.method(),
-                output.request_body(),
-                output.request_headers(),
+                request.document_url(),
+                request.url(),
+                request.method(),
+                request.request_body(),
+                &request_headers,
                 resource_type,
-                output.load_metadata(),
-                output.request_initiator_type(),
-                output.redirect().map(|redirect| {
+                request.load_metadata(),
+                request.request_initiator_type(),
+                request.redirect().map(|redirect| {
                     (
                         &redirect.from_url,
                         redirect.status,
@@ -521,16 +525,16 @@ fn emit_staged_subresource_request_started(
                         redirect.negotiated_http_version,
                     )
                 }),
-                output
+                request
                     .redirect()
                     .is_some_and(|redirect| redirect.redirect_has_extra_info),
-                output.request_cookie_report(),
+                request.request_cookie_report(),
                 false,
                 &[],
             );
         }
     }
-    if let Some(redirect) = output.redirect() {
+    if let Some(redirect) = request.redirect() {
         for session in event_session_ids {
             emit_redirect_response_received_extra_info(
                 out,
@@ -609,16 +613,17 @@ fn emit_unannounced_staged_subresource_redirects(
     if redirects.is_empty() {
         return;
     }
+    let snapshot = request.snapshot();
     emit_subresource_redirect_events(
         out,
         event_session_ids,
         request_id,
-        request.frame_id().unwrap_or(frame_id),
+        snapshot.frame_id().unwrap_or(frame_id),
         request.loader_id(),
         timestamp,
-        request.document_url(),
-        request.resource_type().into(),
-        request.request_initiator_type(),
+        snapshot.document_url(),
+        snapshot.resource_type().into(),
+        snapshot.request_initiator_type(),
         redirects,
         false,
     );
@@ -652,10 +657,11 @@ fn emit_staged_subresource_response_started(
     let request_id = delivery_output.request_id();
     let output = delivery_output.output();
     let request = output.request();
-    let record_frame_id = request.frame_id().unwrap_or(frame_id);
+    let snapshot = request.snapshot();
+    let record_frame_id = snapshot.frame_id().unwrap_or(frame_id);
     let loader_id = request.loader_id();
     let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
-    let resource_type = request.resource_type().into();
+    let resource_type = snapshot.resource_type().into();
     emit_unannounced_staged_subresource_redirects(
         conn,
         out,
@@ -739,10 +745,11 @@ fn emit_staged_subresource_body_finished(
     }
     let output = delivery_output.output();
     let request = output.request();
-    let record_frame_id = request.frame_id().unwrap_or(frame_id);
+    let snapshot = request.snapshot();
+    let record_frame_id = snapshot.frame_id().unwrap_or(frame_id);
     let loader_id = request.loader_id();
     let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
-    let resource_type = request.resource_type().into();
+    let resource_type = snapshot.resource_type().into();
     match output.result() {
         SubresourceBodyFinishedResult::Ready(response_body) => {
             let response_body_len = response_body.len();

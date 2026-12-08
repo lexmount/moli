@@ -367,21 +367,22 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     output: &TargetSubresourceFetchPauseNetworkOutput,
 ) -> Vec<BackgroundProtocolEvent> {
     let resource_type = output.resource_type().into();
+    let request = output.request();
     let redirect_with_extra_info = output.redirect().filter(|redirect| {
         redirect.redirect_has_extra_info
             && (output.child_document().is_none() || redirect.response_extra_info.is_some())
     });
     let event = NetworkRequestEvent {
-        load_metadata: output.load_metadata(),
+        load_metadata: request.load_metadata,
         target_id: DevToolsTargetId::from(output.frame_id()),
         frame_id: Some(DevToolsFrameId::from(output.frame_id())),
         request_id: DevToolsRequestId::from(output.network_request_id()),
         loader_id: Some(DevToolsLoaderId::from(output.loader_id())),
-        url: output.request_url().as_str().to_owned(),
+        url: request.url.as_str().to_owned(),
         document_url: Some(output.document_url().as_str().to_owned()),
-        method: Some(output.method().to_owned()),
-        request_headers: output.request_headers().to_vec(),
-        request_body: output.request_body().map(str::to_owned),
+        method: Some(request.method.clone()),
+        request_headers: request.headers.to_byte_strings(),
+        request_body: request.body.clone(),
         request_initiator_type: Some(
             output
                 .request_initiator_type()
@@ -406,7 +407,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
                     .map(|version| version.protocol_name().to_owned()),
             }),
         redirect_has_extra_info: redirect_with_extra_info.is_some(),
-        request_cookie_report: output.request_cookie_report().cloned(),
+        request_cookie_report: request.cookie_report.clone(),
         resource_type: Some(resource_type),
         timestamp: Some(output.timestamp()),
         wall_time: Some(output.timestamp()),

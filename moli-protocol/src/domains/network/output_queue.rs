@@ -8,6 +8,7 @@ use moli_core::page::{
     WebSocketFrameOpcode, WebSocketLifecycleEvent, WebSocketLifecycleKind, WebSocketNetworkEvent,
 };
 use moli_fetch::NegotiatedHttpVersion;
+use moli_page_types::SubresourceRequestData;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use url::Url;
@@ -1375,22 +1376,10 @@ impl TargetSubresourcePlanOutput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TargetSubresourceRequestOutput {
-    redirect: Option<Box<moli_core::page::NavigationRedirect>>,
     delivery_order_index: usize,
     index: usize,
     loader_id: String,
-    handle: SubresourceNetworkRequestHandle,
-    frame_id: Option<String>,
-    document_url: Url,
-    url: Url,
-    method: String,
-    request_headers: Vec<(String, String)>,
-    request_body: Option<String>,
-    request_body_bytes: Option<bytes::Bytes>,
-    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
-    resource_type: SubresourceResourceType,
-    request_initiator_type: SubresourceRequestInitiatorType,
-    request_cookie_report: Option<StoredCookieQueryReport>,
+    snapshot: SubresourceRequestSnapshot,
 }
 
 impl TargetSubresourceRequestOutput {
@@ -1401,31 +1390,15 @@ impl TargetSubresourceRequestOutput {
         request: &SubresourceRequestSnapshot,
     ) -> Self {
         Self {
-            redirect: request.redirect().cloned().map(Box::new),
             delivery_order_index,
             index,
             loader_id: loader_id.to_owned(),
-            handle: request.handle(),
-            frame_id: request.frame_id().map(str::to_owned),
-            document_url: request.document_url().clone(),
-            url: request.url().clone(),
-            method: request.method().to_owned(),
-            request_headers: request.request_headers().to_byte_strings(),
-            request_body: request.request_body().map(str::to_owned),
-            request_body_bytes: request.request_body_bytes().cloned(),
-            load_metadata: request.load_metadata(),
-            resource_type: request.resource_type(),
-            request_initiator_type: request.request_initiator_type(),
-            request_cookie_report: request.request_cookie_report().cloned(),
+            snapshot: request.clone(),
         }
     }
 
-    pub(crate) fn redirect(&self) -> Option<&moli_core::page::NavigationRedirect> {
-        self.redirect.as_deref()
-    }
-
-    pub(crate) fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
-        self.load_metadata
+    pub(crate) fn snapshot(&self) -> &SubresourceRequestSnapshot {
+        &self.snapshot
     }
     pub(crate) fn delivery_order_index(&self) -> usize {
         self.delivery_order_index
@@ -1436,51 +1409,11 @@ impl TargetSubresourceRequestOutput {
     }
 
     pub(crate) fn handle(&self) -> SubresourceNetworkRequestHandle {
-        self.handle
+        self.snapshot.handle()
     }
 
     pub(crate) fn loader_id(&self) -> &str {
         &self.loader_id
-    }
-
-    pub(crate) fn frame_id(&self) -> Option<&str> {
-        self.frame_id.as_deref()
-    }
-
-    pub(crate) fn document_url(&self) -> &Url {
-        &self.document_url
-    }
-
-    pub(crate) fn url(&self) -> &Url {
-        &self.url
-    }
-
-    pub(crate) fn method(&self) -> &str {
-        &self.method
-    }
-
-    pub(crate) fn request_headers(&self) -> &[(String, String)] {
-        &self.request_headers
-    }
-
-    pub(crate) fn request_body(&self) -> Option<&str> {
-        self.request_body.as_deref()
-    }
-
-    pub(crate) fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.request_body_bytes.as_ref()
-    }
-
-    pub(crate) fn resource_type(&self) -> SubresourceResourceType {
-        self.resource_type
-    }
-
-    pub(crate) fn request_initiator_type(&self) -> SubresourceRequestInitiatorType {
-        self.request_initiator_type
-    }
-
-    pub(crate) fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
-        self.request_cookie_report.as_ref()
     }
 }
 
@@ -1785,15 +1718,9 @@ pub(crate) struct TargetSubresourceMetadataOutput {
     websocket_socket_id: Option<u64>,
     frame_id: Option<String>,
     document_url: Url,
-    url: Url,
-    method: String,
-    request_headers: Vec<(String, String)>,
-    request_body: Option<String>,
-    request_body_bytes: Option<bytes::Bytes>,
-    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
+    request: SubresourceRequestData,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
-    request_cookie_report: Option<StoredCookieQueryReport>,
     outcome: TargetSubresourceMetadataOutcome,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
@@ -1817,15 +1744,9 @@ impl TargetSubresourceMetadataOutput {
             websocket_socket_id: record.websocket_socket_id(),
             frame_id: record.frame_id().map(str::to_owned),
             document_url: record.document_url().clone(),
-            url: record.url().clone(),
-            method: record.method().to_owned(),
-            request_headers: record.request_headers().to_byte_strings(),
-            request_body: record.request_body().map(str::to_owned),
-            request_body_bytes: record.request_body_bytes().cloned(),
-            load_metadata: record.load_metadata(),
+            request: record.request().clone(),
             resource_type: record.resource_type(),
             request_initiator_type: record.request_initiator_type(),
-            request_cookie_report: record.request_cookie_report().cloned(),
             outcome: TargetSubresourceMetadataOutcome::from_page_outcome(record.outcome()),
             cookie_set_reports: record.cookie_set_reports().to_vec(),
             from_cache: record.from_cache(),
@@ -1836,8 +1757,8 @@ impl TargetSubresourceMetadataOutput {
         }
     }
 
-    pub(crate) fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
-        self.load_metadata
+    pub(crate) fn request(&self) -> &SubresourceRequestData {
+        &self.request
     }
 
     pub(crate) fn index(&self) -> usize {
@@ -1872,24 +1793,9 @@ impl TargetSubresourceMetadataOutput {
         &self.document_url
     }
 
+    #[cfg(test)]
     pub(crate) fn url(&self) -> &Url {
-        &self.url
-    }
-
-    pub(crate) fn method(&self) -> &str {
-        &self.method
-    }
-
-    pub(crate) fn request_headers(&self) -> &[(String, String)] {
-        &self.request_headers
-    }
-
-    pub(crate) fn request_body(&self) -> Option<&str> {
-        self.request_body.as_deref()
-    }
-
-    pub(crate) fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.request_body_bytes.as_ref()
+        &self.request.url
     }
 
     pub(crate) fn resource_type(&self) -> SubresourceResourceType {
@@ -1898,10 +1804,6 @@ impl TargetSubresourceMetadataOutput {
 
     pub(crate) fn request_initiator_type(&self) -> SubresourceRequestInitiatorType {
         self.request_initiator_type
-    }
-
-    pub(crate) fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
-        self.request_cookie_report.as_ref()
     }
 
     pub(crate) fn outcome(&self) -> &TargetSubresourceMetadataOutcome {
@@ -4030,7 +3932,7 @@ mod tests {
         let TargetSubresourceNetworkDeliveryOutput::RequestStarted(start) = &outputs[0] else {
             panic!("admission must remain visible");
         };
-        assert!(start.output().request_cookie_report().is_some());
+        assert!(start.output().snapshot().request_cookie_report().is_some());
         assert!(outputs.iter().all(|output| !matches!(
             output,
             TargetSubresourceNetworkDeliveryOutput::RequestExtraInfo(_)
@@ -4270,15 +4172,17 @@ mod tests {
             websocket_socket_id: (resource_type == SubresourceResourceType::WebSocket).then_some(7),
             frame_id: None,
             document_url: Url::parse("https://example.com/").expect("document URL should parse"),
-            url: url.clone(),
-            method: "GET".to_owned(),
-            request_headers,
-            request_body: None,
-            request_body_bytes: None,
-            load_metadata: None,
+            request: moli_page_types::SubresourceRequestData {
+                url: url.clone(),
+                method: "GET".to_owned(),
+                headers: request_headers.into(),
+                body: None,
+                body_bytes: None,
+                load_metadata: None,
+                cookie_report: None,
+            },
             resource_type,
             request_initiator_type: SubresourceRequestInitiatorType::Script,
-            request_cookie_report: None,
             outcome: TargetSubresourceMetadataOutcome::Success {
                 redirect_chain: Vec::new(),
                 final_url: url,
@@ -5285,7 +5189,7 @@ mod tests {
             .delivery_outputs
             .subresource_output_mut(0)
             .expect("first subresource output should exist");
-        subresource_output.url =
+        subresource_output.request.url =
             Url::parse("https://example.com/mutated.js").expect("test URL should parse");
         subresource_output.response_body = Some(SubresourceResponseBody::from_bytes(
             b"mutated-body".to_vec(),

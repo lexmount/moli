@@ -68,7 +68,15 @@ fn pending_auth(
         .expect("test request should belong to an installed Page")
         .clone();
     PendingSubresourceFetchAuthRequest {
-        load_metadata: None,
+        request: moli_page_types::SubresourceRequestData {
+            url: Url::parse("https://example.test/protected").unwrap(),
+            method: "GET".to_owned(),
+            headers: Vec::new().into(),
+            body: None,
+            body_bytes: None,
+            load_metadata: None,
+            cookie_report: None,
+        },
         residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
         owner_session_id: pending.owner_session_id,
         action_session_id: pending.action_session_id,
@@ -80,11 +88,6 @@ fn pending_auth(
         document_url: pending.document_url,
         resource_type: pending.resource_type,
         websocket_socket_id: pending.websocket_socket_id,
-        url: Url::parse("https://example.test/protected").unwrap(),
-        method: "GET".to_owned(),
-        request_headers: Vec::new().into(),
-        request_body: None,
-        request_cookie_report: None,
         challenge: FetchAuthChallenge {
             origin: "http://example.test".to_owned(),
             source: "Server".to_owned(),
@@ -107,7 +110,15 @@ fn pending_response(
         .expect("test request should belong to an installed Page")
         .clone();
     PendingSubresourceFetchResponseRequest {
-        load_metadata: None,
+        request: moli_page_types::SubresourceRequestData {
+            url: Url::parse("https://example.test/response").unwrap(),
+            method: "GET".to_owned(),
+            headers: Vec::new().into(),
+            body: None,
+            body_bytes: None,
+            load_metadata: None,
+            cookie_report: None,
+        },
         residence: crate::conn::PendingSubresourceFetchResidence::Page(page_owner),
         owner_session_id: pending.owner_session_id,
         action_session_id: pending.action_session_id,
@@ -119,11 +130,6 @@ fn pending_response(
         document_url: pending.document_url,
         resource_type: pending.resource_type,
         websocket_socket_id: pending.websocket_socket_id,
-        url: Url::parse("https://example.test/response").unwrap(),
-        method: "GET".to_owned(),
-        request_headers: Vec::new().into(),
-        request_body: None,
-        request_cookie_report: None,
         response_status: 200,
         response_headers: Vec::new(),
         response_body: CapturedBody::from_bytes(Vec::new()),

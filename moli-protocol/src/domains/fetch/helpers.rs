@@ -17,6 +17,7 @@ use moli_core::page::{
     SubresourceAuthChallenge, SubresourceAuthCredentials, extract_subresource_auth_challenge,
     subresource_auth_credentials_for_challenge,
 };
+use moli_page_types::SubresourceRequestData;
 use moli_protocol_cdp_defs::LocalCdpEvent;
 use serde_json::{Value, json};
 use url::Url;
@@ -286,11 +287,6 @@ fn pending_subresource_auth_required_parts(
 ) -> (Value, AutomationEvent) {
     let network_event = NetworkRequestEvent {
         document_url: Some(pending.document_url.as_str().to_owned()),
-        method: Some(pending.method.clone()),
-        request_headers: pending.request_headers.to_byte_strings(),
-        request_body: pending.request_body.clone(),
-        load_metadata: pending.load_metadata,
-        request_cookie_report: pending.request_cookie_report.clone(),
         blocked_intercepts: blocked_intercepts.to_vec(),
         auth_challenge: Some(NetworkAuthChallengeEvent {
             origin: pending.challenge.origin.clone(),
@@ -298,12 +294,12 @@ fn pending_subresource_auth_required_parts(
             scheme: pending.challenge.scheme.clone(),
             realm: pending.challenge.realm.clone(),
         }),
-        ..fetch_pause_network_request(
+        ..subresource_pause_network_request(
             &pending.frame_id,
             request_id,
-            Some(&pending.network_request_id),
-            pending.url.as_str(),
-            DevToolsNetworkResourceType::from_fetch_interception_type(pending.resource_type),
+            &pending.network_request_id,
+            pending.resource_type,
+            &pending.request,
         )
     };
     let payload = network::fetch_auth_required_params(&network_event);
@@ -350,11 +346,6 @@ pub(crate) fn pending_subresource_response_stage_request_paused_event(
 ) -> BackgroundProtocolEvent {
     let network_event = NetworkRequestEvent {
         document_url: Some(pending.document_url.as_str().to_owned()),
-        method: Some(pending.method.clone()),
-        request_headers: pending.request_headers.to_byte_strings(),
-        request_body: pending.request_body.clone(),
-        load_metadata: pending.load_metadata,
-        request_cookie_report: pending.request_cookie_report.clone(),
         status: Some(
             pending
                 .response_chain
@@ -368,12 +359,12 @@ pub(crate) fn pending_subresource_response_stage_request_paused_event(
             .unwrap_or(&pending.response_headers)
             .clone(),
         blocked_intercepts: blocked_intercepts.to_vec(),
-        ..fetch_pause_network_request(
+        ..subresource_pause_network_request(
             &pending.frame_id,
             request_id,
-            Some(&pending.network_request_id),
-            pending.url.as_str(),
-            DevToolsNetworkResourceType::from_fetch_interception_type(pending.resource_type),
+            &pending.network_request_id,
+            pending.resource_type,
+            &pending.request,
         )
     };
     let payload = network::fetch_request_paused_params(&network_event);
@@ -383,6 +374,29 @@ pub(crate) fn pending_subresource_response_stage_request_paused_event(
         session_id,
         AutomationEvent::RequestPaused(network_event),
     )
+}
+
+fn subresource_pause_network_request(
+    frame_id: &str,
+    request_id: &str,
+    network_request_id: &str,
+    resource_type: moli_core::page::SubresourceResourceType,
+    request: &SubresourceRequestData,
+) -> NetworkRequestEvent {
+    NetworkRequestEvent {
+        method: Some(request.method.clone()),
+        request_headers: request.headers.to_byte_strings(),
+        request_body: request.body.clone(),
+        load_metadata: request.load_metadata,
+        request_cookie_report: request.cookie_report.clone(),
+        ..fetch_pause_network_request(
+            frame_id,
+            request_id,
+            Some(network_request_id),
+            request.url.as_str(),
+            DevToolsNetworkResourceType::from_fetch_interception_type(resource_type),
+        )
+    }
 }
 
 pub(crate) fn extract_auth_challenge(headers: &[(String, Vec<u8>)]) -> Option<FetchAuthChallenge> {

@@ -1104,17 +1104,11 @@ pub struct SubresourceNetworkRecord {
 struct SubresourceNetworkRecordInner {
     frame_id: Option<String>,
     document_url: Url,
-    url: Url,
+    request: SubresourceRequestData,
     request_handle: Option<SubresourceNetworkRequestHandle>,
     websocket_socket_id: Option<u64>,
-    method: String,
-    request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<String>,
-    request_body_bytes: Option<bytes::Bytes>,
-    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
-    request_cookie_report: Option<StoredCookieQueryReport>,
     outcome: SubresourceNetworkOutcome,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
@@ -1135,22 +1129,55 @@ impl SubresourceNetworkRequestHandle {
     }
 }
 
+/// Request data shared by subresource observation and interception stages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubresourceRequestData {
+    pub url: Url,
+    pub method: String,
+    pub headers: moli_fetch::RequestHeaders,
+    /// Text projection for protocol events, including serialized multipart forms.
+    pub body: Option<String>,
+    /// Original upload bytes when available.
+    pub body_bytes: Option<bytes::Bytes>,
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
+    pub cookie_report: Option<StoredCookieQueryReport>,
+}
+
+impl SubresourceRequestData {
+    fn new(
+        url: Url,
+        method: String,
+        headers: moli_fetch::RequestHeaders,
+        body: Option<String>,
+        cookie_report: Option<StoredCookieQueryReport>,
+    ) -> Self {
+        let body_bytes = request_body_text_bytes(&body);
+        Self {
+            url,
+            method,
+            headers,
+            body,
+            body_bytes,
+            load_metadata: None,
+            cookie_report,
+        }
+    }
+
+    fn set_body_bytes(&mut self, body_bytes: Option<bytes::Bytes>) {
+        self.body_bytes = body_bytes.or_else(|| request_body_text_bytes(&self.body));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubresourceRequestSnapshot {
     redirect: Option<Box<NavigationRedirect>>,
     handle: SubresourceNetworkRequestHandle,
     frame_id: Option<String>,
     document_url: Url,
-    url: Url,
-    method: String,
-    request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<String>,
-    request_body_bytes: Option<bytes::Bytes>,
-    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
+    request: SubresourceRequestData,
     keepalive: bool,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
-    request_cookie_report: Option<StoredCookieQueryReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1206,16 +1233,10 @@ impl PartialEq for SubresourceNetworkRecord {
         Arc::ptr_eq(&self.inner, &other.inner)
             || (left.frame_id == right.frame_id
                 && left.document_url == right.document_url
-                && left.url == right.url
                 && left.websocket_socket_id == right.websocket_socket_id
-                && left.method == right.method
-                && left.request_headers == right.request_headers
-                && left.request_body == right.request_body
-                && left.request_body_bytes == right.request_body_bytes
-                && left.load_metadata == right.load_metadata
+                && left.request == right.request
                 && left.resource_type == right.resource_type
                 && left.request_initiator_type == right.request_initiator_type
-                && left.request_cookie_report == right.request_cookie_report
                 && left.outcome == right.outcome
                 && left.cookie_set_reports == right.cookie_set_reports
                 && left.from_cache == right.from_cache
@@ -1239,22 +1260,21 @@ impl SubresourceRequestSnapshot {
         request_initiator_type: SubresourceRequestInitiatorType,
         request_cookie_report: Option<StoredCookieQueryReport>,
     ) -> Self {
-        let request_body_bytes = request_body_text_bytes(&request_body);
         Self {
             redirect: None,
             handle,
             frame_id,
             document_url,
-            url,
-            method,
-            request_headers,
-            request_body,
-            request_body_bytes,
-            load_metadata: None,
+            request: SubresourceRequestData::new(
+                url,
+                method,
+                request_headers,
+                request_body,
+                request_cookie_report,
+            ),
             keepalive: false,
             resource_type,
             request_initiator_type,
-            request_cookie_report,
         }
     }
 
@@ -1271,8 +1291,7 @@ impl SubresourceRequestSnapshot {
     }
 
     pub fn with_request_body_bytes(mut self, request_body_bytes: Option<bytes::Bytes>) -> Self {
-        self.request_body_bytes =
-            request_body_bytes.or_else(|| request_body_text_bytes(&self.request_body));
+        self.request.set_body_bytes(request_body_bytes);
         self
     }
 
@@ -1282,12 +1301,12 @@ impl SubresourceRequestSnapshot {
     }
 
     pub fn with_load_metadata(mut self, metadata: Option<moli_fetch::RequestLoadMetadata>) -> Self {
-        self.load_metadata = metadata;
+        self.request.load_metadata = metadata;
         self
     }
 
     pub fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
-        self.load_metadata
+        self.request.load_metadata
     }
 
     pub fn frame_id(&self) -> Option<&str> {
@@ -1298,24 +1317,28 @@ impl SubresourceRequestSnapshot {
         &self.document_url
     }
 
+    pub fn request(&self) -> &SubresourceRequestData {
+        &self.request
+    }
+
     pub fn url(&self) -> &Url {
-        &self.url
+        &self.request.url
     }
 
     pub fn method(&self) -> &str {
-        &self.method
+        &self.request.method
     }
 
     pub fn request_headers(&self) -> &moli_fetch::RequestHeaders {
-        &self.request_headers
+        &self.request.headers
     }
 
     pub fn request_body(&self) -> Option<&str> {
-        self.request_body.as_deref()
+        self.request.body.as_deref()
     }
 
     pub fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.request_body_bytes.as_ref()
+        self.request.body_bytes.as_ref()
     }
 
     pub fn keepalive(&self) -> bool {
@@ -1331,7 +1354,7 @@ impl SubresourceRequestSnapshot {
     }
 
     pub fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
-        self.request_cookie_report.as_ref()
+        self.request.cookie_report.as_ref()
     }
 }
 
@@ -2193,76 +2216,52 @@ impl SubresourceNetworkRecord {
             return None;
         }
 
-        match body.result() {
+        let outcome = match body.result() {
             SubresourceBodyFinishedResult::Ready(response_body) => {
                 let response = response?;
-                let mut record = Self::success_with_body(
-                    request.frame_id.clone(),
-                    request.document_url.clone(),
-                    request.url.clone(),
-                    request.method.clone(),
-                    request.request_headers.clone(),
-                    request.request_body.clone(),
-                    request.resource_type,
-                    response
-                        .network_request_extra_info()
-                        .map(|info| info.cookie_report.clone())
-                        .or_else(|| request.request_cookie_report.clone()),
-                    response.redirect_chain.clone(),
-                    response.final_url.clone(),
-                    response.status,
-                    response.response_headers.clone(),
-                    response_body.clone(),
-                    response.cookie_set_reports.clone(),
-                )
-                .with_request_handle(request.handle())
-                .with_request_body_bytes(request.request_body_bytes.clone())
-                .with_load_metadata(request.load_metadata())
-                .with_request_initiator_type(request.request_initiator_type)
-                .with_from_cache(response.from_cache)
-                .with_network_request_headers(response.network_request_headers().map(<[_]>::to_vec))
-                .with_negotiated_http_version(response.negotiated_http_version);
-                if let Some(status_text) = response.status_text.clone() {
-                    record = record.with_response_status_text(status_text);
+                SubresourceNetworkOutcome::Success {
+                    redirect_chain: response.redirect_chain.clone(),
+                    final_url: response.final_url.clone(),
+                    status: response.status,
+                    status_text: response.status_text.clone(),
+                    response_headers: response.response_headers.clone(),
+                    response_body: response_body.clone(),
                 }
-                Some(record)
             }
             SubresourceBodyFinishedResult::Failed(error_text)
             | SubresourceBodyFinishedResult::FailedWithPartialBody { error_text, .. } => {
-                Some(Self {
-                    inner: Arc::new(SubresourceNetworkRecordInner {
-                        frame_id: request.frame_id.clone(),
-                        document_url: request.document_url.clone(),
-                        url: request.url.clone(),
-                        request_handle: Some(request.handle()),
-                        websocket_socket_id: None,
-                        method: request.method.clone(),
-                        request_headers: request.request_headers.clone(),
-                        request_body: request.request_body.clone(),
-                        request_body_bytes: request.request_body_bytes.clone(),
-                        load_metadata: request.load_metadata(),
-                        resource_type: request.resource_type,
-                        request_initiator_type: request.request_initiator_type,
-                        request_cookie_report: response
-                            .and_then(|response| response.network_request_extra_info())
-                            .map(|info| info.cookie_report.clone())
-                            .or_else(|| request.request_cookie_report.clone()),
-                        outcome: SubresourceNetworkOutcome::Failure {
-                            error_text: error_text.clone(),
-                        },
-                        cookie_set_reports: response
-                            .map(|response| response.cookie_set_reports.clone())
-                            .unwrap_or_default(),
-                        from_cache: response.is_some_and(|response| response.from_cache),
-                        network_request_headers: response.and_then(|response| {
-                            response.network_request_headers().map(<[_]>::to_vec)
-                        }),
-                        negotiated_http_version: response
-                            .and_then(|response| response.negotiated_http_version),
-                    }),
-                })
+                SubresourceNetworkOutcome::Failure {
+                    error_text: error_text.clone(),
+                }
             }
+        };
+        let mut request_data = request.request.clone();
+        if let Some(info) =
+            response.and_then(SubresourceResponseStarted::network_request_extra_info)
+        {
+            request_data.cookie_report = Some(info.cookie_report.clone());
         }
+        Some(Self {
+            inner: Arc::new(SubresourceNetworkRecordInner {
+                frame_id: request.frame_id.clone(),
+                document_url: request.document_url.clone(),
+                request: request_data,
+                request_handle: Some(request.handle()),
+                websocket_socket_id: None,
+                resource_type: request.resource_type,
+                request_initiator_type: request.request_initiator_type,
+                outcome,
+                cookie_set_reports: response
+                    .map(|response| response.cookie_set_reports.clone())
+                    .unwrap_or_default(),
+                from_cache: response.is_some_and(|response| response.from_cache),
+                network_request_headers: response
+                    .and_then(SubresourceResponseStarted::network_request_headers)
+                    .map(<[_]>::to_vec),
+                negotiated_http_version: response
+                    .and_then(|response| response.negotiated_http_version),
+            }),
+        })
     }
 
     pub fn success(
@@ -2315,22 +2314,21 @@ impl SubresourceNetworkRecord {
         response_body: SubresourceResponseBody,
         cookie_set_reports: Vec<StoredCookieSetReport>,
     ) -> Self {
-        let request_body_bytes = request_body_text_bytes(&request_body);
         Self {
             inner: Arc::new(SubresourceNetworkRecordInner {
                 frame_id,
                 document_url,
-                url,
+                request: SubresourceRequestData::new(
+                    url,
+                    method,
+                    request_headers,
+                    request_body,
+                    request_cookie_report,
+                ),
                 request_handle: None,
                 websocket_socket_id: None,
-                method,
-                request_headers,
-                request_body,
-                request_body_bytes,
-                load_metadata: None,
                 resource_type,
                 request_initiator_type: SubresourceRequestInitiatorType::Script,
-                request_cookie_report,
                 outcome: SubresourceNetworkOutcome::Success {
                     redirect_chain,
                     final_url,
@@ -2357,22 +2355,21 @@ impl SubresourceNetworkRecord {
         resource_type: SubresourceResourceType,
         error_text: String,
     ) -> Self {
-        let request_body_bytes = request_body_text_bytes(&request_body);
         Self {
             inner: Arc::new(SubresourceNetworkRecordInner {
                 frame_id,
                 document_url,
-                url,
+                request: SubresourceRequestData::new(
+                    url,
+                    method,
+                    request_headers,
+                    request_body,
+                    None,
+                ),
                 request_handle: None,
                 websocket_socket_id: None,
-                method,
-                request_headers,
-                request_body,
-                request_body_bytes,
-                load_metadata: None,
                 resource_type,
                 request_initiator_type: SubresourceRequestInitiatorType::Script,
-                request_cookie_report: None,
                 outcome: SubresourceNetworkOutcome::Failure { error_text },
                 cookie_set_reports: Vec::new(),
                 from_cache: false,
@@ -2393,14 +2390,14 @@ impl SubresourceNetworkRecord {
     }
 
     pub fn with_request_body_bytes(mut self, request_body_bytes: Option<bytes::Bytes>) -> Self {
-        let inner = Arc::make_mut(&mut self.inner);
-        inner.request_body_bytes =
-            request_body_bytes.or_else(|| request_body_text_bytes(&inner.request_body));
+        Arc::make_mut(&mut self.inner)
+            .request
+            .set_body_bytes(request_body_bytes);
         self
     }
 
     pub fn with_load_metadata(mut self, metadata: Option<moli_fetch::RequestLoadMetadata>) -> Self {
-        Arc::make_mut(&mut self.inner).load_metadata = metadata;
+        Arc::make_mut(&mut self.inner).request.load_metadata = metadata;
         self
     }
 
@@ -2473,8 +2470,12 @@ impl SubresourceNetworkRecord {
         self.inner.websocket_socket_id
     }
 
+    pub fn request(&self) -> &SubresourceRequestData {
+        &self.inner.request
+    }
+
     pub fn url(&self) -> &Url {
-        &self.inner.url
+        &self.inner.request.url
     }
 
     pub fn frame_id(&self) -> Option<&str> {
@@ -2486,23 +2487,23 @@ impl SubresourceNetworkRecord {
     }
 
     pub fn method(&self) -> &str {
-        &self.inner.method
+        &self.inner.request.method
     }
 
     pub fn request_headers(&self) -> &moli_fetch::RequestHeaders {
-        &self.inner.request_headers
+        &self.inner.request.headers
     }
 
     pub fn request_body(&self) -> Option<&str> {
-        self.inner.request_body.as_deref()
+        self.inner.request.body.as_deref()
     }
 
     pub fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.inner.request_body_bytes.as_ref()
+        self.inner.request.body_bytes.as_ref()
     }
 
     pub fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
-        self.inner.load_metadata
+        self.inner.request.load_metadata
     }
 
     pub fn resource_type(&self) -> SubresourceResourceType {
@@ -2514,7 +2515,7 @@ impl SubresourceNetworkRecord {
     }
 
     pub fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
-        self.inner.request_cookie_report.as_ref()
+        self.inner.request.cookie_report.as_ref()
     }
 
     pub fn outcome(&self) -> &SubresourceNetworkOutcome {
@@ -2582,6 +2583,18 @@ pub struct PendingSubresourceFetchInfo {
 }
 
 impl PendingSubresourceFetchInfo {
+    pub fn request_data(&self) -> SubresourceRequestData {
+        SubresourceRequestData {
+            url: self.url.clone(),
+            method: self.method.clone(),
+            headers: self.request_headers.clone(),
+            body: self.request_body.clone(),
+            body_bytes: self.request_body_bytes.clone(),
+            load_metadata: self.load_metadata,
+            cookie_report: self.request_cookie_report.clone(),
+        }
+    }
+
     pub fn load_metadata_after_redirects(
         &self,
         redirects: &[NavigationRedirect],
@@ -2597,23 +2610,21 @@ impl PendingSubresourceFetchInfo {
         initiator_type: SubresourceRequestInitiatorType,
         keepalive: bool,
     ) -> Option<SubresourceRequestSnapshot> {
-        Some(
-            SubresourceRequestSnapshot::new(
-                self.network_request_handle?,
-                self.frame_id.clone(),
-                self.document_url.clone(),
-                self.url.clone(),
-                self.method.clone(),
-                self.request_headers.clone(),
-                self.request_body.clone(),
-                self.resource_type,
-                initiator_type,
-                self.request_cookie_report.clone(),
-            )
-            .with_request_body_bytes(self.request_body_bytes.clone())
-            .with_load_metadata(self.load_metadata)
-            .with_keepalive(keepalive),
-        )
+        let handle = self.network_request_handle?;
+        let mut request = self.request_data();
+        if request.body_bytes.is_none() {
+            request.body_bytes = request_body_text_bytes(&request.body);
+        }
+        Some(SubresourceRequestSnapshot {
+            redirect: None,
+            handle,
+            frame_id: self.frame_id.clone(),
+            document_url: self.document_url.clone(),
+            request,
+            keepalive,
+            resource_type: self.resource_type,
+            request_initiator_type: initiator_type,
+        })
     }
 }
 
@@ -2627,14 +2638,9 @@ pub struct ChildDocumentFetchRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubresourceResponseInfo {
     pub internal_id: u64,
-    pub url: Url,
+    pub request: SubresourceRequestData,
     pub final_url: Url,
-    pub method: String,
-    pub request_headers: moli_fetch::RequestHeaders,
-    pub request_body: Option<String>,
-    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub resource_type: SubresourceResourceType,
-    pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub network_request_headers: Option<Vec<(String, String)>>,
     pub response_status: u16,
     pub response_headers: Vec<(String, Vec<u8>)>,
@@ -2648,13 +2654,8 @@ pub struct PendingSubresourceResponseInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubresourceAuthInfo {
     pub internal_id: u64,
-    pub url: Url,
-    pub method: String,
-    pub request_headers: moli_fetch::RequestHeaders,
-    pub request_body: Option<String>,
-    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
+    pub request: SubresourceRequestData,
     pub resource_type: SubresourceResourceType,
-    pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub network_request_headers: Option<Vec<(String, String)>>,
     pub challenge: SubresourceAuthChallenge,
     pub intercept_response: bool,
@@ -4528,13 +4529,14 @@ mod tests {
             Some("FRAME".to_owned()),
             document_url,
             test_url("/image.png"),
-            "GET".to_owned(),
+            "POST".to_owned(),
             Vec::new().into(),
-            None,
+            Some("upload preview".to_owned()),
             SubresourceResourceType::Image,
             SubresourceRequestInitiatorType::Parser,
             None,
         )
+        .with_request_body_bytes(Some(bytes::Bytes::from_static(&[0, 0xff])))
         .with_load_metadata(load_metadata);
         let response = SubresourceResponseStarted::new(
             handle,
@@ -4564,7 +4566,7 @@ mod tests {
             panic!("settled staged lifecycle should materialize one report record")
         };
         assert_eq!(record.request_handle(), Some(handle));
-        assert_eq!(record.load_metadata(), load_metadata);
+        assert_eq!(record.request(), request.request());
         assert_eq!(
             record.request_initiator_type(),
             SubresourceRequestInitiatorType::Parser
@@ -4579,6 +4581,14 @@ mod tests {
         };
         assert_eq!(*status, 200);
         assert_eq!(response_body.try_bytes().unwrap().as_ref(), &[1, 2, 3]);
+
+        let failed = SubresourceNetworkRecord::from_staged_lifecycle(
+            &request,
+            None,
+            &SubresourceBodyFinished::failed(handle, "load failed".to_owned()),
+        )
+        .expect("failed staged lifecycle should retain the request");
+        assert_eq!(failed.request(), request.request());
     }
 
     #[test]

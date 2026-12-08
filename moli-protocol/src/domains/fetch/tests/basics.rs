@@ -53,7 +53,15 @@ fn pending_subresource_fetch_auth(
     owner_session_id: &str,
 ) -> PendingSubresourceFetchAuthRequest {
     PendingSubresourceFetchAuthRequest {
-        load_metadata: None,
+        request: moli_page_types::SubresourceRequestData {
+            url: Url::parse("https://example.test/protected.json").unwrap(),
+            method: "GET".to_owned(),
+            headers: vec![("accept".to_owned(), "application/json".to_owned())].into(),
+            body: None,
+            body_bytes: None,
+            load_metadata: None,
+            cookie_report: None,
+        },
         residence: crate::conn::PendingSubresourceFetchResidence::Page(
             crate::conn::TargetPageResidenceIdentity::new_for_test(
                 "BID-session-fetch".to_owned(),
@@ -71,11 +79,6 @@ fn pending_subresource_fetch_auth(
         document_url: Url::parse("https://example.test/page").unwrap(),
         resource_type: SubresourceResourceType::Fetch,
         websocket_socket_id: None,
-        url: Url::parse("https://example.test/protected.json").unwrap(),
-        method: "GET".to_owned(),
-        request_headers: vec![("accept".to_owned(), "application/json".to_owned())].into(),
-        request_body: None,
-        request_cookie_report: None,
         challenge: FetchAuthChallenge {
             origin: "http://example.test".to_owned(),
             source: "Server".to_owned(),

@@ -220,17 +220,8 @@ impl PendingSubresourceContinueEvent {
     pub fn renderer_transport_charge_bytes(&self) -> usize {
         match self {
             Self::Completed { .. } => 0,
-            Self::ResponsePaused(response) => url_charge(&response.url)
+            Self::ResponsePaused(response) => request_data_charge(&response.request)
                 .saturating_add(url_charge(&response.final_url))
-                .saturating_add(string_charge(&response.method))
-                .saturating_add(request_headers_charge(&response.request_headers))
-                .saturating_add(
-                    response
-                        .request_body
-                        .as_deref()
-                        .map(string_charge)
-                        .unwrap_or(0),
-                )
                 .saturating_add(
                     response
                         .network_request_headers
@@ -244,10 +235,7 @@ impl PendingSubresourceContinueEvent {
                         .response_body
                         .renderer_transport_retained_memory_bytes(),
                 ),
-            Self::AuthRequired(auth) => url_charge(&auth.url)
-                .saturating_add(string_charge(&auth.method))
-                .saturating_add(request_headers_charge(&auth.request_headers))
-                .saturating_add(auth.request_body.as_deref().map(string_charge).unwrap_or(0))
+            Self::AuthRequired(auth) => request_data_charge(&auth.request)
                 .saturating_add(
                     auth.network_request_headers
                         .as_deref()
@@ -327,19 +315,17 @@ fn request_snapshot_charge(request: &SubresourceRequestSnapshot) -> usize {
         .map(string_charge)
         .unwrap_or(0)
         .saturating_add(url_charge(&request.document_url))
-        .saturating_add(url_charge(&request.url))
+        .saturating_add(request_data_charge(&request.request))
+}
+
+fn request_data_charge(request: &SubresourceRequestData) -> usize {
+    url_charge(&request.url)
         .saturating_add(string_charge(&request.method))
-        .saturating_add(request_headers_charge(&request.request_headers))
+        .saturating_add(request_headers_charge(&request.headers))
+        .saturating_add(request.body.as_deref().map(string_charge).unwrap_or(0))
         .saturating_add(
             request
-                .request_body
-                .as_deref()
-                .map(string_charge)
-                .unwrap_or(0),
-        )
-        .saturating_add(
-            request
-                .request_body_bytes
+                .body_bytes
                 .as_ref()
                 .map(bytes::Bytes::len)
                 .unwrap_or(0),
@@ -413,23 +399,7 @@ fn network_record_charge(record: &SubresourceNetworkRecord) -> usize {
         .map(string_charge)
         .unwrap_or(0)
         .saturating_add(url_charge(&record.document_url))
-        .saturating_add(url_charge(&record.url))
-        .saturating_add(string_charge(&record.method))
-        .saturating_add(request_headers_charge(&record.request_headers))
-        .saturating_add(
-            record
-                .request_body
-                .as_deref()
-                .map(string_charge)
-                .unwrap_or(0),
-        )
-        .saturating_add(
-            record
-                .request_body_bytes
-                .as_ref()
-                .map(bytes::Bytes::len)
-                .unwrap_or(0),
-        )
+        .saturating_add(request_data_charge(&record.request))
         .saturating_add(record.cookie_set_reports.len().saturating_mul(256))
         .saturating_add(
             record
