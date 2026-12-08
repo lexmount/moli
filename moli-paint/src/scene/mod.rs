@@ -20,6 +20,7 @@ pub(crate) mod tiles;
 use crate::geometry::{device_transform, finite_or_zero, to_backend_shape};
 use crate::raster::{RasterPaintResources, paint_box_shadow, paint_svg_image};
 use anyrender::PaintScene;
+pub(crate) use border::RoundedBorderPaths;
 use border::paint_border;
 use brush::{paint_fill, paint_stroke};
 pub(crate) use effects::backend_filter;
@@ -114,6 +115,7 @@ pub(crate) fn paint_fragment(
             *radii,
             device_transform(*transform, scale),
             snapshot.pixel_grid(),
+            resources.rounded_borders.as_mut(),
         ),
         PaintFragment::BoxShadow(shadow) => {
             paint_box_shadow(scene, shadow, scale, input, resources)?;
