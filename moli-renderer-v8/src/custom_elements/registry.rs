@@ -4,7 +4,7 @@ use crate::native_bridge::NativeDomHostId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CustomElementRegistryKind {
     Global,
-    Child(DomHandle),
+    ChildDocument(DomHandle),
     Scoped(u32),
 }
 
@@ -28,10 +28,10 @@ impl CustomElementRegistryKey {
         }
     }
 
-    pub(crate) fn child(owner: NativeDomHostId, handle: DomHandle) -> Self {
+    pub(crate) fn child_document(owner: NativeDomHostId, document: DomHandle) -> Self {
         Self {
             owner,
-            kind: CustomElementRegistryKind::Child(handle),
+            kind: CustomElementRegistryKind::ChildDocument(document),
         }
     }
 
@@ -123,10 +123,9 @@ mod tests {
         let owner = NativeDomHostId::default();
         let global =
             CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::global(owner));
-        let child = CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::child(
-            owner,
-            DomHandle::new(1),
-        ));
+        let child = CustomElementRegistryAssociation::Registry(
+            CustomElementRegistryKey::child_document(owner, DomHandle::new(1)),
+        );
         let scoped =
             CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::scoped(owner, 7));
 
@@ -147,8 +146,8 @@ mod tests {
         let keys = [
             CustomElementRegistryKey::global(first),
             CustomElementRegistryKey::global(second),
-            CustomElementRegistryKey::child(first, DomHandle::new(1)),
-            CustomElementRegistryKey::child(second, DomHandle::new(1)),
+            CustomElementRegistryKey::child_document(first, DomHandle::new(1)),
+            CustomElementRegistryKey::child_document(second, DomHandle::new(1)),
             CustomElementRegistryKey::scoped(first, 1),
             CustomElementRegistryKey::scoped(second, 1),
         ];
@@ -162,11 +161,14 @@ mod tests {
     fn largest_native_slots_preserve_owner_and_kind() {
         let owner = NativeDomHostId::default();
         let last_node = DomHandle::new(u32::MAX as usize - 1);
-        let child = CustomElementRegistryKey::child(owner, last_node);
+        let child = CustomElementRegistryKey::child_document(owner, last_node);
         let scoped = CustomElementRegistryKey::scoped(owner, u32::MAX);
         assert_eq!(child.owner(), owner);
         assert_eq!(scoped.owner(), owner);
-        assert_eq!(child.kind(), CustomElementRegistryKind::Child(last_node));
+        assert_eq!(
+            child.kind(),
+            CustomElementRegistryKind::ChildDocument(last_node)
+        );
         assert_eq!(scoped.kind(), CustomElementRegistryKind::Scoped(u32::MAX));
         assert_ne!(child, scoped);
         assert_ne!(child, CustomElementRegistryKey::global(owner));

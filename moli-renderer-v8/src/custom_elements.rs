@@ -33,7 +33,7 @@ use construction_runtime::construct_custom_element_directly;
 use definition::PendingInitialAttribute;
 pub(crate) use definition::{CustomElementStore, is_valid_custom_element_name};
 pub(crate) use definition_upgrade::{
-    upgrade_existing_definition_for_child, upgrade_existing_definition_for_registry,
+    upgrade_existing_definition_for_document, upgrade_existing_definition_for_registry,
 };
 mod element_creation;
 pub(crate) use element_creation::create_element_for_document_local_name_is_and_registry;

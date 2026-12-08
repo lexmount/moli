@@ -1089,6 +1089,7 @@ pub(crate) struct PageScriptHost {
     executing_editing_commands: std::collections::HashSet<DomHandle>,
     custom_elements: CustomElementStore,
     custom_element_reactions: CustomElementReactionCoordinator,
+    // Child registries belong to Documents, including across LocalWindow reuse.
     child_custom_elements: HashMap<DomHandle, CustomElementStore>,
     scoped_custom_elements: HashMap<u32, CustomElementStore>,
     foreign_custom_elements: HashMap<CustomElementRegistryKey, CustomElementStore>,
