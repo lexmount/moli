@@ -142,6 +142,7 @@ impl DocumentRuntime {
         let iterator_started = cpu_profile_enabled.then(std::time::Instant::now);
         if effects.did_change() {
             self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            self.queue_media_source_selection_before_scripts(scope, host_ptr, &insertion_plan);
         }
         let iterator_us = iterator_started
             .map(|started| started.elapsed().as_micros())
@@ -396,6 +397,9 @@ impl DocumentRuntime {
         }
         if effects.did_change() {
             self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            if !is_atomic_move {
+                self.queue_media_source_selection_before_scripts(scope, host_ptr, &insertion_plan);
+            }
         }
         let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
