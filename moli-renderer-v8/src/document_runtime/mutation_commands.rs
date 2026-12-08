@@ -4,7 +4,7 @@ use dom::ElementState as StyloElementState;
 use tracing::debug;
 
 use crate::style_engine;
-use moli_dom::native::{Element, Node, NodeType};
+use moli_dom::native::{DomStringValue, Element, Node, NodeType};
 
 use super::*;
 
@@ -236,6 +236,7 @@ impl DocumentRuntime {
             host_ptr,
             handle,
             value,
+            None,
             TextContentReactionPolicy::DispatchNow,
         )
     }
@@ -252,6 +253,25 @@ impl DocumentRuntime {
             host_ptr,
             handle,
             value,
+            None,
+            TextContentReactionPolicy::AppendToCurrentQueue,
+        )
+    }
+
+    pub(crate) fn replace_text_content_with_dom_string(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        value: &DomStringValue,
+    ) -> bool {
+        let unpaired_units = value.as_str().is_none().then(|| value.utf16_units());
+        self.set_text_content_with_reaction_policy(
+            scope,
+            host_ptr,
+            handle,
+            value.as_str_lossy(),
+            unpaired_units.as_deref(),
             TextContentReactionPolicy::AppendToCurrentQueue,
         )
     }
@@ -262,6 +282,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         value: &str,
+        unpaired_units: Option<&[u16]>,
         reaction_policy: TextContentReactionPolicy,
     ) -> bool {
         let started = dom_binding_timing_started();
@@ -306,6 +327,12 @@ impl DocumentRuntime {
             })
             .collect::<Vec<_>>();
         let effects = self.dom_host.set_text_content_effects(handle, value);
+        if effects.did_change()
+            && let Some(units) = unpaired_units
+            && let Some(child) = self.dom_host.node(handle).and_then(Node::first_child)
+        {
+            unsafe { &mut *host_ptr }.store_replacement_text_code_units(child, units);
+        }
         if break_after_character_data_change && effects.did_change() {
             unsafe { &mut *host_ptr }.break_on_dom_debugger_character_data_modified(handle);
         }
