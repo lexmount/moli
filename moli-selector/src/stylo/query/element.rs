@@ -638,7 +638,10 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Invalid => {
                 !self.is_barred_from_constraint_validation() && self.is_invalid()
             }
-            NonTSPseudoClass::UserInvalid | NonTSPseudoClass::UserValid => false,
+            NonTSPseudoClass::UserInvalid | NonTSPseudoClass::UserValid => {
+                self.matches_user_validity_pseudo()
+                    && self.is_invalid() == matches!(pc, NonTSPseudoClass::UserInvalid)
+            }
             NonTSPseudoClass::Indeterminate => self.matches_indeterminate_pseudo(),
             NonTSPseudoClass::Default => self.matches_default_pseudo(),
             NonTSPseudoClass::Lang(lang) => self.match_element_lang(None, lang),

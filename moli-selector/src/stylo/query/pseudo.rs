@@ -60,10 +60,18 @@ impl<'a> QueryElement<'a> {
             state |= ElementState::TOOL_SUBMIT_ACTIVE;
         }
         if self.matches_validity_pseudo() {
-            if self.is_invalid() {
-                state |= ElementState::INVALID;
+            let invalid = self.is_invalid();
+            state |= if invalid {
+                ElementState::INVALID
             } else {
-                state |= ElementState::VALID;
+                ElementState::VALID
+            };
+            if self.matches_user_validity_pseudo() {
+                state |= if invalid {
+                    ElementState::USER_INVALID
+                } else {
+                    ElementState::USER_VALID
+                };
             }
         }
         if self.matches_in_range_pseudo() {
@@ -394,6 +402,10 @@ impl<'a> QueryElement<'a> {
     pub(super) fn matches_validity_pseudo(self) -> bool {
         matches!(self.element().local_name(), "form" | "fieldset")
             || self.is_constraint_validation_candidate()
+    }
+
+    pub(super) fn matches_user_validity_pseudo(self) -> bool {
+        self.element().user_validity() && self.is_constraint_validation_candidate()
     }
 
     pub(super) fn numeric_input_value(self) -> Option<f64> {
