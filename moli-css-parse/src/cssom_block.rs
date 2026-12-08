@@ -5,7 +5,10 @@ use style::{
         declaration_entry, parse_declarations, property_declaration_name, property_value_by_id,
         with_detached_style_context,
     },
-    properties::{PropertyDeclarationBlock, PropertyId, SourcePropertyDeclarationUpdate},
+    properties::{
+        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
+        SourcePropertyDeclarationUpdate,
+    },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
 };
@@ -121,6 +124,24 @@ impl CssDeclarationBlock {
             return false;
         };
         self.with_declarations(|block| block.first_declaration_to_remove(&property).is_some())
+    }
+
+    pub fn shorthand_has_pending_substitutions(&self, name: &str) -> bool {
+        let Some(shorthand) = PropertyId::parse_enabled_for_all_content(name)
+            .ok()
+            .and_then(|property| property.as_shorthand().ok())
+        else {
+            return false;
+        };
+        self.with_declarations(|block| {
+            shorthand.longhands().any(|longhand| {
+                block
+                    .get(PropertyDeclarationId::Longhand(longhand))
+                    .is_some_and(|(declaration, _)| {
+                        matches!(declaration, PropertyDeclaration::WithVariables(..))
+                    })
+            })
+        })
     }
 
     pub fn affected_names_for_property(name: &str) -> Option<Vec<String>> {

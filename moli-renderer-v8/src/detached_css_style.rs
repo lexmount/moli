@@ -2254,13 +2254,14 @@ fn detached_style_property_query_uses_pdb<'s>(
     name: &str,
 ) -> bool {
     style_uses_stylo_declaration_block(scope, style)
-        && lightweight_style_property_uses_standard_declarations(scope, style, name)
         && keyframe_style_property_uses_pdb(scope, style, name)
         && name != "all"
-        // A CSS-wide value is valid for every native Stylo property. Asking
-        // the shared write gate keeps detached/rule query ownership aligned
-        // with the PDB instead of maintaining a second WebKit allowlist here.
-        && detached_style_property_write_uses_pdb(name, "initial")
+        && ((lightweight_style_property_uses_standard_declarations(scope, style, name)
+            && detached_style_property_write_uses_pdb(name, "initial"))
+            // A shorthand containing a deferred substitution belongs to the
+            // native block even where ordinary values use compatibility storage.
+            || stored_stylo_declaration_block(scope, style)
+                .is_some_and(|block| block.shorthand_has_pending_substitutions(name)))
 }
 
 fn cssom_style_entry_requires_structured_parser(name: &str) -> bool {
