@@ -1,5 +1,6 @@
 use super::helpers::{
-    effective_option_selected, element_option_value, select_is_multiple, select_option_handles,
+    effective_option_selected, option_text_or_attribute_utf16, option_text_utf16,
+    select_is_multiple, select_option_handles,
 };
 use super::*;
 use crate::dom::forms::{OptionNearestSelectStep, OptionNearestSelectTraversal};
@@ -11,6 +12,7 @@ use crate::native_bridge::{
     },
     element::{html_element_getter_receiver, html_element_setter_receiver},
 };
+use crate::util::v8_string_from_utf16_units;
 
 fn option_getter_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -118,8 +120,9 @@ pub(in crate::native_bridge) fn option_value_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = element_option_value(unsafe { &*runtime_ptr }, handle).unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
+    let value = option_text_or_attribute_utf16(unsafe { &*runtime_ptr }, handle, "value")
+        .unwrap_or_default();
+    let Some(value) = v8_string_from_utf16_units(scope, &value) else {
         rv.set_null();
         return;
     };
@@ -153,14 +156,8 @@ pub(in crate::native_bridge) fn option_text_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(|element| element.option_text(runtime.dom_host().dom(), handle))
-        .unwrap_or_default();
-    if let Some(value) = v8_string(scope, &value) {
+    let value = option_text_utf16(unsafe { &*runtime_ptr }, handle);
+    if let Some(value) = v8_string_from_utf16_units(scope, &value) {
         rv.set(value.into());
     } else {
         rv.set_empty_string();
@@ -288,14 +285,9 @@ pub(in crate::native_bridge) fn option_label_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    let label = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(|element| element.option_label(runtime.dom_host().dom(), handle))
+    let label = option_text_or_attribute_utf16(unsafe { &*runtime_ptr }, handle, "label")
         .unwrap_or_default();
-    if let Some(label) = v8_string(scope, &label) {
+    if let Some(label) = v8_string_from_utf16_units(scope, &label) {
         rv.set(label.into());
     } else {
         rv.set_empty_string();

@@ -1,4 +1,6 @@
-use super::helpers::{element_option_value, select_option_handles, selected_index_for_select};
+use super::helpers::{
+    option_text_or_attribute_utf16, select_option_handles, selected_index_for_select,
+};
 use super::*;
 use crate::native_bridge::bridge::wrapped_handle_value_for_receiver;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
@@ -670,9 +672,9 @@ pub(in crate::native_bridge) fn select_value_getter_function<'s>(
         .select_selected_option_elements(handle)
         .first()
         .copied()
-        .and_then(|option| element_option_value(runtime, option))
+        .and_then(|option| option_text_or_attribute_utf16(runtime, option, "value"))
         .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = crate::util::v8_string_from_utf16_units(scope, &value) else {
         rv.set_null();
         return;
     };
