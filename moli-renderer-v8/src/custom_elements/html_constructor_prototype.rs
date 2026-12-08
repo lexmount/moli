@@ -43,9 +43,10 @@ fn registry_constructor_prototype<'s>(
         CustomElementRegistryKind::Global | CustomElementRegistryKind::Scoped(_) => {
             global_constructor_prototype(scope, constructor_name)
         }
-        CustomElementRegistryKind::Child(handle) => {
-            let window = unsafe { &*host_ptr }
-                .existing_child_browsing_context_window_wrapper(scope, handle)?;
+        CustomElementRegistryKind::ChildDocument(document) => {
+            let host = unsafe { &*host_ptr };
+            let handle = host.child_browsing_context_host_for_document_handle(document)?;
+            let window = host.existing_child_browsing_context_window_wrapper(scope, handle)?;
             constructor_prototype(scope, window, constructor_name)
         }
     }
