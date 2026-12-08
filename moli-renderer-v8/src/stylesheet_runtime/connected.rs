@@ -1494,19 +1494,25 @@ impl DocumentRuntime {
             }
             ConnectedStyleImportReadiness::Pending(urls) => urls,
         };
+        // Parser discovery records the top-level imports. Readiness can expand
+        // a data: sheet into network requests with a different signature.
+        let node_id = NodeId::new(handle.index());
+        let signature = DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
+            urls: source.source().import_urls().to_vec(),
+        };
+        let operation = self
+            .stylesheet_lifecycle
+            .fetches
+            .blocking_operation(node_id, &signature)
+            .unwrap_or_else(|| {
+                let fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
+                let context = fetcher.resource_loader().fetch_context();
+                self.stylesheet_lifecycle
+                    .fetches
+                    .adopt_or_begin_style_imports(&fetcher, context.document_url(), node_id, urls)
+            });
+        let blocking_operation = Some(operation);
         let parameters = ConnectedLoadParameters::StyleImports { source, roots };
-        let fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
-        let stylesheet_context = fetcher.resource_loader().fetch_context();
-        let blocking_operation = Some(
-            self.stylesheet_lifecycle
-                .fetches
-                .adopt_or_begin_style_imports(
-                    &fetcher,
-                    stylesheet_context.document_url(),
-                    NodeId::new(handle.index()),
-                    urls,
-                ),
-        );
         let unchanged = self
             .stylesheet_lifecycle
             .owner_states
@@ -1686,14 +1692,36 @@ impl DocumentRuntime {
         PreparedStylesheetOwnerRuntimeChanges::new(canceled_load_event_bindings, prepared)
     }
 
-    pub(crate) fn apply_inline_cssom_source_change_after_invalidation(
+    pub(crate) fn apply_inline_cssom_source_change(
         &mut self,
         host_ptr: *mut PageScriptHost,
         owner: DomHandle,
     ) {
         self.queue_stylesheet_source_css_projection(owner);
-        if let Some(stylesheet) = unsafe { &*host_ptr }.owner_live_stylesheet(owner) {
+        let stylesheet = unsafe { &*host_ptr }.owner_live_stylesheet(owner);
+        // A CSSOM edit can update declarations while the same import edges
+        // are waiting. Keep the parser gate and the element's load binding.
+        if let Some(stylesheet) = &stylesheet
+            && let Some(operation) = self
+                .stylesheet_lifecycle
+                .owner_states
+                .pending_operation(owner)
+            && let ConnectedLoadParameters::StyleImports { roots, .. } = &operation.parameters
+            && roots
+                .iter()
+                .any(|root| root.matches_import_graph(stylesheet))
+            && self.connected_style_import_is_current(operation)
+        {
+            return;
+        }
+
+        let bindings = self.invalidate_style_related_state(owner);
+        let changed_documents = unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(bindings);
+        if let Some(stylesheet) = stylesheet {
             self.prime_live_stylesheet_import_loads(owner, stylesheet, false, host_ptr);
+        }
+        for document in changed_documents {
+            unsafe { &mut *host_ptr }.stylesheet_blockers_changed(document, true);
         }
     }
 

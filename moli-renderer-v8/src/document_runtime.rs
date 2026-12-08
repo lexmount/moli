@@ -413,13 +413,20 @@ impl ConnectedStyleImportRoot {
         }
     }
 
-    pub(crate) fn matches_stylesheet(
+    pub(crate) fn matches_import_graph(
         &self,
         stylesheet: &crate::live_stylesheet::LiveStylesheetRef,
     ) -> bool {
         stylesheet.id() == self.stylesheet_id
-            && stylesheet.contents_revision() == self.contents_revision
             && stylesheet.import_generation() == self.import_generation
+    }
+
+    pub(crate) fn matches_stylesheet(
+        &self,
+        stylesheet: &crate::live_stylesheet::LiveStylesheetRef,
+    ) -> bool {
+        self.matches_import_graph(stylesheet)
+            && stylesheet.contents_revision() == self.contents_revision
     }
 }
 

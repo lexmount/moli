@@ -1204,16 +1204,9 @@ impl PageScriptHost {
             stylesheet_id,
         ) {
             self.request_realtime_rendering_opportunity();
-            let canceled_load_event_bindings =
-                unsafe { &mut *self.document_runtime }.invalidate_style_related_state(owner);
-            let changed_documents =
-                self.settle_revoked_stylesheet_loads(canceled_load_event_bindings);
             let host_ptr = self as *mut Self;
             unsafe { &mut *self.document_runtime }
-                .apply_inline_cssom_source_change_after_invalidation(host_ptr, owner);
-            for document in changed_documents {
-                self.stylesheet_blockers_changed(document, true);
-            }
+                .apply_inline_cssom_source_change(host_ptr, owner);
             return true;
         }
         if self.style_engine.refresh_linked_live_stylesheet_with_host(
