@@ -74,7 +74,15 @@ document.open();
 const opened = document.getElementById('old') === null;
 document.write('<p id="replacement">replacement</p>');
 document.close();
-opener.popupExternalOpenResult = JSON.stringify([kept, opened, document.getElementById('replacement') !== null]);
+const replacement = document.getElementById('replacement');
+let hits = 0;
+window.addEventListener('probe', () => ++hits);
+Promise.resolve().then(() => Promise.resolve()).then(() => {
+  document.write('');
+  window.dispatchEvent(new Event('probe'));
+  opener.popupExternalOpenResult = JSON.stringify([kept, opened, replacement !== null,
+    document.getElementById('replacement') === replacement, hits]);
+});
 "#,
                 ),
                 _ => panic!("unexpected popup request {request}"),
@@ -107,12 +115,30 @@ opener.popupExternalOpenResult = JSON.stringify([kept, opened, document.getEleme
         )
         .await;
         results.push(
-            vm.eval("popupExternalWindow.close(); popupExternalOpenResult")
-                .expect("read the popup external script result"),
+            vm.eval(
+                r#"
+(() => {
+  const popup = popupExternalWindow, d = popup.document;
+  const result = JSON.parse(popupExternalOpenResult);
+  d.write('<p id="later">later</p>');
+  result.push(d.getElementById('later') !== null && d.getElementById('replacement') === null);
+  d.close();
+  popup.close();
+  return JSON.stringify(result);
+})()
+"#,
+            )
+            .expect("read the popup external script result"),
         );
     }
     server.await.unwrap();
-    assert_eq!(results, ["[true,true,true]", "[true,true,true]"]);
+    assert_eq!(
+        results,
+        [
+            "[true,true,true,true,1,true]",
+            "[true,true,true,true,1,true]"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -194,6 +220,35 @@ fn popup_write_implicitly_opens_the_receiver_stream_once() {
     assert_eq!(
         result,
         r#"{"calls":["new-window"],"removed":true,"kept":true,"text":"firstsecond"}"#
+    );
+}
+
+#[test]
+fn popup_stream_methods_reject_an_element_receiver_without_erasing_listeners() {
+    let mut vm = new_storage_test_vm("https://popup-stream-receiver.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open(), d = w.document;
+  try {
+    const button = d.body.appendChild(d.createElement('button'));
+    let hits = 0;
+    button.addEventListener('probe', () => ++hits);
+    const errors = Array.from(['open', 'write', 'writeln', 'close'], name => {
+      try { d[name].call(button); return null; }
+      catch (error) { return error.name; }
+    });
+    button.dispatchEvent(new Event('probe'));
+    return JSON.stringify({errors, hits});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("popup stream methods should reject an element receiver");
+    assert_eq!(
+        result,
+        r#"{"errors":["TypeError","TypeError","TypeError","TypeError"],"hits":1}"#,
     );
 }
 

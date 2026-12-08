@@ -1,3 +1,5 @@
+use std::rc::{Rc, Weak};
+
 #[derive(Default)]
 // One queue per V8 isolate/Agent. Tasks may retain exact realm objects, but the
 // queue itself must not be hidden in any individual realm's runtime table.
@@ -8,6 +10,7 @@ pub(crate) struct AgentMicrotaskCheckpointTasks {
 enum AgentMicrotaskCheckpointTask {
     IndexedDbVersionChange(moli_indexeddb::sqlite::service::VersionChangeAcknowledgement),
     IndexedDbConnectionRequest(moli_indexeddb::ConnectionRequestLease),
+    ReleasePopupDestructiveWriteGuard(Rc<()>),
     DeactivateIndexedDbTransaction {
         context: v8::Global<v8::Context>,
         transaction: v8::Global<v8::Object>,
@@ -53,6 +56,18 @@ pub(in crate::context_bootstrap) fn defer_indexed_db_connection_request(
     );
 }
 
+pub(crate) fn ignore_popup_destructive_writes_until_checkpoint(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> Weak<()> {
+    let guard = Rc::new(());
+    let document_guard = Rc::downgrade(&guard);
+    enqueue_checkpoint_task(
+        scope,
+        AgentMicrotaskCheckpointTask::ReleasePopupDestructiveWriteGuard(guard),
+    );
+    document_guard
+}
+
 fn enqueue_checkpoint_task(scope: &mut v8::PinScope<'_, '_>, task: AgentMicrotaskCheckpointTask) {
     if scope.get_slot::<AgentMicrotaskCheckpointTasks>().is_none() {
         assert!(
@@ -80,6 +95,7 @@ pub(crate) fn run_end_of_microtask_checkpoint_tasks(scope: &mut v8::PinScope<'_,
         match task {
             AgentMicrotaskCheckpointTask::IndexedDbVersionChange(completion) => drop(completion),
             AgentMicrotaskCheckpointTask::IndexedDbConnectionRequest(request) => drop(request),
+            AgentMicrotaskCheckpointTask::ReleasePopupDestructiveWriteGuard(guard) => drop(guard),
             AgentMicrotaskCheckpointTask::DeactivateIndexedDbTransaction {
                 context,
                 transaction,

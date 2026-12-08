@@ -12,8 +12,9 @@ use crate::{
         SIMPLE_EVENT_TARGET_LISTENERS_SLOT, WINDOW_NAME_SLOT,
         apply_local_window_location_navigation, clear_simple_event_target_listeners,
         clear_simple_window_event_handler_values, dispatch_simple_event_target_event,
-        initialize_simple_event_target, install_navigation_bootstrap_entry_for_holder,
-        install_simple_window_event_handlers, install_storage_aliases_for_window,
+        ignore_popup_destructive_writes_until_checkpoint, initialize_simple_event_target,
+        install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
+        install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
         should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
@@ -33,6 +34,7 @@ use crate::{
             child_script_declared_global_names, object_has_own_named_property, set_object_slot,
             set_object_value,
         },
+        node::{node_is_document, node_runtime_and_handle_from_object_or_detached},
     },
     network::navigation::{NavigationInterception, NavigationMainResource},
     runtime::RendererPendingPopupActivation,
@@ -58,6 +60,7 @@ use moli_url::origin_ascii_serialization;
 use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
 use std::collections::{HashMap, HashSet};
+use std::rc::Weak;
 use url::Url;
 
 const LIGHTWEIGHT_POPUP_ID_SLOT: &str = "__lmLightweightPopupId";
@@ -355,7 +358,8 @@ struct LightweightPopupDocumentRecord {
     storage_scope: LightweightPopupStorageScope,
     wrapper: Option<v8::Global<v8::Object>>,
     handle: Option<DomHandle>,
-    script_write_state: Option<LightweightPopupScriptWriteState>,
+    parser_write_position: Option<LightweightPopupWritePosition>,
+    ignore_destructive_writes: Weak<()>,
     script_globals: HashMap<String, v8::Global<v8::Value>>,
     incomplete_child_frame_loads: HashSet<DomHandle>,
     pending_load_event: Option<LightweightPopupNavigationTaskToken>,
@@ -965,7 +969,8 @@ impl PageScriptHost {
                         storage_scope,
                         wrapper: None,
                         handle: None,
-                        script_write_state: None,
+                        parser_write_position: None,
+                        ignore_destructive_writes: Weak::new(),
                         script_globals: HashMap::new(),
                         incomplete_child_frame_loads: HashSet::new(),
                         pending_load_event: None,
@@ -2095,7 +2100,8 @@ impl PageScriptHost {
                     storage_scope: commit.storage_scope,
                     wrapper: None,
                     handle: None,
-                    script_write_state: None,
+                    parser_write_position: None,
+                    ignore_destructive_writes: Weak::new(),
                     script_globals: HashMap::new(),
                     incomplete_child_frame_loads: HashSet::new(),
                     pending_load_event: None,
@@ -3431,7 +3437,15 @@ impl PageScriptHost {
         else {
             return;
         };
-        let previous_write_state = record.script_write_state.replace(script.write_state);
+        let previous_position = record.parser_write_position;
+        if let LightweightPopupScriptWriteState::Parser(position) = script.write_state {
+            record.parser_write_position = Some(position);
+        } else if record.ignore_destructive_writes.strong_count() == 0 {
+            // The selected task's checkpoint owns the guard through all
+            // queued Promise reactions. The document only observes it.
+            record.ignore_destructive_writes =
+                ignore_popup_destructive_writes_until_checkpoint(scope);
+        }
         let result = self.execute_lightweight_popup_window_script_source(
             scope,
             popup_id,
@@ -3445,7 +3459,7 @@ impl PageScriptHost {
             .lightweight_popup_document_record_mut(popup_id)
             .filter(|record| record.owner == task.document_owner())
         {
-            record.script_write_state = previous_write_state;
+            record.parser_write_position = previous_position;
         }
         if let Err(error) = result {
             tracing::debug!(
@@ -4929,11 +4943,17 @@ fn lightweight_popup_document_handle_for_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let handle = crate::native_bridge::document::detached_native_handle_for_runtime(
+    let receiver = node_runtime_and_handle_from_object_or_detached(scope, document)
+        .ok()
+        .filter(|&(host_ptr, handle)| node_is_document(unsafe { &*host_ptr }, handle));
+    let Some((host_ptr, handle)) = receiver else {
+        throw_type_error(scope, "Illegal invocation");
+        return None;
+    };
+    let detached_handle = crate::native_bridge::document::detached_native_handle_for_runtime(
         scope, host_ptr, document,
     )?;
-    Some((host_ptr, handle))
+    (detached_handle == handle).then_some((host_ptr, handle))
 }
 
 fn lightweight_popup_script_write_state(
@@ -4941,8 +4961,14 @@ fn lightweight_popup_script_write_state(
     document: DomHandle,
 ) -> Option<LightweightPopupScriptWriteState> {
     let popup_id = host.lightweight_popup_id_for_document_handle(document)?;
-    host.lightweight_popup_document_record(popup_id)?
-        .script_write_state
+    let record = host.lightweight_popup_document_record(popup_id)?;
+    record
+        .parser_write_position
+        .map(LightweightPopupScriptWriteState::Parser)
+        .or_else(|| {
+            (record.ignore_destructive_writes.strong_count() != 0)
+                .then_some(LightweightPopupScriptWriteState::IgnoreDestructiveWrites)
+        })
 }
 
 fn lightweight_popup_document_write_session_active<'s>(
@@ -5088,7 +5114,10 @@ fn lightweight_popup_document_close_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_lightweight_popup_document_write_session(scope, args.this(), false);
+    let document = args.this();
+    if lightweight_popup_document_handle_for_callback(scope, document).is_some() {
+        set_lightweight_popup_document_write_session(scope, document, false);
+    }
     rv.set_undefined();
 }
 
