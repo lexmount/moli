@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::forms::InputType;
 use crate::native::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
 
 struct AttributeBeforeMutation {
@@ -406,6 +407,13 @@ impl DomHost {
             namespace.as_deref(),
             &local_name,
         );
+        let checked_radios = self.checked_radios_before_id_change(
+            handle,
+            namespace.as_deref(),
+            &local_name,
+            prior_value.as_deref(),
+            Some(value),
+        );
         let changed = self.dom.set_attribute(handle, name, value);
         if changed {
             self.preserve_select_size_selection(selected);
@@ -419,6 +427,7 @@ impl DomHost {
                 namespace.as_deref(),
                 &local_name,
             );
+            self.normalize_checked_radio_groups_after_form_owner_changes(&checked_radios);
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
@@ -502,14 +511,52 @@ impl DomHost {
     ) {
         let changes_named_lookup =
             lookup_name.eq_ignore_ascii_case("id") || lookup_name.eq_ignore_ascii_case("name");
-        if changes_named_lookup {
-            // Live lookup validates the current value in the monotonic candidate index.
+        if changes_named_lookup || (namespace.is_none() && local_name == "form") {
             self.record_named_index_candidate(handle);
         }
         self.record_attribute_mutation(handle, namespace, local_name);
         if changes_named_lookup {
             self.update_target_after_indicated_part_mutation(handle);
         }
+    }
+
+    fn checked_radios_before_id_change(
+        &self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        old_id: Option<&str>,
+        new_id: Option<&str>,
+    ) -> Vec<(DomHandle, Option<DomHandle>)> {
+        if namespace.is_some()
+            || local_name != "id"
+            || old_id == new_id
+            || !self.is_connected_to_document(handle)
+        {
+            return Vec::new();
+        }
+        let Some(root) = self.root_node_handle(handle) else {
+            return Vec::new();
+        };
+        let ids = old_id.into_iter().chain(new_id).filter(|id| !id.is_empty());
+        let mut radios = self
+            .input_handles_referencing_forms(ids)
+            .into_iter()
+            .filter(|&radio| self.root_node_handle(radio) == Some(root))
+            .filter(|&radio| {
+                self.node(radio)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| {
+                        element.input_type() == InputType::Radio && element.checked()
+                    })
+            })
+            .collect::<Vec<_>>();
+        radios
+            .sort_unstable_by(|&left, &right| self.compare_handles_in_document_order(left, right));
+        radios
+            .into_iter()
+            .map(|radio| (radio, self.form_control_owner(radio)))
+            .collect()
     }
 
     fn selected_option_before_select_size_change(
@@ -602,6 +649,13 @@ impl DomHost {
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let selected =
             self.selected_option_before_select_size_change(handle, namespace, local_name);
+        let checked_radios = self.checked_radios_before_id_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.as_deref(),
+            Some(value),
+        );
         let changed = self
             .dom
             .set_attribute_ns(handle, namespace, prefix, local_name, value);
@@ -611,6 +665,7 @@ impl DomHost {
             self.record_attribute_mutation_with_named_lookup(
                 handle, local_name, namespace, local_name,
             );
+            self.normalize_checked_radio_groups_after_form_owner_changes(&checked_radios);
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
@@ -742,11 +797,19 @@ impl DomHost {
         let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
         let selected =
             self.selected_option_before_select_size_change(handle, namespace, &local_name);
+        let checked_radios = self.checked_radios_before_id_change(
+            handle,
+            namespace,
+            &local_name,
+            prior_value.as_deref(),
+            None,
+        );
         let removed = self.dom.remove_attribute(handle, name);
         if removed {
             self.preserve_select_size_selection(selected);
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
             self.record_attribute_mutation_with_named_lookup(handle, name, namespace, &local_name);
+            self.normalize_checked_radio_groups_after_form_owner_changes(&checked_radios);
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
@@ -813,6 +876,13 @@ impl DomHost {
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let selected =
             self.selected_option_before_select_size_change(handle, namespace, local_name);
+        let checked_radios = self.checked_radios_before_id_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.as_deref(),
+            None,
+        );
         let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
         if removed {
             self.preserve_select_size_selection(selected);
@@ -820,6 +890,7 @@ impl DomHost {
             self.record_attribute_mutation_with_named_lookup(
                 handle, local_name, namespace, local_name,
             );
+            self.normalize_checked_radio_groups_after_form_owner_changes(&checked_radios);
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
