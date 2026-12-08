@@ -278,7 +278,7 @@ pub(super) fn reset_navigation_focus_if_unchanged<'s>(
         return;
     };
     clear_navigation_focus_reset_epoch(scope, navigation);
-    if unsafe { &*host_ptr }.focus_change_epoch() != expected_epoch {
+    if unsafe { &*host_ptr }.focus_change_prevents_navigation_reset(expected_epoch) {
         return;
     }
     update_focus(scope, host_ptr, None);

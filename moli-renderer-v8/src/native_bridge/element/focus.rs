@@ -499,7 +499,13 @@ pub(crate) fn update_focus(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) -> bool {
-    update_focus_with_selection(scope, runtime_ptr, next, FocusSelection::Initialize)
+    update_focus_with_selection(
+        scope,
+        runtime_ptr,
+        next,
+        FocusSelection::Initialize,
+        FocusChange::Ordinary,
+    )
 }
 
 #[cfg(feature = "devtools")]
@@ -510,7 +516,19 @@ pub(crate) fn update_focus_preserving_selection(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) {
-    update_focus_with_selection(scope, runtime_ptr, next, FocusSelection::Preserve);
+    update_focus_with_selection(
+        scope,
+        runtime_ptr,
+        next,
+        FocusSelection::Preserve,
+        FocusChange::Ordinary,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum FocusChange {
+    Ordinary,
+    Removal,
 }
 
 fn update_focus_with_selection(
@@ -518,6 +536,7 @@ fn update_focus_with_selection(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
     selection: FocusSelection,
+    change: FocusChange,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let previous = runtime.active_element_handle();
@@ -530,7 +549,7 @@ fn update_focus_with_selection(
         );
     }
     let destination = FocusDestination::element(runtime, next);
-    transition_focus(scope, runtime_ptr, previous, destination, selection)
+    transition_focus(scope, runtime_ptr, previous, destination, selection, change)
 }
 
 pub(crate) fn reset_focus_from_previous_handle(
@@ -553,6 +572,7 @@ pub(crate) fn reset_focus_from_previous_handle(
         Some(previous),
         destination,
         FocusSelection::Preserve,
+        FocusChange::Removal,
     );
 }
 
@@ -562,6 +582,7 @@ fn transition_focus(
     previous: Option<DomHandle>,
     destination: FocusDestination,
     selection: FocusSelection,
+    change: FocusChange,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let source_window = runtime.focused_window_endpoint();
@@ -580,7 +601,12 @@ fn transition_focus(
     // still owns that focused element. Its element blur then runs in that Window.
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
-    runtime.mark_focus_changed();
+    // Mark the transition before blur dispatch so that a listener that
+    // moves focus can record its own ordinary focus change.
+    match change {
+        FocusChange::Ordinary => runtime.mark_focus_changed(),
+        FocusChange::Removal => runtime.mark_focus_cleared_on_removal(),
+    }
     if window_before_blur {
         PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
         let runtime = unsafe { &*runtime_ptr };
@@ -1551,6 +1577,7 @@ pub(in crate::native_bridge) fn node_blur_callback<'s>(
                 runtime.active_element_handle(),
                 destination,
                 FocusSelection::Preserve,
+                FocusChange::Ordinary,
             );
         }
         rv.set_undefined();
