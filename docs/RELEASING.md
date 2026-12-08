@@ -41,6 +41,10 @@ release-regression binaries both invoke Cargo with `--release`, so they consume
 the same production profile. Normal development and unit-test builds retain
 their separate profiles and parallel code generation.
 
+The development and release profiles use `panic = "abort"`. A Rust panic
+terminates the process in those binaries. Cargo's test harness uses unwinding
+for tests that assert on panics.
+
 ## Prepare the release
 
 1. Update `version` in `moli/Cargo.toml` and refresh `Cargo.lock`.

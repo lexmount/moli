@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock};
 use std::thread;
 
@@ -124,9 +123,7 @@ impl RasterWorker {
 
     fn run(&self) {
         while let Some(job) = self.next_job() {
-            if catch_unwind(AssertUnwindSafe(job)).is_err() {
-                tracing::error!("raster job panicked");
-            }
+            job();
         }
     }
 }

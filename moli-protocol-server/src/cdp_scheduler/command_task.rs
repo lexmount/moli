@@ -93,29 +93,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panicked_wait_notifies_actor_and_releases_owned_resource() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (sender, mut receiver) = mpsc::unbounded_channel();
-                let (released, release_rx) = oneshot::channel();
-                let resource = ReleaseOnDrop(Some(released));
-                let _task = spawn_command_wait(
-                    identity(),
-                    async move {
-                        let _resource = resource;
-                        panic!("injected external wait failure");
-                    },
-                    &sender,
-                );
-                let completion: CommandWaitCompletion<()> = receiver.recv().await.unwrap();
-                assert_eq!(completion.result, Err(CommandWaitFailure::Panicked));
-                release_rx.await.unwrap();
-                assert!(receiver.try_recv().is_err());
-            })
-            .await;
-    }
-
-    #[tokio::test]
     async fn abort_before_first_poll_still_terminates_the_wait() {
         tokio::task::LocalSet::new()
             .run_until(async {

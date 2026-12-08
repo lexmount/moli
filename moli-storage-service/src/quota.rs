@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
 
@@ -105,13 +104,11 @@ impl StorageQuotaCoordinator {
                 return;
             };
             // A failed enqueue may immediately drop its reservation. Drain
-            // handoffs iteratively, including panicking completion callbacks.
-            let _ = catch_unwind(AssertUnwindSafe(|| {
-                ready(StorageQuotaReservation {
-                    coordinator: self.clone(),
-                    locator: Some(locator),
-                });
-            }));
+            // handoffs iteratively.
+            ready(StorageQuotaReservation {
+                coordinator: self.clone(),
+                locator: Some(locator),
+            });
         }
     }
 
@@ -305,15 +302,14 @@ mod tests {
     }
 
     #[test]
-    fn immediately_released_async_waiters_do_not_recurse_or_stall_after_a_panic() {
+    fn immediately_released_async_waiters_do_not_recurse_or_stall() {
         let coordinator = StorageQuotaCoordinator::default();
         let first = coordinator.reserve(&named_bucket(1));
         let completed = Arc::new(AtomicUsize::new(0));
-        for index in 0..10_000 {
+        for _ in 0..10_000 {
             let completed = completed.clone();
             coordinator.reserve_async(named_bucket(1), move |_guard| {
                 completed.fetch_add(1, Ordering::Relaxed);
-                assert_ne!(index, 5_000, "injected callback panic");
             });
         }
         drop(first);

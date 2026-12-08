@@ -1,4 +1,4 @@
-use std::{cell::RefCell, future::Future, panic::AssertUnwindSafe, rc::Rc};
+use std::{cell::RefCell, future::Future, rc::Rc};
 
 use anyhow::Result;
 use futures_util::{
@@ -39,7 +39,7 @@ pub(crate) struct CommandWorkflowContextReturn {
     slot: Rc<CommandContextSlot>,
     command_id: Option<u64>,
     session_id: Option<String>,
-    continuation: Option<Shared<LocalBoxFuture<'static, Result<(), OwnedProtocolWaitFailure>>>>,
+    continuation: Option<Shared<LocalBoxFuture<'static, ()>>>,
 }
 
 /// A complete business workflow, supervised by the existing command entry.
@@ -157,12 +157,7 @@ impl PreparedCommandWorkflow {
         // the command context and no independent task registry.
         scope.continuation = Some(
             async move {
-                AssertUnwindSafe(async move {
-                    drop((self.run)(context).await);
-                })
-                .catch_unwind()
-                .await
-                .map_err(|_| OwnedProtocolWaitFailure::Panicked)
+                drop((self.run)(context).await);
             }
             .boxed_local()
             .shared(),
@@ -440,26 +435,16 @@ impl PendingCommandWorkflowRecovery {
 
     pub async fn wait(mut self) -> CompletedCommandWorkflow {
         if let Some(run) = self.run.take() {
-            match AssertUnwindSafe(run).catch_unwind().await {
-                Ok(completed) => return completed,
-                Err(_) => {
-                    self.plan =
-                        CommandOutputPlan::error(-32000, OwnedProtocolWaitFailure::Panicked);
-                }
-            }
+            return run.await;
         }
-        let fallback = match self.scope.continuation.as_ref() {
-            Some(continuation) => match continuation.clone().await {
-                Ok(()) => self.plan,
-                Err(error) => CommandOutputPlan::error(-32000, error),
-            },
-            None => self.plan,
-        };
+        if let Some(continuation) = &self.scope.continuation {
+            continuation.clone().await;
+        }
         loop {
             let returned = self.scope.slot.returned.notified();
             let payload = self.scope.slot.payload.borrow_mut().take();
             if let Some(mut payload) = payload {
-                let plan = payload.terminal.take().unwrap_or(fallback);
+                let plan = payload.terminal.take().unwrap_or(self.plan);
                 for event in payload.context.take_deferred_command_events() {
                     payload.retained_output.push_background_event(event);
                 }
@@ -493,28 +478,15 @@ impl CompletedCommandWorkflow {
             .expect("completed context consumed once");
         *target = context;
         let mut plan = terminal.expect("completed workflow owns its terminal");
-        let mut completion_output = None;
-        if let Some(completion) = state_completion {
+        let completion_output = state_completion.map(|completion| {
             // The final operation may discover that its original owner has
             // retired and install the corresponding resource rollback. Keep
             // that new cleanup; only the preceding phase's authority ends here.
             let previous_cleanup = target.take_command_failure_cleanup();
-            match std::panic::catch_unwind(AssertUnwindSafe(|| {
-                completion(ProtocolWorkflowState::new(connection), target)
-            })) {
-                Ok(output) => {
-                    completion_output = Some(output);
-                }
-                Err(_) => {
-                    if let Some(cleanup) = previous_cleanup
-                        && target.command_failure_cleanup.borrow().is_none()
-                    {
-                        target.register_command_failure_cleanup(cleanup);
-                    }
-                    plan = CommandOutputPlan::error(-32000, OwnedProtocolWaitFailure::Panicked);
-                }
-            }
-        }
+            let output = completion(ProtocolWorkflowState::new(connection), target);
+            drop(previous_cleanup);
+            output
+        });
         plan.extend(retained_output);
         if let Some(output) = completion_output {
             plan.extend(output);
@@ -595,7 +567,9 @@ mod tests {
                     })
                     .unwrap();
                 held.await.unwrap();
-                assert_ne!(phase, 4, "injected failure after accepting a terminal");
+                if phase == 4 {
+                    return context.fail(CommandOutputPlan::error(-32000, "late failure"));
+                }
                 let mut tail = CommandOutputPlan::error(-32000, "late failure");
                 tail.push_background_event(BackgroundProtocolEvent::inspector_message(
                     json!({"method":"Tracing.tracingComplete","params":{}}),
@@ -693,68 +667,66 @@ mod tests {
 
     #[tokio::test]
     async fn discarded_workflow_result_retains_its_finite_owner_completion_once() {
-        for panic_in_completion in [false, true] {
-            let mut actor_context = CommandDispatchContext::default();
-            let calls = Rc::new(std::cell::Cell::new(0));
-            let applied = calls.clone();
-            let workflow = PreparedCommandWorkflow::new(move |mut context| async move {
-                let mut prefix = CommandOutputPlan::default();
-                prefix.push_background_event(BackgroundProtocolEvent::page_file_chooser_opened(
-                    None,
-                    "FRAME-finite-completion",
-                    "selectSingle",
-                    41,
+        let mut actor_context = CommandDispatchContext::default();
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let applied = calls.clone();
+        let workflow = PreparedCommandWorkflow::new(move |mut context| async move {
+            let mut prefix = CommandOutputPlan::default();
+            prefix.push_background_event(BackgroundProtocolEvent::page_file_chooser_opened(
+                None,
+                "FRAME-finite-completion",
+                "selectSingle",
+                41,
+                None,
+            ));
+            context.retain_output(prefix);
+            context.complete_in_owner_turn(CommandOutputPlan::success(), move |_, _| {
+                applied.set(applied.get() + 1);
+                let mut output = CommandOutputPlan::default();
+                output.push_background_event(BackgroundProtocolEvent::inspector_message(
+                    json!({
+                        "method": "Tracing.tracingComplete", "params": {}
+                    }),
                     None,
                 ));
-                context.retain_output(prefix);
-                context.complete_in_owner_turn(CommandOutputPlan::success(), move |_, _| {
-                    applied.set(applied.get() + 1);
-                    assert!(!panic_in_completion, "injected finite completion failure");
-                    let mut output = CommandOutputPlan::default();
-                    output.push_background_event(BackgroundProtocolEvent::inspector_message(
-                        json!({
-                            "method": "Tracing.tracingComplete", "params": {}
-                        }),
-                        None,
-                    ));
-                    output
-                })
-            });
-            let pending = workflow.start(&mut actor_context, Some(90), None);
-            let completed = pending.wait().await;
-            assert_eq!(
-                calls.get(),
-                0,
-                "waiting does not execute the final state operation"
-            );
-            drop(completed);
-            let Some(super::super::CommandFailureCleanup::Workflow(scope)) =
-                actor_context.take_command_failure_cleanup()
-            else {
-                panic!("the original command retains its completion authority");
-            };
-            let completed = scope
-                .recover(CommandOutputPlan::error(
-                    -32000,
-                    OwnedProtocolWaitFailure::Cancelled,
-                ))
-                .wait()
-                .await;
-            let plan = completed.finish(&mut CdpConnection::new(), &mut actor_context);
-            assert_eq!(calls.get(), 1);
-            let mut messages = Vec::new();
-            plan.emit_into(&mut messages, Some(90), None);
-            assert_eq!(
-                messages
-                    .iter()
-                    .filter(|message| message["id"] == 90)
-                    .count(),
-                1
-            );
-            assert_eq!(messages[0].get("error").is_some(), panic_in_completion);
-            assert_eq!(messages[1]["method"], "Page.fileChooserOpened");
-            assert_eq!(messages.len(), if panic_in_completion { 2 } else { 3 });
-        }
+                output
+            })
+        });
+        let pending = workflow.start(&mut actor_context, Some(90), None);
+        let completed = pending.wait().await;
+        assert_eq!(
+            calls.get(),
+            0,
+            "waiting does not execute the final state operation"
+        );
+        drop(completed);
+        let Some(super::super::CommandFailureCleanup::Workflow(scope)) =
+            actor_context.take_command_failure_cleanup()
+        else {
+            panic!("the original command retains its completion authority");
+        };
+        let completed = scope
+            .recover(CommandOutputPlan::error(
+                -32000,
+                OwnedProtocolWaitFailure::Cancelled,
+            ))
+            .wait()
+            .await;
+        let plan = completed.finish(&mut CdpConnection::new(), &mut actor_context);
+        assert_eq!(calls.get(), 1);
+        let mut messages = Vec::new();
+        plan.emit_into(&mut messages, Some(90), None);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message["id"] == 90)
+                .count(),
+            1
+        );
+        assert_eq!(messages[0]["result"], json!({}));
+        assert_eq!(messages[1]["method"], "Page.fileChooserOpened");
+        assert_eq!(messages[2]["method"], "Tracing.tracingComplete");
+        assert_eq!(messages.len(), 3);
     }
 
     #[tokio::test]
@@ -1018,23 +990,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admitted_workflow_panic_keeps_materialized_prefix_and_one_error() {
-        fn fail_after_materialization() {
-            panic!("controlled workflow failure after materialization");
-        }
+    async fn admitted_workflow_failure_keeps_materialized_prefix_and_one_error() {
         let mut actor_context = CommandDispatchContext::default();
         let workflow = PreparedCommandWorkflow::new(|mut context| async move {
             let mut prefix = CommandOutputPlan::default();
             prefix.push_background_event(BackgroundProtocolEvent::page_file_chooser_opened(
                 None,
-                "FRAME-panicked",
+                "FRAME-failed",
                 "selectSingle",
                 46,
-                Some("NODE-panicked".into()),
+                Some("NODE-failed".into()),
             ));
             context.retain_output(prefix);
-            fail_after_materialization();
-            context.complete(CommandOutputPlan::success())
+            context.fail(CommandOutputPlan::error(-32000, "workflow failed"))
         });
         let completed = workflow
             .start(&mut actor_context, Some(96), None)
@@ -1046,7 +1014,7 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0].clone().into_protocol_message()["error"]["message"],
-            OwnedProtocolWaitFailure::Panicked.message()
+            "workflow failed"
         );
         let (_, typed) = events[1].clone().into_parts();
         assert!(matches!(

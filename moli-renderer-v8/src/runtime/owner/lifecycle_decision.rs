@@ -76,22 +76,6 @@ fn capture_lifecycle_snapshot(
     })
 }
 
-fn invoke_lifecycle_decider(
-    decider: RendererLifecycleDecider,
-    snapshot: RendererLifecycleSnapshot,
-) -> Result<RendererLifecycleDecision> {
-    // A host panic must retire only this pending Page, not unwind the renderer
-    // owner lane. AssertUnwindSafe is appropriate because the one-shot decider is
-    // consumed regardless of its outcome and no reference escapes this call.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decider.decide(snapshot))) {
-        Ok(result) => result.context("page lifecycle decider failed"),
-        Err(payload) => {
-            let description = panic_payload_description(payload.as_ref());
-            anyhow::bail!("page lifecycle decider panicked: {description}")
-        }
-    }
-}
-
 fn lifecycle_navigation_timeout_error(
     snapshot: &RendererLifecycleSnapshot,
     navigation_grace_ms: u64,
@@ -103,14 +87,6 @@ fn lifecycle_navigation_timeout_error(
         "lifecycle target document `{}` returned {status} and did not start a successor navigation within the {navigation_grace_ms} ms grace period",
         snapshot.final_url
     )
-}
-
-fn panic_payload_description(payload: &(dyn std::any::Any + Send)) -> &str {
-    payload
-        .downcast_ref::<&'static str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("non-string panic payload")
 }
 
 impl RendererOwnerHandle {
@@ -139,7 +115,10 @@ impl RendererOwnerHandle {
             self.publish_renderer_output(output);
         }
 
-        let decision = match invoke_lifecycle_decider(decider, snapshot.clone()) {
+        let decision = match decider
+            .decide(snapshot.clone())
+            .context("page lifecycle decider failed")
+        {
             Ok(decision) => decision,
             Err(error) => return self.retire_failed_page_creation(token, error).await,
         };

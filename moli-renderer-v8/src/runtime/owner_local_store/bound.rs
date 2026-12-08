@@ -246,7 +246,7 @@ impl<E, R> Drop for EntryLocalTaskGuard<E, R> {
             let _ = reply_tx.send((
                 entry,
                 Err(anyhow!(
-                    "bound render-runtime owner-local local task panicked before restoring its page entry"
+                    "bound render-runtime owner-local local task ended before restoring its page entry"
                 )),
             ));
         }

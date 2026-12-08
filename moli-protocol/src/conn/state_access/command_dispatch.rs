@@ -232,31 +232,7 @@ impl PreparedProtocolCommand {
         let mut dispatch = CommandDispatchContext::new(response_flush);
         let (mut context, recovery) =
             CommandWorkflowContext::take_from(&mut dispatch, command_id, session_id.clone());
-        let admitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            start(conn, context.context_mut())
-        }));
-        let step = match admitted {
-            Ok(step) => step,
-            Err(_) => {
-                let response =
-                    CommandOutputPlan::error(-32000, crate::OwnedProtocolWaitFailure::Panicked);
-                match context.context_mut().take_command_failure_cleanup() {
-                    Some(cleanup) => conn.recover_command_output_cleanup(
-                        cleanup,
-                        response,
-                        command_id,
-                        session_id.as_deref(),
-                        context.context_mut(),
-                    ),
-                    None => conn.complete_with_output_plan(
-                        context.context_mut(),
-                        response,
-                        command_id,
-                        session_id.as_deref(),
-                    ),
-                }
-            }
-        };
+        let step = start(conn, context.context_mut());
         Self {
             pending: retain_step(conn, &mut context, step, None),
             context,

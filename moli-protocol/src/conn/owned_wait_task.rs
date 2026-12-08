@@ -1,21 +1,17 @@
 //! Supervision shared by command and browser-owner workflows.
 
-use std::{future::Future, marker::PhantomData, panic::AssertUnwindSafe};
-
-use futures_util::FutureExt;
+use std::{future::Future, marker::PhantomData};
 use tokio::task::JoinHandle;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{}", self.message())]
 pub enum OwnedProtocolWaitFailure {
-    Panicked,
     Cancelled,
 }
 
 impl OwnedProtocolWaitFailure {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Panicked => "CommandWaitPanicked",
             Self::Cancelled => "CommandWaitCancelled",
         }
     }
@@ -81,10 +77,6 @@ where
         result_type: PhantomData,
     };
     OwnedProtocolWaitTask(Some(tokio::task::spawn_local(async move {
-        let result = AssertUnwindSafe(wait)
-            .catch_unwind()
-            .await
-            .map_err(|_| OwnedProtocolWaitFailure::Panicked);
-        completion.finish(result);
+        completion.finish(Ok(wait.await));
     })))
 }

@@ -72,16 +72,13 @@ impl LivePageEntry {
             follow_count,
         }));
         tokio::task::spawn_local(async move {
-            use futures_util::FutureExt as _;
             let loaded = tokio::select! {
                 biased;
                 () = reply.closed() => {
                     cancel.cancel();
                     return;
                 }
-                result = std::panic::AssertUnwindSafe(fetch).catch_unwind() => {
-                    result.unwrap_or_else(|_| Err(anyhow!("background location navigation fetch panicked")))
-                }
+                result = fetch => result,
             };
             if reply.send(loaded).is_err()
                 || wakes
@@ -159,8 +156,8 @@ pub(in crate::runtime) struct LivePageNavigationFollowTurn {
 }
 
 /// Typed result of one checked-out navigation task. A task that ends before
-/// commit returns a live entry; a task that fails, panics, or is cancelled
-/// during replacement bootstrap returns the committed state explicitly.
+/// commit returns a live entry. Failure or interruption during replacement
+/// bootstrap returns the committed state explicitly.
 pub(in crate::runtime) enum LivePageNavigationFollowEntryAdvance {
     Live {
         entry: LivePageEntry,

@@ -257,11 +257,9 @@ async fn follow_navigation_grace_cannot_extend_fetch_timeout() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lifecycle_decider_error_and_panic_retire_only_pending_page() -> Result<()> {
+async fn lifecycle_decider_error_retires_only_pending_page() -> Result<()> {
     let browser = Browser::new(AppConfig::default())?;
 
-    // This exercises error isolation, not the fetch deadline. Leave enough
-    // time for the panic hook to print a backtrace under parallel test load.
     let error = browser
         .fetch_document_with_lifecycle_decider(
             Request::get("about:blank")?,
@@ -276,22 +274,7 @@ async fn lifecycle_decider_error_and_panic_retire_only_pending_page() -> Result<
         "error={error:#}"
     );
 
-    let error = browser
-        .fetch_document_with_lifecycle_decider(
-            Request::get("about:blank")?,
-            RenderedDomWaitUntil::Done,
-            Duration::from_secs(5),
-            |_| -> Result<RendererLifecycleDecision> { panic!("policy panic sentinel") },
-        )
-        .await
-        .expect_err("a decision panic must fail page creation without unwinding the owner");
-    assert!(
-        format!("{error:#}").contains("lifecycle decider panicked: policy panic sentinel"),
-        "error={error:#}"
-    );
-
-    // The panic is contained to the failed pending Page; the same renderer
-    // owner must remain usable for the next creation.
+    // The renderer owner can still create a Page after a decision error.
     let page = executable_page(
         browser
             .fetch_request_document_allow_http_error(Request::get("about:blank")?)

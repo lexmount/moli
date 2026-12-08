@@ -1480,7 +1480,7 @@ async fn committed_navigation_bootstrap_failure_retires_page_before_follow_settl
 async fn committed_navigation_bootstrap_panic_returns_committed_entry_to_owner() {
     assert_committed_navigation_bootstrap_injection_retires_page(
         "x-moli-test-panic-after-navigation-commit",
-        "local task panicked before restoring its page entry",
+        "local task ended before restoring its page entry",
     )
     .await;
 }
@@ -1489,7 +1489,7 @@ async fn committed_navigation_bootstrap_panic_returns_committed_entry_to_owner()
 async fn committed_navigation_source_detach_panic_returns_committed_entry_to_owner() {
     assert_committed_navigation_bootstrap_injection_retires_page(
         "x-moli-test-panic-after-source-detach",
-        "local task panicked before restoring its page entry",
+        "local task ended before restoring its page entry",
     )
     .await;
 }
@@ -1498,7 +1498,7 @@ async fn committed_navigation_source_detach_panic_returns_committed_entry_to_own
 async fn committed_navigation_source_retirement_panic_returns_committed_entry_to_owner() {
     assert_committed_navigation_bootstrap_injection_retires_page(
         "x-moli-test-panic-during-source-retirement",
-        "local task panicked before restoring its page entry",
+        "local task ended before restoring its page entry",
     )
     .await;
 }

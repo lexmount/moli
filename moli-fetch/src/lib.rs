@@ -98,8 +98,6 @@ pub use response::{
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;
-pub use runtime::{
-    FetchRuntimeIdentity, FetchRuntimeJoinReport, FetchRuntimeJoinStatus, FetchRuntimePanicReport,
-};
+pub use runtime::{FetchRuntimeIdentity, FetchRuntimeJoinReport, FetchRuntimeJoinStatus};
 pub use streaming_response::{StreamingHtmlResponse, StreamingRawResponse};
 pub use url_pattern::url_pattern_matches;

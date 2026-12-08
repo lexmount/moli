@@ -77,15 +77,14 @@ fn logical_connection_registration_follows_accepted_commands() {
 }
 
 #[test]
-fn a_panicked_database_rejects_queued_work_without_replay_and_other_databases_continue() {
+fn a_failed_blocking_task_rejects_queued_work_without_replay_and_other_databases_continue() {
     let mut service = Service::new(config()).unwrap();
     let client = open(&service, "failed", Location::Memory);
     initialize(&client);
     let connection = client.open_connection_for_test(Arc::new(|| {})).unwrap();
     let other = open(&service, "survivor", Location::Memory);
     let held = hold_database(&client);
-    let (sender, receiver) = mpsc::channel();
-    let failed = sender.clone();
+    let (failed, running_completion) = mpsc::channel();
     client
         .owner
         .submit::<()>(
@@ -98,6 +97,7 @@ fn a_panicked_database_rejects_queued_work_without_replay_and_other_databases_co
             },
         )
         .unwrap();
+    let (sender, receiver) = mpsc::channel();
     let executed = Arc::new(AtomicUsize::new(0));
     for _ in 0..3 {
         let count = executed.clone();
@@ -117,14 +117,20 @@ fn a_panicked_database_rejects_queued_work_without_replay_and_other_databases_co
     }
     drop(sender);
     drop(held);
-    for _ in 0..4 {
-        assert!(
-            receiver
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-                .is_err()
-        );
+    assert!(matches!(
+        running_completion.recv_timeout(Duration::from_secs(10)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    for _ in 0..3 {
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Err(IndexedDbError::Io(_))
+        ));
     }
+    assert!(matches!(
+        receiver.recv_timeout(Duration::from_secs(10)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
     assert_eq!(executed.load(Ordering::Relaxed), 0);
     assert!(client.is_retired());
     assert!(connection.is_forced_closed());

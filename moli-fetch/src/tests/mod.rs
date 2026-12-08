@@ -6233,23 +6233,20 @@ fn fetch_runtime_starts_streaming_html_and_fetch_without_waiting_for_h2_reuse() 
 }
 
 #[test]
-fn fetch_client_recovers_after_runtime_owner_panic() -> Result<()> {
+fn fetch_client_keeps_serving_requests_after_cancellation() -> Result<()> {
     let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("hit-1")]);
     let client = FetchClient::new(&FetchConfig::default(), new_shared_browser_cookie_store());
-    let panic_request = Request::new(
-        "GET",
-        &server.url(),
-        None,
-        vec![("x-moli-test-panic".to_owned(), "runtime-worker".to_owned())],
-    )?;
-
-    let panic_error = fetch_response_for_test(&client, panic_request)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        panic_error.contains("fetch runtime owner panicked while handling GET"),
-        "unexpected panic error: {panic_error}"
-    );
+    let cancel = FetchCancelHandle::new();
+    cancel.cancel();
+    let (cancelled_tx, cancelled_rx) = std_mpsc::channel();
+    client.fetch_with_cancel_callback(Request::get(&server.url())?, cancel, move |result| {
+        let _ = cancelled_tx.send(result);
+    })?;
+    let error = cancelled_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("cancelled request should complete")
+        .expect_err("the request was cancelled before it joined the fetch queue");
+    assert!(error.is::<crate::FetchCancelled>(), "{error:#}");
 
     let follow_up_client = client.clone();
     let follow_up_url = server.url();
@@ -6480,65 +6477,24 @@ fn concurrent_request_handles_can_request_shutdown_before_external_join() {
 }
 
 #[test]
-fn fetch_runtime_owner_panic_returns_payload_and_identity_and_other_owners_still_join() {
-    let mut panicking_owner =
+fn fetch_runtime_join_is_idempotent_and_reports_exact_identity() {
+    let mut first_owner =
         FetchRuntimeOwner::new(&FetchConfig::default(), new_shared_browser_cookie_store());
-    let healthy_owner =
+    let second_owner =
         FetchRuntimeOwner::new(&FetchConfig::default(), new_shared_browser_cookie_store());
-    let panic_log_count = panicking_owner.panic_log_count_for_testing();
 
-    panicking_owner.panic_owner_for_testing();
-    let report = panicking_owner.join();
-    assert_eq!(report, panicking_owner.join(), "join must be idempotent");
+    let report = first_owner.join();
+    assert_eq!(report, first_owner.join(), "join must be idempotent");
     assert_eq!(report.identity().thread_name(), "lm-fetch-semantics");
     assert!(!report.identity().thread_id().is_empty());
-    let FetchRuntimeJoinStatus::Panicked(panic) = report.status() else {
-        panic!("expected the deterministic owner panic, got {report:?}");
-    };
-    assert_eq!(panic.payload(), "deterministic fetch runtime panic");
-    assert_eq!(
-        panic_log_count.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "explicit join leaves panic logging to Drop"
-    );
+    assert_eq!(report.status(), &FetchRuntimeJoinStatus::Clean);
 
-    let healthy_report = healthy_owner.shutdown();
-    assert!(healthy_report.is_clean());
+    let second_report = second_owner.shutdown();
+    assert!(second_report.is_clean());
     assert_ne!(
         report.identity().runtime_id(),
-        healthy_report.identity().runtime_id(),
+        second_report.identity().runtime_id(),
         "join reports must identify the exact runtime"
-    );
-
-    drop(panicking_owner);
-    assert_eq!(
-        panic_log_count.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "one owner panic must be logged exactly once"
-    );
-}
-
-#[test]
-fn panicking_fetch_runtime_owner_drop_does_not_replace_an_outer_unwind() {
-    let runtime =
-        FetchRuntimeOwner::new(&FetchConfig::default(), new_shared_browser_cookie_store());
-    let panic_log_count = runtime.panic_log_count_for_testing();
-
-    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        runtime.panic_owner_for_testing();
-        panic!("outer unwind sentinel");
-    }));
-
-    let payload = unwind.expect_err("the outer panic should remain observable");
-    assert_eq!(
-        payload.downcast_ref::<&'static str>().copied(),
-        Some("outer unwind sentinel"),
-        "Drop join must not replace the original panic"
-    );
-    assert_eq!(
-        panic_log_count.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "Drop during unwind must log the owner panic once without panicking"
     );
 }
 

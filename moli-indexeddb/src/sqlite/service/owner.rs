@@ -1,6 +1,5 @@
 //! A database owns its state, not a thread. One mailbox serializes all access.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::*;
@@ -36,7 +35,7 @@ pub(super) struct DatabaseOwner {
 }
 
 trait Job: Send {
-    fn execute(self: Box<Self>, owner: &mut DatabaseOwner) -> bool;
+    fn execute(self: Box<Self>, owner: &mut DatabaseOwner);
     fn reject(self: Box<Self>, error: IndexedDbError);
 }
 
@@ -50,28 +49,17 @@ where
     F: FnOnce(&mut DatabaseOwner) -> Result<T, IndexedDbError> + Send,
     C: FnOnce(Result<T, IndexedDbError>) + Send,
 {
-    fn execute(self: Box<Self>, owner: &mut DatabaseOwner) -> bool {
+    fn execute(self: Box<Self>, owner: &mut DatabaseOwner) {
         let Self { run, completion } = *self;
-        let mut failed = false;
-        let result = match catch_unwind(AssertUnwindSafe(|| run(owner))) {
-            Ok(result) => result,
-            Err(_) => {
-                failed = true;
-                Err(owner.fail("IndexedDB database command panicked"))
-            }
-        };
+        let result = run(owner);
         if let Some(entry) = owner.entry.as_mut() {
             entry.update_idle(Instant::now());
         }
-        if catch_unwind(AssertUnwindSafe(|| completion(result))).is_err() {
-            owner.fail("IndexedDB completion callback panicked");
-            failed = true;
-        }
-        failed
+        completion(result);
     }
 
     fn reject(self: Box<Self>, error: IndexedDbError) {
-        let _ = catch_unwind(AssertUnwindSafe(|| (self.completion)(Err(error))));
+        (self.completion)(Err(error));
     }
 }
 
@@ -181,14 +169,6 @@ impl DatabaseOwner {
         }
         result
     }
-
-    fn fail(&mut self, message: &str) -> IndexedDbError {
-        let error = IndexedDbError::Io(message.into());
-        *self.state.failure.lock() = Some(error.clone());
-        self.terminal_failure.get_or_insert(error.clone());
-        let _ = catch_unwind(AssertUnwindSafe(|| self.close()));
-        error
-    }
 }
 
 async fn run(
@@ -227,19 +207,16 @@ async fn run(
         };
         let result = runtime
             .blocking(move || {
-                let stop = match catch_unwind(AssertUnwindSafe(|| match message {
-                    Message::Run(job) => job.execute(&mut database) || database.entry.is_none(),
+                let stop = match message {
+                    Message::Run(job) => {
+                        job.execute(&mut database);
+                        database.entry.is_none()
+                    }
                     Message::Maintain { .. } => {
                         unreachable!("maintenance was resolved before blocking")
                     }
                     Message::Stop => {
                         let _ = database.close();
-                        true
-                    }
-                })) {
-                    Ok(stop) => stop,
-                    Err(_) => {
-                        database.fail("IndexedDB owner cleanup panicked");
                         true
                     }
                 };
@@ -254,8 +231,7 @@ async fn run(
                 }
             }
             Err(error) => {
-                // Command and callback panics are caught on the blocking
-                // worker. A JoinError is terminal too; never replay a command.
+                // A failed blocking task is terminal for this database owner.
                 let failure = IndexedDbError::Io(error.to_string());
                 let failed = failure.clone();
                 let _ = runtime
@@ -289,9 +265,7 @@ async fn run(
     let result = if database.entry.is_some() {
         runtime
             .blocking(move || {
-                if catch_unwind(AssertUnwindSafe(|| database.close())).is_err() {
-                    database.fail("IndexedDB owner cleanup panicked");
-                }
+                let _ = database.close();
                 database.terminal_failure.map_or(Ok(()), Err)
             })
             .await
