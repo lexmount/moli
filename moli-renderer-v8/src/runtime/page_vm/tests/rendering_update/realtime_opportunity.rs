@@ -396,6 +396,69 @@ fn realtime_opportunity_keeps_cadence_skips_missed_ticks_and_stops_when_idle() {
     });
 }
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn realtime_opportunity_consumes_successive_video_demands() {
+    run_page_vm_large_stack_async_test("realtime-video-cadence", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-video-cadence").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let period = std::time::Duration::from_nanos(16_666_667);
+        let start = std::time::Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        page.vm_mut()
+            .eval("requestAnimationFrame(() => {})")
+            .unwrap();
+        let mut last = start + period;
+        host.borrow().set_realtime_opportunity_clock_for_test(last);
+        run_opportunity(&mut page, &loader).await.unwrap();
+
+        for delay in [10, 10, 20] {
+            let now = last + std::time::Duration::from_millis(delay);
+            host.borrow().set_realtime_opportunity_clock_for_test(now);
+            host.borrow().request_realtime_video_frame();
+            let expected = now.max(last + period);
+            assert_eq!(
+                page.next_rendering_opportunity_deadline_for_test(),
+                Some(expected)
+            );
+            host.borrow()
+                .set_realtime_opportunity_clock_for_test(expected);
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert!(host.borrow().realtime_frame_is_idle_for_test());
+            assert!(
+                page.next_rendering_opportunity_deadline_for_test()
+                    .is_none()
+            );
+            last = expected;
+        }
+
+        let now = last + std::time::Duration::from_millis(5);
+        host.borrow().set_realtime_opportunity_clock_for_test(now);
+        page.vm_mut()
+            .eval("requestAnimationFrame(() => {})")
+            .unwrap();
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(now + period)
+        );
+        host.borrow()
+            .set_realtime_opportunity_clock_for_test(now + period);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert!(host.borrow().realtime_frame_is_idle_for_test());
+    });
+}
+
 #[test]
 fn realtime_opportunity_coalesces_changes_and_updates_layout_without_capture() {
     run_page_vm_large_stack_async_test("realtime-opportunity-coalesce", || async move {

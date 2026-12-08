@@ -620,7 +620,7 @@ impl PageScriptHost {
         if intrinsic_changed {
             self.note_realtime_document_layout_input_change(document);
         } else {
-            self.request_realtime_rendering_opportunity();
+            self.request_realtime_video_frame();
         }
     }
 
