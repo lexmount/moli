@@ -24,8 +24,8 @@ pub use iir::{
 pub use oscillator::{Oscillator, Waveform};
 pub use param::{AutomationEvent, AutomationKind, Param};
 pub use render::{
-    ChannelMode, Channels, MAX_PCM_SAMPLES, Node, Observation, Processor, RenderError,
-    RenderFrames, Rendered, render,
+    ChannelMode, Channels, InputConnection, MAX_PCM_SAMPLES, Node, Observation, Processor,
+    RenderError, RenderFrames, Rendered, render,
 };
 
 pub use render::MAX_PCM_BYTES;

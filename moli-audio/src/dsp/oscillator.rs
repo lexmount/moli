@@ -57,6 +57,10 @@ impl Oscillator {
         self.detune.begin_quantum(frame);
     }
 
+    pub(super) fn is_playing(&self, start: usize, end: usize) -> bool {
+        self.first < end && self.end > start
+    }
+
     pub(super) fn parameter_values(&self) -> [f32; 2] {
         [self.frequency.current_value(), self.detune.current_value()]
     }
