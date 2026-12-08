@@ -169,6 +169,7 @@ pub struct ElementControlState {
     media_playback_rate: Option<f64>,
     media_current_src: Option<Box<str>>,
     media_current_time: Option<f64>,
+    media_default_start_position: Option<f64>,
     media_ready_state: Option<u32>,
     media_network_state: Option<u32>,
     media_error_code: Option<u32>,
@@ -337,6 +338,7 @@ impl ElementControlState {
             state.media_seeking = Some(false);
             state.media_playback_rate = Some(1.0);
             state.media_current_time = Some(0.0);
+            state.media_default_start_position = Some(0.0);
             state.media_ready_state = Some(0);
             state.media_network_state = Some(0);
             state.media_error_code = None;
@@ -492,6 +494,10 @@ impl ElementControlState {
         if self.media_current_src() != selected_url {
             self.media_current_src = (!selected_url.is_empty()).then(|| selected_url.into());
         }
+    }
+
+    pub fn media_default_start_position(&self) -> Option<f64> {
+        self.media_default_start_position
     }
 
     pub fn media_ready_state(&self) -> Option<u32> {
@@ -858,6 +864,14 @@ impl ElementControlState {
             return false;
         }
         self.media_current_time = Some(current_time);
+        true
+    }
+
+    pub fn set_media_default_start_position(&mut self, position: f64) -> bool {
+        if self.media_default_start_position == Some(position) {
+            return false;
+        }
+        self.media_default_start_position = Some(position);
         true
     }
 

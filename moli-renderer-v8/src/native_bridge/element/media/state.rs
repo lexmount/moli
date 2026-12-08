@@ -1,5 +1,6 @@
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{Element, Node};
+use crate::native_bridge::PageScriptHost;
 use crate::util::{get_private_value, set_private_value};
 use crate::webidl;
 
@@ -241,12 +242,15 @@ pub(in crate::native_bridge) fn media_current_time_getter_function<'s>(
         rv.set(v8::Number::new(scope, 0.0).into());
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(Element::media_current_time)
-        .unwrap_or(0.0);
+    let host = unsafe { &*runtime_ptr };
+    let element = host.dom_host().node(handle).and_then(Node::as_element);
+    if let Some(element) = element
+        && element.media_ready_state() == 0
+    {
+        rv.set(v8::Number::new(scope, element.media_default_start_position()).into());
+        return;
+    }
+    let value = element.map_or(0.0, Element::media_current_time);
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
@@ -272,6 +276,27 @@ pub(in crate::native_bridge) fn media_current_time_setter_function<'s>(
     let Some(number) = media_double_value(scope, args.get(0), "currentTime") else {
         return;
     };
+    if unsafe { &*runtime_ptr }
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_some_and(|element| element.media_ready_state() == 0)
+    {
+        unsafe { &mut *runtime_ptr }
+            .dom_host_mut()
+            .set_media_default_start_position(handle, number);
+    } else {
+        seek_media_to(scope, runtime_ptr, handle, number);
+    }
+    rv.set_undefined();
+}
+
+pub(super) fn seek_media_to(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    number: f64,
+) {
     let number = number.max(0.0);
     #[cfg(all(
         feature = "media-ext",
@@ -293,7 +318,6 @@ pub(in crate::native_bridge) fn media_current_time_setter_function<'s>(
     if changed {
         schedule_media_seek_completion(scope, runtime_ptr, handle);
     }
-    rv.set_undefined();
 }
 
 fn schedule_media_seek_completion(
