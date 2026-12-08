@@ -8,7 +8,9 @@ use crate::live_stylesheet::{
     MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS, MAX_DATA_STYLESHEET_IMPORT_URL_BYTES,
     decode_data_stylesheet,
 };
-use crate::stylesheet_blocking::{StylesheetFetchOptions, StylesheetFetcher};
+use crate::stylesheet_blocking::{
+    StylesheetFetchOptions, StylesheetFetcher, StylesheetImportRequests,
+};
 use futures_util::future::{BoxFuture, join_all};
 use moli_css_parse::stylesheet_import_url_identity as import_url_identity;
 use style::context::QuirksMode;
@@ -93,8 +95,9 @@ pub(crate) fn fetch_complete_stylesheet_import_graph(
     stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
     document_url: Url,
     urls: Vec<Url>,
+    requests: StylesheetImportRequests,
 ) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
-    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, urls, None)
+    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, urls, None, Some(requests))
 }
 
 pub(super) fn stylesheet_import_readiness(
@@ -115,6 +118,7 @@ pub(super) fn fetch_stylesheet_import_graph(
     document_url: Url,
     urls: Vec<Url>,
     root: Option<&crate::stylesheet_blocking::StylesheetFetch>,
+    requests: Option<StylesheetImportRequests>,
 ) -> impl Future<Output = crate::stylesheet_blocking::StylesheetImportGraphFetchResult> + Send {
     let (mut successful, urls) =
         match stylesheet_import_readiness(stylesheet_fetcher.csp_context().is_some(), urls) {
@@ -140,6 +144,7 @@ pub(super) fn fetch_stylesheet_import_graph(
         &document_url,
         import_graph.take_pending(),
         &mut data_expansions,
+        requests.as_ref(),
     );
     async move {
         let mut pending_results = join_all(initial_requests).await;
@@ -164,6 +169,7 @@ pub(super) fn fetch_stylesheet_import_graph(
                 &document_url,
                 import_graph.take_pending(),
                 &mut data_expansions,
+                requests.as_ref(),
             ))
             .await;
         }
@@ -179,34 +185,48 @@ fn prepare_import_requests(
     document_url: &Url,
     urls: Vec<Url>,
     data_expansions: &mut usize,
+    requests: Option<&StylesheetImportRequests>,
 ) -> Vec<BoxFuture<'static, crate::stylesheet_blocking::StylesheetImportNetworkResult>> {
     urls.into_iter()
         .map(|url| -> BoxFuture<'static, _> {
-            let started = moli_time::unix_epoch_millis();
-            let terminal: BoxFuture<'static, _> = if url.scheme() == "data" {
+            let expansion = (url.scheme() == "data").then(|| {
                 *data_expansions += 1;
-                Box::pin(std::future::ready(fetch_data_stylesheet_import(
-                    fetcher,
-                    &url,
-                    *data_expansions,
-                )))
-            } else {
-                fetcher
-                    .clone()
-                    .with_request_initiator_type(crate::types::SubresourceRequestInitiatorType::Css)
-                    .fetch_stylesheet_resource(
-                        document_url.clone(),
-                        url.clone(),
-                        StylesheetFetchOptions::default(),
+                *data_expansions
+            });
+            let start_request = |url: Url| -> BoxFuture<'static, _> {
+                let started = moli_time::unix_epoch_millis();
+                let terminal: BoxFuture<'static, _> = if let Some(expansion) = expansion {
+                    Box::pin(std::future::ready(fetch_data_stylesheet_import(
+                        fetcher, &url, expansion,
+                    )))
+                } else {
+                    fetcher
+                        .clone()
+                        .with_request_initiator_type(
+                            crate::types::SubresourceRequestInitiatorType::Css,
+                        )
+                        .fetch_stylesheet_resource(
+                            document_url.clone(),
+                            url.clone(),
+                            StylesheetFetchOptions::default(),
+                        )
+                };
+                Box::pin(async move {
+                    crate::stylesheet_blocking::StylesheetImportNetworkResult::new(
+                        url,
+                        started,
+                        terminal.await,
                     )
+                })
             };
-            Box::pin(async move {
-                crate::stylesheet_blocking::StylesheetImportNetworkResult::new(
-                    url,
-                    started,
-                    terminal.await,
-                )
-            })
+            // The data expansion budget applies independently to each graph.
+            if let Some(requests) = requests
+                && expansion.is_none_or(|count| count <= MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS)
+            {
+                Box::pin(requests.get_or_start(url, start_request))
+            } else {
+                start_request(url)
+            }
         })
         .collect()
 }

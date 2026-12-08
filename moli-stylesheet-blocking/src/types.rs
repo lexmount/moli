@@ -1,5 +1,12 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use moli_dom::NodeId;
 use parking_lot::Mutex;
 use url::Url;
@@ -113,6 +120,16 @@ pub(crate) enum StylesheetBlockingResource {
     },
 }
 
+impl StylesheetBlockingResource {
+    pub(crate) fn pending_style_imports(fetch: Arc<StylesheetImportFetch>) -> Self {
+        Self::StyleImports {
+            fetch,
+            status: StylesheetBlockingStatus::Pending,
+            completed_graph: None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StylesheetImportKey {
     pub(crate) resource_scope: u64,
@@ -120,10 +137,48 @@ pub(crate) struct StylesheetImportKey {
     pub(crate) url_identities: Vec<Url>,
 }
 
-#[derive(Debug)]
+impl StylesheetImportKey {
+    pub(crate) fn new(
+        resource_scope: u64,
+        operation: &StylesheetBlockingOperation,
+        urls: &[Url],
+    ) -> Self {
+        Self {
+            resource_scope,
+            document_url: operation.document_url().clone(),
+            url_identities: urls
+                .iter()
+                .map(moli_css_parse::stylesheet_import_url_identity)
+                .collect(),
+        }
+    }
+}
+
 pub(crate) struct StylesheetImportFetch {
     pub(crate) key: Arc<StylesheetImportKey>,
     pub(crate) finished: AtomicBool,
+    pub(crate) requests: Mutex<Option<StylesheetImportRequests>>,
+}
+
+type SharedImportRequest = Shared<BoxFuture<'static, StylesheetImportNetworkResult>>;
+
+/// Share transfers between revisions of one pending inline import graph.
+/// Each revision waits for the requests reachable from its own roots.
+#[derive(Clone, Default)]
+pub struct StylesheetImportRequests(Arc<Mutex<HashMap<Url, SharedImportRequest>>>);
+
+impl StylesheetImportRequests {
+    pub fn get_or_start(
+        &self,
+        url: Url,
+        start: impl FnOnce(Url) -> BoxFuture<'static, StylesheetImportNetworkResult>,
+    ) -> SharedImportRequest {
+        self.0
+            .lock()
+            .entry(moli_css_parse::stylesheet_import_url_identity(&url))
+            .or_insert_with(|| start(url).shared())
+            .clone()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +259,7 @@ pub struct StylesheetImportNetworkResult {
     pub(crate) start_unix_millis: f64,
     pub(crate) terminal: StylesheetFetchTerminal,
     parsed_stylesheet: Option<StylesheetImportParsedResponse>,
+    observed: Arc<AtomicBool>,
 }
 
 impl StylesheetImportNetworkResult {
@@ -217,6 +273,7 @@ impl StylesheetImportNetworkResult {
             start_unix_millis,
             terminal,
             parsed_stylesheet: None,
+            observed: Arc::default(),
         }
     }
 
@@ -238,6 +295,10 @@ impl StylesheetImportNetworkResult {
 
     pub fn terminal(&self) -> &StylesheetFetchTerminal {
         &self.terminal
+    }
+
+    pub(crate) fn claim_physical_observation(&self) -> bool {
+        !self.observed.swap(true, Ordering::Relaxed)
     }
 
     pub fn into_parts(self) -> (Url, f64, StylesheetFetchTerminal) {

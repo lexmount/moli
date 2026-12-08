@@ -488,6 +488,7 @@ async fn page_vm_child_parser_style_contents_rebind_the_import_blocker() {
 #[tokio::test]
 async fn page_vm_child_parser_duplicate_stylesheet_imports_keep_blocking() {
     child_parser_edits_held_inline_stylesheet(
+        &["/held.css"],
         "held.textContent = '@import url(/held.css); @import url(/held.css);';",
         "/held.css|/held.css",
     )
@@ -497,6 +498,7 @@ async fn page_vm_child_parser_duplicate_stylesheet_imports_keep_blocking() {
 #[tokio::test]
 async fn page_vm_child_parser_stylesheet_import_fragments_share_the_held_request() {
     child_parser_edits_held_inline_stylesheet(
+        &["/held.css"],
         "held.textContent = '@import url(/held.css#one); @import url(/held.css#two);';",
         "/held.css|/held.css",
     )
@@ -506,30 +508,53 @@ async fn page_vm_child_parser_stylesheet_import_fragments_share_the_held_request
 #[tokio::test]
 async fn page_vm_child_parser_cssom_rule_insertion_keeps_stylesheet_import_blocking() {
     child_parser_edits_held_inline_stylesheet(
+        &["/held.css"],
         "held.sheet.insertRule('body { color: red; }', 1);",
         "/held.css|red",
     )
     .await;
 }
 
+#[tokio::test]
+async fn page_vm_child_parser_cssom_deleting_an_import_keeps_the_remaining_stylesheet_blocker() {
+    child_parser_edits_held_inline_stylesheet(
+        &["/held.css", "/removed.css"],
+        "held.sheet.deleteRule(1);",
+        "/held.css",
+    )
+    .await;
+}
+
 async fn child_parser_edits_held_inline_stylesheet(
+    import_paths: &'static [&'static str],
     mutation: &'static str,
     expected_rules: &'static str,
 ) {
     run_page_vm_async_test(async move {
-        let (url, mut gates, server) = hold_child_responses(&["/held.css"]).await;
-        let HeldChildResponse { request, release } = gates.pop().unwrap();
+        let (url, gates, server) = hold_child_responses(import_paths).await;
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
         let local_executor = page_vm.local_executor.clone();
 
         local_executor
             .run(async move {
-                start_child_with_held_stylesheet(&mut page_vm, HELD_INLINE_STYLESHEET).await?;
-                tokio::time::timeout(Duration::from_secs(10), request)
-                    .await
-                    .expect("the original import must be pending")
-                    .unwrap();
+                let imports: String = import_paths
+                    .iter()
+                    .map(|path| format!("@import url(\"{path}\");"))
+                    .collect();
+                start_child_with_held_stylesheet(
+                    &mut page_vm,
+                    &format!(r#"<style id="held">{imports}</style>"#),
+                )
+                .await?;
+                let mut releases = Vec::new();
+                for HeldChildResponse { request, release } in gates {
+                    tokio::time::timeout(Duration::from_secs(10), request)
+                        .await
+                        .expect("the original import must be pending")
+                        .unwrap();
+                    releases.push(release);
+                }
                 assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
 
                 page_vm.vm_mut().eval(&format!(
@@ -552,7 +577,8 @@ globalThis.styleEvents = [];
                 assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
                 assert_eq!(page_vm.vm_mut().eval("styleEvents.length")?, "0");
 
-                release.send(true).unwrap();
+                let mut releases = releases.into_iter();
+                releases.next().unwrap().send(true).unwrap();
                 apply_stylesheet_networking_task(&mut page_vm).await?;
                 run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                     &mut page_vm,
@@ -573,6 +599,10 @@ Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule
                     expected_rules
                 );
                 dispatch_stylesheet_event(&mut page_vm, &loader, true).await?;
+                for release in releases {
+                    release.send(true).unwrap();
+                    apply_stylesheet_networking_task(&mut page_vm).await?;
+                }
                 assert!(
                     !page_vm
                         .run_exact_selected_page_task_for_test(
@@ -582,11 +612,14 @@ Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule
                         .await?
                 );
                 assert_eq!(page_vm.vm_mut().eval("styleEvents.join(',')")?, "load");
+                assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
                 Ok::<_, anyhow::Error>(())
             })
             .await
             .unwrap();
-        assert_eq!(server.finish().await, ["/held.css"]);
+        let mut requested_paths = server.finish().await;
+        requested_paths.sort();
+        assert_eq!(requested_paths, import_paths);
     })
     .await;
 }

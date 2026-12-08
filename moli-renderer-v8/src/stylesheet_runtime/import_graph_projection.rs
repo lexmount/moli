@@ -22,6 +22,7 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
             document_url,
             urls,
             linked_root,
+            None,
         )
         .await,
     );

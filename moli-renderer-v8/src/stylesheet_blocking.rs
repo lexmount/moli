@@ -17,8 +17,8 @@ pub(crate) use moli_stylesheet_blocking::{
     StylesheetBlockingOperation, StylesheetBlockingReadView, StylesheetBlockingState,
     StylesheetBlockingStatus, StylesheetCompletion, StylesheetElementRead, StylesheetFetch,
     StylesheetFetchIdentity, StylesheetFetchOptions, StylesheetFetchTerminal, StylesheetFetcher,
-    StylesheetImportGraphFetchResult, StylesheetImportNetworkResult, StylesheetPhysicalOutcome,
-    StylesheetResourceKey,
+    StylesheetImportGraphFetchResult, StylesheetImportNetworkResult, StylesheetImportRequests,
+    StylesheetPhysicalOutcome, StylesheetResourceKey,
     collect_document_owned_blocking_stylesheet_discovery_inputs_before_in_view,
     collect_document_owned_blocking_stylesheets,
     collect_document_owned_blocking_stylesheets_before_in_view, connected_preload_like_link_url,
@@ -224,6 +224,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         &self,
         document_url: Url,
         urls: Vec<Url>,
+        requests: StylesheetImportRequests,
     ) -> Pin<
         Box<
             dyn Future<Output = moli_stylesheet_blocking::StylesheetImportGraphFetchResult>
@@ -236,6 +237,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
                 self.clone(),
                 document_url,
                 urls,
+                requests,
             ),
         )
     }
