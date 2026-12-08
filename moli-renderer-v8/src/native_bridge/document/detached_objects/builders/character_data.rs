@@ -21,8 +21,8 @@ pub(in crate::native_bridge::document) fn build_detached_text_object<'s>(
         && let Some(owner_document_handle) = detached_native_handle(scope, owner_document)
     {
         define_detached_state(scope, object, state);
-        let handle = unsafe { &mut *runtime_ptr }
-            .create_text_node_for_document(owner_document_handle, data);
+        let handle =
+            unsafe { &mut *runtime_ptr }.create_text_node_for_document(owner_document_handle, data);
         define_detached_native_handle(scope, object, handle);
     } else {
         let value = match data.as_str() {
@@ -55,8 +55,8 @@ pub(in crate::native_bridge::document) fn build_detached_comment_object<'s>(
         && let Some(owner_document_handle) = detached_native_handle(scope, owner_document)
     {
         define_detached_state(scope, object, state);
-        let handle = unsafe { &mut *runtime_ptr }
-            .create_comment_for_document(owner_document_handle, data);
+        let handle =
+            unsafe { &mut *runtime_ptr }.create_comment_for_document(owner_document_handle, data);
         define_detached_native_handle(scope, object, handle);
     } else {
         let value = crate::util::v8_string_from_utf16_units(scope, &data.utf16_units())?;

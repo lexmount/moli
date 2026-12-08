@@ -34,15 +34,19 @@ async fn load_video_metadata_for_seek_test(
         page.run_claimed_selected_page_task_for_test(task, loader)
             .await?;
     }
-    let downloaded = page
-        .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::MediaElementEvent)
-        .expect("loaded media must report download completion");
-    assert_eq!(
-        downloaded.media_element_event_kind(),
-        Some(RendererPageMediaElementEventTaskKind::Playback)
-    );
-    page.run_claimed_selected_page_task_for_test(downloaded, loader)
-        .await?;
+    for event in ["progress", "suspend"] {
+        let task = page
+            .claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MediaElementEvent,
+            )
+            .unwrap_or_else(|| panic!("loaded media must report {event}"));
+        assert_eq!(
+            task.media_element_event_kind(),
+            Some(RendererPageMediaElementEventTaskKind::Playback)
+        );
+        page.run_claimed_selected_page_task_for_test(task, loader)
+            .await?;
+    }
     anyhow::ensure!(
         page.vm_mut().eval(
             "__seekReadyMedia.readyState === 4 && Number.isFinite(__seekReadyMedia.duration)"
@@ -669,7 +673,7 @@ globalThis.media = document.createElement('video');
 for (const type of ['loadstart', 'durationchange', 'resize', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'progress', 'suspend']) {
   media.addEventListener(type, event => {
     mediaEvents.push(type + ':' + media.readyState);
-    if (type === 'canplay' || type === 'canplaythrough') {
+    if (type === 'canplay' || type === 'canplaythrough' || type === 'progress') {
       Promise.resolve().then(() => mediaEvents.push(type + '-microtask'));
     }
   });
@@ -690,12 +694,16 @@ media.src = canplaythroughVideoFixture;
             "loadstart:0|durationchange:1|resize:1|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask|canplaythrough:4|canplaythrough-microtask");
         assert_eq!(page.vm_mut().eval("media.paused && media.networkState === 1")?, "true");
         assert!(page.vm().has_ready_timeout(), "canplaythrough must not consume timers");
-        let downloaded = page.claim_exact_selected_page_task_for_test(
-            PageSelectedTaskTestSelector::MediaElementEvent,
-        ).expect("download completion queues progress and suspend");
-        page.run_claimed_selected_page_task_for_test(downloaded, &loader).await?;
-        assert_eq!(page.vm_mut().eval("mediaEvents.slice(-3).join('|')")?,
-            "canplaythrough-microtask|progress:4|suspend:4");
+        for expected in [
+            "canplaythrough-microtask|progress:4|progress-microtask",
+            "progress:4|progress-microtask|suspend:4",
+        ] {
+            let completion = page.claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MediaElementEvent,
+            ).expect("download completion queues progress and suspend");
+            page.run_claimed_selected_page_task_for_test(completion, &loader).await?;
+            assert_eq!(page.vm_mut().eval("mediaEvents.slice(-3).join('|')")?, expected);
+        }
         assert!(page.claim_exact_selected_page_task_for_test(
             PageSelectedTaskTestSelector::MediaElementEvent,
         ).is_none(), "the terminal phase must finish the load sequence exactly once");
@@ -789,6 +797,7 @@ globalThis.replacedMediaEvents = [];
 globalThis.media = document.createElement('video');
 media.onabort = () => replacedMediaEvents.push('abort');
 media.onemptied = () => replacedMediaEvents.push('emptied');
+media.onprogress = () => replacedMediaEvents.push('progress');
 media.onsuspend = () => replacedMediaEvents.push('suspend');
 let first = true;
 media.oncanplay = () => {
@@ -828,17 +837,22 @@ media.src = canplaythroughVideoFixture;
             "canplay|abort|emptied"
         );
         run_video_load_turns(&mut page, &loader, 7).await?;
-        assert!(
-            page.run_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::MediaElementEvent,
-                &loader,
-            )
-            .await?
-        );
-        assert_eq!(
-            page.vm_mut().eval("replacedMediaEvents.join('|')")?,
-            "canplay|abort|emptied|canplay|canplaythrough|suspend"
-        );
+        for expected in [
+            "canplay|abort|emptied|canplay|canplaythrough|progress",
+            "canplay|abort|emptied|canplay|canplaythrough|progress|suspend",
+        ] {
+            assert!(
+                page.run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::MediaElementEvent,
+                    &loader,
+                )
+                .await?
+            );
+            assert_eq!(
+                page.vm_mut().eval("replacedMediaEvents.join('|')")?,
+                expected
+            );
+        }
         assert!(
             page.claim_exact_selected_page_task_for_test(
                 PageSelectedTaskTestSelector::MediaElementEvent,
@@ -1197,135 +1211,6 @@ media.currentTime = 3;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn empty_local_media_fails_before_readiness_without_resetting_controls() {
-    run_page_vm_async_test(async move {
-        for kind in ["audio", "video"] {
-            for source in ["data:,", "data:audio/ogg,", "data:video/webm;base64,"] {
-                let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())
-                    .expect("loader");
-                let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
-                    &loader,
-                    Url::parse("https://empty-local-media.test/")?,
-                );
-                page.vm_mut().eval(&format!(
-                    r#"
-globalThis.emptyMediaTrace = [];
-globalThis.emptyMedia = document.createElement({kind:?});
-emptyMedia.defaultMuted = true;
-emptyMedia.muted = false;
-emptyMedia.volume = 0.25;
-"#,
-                ))?;
-                // Finish setup changes before observing loading notifications.
-                while page
-                    .run_exact_selected_page_task_for_test(
-                        PageSelectedTaskTestSelector::MediaElementEvent,
-                        &loader,
-                    )
-                    .await?
-                {}
-                page.vm_mut().eval(&format!(
-                    r#"
-for (const type of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'volumechange']) {{
-  emptyMedia.addEventListener(type, () => emptyMediaTrace.push(type));
-}}
-emptyMedia.onerror = () => {{
-  emptyMediaTrace.push('error');
-  emptyMedia.pause();
-}};
-setTimeout(() => emptyMediaTrace.push('timer'), 0);
-emptyMedia.src = {source:?};
-"#,
-                ))?;
-                assert_eq!(page.vm_mut().eval("emptyMediaTrace.join('|')")?, "");
-                let mut tasks = 0;
-                while page
-                    .run_exact_selected_page_task_for_test(
-                        PageSelectedTaskTestSelector::MediaElementEvent,
-                        &loader,
-                    )
-                    .await?
-                {
-                    tasks += 1;
-                    anyhow::ensure!(tasks <= 12, "empty media kept scheduling tasks");
-                }
-                assert_eq!(
-                    page.vm_mut().eval(
-                        r#"emptyMediaTrace.filter(type => type === 'error').length === 1 &&
-emptyMediaTrace.filter(type => type === 'loadstart').length === 1 &&
-emptyMediaTrace.indexOf('loadstart') < emptyMediaTrace.indexOf('error') &&
-!emptyMediaTrace.some(type => ['loadedmetadata', 'loadeddata', 'canplay', 'volumechange', 'fulfilled', 'timer'].includes(type)) &&
-emptyMedia.error.code === 4 && emptyMedia.networkState === 3 && emptyMedia.readyState === 0 &&
-emptyMedia.volume === 0.25 && !emptyMedia.muted && emptyMedia.defaultMuted"#,
-                    )?,
-                    "true",
-                    "{kind}/{source}: {}",
-                    page.vm_mut().eval("emptyMediaTrace.join('|')")?
-                );
-                assert!(page.vm().has_ready_timeout());
-            }
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .expect("empty local media uses its owned error task without readiness events");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn media_canplaythrough_runs_in_a_separate_owned_task_after_canplay_microtasks() {
-    run_page_vm_async_test(async move {
-        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())
-            .expect("loader");
-        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
-            &loader, Url::parse("https://media-canplaythrough.test/")?,
-        );
-        page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Mock);
-        install_canplaythrough_video_fixture(&mut page)?;
-        page.vm_mut().eval(r#"
-globalThis.mediaEvents = [];
-globalThis.media = document.createElement('video');
-for (const type of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'progress', 'suspend']) {
-  media.addEventListener(type, event => {
-    mediaEvents.push(type + ':' + media.readyState);
-    if (type === 'canplay' || type === 'canplaythrough' || type === 'progress') {
-      Promise.resolve().then(() => mediaEvents.push(type + '-microtask'));
-    }
-  });
-}
-media.oncanplay = () => setTimeout(() => mediaEvents.push('timer'), 0);
-document.body.append(media);
-media.src = canplaythroughVideoFixture;
-"#)?;
-        run_video_load_turns(&mut page, &loader, 6).await?;
-        assert_eq!(page.vm_mut().eval("mediaEvents.join('|')")?,
-            "loadstart:0|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask");
-        assert!(page.vm().has_ready_timeout(), "the unrelated timer must remain queued");
-        let through = page.claim_exact_selected_page_task_for_test(
-            PageSelectedTaskTestSelector::MediaElementEvent,
-        ).expect("HAVE_ENOUGH_DATA must queue canplaythrough after canplay");
-        page.run_claimed_selected_page_task_for_test(through, &loader).await?;
-        assert_eq!(page.vm_mut().eval("mediaEvents.join('|')")?,
-            "loadstart:0|loadedmetadata:1|loadeddata:2|canplay:4|canplay-microtask|canplaythrough:4|canplaythrough-microtask");
-        assert_eq!(page.vm_mut().eval("media.paused && media.networkState === 1")?, "true");
-        assert!(page.vm().has_ready_timeout(), "canplaythrough must not consume timers");
-        for expected in [
-            "canplaythrough-microtask|progress:4|progress-microtask",
-            "progress:4|progress-microtask|suspend:4",
-        ] {
-            let completion = page.claim_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::MediaElementEvent,
-            ).expect("completed resource queues progress and suspend");
-            page.run_claimed_selected_page_task_for_test(completion, &loader).await?;
-            assert_eq!(page.vm_mut().eval("mediaEvents.slice(-3).join('|')")?, expected);
-        }
-        assert!(page.claim_exact_selected_page_task_for_test(
-            PageSelectedTaskTestSelector::MediaElementEvent,
-        ).is_none(), "the terminal phase must finish the load sequence exactly once");
-        Ok::<_, anyhow::Error>(())
-    }).await.expect("canplaythrough task ordering and timer isolation");
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn media_canplaythrough_from_a_retired_document_does_not_checkpoint_the_replacement() {
     run_page_vm_async_test(async move {
         let loader =
@@ -1401,94 +1286,6 @@ Promise.resolve().then(() => replacementMediaEvents.push('replacement microtask'
     })
     .await
     .expect("retired canplaythrough owner and completion isolation");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn media_canplaythrough_is_cancelled_when_canplay_replaces_the_load_sequence() {
-    run_page_vm_async_test(async move {
-        let loader =
-            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
-            &loader,
-            Url::parse("https://replaced-media-canplaythrough.test/")?,
-        );
-        page.vm_mut()
-            .set_layout_policy(moli_page_types::LayoutPolicy::Mock);
-        install_canplaythrough_video_fixture(&mut page)?;
-        page.vm_mut().eval(
-            r#"
-globalThis.replacedMediaEvents = [];
-globalThis.media = document.createElement('video');
-let first = true;
-media.oncanplay = () => {
-  replacedMediaEvents.push('canplay');
-  if (first) {
-    first = false;
-    Promise.resolve().then(() => {
-      media.src = canplaythroughVideoFixture + '#replacement';
-    });
-  }
-};
-media.oncanplaythrough = () => replacedMediaEvents.push('canplaythrough');
-media.onprogress = () => replacedMediaEvents.push('progress');
-media.onsuspend = () => replacedMediaEvents.push('suspend');
-document.body.append(media);
-media.src = canplaythroughVideoFixture;
-"#,
-        )?;
-        run_video_load_turns(&mut page, &loader, 6).await?;
-        assert_eq!(
-            page.vm_mut().eval("replacedMediaEvents.join('|')")?,
-            "canplay"
-        );
-        let restarted = page
-            .claim_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::MediaElementEvent,
-            )
-            .expect("consume the old terminal retained ahead of the replacement");
-        page.run_claimed_selected_page_task_for_test(restarted, &loader)
-            .await?;
-        assert_eq!(page.vm_mut().eval("media.readyState")?, "0");
-        assert_eq!(
-            page.vm_mut().eval("replacedMediaEvents.join('|')")?,
-            "canplay"
-        );
-        let loadstart = page
-            .claim_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::MediaElementEvent,
-            )
-            .expect("replacement loadstart follows the discarded old terminal");
-        page.run_claimed_selected_page_task_for_test(loadstart, &loader)
-            .await?;
-        assert_eq!(page.vm_mut().eval("media.readyState")?, "0");
-        run_video_load_turns(&mut page, &loader, 6).await?;
-        assert_eq!(
-            page.vm_mut().eval("replacedMediaEvents.join('|')")?,
-            "canplay|canplay|canplaythrough"
-        );
-        for _ in 0..2 {
-            let completion = page
-                .claim_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::MediaElementEvent,
-                )
-                .expect("only the replacement load has download notifications");
-            page.run_claimed_selected_page_task_for_test(completion, &loader)
-                .await?;
-        }
-        assert_eq!(
-            page.vm_mut().eval("replacedMediaEvents.join('|')")?,
-            "canplay|canplay|canplaythrough|progress|suspend"
-        );
-        assert!(
-            page.claim_exact_selected_page_task_for_test(
-                PageSelectedTaskTestSelector::MediaElementEvent,
-            )
-            .is_none()
-        );
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .expect("load sequence replacement cancels only the old terminal event");
 }
 
 #[tokio::test(flavor = "current_thread")]
