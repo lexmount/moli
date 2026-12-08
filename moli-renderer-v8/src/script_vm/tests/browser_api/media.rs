@@ -1624,7 +1624,7 @@ fn media_text_track_surface_is_declared_on_interface_prototypes() {
       return error && error.name;
     }
   };
-  const listSurfaceNames = ['length', 'onaddtrack', 'onremovetrack', 'getTrackById'];
+  const listSurfaceNames = ['length', 'onchange', 'onaddtrack', 'onremovetrack', 'getTrackById'];
   const cueListSurfaceNames = ['length', 'getCueById'];
   const trackSurfaceNames = [
     'kind', 'label', 'language', 'id', 'mode', 'cues', 'activeCues',
@@ -1652,6 +1652,7 @@ fn media_text_track_surface_is_declared_on_interface_prototypes() {
     ],
     accessors: {
       listLength: accessorDescriptor(TextTrackList.prototype, 'length'),
+      onchange: accessorDescriptor(TextTrackList.prototype, 'onchange'),
       onaddtrack: accessorDescriptor(TextTrackList.prototype, 'onaddtrack'),
       cueListLength: accessorDescriptor(TextTrackCueList.prototype, 'length'),
       mode: accessorDescriptor(TextTrack.prototype, 'mode'),
@@ -1712,7 +1713,7 @@ fn media_text_track_surface_is_declared_on_interface_prototypes() {
 
     assert_eq!(
         result,
-        r#"{"own":{"list":[],"cues":[],"track":[]},"prototypes":{"list":["length","onaddtrack","onremovetrack","getTrackById"],"cues":["length","getCueById"],"track":["kind","id","label","language","mode","cues","activeCues","oncuechange","addCue","removeCue"]},"chains":[true,true],"accessors":{"listLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"onaddtrack":{"enumerable":true,"configurable":true,"getter":"get onaddtrack:0","setter":"set onaddtrack:1"},"cueListLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"mode":{"enumerable":true,"configurable":true,"getter":"get mode:0","setter":"set mode:1"},"oncuechange":{"enumerable":true,"configurable":true,"getter":"get oncuechange:0","setter":"set oncuechange:1"}},"methods":{"getTrackById":{"enumerable":true,"writable":true,"configurable":true,"name":"getTrackById","length":1},"getCueById":{"enumerable":true,"writable":true,"configurable":true,"name":"getCueById","length":1},"addCue":{"enumerable":true,"writable":true,"configurable":true,"name":"addCue","length":1},"removeCue":{"enumerable":true,"writable":true,"configurable":true,"name":"removeCue","length":1}},"borrowed":[2,1,"showing"],"forged":["TypeError","TypeError","TypeError"],"crossBrand":["TypeError","TypeError","TypeError","TypeError"],"getTrackByIdBehavior":[true,true],"getCueByIdBehavior":[true,true,true,true]}"#
+        r#"{"own":{"list":[],"cues":[],"track":[]},"prototypes":{"list":["length","onchange","onaddtrack","onremovetrack","getTrackById"],"cues":["length","getCueById"],"track":["kind","id","label","language","mode","cues","activeCues","oncuechange","addCue","removeCue"]},"chains":[true,true],"accessors":{"listLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"onchange":{"enumerable":true,"configurable":true,"getter":"get onchange:0","setter":"set onchange:1"},"onaddtrack":{"enumerable":true,"configurable":true,"getter":"get onaddtrack:0","setter":"set onaddtrack:1"},"cueListLength":{"enumerable":true,"configurable":true,"getter":"get length:0","setter":null},"mode":{"enumerable":true,"configurable":true,"getter":"get mode:0","setter":"set mode:1"},"oncuechange":{"enumerable":true,"configurable":true,"getter":"get oncuechange:0","setter":"set oncuechange:1"}},"methods":{"getTrackById":{"enumerable":true,"writable":true,"configurable":true,"name":"getTrackById","length":1},"getCueById":{"enumerable":true,"writable":true,"configurable":true,"name":"getCueById","length":1},"addCue":{"enumerable":true,"writable":true,"configurable":true,"name":"addCue","length":1},"removeCue":{"enumerable":true,"writable":true,"configurable":true,"name":"removeCue","length":1}},"borrowed":[2,1,"showing"],"forged":["TypeError","TypeError","TypeError"],"crossBrand":["TypeError","TypeError","TypeError","TypeError"],"getTrackByIdBehavior":[true,true],"getCueByIdBehavior":[true,true,true,true]}"#
     );
 }
 
@@ -2084,6 +2085,65 @@ async fn media_text_track_list_addtrack_events_are_queued() {
 
     assert_eq!(after, "2|true:true:true|true:true:true");
 }
+
+#[tokio::test]
+async fn media_text_track_mode_change_notifications_are_coalesced() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-text-track-change.test/",
+        &loader,
+    );
+
+    let before = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.createElement('video');
+  const first = media.addTextTrack('subtitles');
+  const second = media.addTextTrack('captions');
+  first.mode = 'showing';
+  first.mode = 'hidden';
+  second.mode = 'disabled';
+  second.mode = 'disabled';
+
+  const list = media.textTracks;
+  const events = [];
+  globalThis.__trackChangeEvents = events;
+  globalThis.__trackChangeDone = false;
+  media.addEventListener('volumechange', () => __trackChangeDone = true, {once: true});
+  list.onchange = event => {
+    events.push([
+      first.mode, second.mode, event.target === list,
+      event instanceof Event, event.isTrusted, 'track' in event
+    ].join(':'));
+    if (events.length === 1) first.mode = 'showing';
+    if (events.length === 2) {
+      first.mode = 'showing';
+      media.volume = 0.5;
+    }
+  };
+  return events.length;
+})()
+"#,
+        )
+        .expect("mode changes should queue a text track list notification");
+    assert_eq!(before, "0");
+
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__trackChangeDone",
+        "true",
+        "the first change handler should be able to schedule another notification",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval("__trackChangeEvents.join('|')").unwrap(),
+        "hidden:disabled:true:true:true:false|showing:disabled:true:true:true:false"
+    );
+}
+
 #[tokio::test]
 async fn media_active_cues_update_after_media_load_and_play() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

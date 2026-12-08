@@ -36,10 +36,10 @@ pub(in crate::native_bridge) use state::{
 };
 pub(crate) use text_tracks::{
     apply_default_text_track_mode_for_track, apply_text_track_load_task,
-    dispatch_text_track_list_event, install_text_track_template_bindings,
-    queue_default_text_track_mode_if_needed, queue_media_selection_text_track_loads,
-    queue_text_track_load_if_needed, queue_text_track_terminal_followup,
-    resort_text_track_cues_for_cue,
+    dispatch_text_track_list_change, dispatch_text_track_list_event,
+    install_text_track_template_bindings, queue_default_text_track_mode_if_needed,
+    queue_media_selection_text_track_loads, queue_text_track_load_if_needed,
+    queue_text_track_terminal_followup, resort_text_track_cues_for_cue,
 };
 pub(in crate::native_bridge) use text_tracks::{
     apply_default_text_track_modes_for_media, media_add_text_track_callback,

@@ -32,6 +32,7 @@ pub(crate) enum RendererPageMediaElementEventTaskKind {
     VolumeChange,
     SeekCompletion,
     LoadEventPhase,
+    TextTrackListChange,
     TextTrackListEvent,
     #[cfg(all(
         feature = "media-ext",

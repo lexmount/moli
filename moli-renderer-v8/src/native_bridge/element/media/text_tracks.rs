@@ -31,6 +31,7 @@ use super::super::{
 
 const TEXT_TRACK_CACHE_SLOT: &str = "__moliTextTrack";
 const TEXT_TRACKS_CACHE_SLOT: &str = "__moliTextTracks";
+const TEXT_TRACK_LIST_ONCHANGE_SLOT: &str = "__moliTextTrackListOnChange";
 const TEXT_TRACKS_MANUAL_SLOT: &str = "__moliTextTracksManual";
 const TEXT_TRACK_OWNER_HANDLE_SLOT: &str = "__moliTextTrackOwnerHandle";
 const TEXT_TRACK_MEDIA_HANDLE_SLOT: &str = "__moliTextTrackMediaHandle";
@@ -82,6 +83,13 @@ struct TextTrackListTemplateDeclaration {
 
     #[webapi(accessor_property, getter = text_track_list_length_getter)]
     length: (),
+
+    #[webapi(
+        accessor_property,
+        getter = text_track_list_onchange_getter,
+        setter = text_track_list_onchange_setter
+    )]
+    onchange: (),
 
     #[webapi(
         accessor_property,
@@ -383,6 +391,28 @@ fn text_track_cue_list_length_getter<'s>(
     rv.set_uint32(length);
 }
 
+fn text_track_list_onchange_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    text_track_event_handler_getter(scope, args.this(), rv, TEXT_TRACK_LIST_ONCHANGE_SLOT);
+}
+
+fn text_track_list_onchange_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    text_track_event_handler_setter(
+        scope,
+        args.this(),
+        args.get(0),
+        "change",
+        TEXT_TRACK_LIST_ONCHANGE_SLOT,
+    );
+}
+
 fn text_track_list_onaddtrack_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -569,20 +599,26 @@ pub(in crate::native_bridge) fn media_text_tracks_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let list = if let Some(cached) = get_private_value(scope, holder, TEXT_TRACKS_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        cached
-    } else {
-        let Some(list) = make_text_track_list(scope) else {
-            rv.set_undefined();
-            return;
-        };
-        set_private_value(scope, holder, TEXT_TRACKS_CACHE_SLOT, list.into());
-        list
+    let Some(list) = media_text_track_list(scope, holder) else {
+        rv.set_undefined();
+        return;
     };
     update_media_text_track_list(scope, holder, list);
     rv.set(list.into());
+}
+
+fn media_text_track_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    media: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    {
+        return Some(list);
+    }
+    let list = make_text_track_list(scope)?;
+    set_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT, list.into());
+    Some(list)
 }
 
 pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
@@ -816,16 +852,36 @@ fn text_track_mode_setter<'s>(
     else {
         return;
     };
-    if matches!(value.as_str(), "disabled" | "hidden" | "showing") {
-        set_private_string(scope, receiver, TEXT_TRACK_MODE_SLOT, &value);
-        refresh_text_track_active_cues(scope, receiver);
-        if value != "disabled"
-            && let Some(handle) = owner_track_handle(scope, receiver)
-            && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
-        {
-            queue_text_track_load_if_needed(scope, runtime_ptr, handle);
-        }
+    if matches!(value.as_str(), "disabled" | "hidden" | "showing")
+        && set_text_track_mode(scope, receiver, &value)
+        && value != "disabled"
+        && let Some(handle) = owner_track_handle(scope, receiver)
+        && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
+    {
+        queue_text_track_load_if_needed(scope, runtime_ptr, handle);
     }
+}
+
+fn set_text_track_mode<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    track: v8::Local<'s, v8::Object>,
+    mode: &str,
+) -> bool {
+    if private_string(scope, track, TEXT_TRACK_MODE_SLOT)
+        .as_deref()
+        .unwrap_or("disabled")
+        == mode
+    {
+        return false;
+    }
+    set_private_string(scope, track, TEXT_TRACK_MODE_SLOT, mode);
+    if let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope) {
+        if let Some(media) = text_track_media_handle(scope, unsafe { &*runtime_ptr }, track) {
+            let _ = unsafe { &mut *runtime_ptr }.queue_text_track_list_change(scope, media);
+        }
+        refresh_text_track_active_cues_with_runtime(scope, unsafe { &*runtime_ptr }, track);
+    }
+    true
 }
 
 fn text_track_cues_getter<'s>(
@@ -1149,10 +1205,10 @@ fn text_track_media_handle<'s>(
     runtime: &PageScriptHost,
     track: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {
-    if let Some(handle) = private_dom_handle(scope, track, TEXT_TRACK_MEDIA_HANDLE_SLOT) {
-        return Some(handle);
+    if let Some(owner) = owner_track_handle(scope, track) {
+        return track_media_parent(runtime, owner);
     }
-    owner_track_handle(scope, track).and_then(|owner| track_media_parent(runtime, owner))
+    private_dom_handle(scope, track, TEXT_TRACK_MEDIA_HANDLE_SLOT)
 }
 
 fn cue_is_active_at<'s>(
@@ -1276,8 +1332,7 @@ pub(crate) fn apply_default_text_track_mode_for_track(
     if private_string(scope, track, TEXT_TRACK_MODE_SLOT).as_deref() != Some("disabled") {
         return false;
     }
-    set_private_string(scope, track, TEXT_TRACK_MODE_SLOT, "showing");
-    refresh_text_track_active_cues(scope, track);
+    set_text_track_mode(scope, track, "showing");
     queue_text_track_load_if_needed(scope, runtime_ptr, handle);
     true
 }
@@ -1641,6 +1696,23 @@ fn queue_text_track_list_track_event<'s>(
         track,
         event_type.to_owned(),
     );
+}
+
+pub(crate) fn dispatch_text_track_list_change(
+    scope: &mut v8::PinScope<'_, '_>,
+    media_handle: DomHandle,
+) -> bool {
+    let Some(media) = node_wrapper_from_handle(scope, media_handle) else {
+        return false;
+    };
+    let Some(list) = media_text_track_list(scope, media) else {
+        return false;
+    };
+    let Some(event) = construct_simple_event(scope, "change", false, false, false) else {
+        return false;
+    };
+    let _ = dispatch_simple_event_target_event(scope, list, "change", event);
+    true
 }
 
 pub(crate) fn dispatch_text_track_list_event<'s>(
