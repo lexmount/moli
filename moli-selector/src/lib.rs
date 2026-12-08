@@ -697,6 +697,8 @@ mod tests {
         assert!(host.set_attribute(target, "id", "foo bar"));
         assert!(host.append_child(body, target));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert_eq!(
             engine.query_selector_host(&host, ":target").unwrap(),
@@ -947,6 +949,8 @@ mod tests {
         assert!(host.set_attribute(target, "id", "你"));
         assert!(host.append_child(body, target));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert_eq!(
             engine.query_selector_host(&host, ":target").unwrap(),
@@ -967,6 +971,8 @@ mod tests {
         let child = host.create_element("p");
         assert!(host.append_child(target, child));
         assert!(host.append_child(body, target));
+
+        assert!(host.update_document_target_from_url(host.document_handle()));
 
         let engine = QueryEngine;
         assert_eq!(
@@ -995,6 +1001,8 @@ mod tests {
         assert!(host.append_child(body, first));
         assert!(host.append_child(body, second));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert!(engine.matches_host(&host, first, ":target").unwrap());
         assert!(!engine.matches_host(&host, second, ":target").unwrap());
@@ -1006,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn dom_api_selectors_clear_target_state_when_target_stops_matching() {
+    fn dom_api_selectors_retain_target_state_across_tree_changes() {
         let url = url::Url::parse("https://example.test/page.html#target").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));
         host.reset_html_document_shell();
@@ -1015,17 +1023,43 @@ mod tests {
         assert!(host.set_attribute(target, "id", "target"));
         assert!(host.append_child(body, target));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert!(engine.matches_host(&host, target, ":target").unwrap());
 
-        assert!(host.set_attribute(target, "id", "other"));
-        assert!(!engine.matches_host(&host, target, ":target").unwrap());
-
-        assert!(host.set_attribute(target, "id", "target"));
+        assert!(host.set_attribute(target, "id", "renamed"));
         assert!(engine.matches_host(&host, target, ":target").unwrap());
 
         assert!(host.remove_child(body, target));
+        assert!(engine.matches_host(&host, target, ":target").unwrap());
+        assert_eq!(engine.query_selector_host(&host, ":target").unwrap(), None);
+
+        let document = host.document_handle();
+        let other_document = host.create_document(url::Url::parse("about:blank").unwrap());
+        assert_eq!(host.adopt_node(other_document, target), Some(target));
+        assert_eq!(host.document_target_element(document), Some(target));
         assert!(!engine.matches_host(&host, target, ":target").unwrap());
+
+        let replacement = host.create_element("div");
+        assert!(host.set_attribute(replacement, "id", "target"));
+        assert!(host.append_child(body, replacement));
+        assert!(!engine.matches_host(&host, replacement, ":target").unwrap());
+
+        assert_eq!(host.adopt_node(document, target), Some(target));
+        assert!(host.append_child(body, target));
+        assert_eq!(
+            engine.query_selector_host(&host, ":target").unwrap(),
+            Some(target)
+        );
+
+        assert!(
+            host.set_document_url(
+                url::Url::parse("https://example.test/page.html#missing").unwrap()
+            )
+        );
+        assert!(host.set_attribute(replacement, "id", "missing"));
+        assert_eq!(engine.query_selector_host(&host, ":target").unwrap(), None);
     }
 
     #[test]
@@ -1076,6 +1110,8 @@ mod tests {
         assert!(host.set_attribute(target, "id", "target"));
         assert!(host.append_child(body, target));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert!(engine.matches_host(&host, target, ":target").unwrap());
 
@@ -1104,6 +1140,8 @@ mod tests {
         assert!(host.append_child(body, raw));
         assert!(host.append_child(body, decoded));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert_eq!(
             engine.query_selector_host(&host, ":target").unwrap(),
@@ -1118,6 +1156,7 @@ mod tests {
         let anchor = name_host.create_element("a");
         assert!(name_host.set_attribute(anchor, "name", "legacy"));
         assert!(name_host.append_child(body, anchor));
+        assert!(name_host.update_document_target_from_url(name_host.document_handle()));
 
         assert_eq!(
             engine.query_selector_host(&name_host, ":target").unwrap(),
@@ -1977,6 +2016,8 @@ mod tests {
         assert!(host.append_child(body, target));
         assert!(host.append_child(body, other));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert_eq!(
             engine.query_selector_host(&host, ":target").unwrap(),
@@ -1996,6 +2037,8 @@ mod tests {
         assert!(host.set_attribute(target, "name", "café"));
         assert!(host.append_child(body, target));
 
+        assert!(host.update_document_target_from_url(host.document_handle()));
+
         let engine = QueryEngine;
         assert_eq!(
             engine.query_selector_host(&host, "a:target").unwrap(),
@@ -2012,6 +2055,8 @@ mod tests {
         let target = host.create_element("div");
         assert!(host.set_attribute(target, "id", "foo bar"));
         assert!(host.append_child(body, target));
+
+        assert!(host.update_document_target_from_url(host.document_handle()));
 
         let engine = QueryEngine;
         assert_eq!(

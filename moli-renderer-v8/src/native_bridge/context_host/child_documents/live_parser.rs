@@ -1122,9 +1122,8 @@ impl PageScriptHost {
             finish_signals.discovery_signals,
         );
         self.sync_child_browsing_context_subtree(scope, document_handle);
-        let _ = self
-            .dom_host_mut()
-            .update_document_target_from_url(document_handle);
+        self.dom_host_mut()
+            .update_document_target_while_loading(document_handle);
         self.install_prepared_style_sheets_for_document(document_handle);
         self.dom_host_mut()
             .mark_subtree_connected_preserving_owner_document(document_handle);
