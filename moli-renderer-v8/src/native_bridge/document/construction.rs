@@ -44,19 +44,22 @@ struct DocumentCreateCommentArgs {
 struct DocumentCreateProcessingInstructionArgs {
     #[webidl(required, converter = "raw")]
     target: webidl::DomString16,
-    #[webidl(required)]
-    data: String,
+    #[webidl(required, converter = "raw")]
+    data: webidl::DomString16,
 }
 
 pub(super) fn validate_processing_instruction(
     scope: &mut v8::PinScope<'_, '_>,
     target: &[u16],
-    data: &str,
+    data: &[u16],
 ) -> Option<String> {
     let target = String::from_utf16(target)
         .ok()
         .filter(|target| is_valid_pi_target(target));
-    if target.is_none() || data.contains("?>") {
+    let has_terminator = data
+        .windows(2)
+        .any(|units| units == [u16::from(b'?'), u16::from(b'>')]);
+    if target.is_none() || has_terminator {
         throw_dom_exception(
             scope,
             "InvalidCharacterError",

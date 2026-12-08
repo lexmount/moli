@@ -324,7 +324,9 @@ pub(in crate::native_bridge) fn detached_text_split_text_callback<'a>(
         return;
     };
     let split = match kind.as_deref() {
-        Some("cdataSection") => build_detached_cdata_section_object(scope, owner_document, &after),
+        Some("cdataSection") => {
+            build_detached_cdata_section_object(scope, owner_document, after.into())
+        }
         _ => build_detached_text_object(scope, owner_document, &after),
     };
     let Some(split) = split else {
