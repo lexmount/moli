@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::page_task_queue::RendererOwnerWakeSource;
+use crate::page_task_queue::{RendererOwnerWakeSource, RendererPageMediaElementEventTaskKind};
 
 fn take_wake_sources(
     wake_rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
@@ -8,6 +8,22 @@ fn take_wake_sources(
     std::iter::from_fn(|| wake_rx.try_recv().ok())
         .map(|wake| wake.source_for_test())
         .collect()
+}
+
+async fn run_text_track_list_change(
+    page_vm: &mut PageVm,
+    loader: &crate::network::ResourceRequestClient,
+) -> anyhow::Result<()> {
+    let task = page_vm
+        .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::MediaElementEvent)
+        .expect("the mode change must publish a media-element task");
+    assert_eq!(
+        task.media_element_event_kind(),
+        Some(RendererPageMediaElementEventTaskKind::TextTrackListChange),
+    );
+    page_vm
+        .run_claimed_selected_page_task_for_test(task, loader)
+        .await
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -47,6 +63,7 @@ globalThis.__startCompletionTrack = track;
             "load start should be the next stable Page task"
         );
 
+        run_text_track_list_change(&mut page_vm, &loader).await?;
         page_vm.vm_mut().enqueue_test_pending_runtime_source_load();
         assert_eq!(
             page_vm
@@ -131,17 +148,18 @@ document.body.append(video);
                 .await?,
             "automatic selection should run first"
         );
+        run_text_track_list_change(&mut page_vm, &loader).await?;
         assert!(
             page_vm
                 .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
                 .await?,
-            "load start should run second"
+            "the load start should follow the list change"
         );
         assert!(
             page_vm
                 .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
                 .await?,
-            "successful terminal should run third"
+            "the successful terminal should follow load start"
         );
         assert_eq!(
             page_vm
@@ -315,6 +333,7 @@ globalThis.__typedTrack = track;
         );
         assert!(!page_vm.vm().has_ready_timeout());
 
+        run_text_track_list_change(&mut page_vm, &loader).await?;
         assert!(
             page_vm
                 .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
@@ -396,6 +415,7 @@ globalThis.__failedTypedTrack = track;
         );
         take_wake_sources(&mut wake_rx);
 
+        run_text_track_list_change(&mut page_vm, &loader).await?;
         assert!(
             page_vm
                 .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)

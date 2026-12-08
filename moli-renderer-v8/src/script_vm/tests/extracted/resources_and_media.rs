@@ -1208,6 +1208,12 @@ async fn stale_text_track_start_releases_media_canplay_gate() {
         .expect("media sequence")
         .id();
 
+    run_next_page_media_element_event_for_test(
+        &mut vm,
+        &loader,
+        "text-track list change owner turn",
+    )
+    .await;
     run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadstart owner turn")
         .await;
     assert!(

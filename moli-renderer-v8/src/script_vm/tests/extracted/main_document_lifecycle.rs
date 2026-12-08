@@ -2090,6 +2090,12 @@ async fn main_text_track_network_terminal_gates_canplay_without_delaying_complet
         "the element sequence must be the sole text-track request producer"
     );
 
+    run_next_page_media_element_event_for_test(
+        &mut vm,
+        &loader,
+        "text-track list change owner turn",
+    )
+    .await;
     run_next_page_media_element_event_for_test(&mut vm, &loader, "media loadstart owner turn")
         .await;
     assert!(

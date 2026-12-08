@@ -22,6 +22,9 @@ pub(super) enum PendingMediaElementEventPayload {
         sequence: MediaLoadSequenceId,
         phase: MediaLoadEventPhase,
     },
+    TextTrackListChange {
+        media_handle: DomHandle,
+    },
     TextTrackListEvent {
         list: v8::Global<v8::Object>,
         track: v8::Global<v8::Object>,
@@ -116,6 +119,19 @@ impl PageScriptHost {
         )
     }
 
+    pub(crate) fn queue_text_track_list_change(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media_handle: DomHandle,
+    ) -> bool {
+        self.queue_media_element_event_for_node(
+            scope,
+            media_handle,
+            RendererPageMediaElementEventTaskKind::TextTrackListChange,
+            PendingMediaElementEventPayload::TextTrackListChange { media_handle },
+        )
+    }
+
     pub(crate) fn queue_text_track_list_event(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -197,6 +213,21 @@ impl PageScriptHost {
             self.retire_media_element_event_payload(payload);
             return None;
         };
+        if let PendingMediaElementEventPayload::TextTrackListChange { media_handle } = &payload
+            && self
+                .media_element_events
+                .find_key(target, kind, |pending| {
+                    matches!(
+                        pending,
+                        PendingMediaElementEventPayload::TextTrackListChange {
+                            media_handle: pending_media,
+                        } if pending_media == media_handle
+                    )
+                })
+                .is_some()
+        {
+            return None;
+        }
         let task_id = self.media_element_events.insert(target, kind, payload);
         Some((target, task_id))
     }
@@ -272,6 +303,9 @@ impl PageScriptHost {
                 sequence,
                 phase,
             ),
+            PendingMediaElementEventPayload::TextTrackListChange { media_handle } => {
+                crate::native_bridge::element::dispatch_text_track_list_change(scope, media_handle)
+            }
             PendingMediaElementEventPayload::TextTrackListEvent {
                 list,
                 track,
@@ -350,6 +384,7 @@ impl PageScriptHost {
             PendingMediaElementEventPayload::VolumeChange { .. }
             | PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::SeekCompletion { .. }
+            | PendingMediaElementEventPayload::TextTrackListChange { .. }
             | PendingMediaElementEventPayload::TextTrackListEvent { .. } => {}
         }
     }
