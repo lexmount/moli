@@ -2942,3 +2942,38 @@ fn optgroup_disabled_invalidation_updates_nested_option_computed_style() {
 
     assert_eq!(result, "rgb(0, 0, 0)|rgb(128, 128, 128)|true");
 }
+
+#[test]
+fn form_submission_and_reset_update_user_validity_selectors() {
+    let mut vm = new_storage_html_test_vm("https://form-user-validity.test/");
+    let result = vm.eval(r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = 'input{color:black} input:user-invalid{color:red} input:user-valid{color:green}';
+  const form = document.body.appendChild(document.createElement('form'));
+  form.innerHTML = '<input required><input required disabled>';
+  form.addEventListener('submit', event => event.preventDefault());
+  const [input, disabled] = form.querySelectorAll('input');
+  const state = () => [input.matches(':user-invalid'), input.matches(':user-valid'),
+    input.matches(':is(:user-invalid, :user-valid)'), getComputedStyle(input).color];
+  const before = state();
+  form.checkValidity();
+  const afterCheck = state();
+  form.requestSubmit();
+  const afterSubmit = state();
+  const disabledAfterSubmit = disabled.matches(':is(:user-invalid, :user-valid)');
+  disabled.disabled = false;
+  const enabledAfterSubmit = disabled.matches(':user-invalid');
+  disabled.disabled = true;
+  input.value = 'valid';
+  const afterValue = state();
+  form.reset();
+  return JSON.stringify([before, afterCheck, afterSubmit, afterValue,
+     state(), disabledAfterSubmit, enabledAfterSubmit]);
+})()
+"#).expect("form user validity should evaluate");
+    assert_eq!(
+        result,
+        r#"[[false,false,false,"rgb(0, 0, 0)"],[false,false,false,"rgb(0, 0, 0)"],[true,false,true,"rgb(255, 0, 0)"],[false,true,true,"rgb(0, 128, 0)"],[false,false,false,"rgb(0, 0, 0)"],false,true]"#,
+    );
+}

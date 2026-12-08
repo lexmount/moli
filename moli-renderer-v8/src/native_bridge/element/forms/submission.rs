@@ -242,7 +242,10 @@ fn submit_form_with_submit_event_inner(
         form_handle,
     );
     let skips_constraint_validation = {
-        let runtime = unsafe { &*runtime_ptr };
+        let runtime = unsafe { &mut *runtime_ptr };
+        for control in form_control_elements(runtime, form_handle) {
+            runtime.set_user_validity(control, true);
+        }
         form_submission_skips_constraint_validation(runtime, form_handle, submitter_handle)
     };
     if !skips_constraint_validation
@@ -465,15 +468,17 @@ pub(in crate::native_bridge) fn reset_form_default_action(
     form_handle: DomHandle,
     callback_timing: FormAssociatedResetCallbackTiming,
 ) -> bool {
-    let plans = {
-        let runtime = unsafe { &*runtime_ptr };
-        form_control_elements(runtime, form_handle)
-            .into_iter()
-            .filter_map(|handle| build_form_reset_plan(runtime, handle))
-            .collect::<Vec<_>>()
-    };
     let runtime = unsafe { &mut *runtime_ptr };
+    let controls = form_control_elements(runtime, form_handle);
+    let plans = controls
+        .iter()
+        .copied()
+        .filter_map(|handle| build_form_reset_plan(runtime, handle))
+        .collect::<Vec<_>>();
     let mut did_change = false;
+    for handle in controls {
+        did_change |= runtime.set_user_validity(handle, false);
+    }
     for plan in plans {
         match plan {
             FormResetPlan::InputValue { handle, value } => {

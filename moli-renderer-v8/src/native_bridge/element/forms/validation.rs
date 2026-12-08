@@ -220,6 +220,20 @@ pub(in crate::native_bridge) fn control_matches_validity_pseudo(
             !disabled
         });
     }
+    let user_validity = matches!(selector, ":user-valid" | ":user-invalid");
+    if user_validity {
+        if !runtime
+            .dom_host()
+            .node(handle)
+            .and_then(Node::as_element)
+            .is_some_and(Element::user_validity)
+            || !control_will_validate(runtime, handle)
+        {
+            return Some(false);
+        }
+        let valid = control_validity(scope, runtime_ptr, handle).valid();
+        return Some(valid == (selector == ":user-valid"));
+    }
     if !matches!(selector, ":valid" | ":invalid") {
         return None;
     }

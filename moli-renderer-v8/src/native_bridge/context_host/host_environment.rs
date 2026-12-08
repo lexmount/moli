@@ -2283,6 +2283,19 @@ impl PageScriptHost {
             .retained_current_element_state(unsafe { &*dom_host }, element)
     }
 
+    pub(crate) fn set_user_validity(&mut self, handle: DomHandle, value: bool) -> bool {
+        let old_state = self.retained_current_element_state(handle);
+        let changed = self.dom_host_mut().set_user_validity(handle, value);
+        if changed {
+            self.note_element_state_style_activity_with_old_state(
+                handle,
+                StyloElementState::USER_VALID | StyloElementState::USER_INVALID,
+                old_state,
+            );
+        }
+        changed
+    }
+
     pub(crate) fn set_select_value(&mut self, handle: DomHandle, value: &str) -> bool {
         // Capture selected peers before the native multi-option commit. The
         // same wrapper serves the Web setter and native autofill.

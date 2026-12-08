@@ -172,6 +172,17 @@ impl DomHost {
         did_change
     }
 
+    pub fn set_user_validity(&mut self, handle: DomHandle, value: bool) -> bool {
+        let changed = self
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .is_some_and(|element| element.set_user_validity(value));
+        if changed {
+            self.record_mutation(MutationScope::LocalState, [handle]);
+        }
+        changed
+    }
+
     pub fn set_custom_element_state(
         &mut self,
         handle: DomHandle,

@@ -585,6 +585,18 @@ impl Element {
         self.control_state().input_value_dirty()
     }
 
+    pub fn user_validity(&self) -> bool {
+        self.control_state().user_validity
+    }
+
+    pub(crate) fn set_user_validity(&mut self, value: bool) -> bool {
+        if self.user_validity() == value {
+            return false;
+        }
+        self.control_state_mut().user_validity = value;
+        true
+    }
+
     pub fn input_value_user_edited(&self) -> bool {
         self.control_state().input_value_user_edited()
     }
