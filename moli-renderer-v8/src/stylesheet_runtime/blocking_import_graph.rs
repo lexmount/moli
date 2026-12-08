@@ -8,26 +8,26 @@
 use super::*;
 
 #[derive(Debug)]
-pub(super) struct ReadyBlockingStyleImportGraph {
-    source: ReadyBlockingStyleImportGraphSource,
+pub(super) struct ReadyStyleImportGraph {
+    source: ReadyStyleImportGraphSource,
     roots: Vec<ConnectedStyleImportRoot>,
     graph: Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
 }
 
 #[derive(Debug)]
-pub(super) enum ReadyBlockingStyleImportGraphSource {
+pub(super) enum ReadyStyleImportGraphSource {
     Inline(Arc<ConnectedLoadOperation>),
     Linked(crate::stylesheet_blocking::StylesheetFetch),
 }
 
-impl ReadyBlockingStyleImportGraph {
+impl ReadyStyleImportGraph {
     fn inline(
         operation: Arc<ConnectedLoadOperation>,
         roots: Vec<ConnectedStyleImportRoot>,
         graph: Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
     ) -> Self {
         Self {
-            source: ReadyBlockingStyleImportGraphSource::Inline(operation),
+            source: ReadyStyleImportGraphSource::Inline(operation),
             roots,
             graph,
         }
@@ -39,7 +39,7 @@ impl ReadyBlockingStyleImportGraph {
         graph: Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
     ) -> Self {
         Self {
-            source: ReadyBlockingStyleImportGraphSource::Linked(fetch),
+            source: ReadyStyleImportGraphSource::Linked(fetch),
             roots,
             graph,
         }
@@ -48,7 +48,7 @@ impl ReadyBlockingStyleImportGraph {
     pub(super) fn into_parts(
         self,
     ) -> (
-        ReadyBlockingStyleImportGraphSource,
+        ReadyStyleImportGraphSource,
         Vec<ConnectedStyleImportRoot>,
         Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
     ) {
@@ -72,7 +72,7 @@ impl DocumentRuntime {
             })
             .collect::<Vec<_>>();
         for operation in pending_imports {
-            if self.connected_style_import_uses_blocking_stylesheet(&operation) {
+            if self.connected_style_import_is_current(&operation) {
                 continue;
             }
             let handle = operation.owner;
@@ -106,31 +106,20 @@ impl DocumentRuntime {
         }
     }
 
-    pub(super) fn connected_style_import_uses_blocking_stylesheet(
+    pub(super) fn connected_style_import_is_current(
         &self,
         operation: &Arc<ConnectedLoadOperation>,
     ) -> bool {
-        let ConnectedLoadParameters::StyleImports { urls, .. } = &operation.parameters else {
-            return false;
-        };
         let Some(blocking_operation) = &operation.blocking_operation else {
             return false;
         };
-        debug_assert_eq!(
-            blocking_operation.signature(),
-            &DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
-                urls: urls.to_vec(),
-            }
-        );
         self.stylesheet_lifecycle
             .fetches
             .status_for_blocking_operation(blocking_operation)
             .is_some()
     }
 
-    pub(super) fn take_ready_blocking_style_import_graphs(
-        &mut self,
-    ) -> Vec<ReadyBlockingStyleImportGraph> {
+    pub(super) fn take_ready_style_import_graphs(&mut self) -> Vec<ReadyStyleImportGraph> {
         let pending_inline_imports = self
             .stylesheet_lifecycle
             .owner_states
@@ -169,9 +158,7 @@ impl DocumentRuntime {
             else {
                 continue;
             };
-            ready.push(ReadyBlockingStyleImportGraph::inline(
-                operation, roots, graph,
-            ));
+            ready.push(ReadyStyleImportGraph::inline(operation, roots, graph));
         }
 
         for (fetch, blocking_operation, _) in self.linked_stylesheet_import_blocking_operations() {
@@ -193,24 +180,24 @@ impl DocumentRuntime {
                 continue;
             };
             let roots = self.linked_stylesheet_import_roots(&fetch);
-            ready.push(ReadyBlockingStyleImportGraph::linked(fetch, roots, graph));
+            ready.push(ReadyStyleImportGraph::linked(fetch, roots, graph));
         }
         ready
     }
 
-    pub(super) fn complete_ready_blocking_style_import_graph(
+    pub(super) fn complete_ready_style_import_graph(
         &mut self,
-        source: ReadyBlockingStyleImportGraphSource,
+        source: ReadyStyleImportGraphSource,
         owner_install_successful: bool,
         graph: Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
     ) {
         graph.discard_parsed_responses();
         match source {
-            ReadyBlockingStyleImportGraphSource::Linked(fetch) => {
+            ReadyStyleImportGraphSource::Linked(fetch) => {
                 self.note_stylesheet_import_graph_completion(&fetch, graph);
             }
-            ReadyBlockingStyleImportGraphSource::Inline(operation) => {
-                self.complete_connected_stylesheet_load(&operation, owner_install_successful);
+            ReadyStyleImportGraphSource::Inline(operation) => {
+                self.finish_inline_stylesheet_imports(&operation, owner_install_successful);
             }
         }
     }

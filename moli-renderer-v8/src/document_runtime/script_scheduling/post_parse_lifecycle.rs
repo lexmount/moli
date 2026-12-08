@@ -117,9 +117,7 @@ impl DocumentRuntime {
         let node_id = script.node_id;
         self.note_discovered_live_blocking_stylesheets();
         self.drain_blocking_stylesheet_completions();
-        self.stylesheet_lifecycle
-            .fetches
-            .blocks_script(&self.dom_host, node_id)
+        self.main_stylesheets_block_script(&self.dom_host, node_id)
     }
 
     pub(crate) fn post_parse_work_is_blocked_by_document_stylesheets(
@@ -138,8 +136,6 @@ impl DocumentRuntime {
             .fetches
             .discover_from_document(&fetcher, &self.dom_host);
         self.drain_blocking_stylesheet_completions();
-        self.stylesheet_lifecycle
-            .fetches
-            .blocks_script(&self.dom_host, node_id)
+        self.main_stylesheets_block_script(&self.dom_host, node_id)
     }
 }

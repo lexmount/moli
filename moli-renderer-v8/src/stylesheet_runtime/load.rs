@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use crate::frame_owner_model::{DocumentLinkEventOwner, MainDocumentStyleLoadEventBinding};
+use crate::frame_owner_model::{DocumentLinkEventOwner, DocumentStyleLoadEventBinding};
 use crate::module_runtime::{NativeModulepreloadFetchStart, NativeModulepreloadLinkClient};
 use crate::style_engine::OwnerStyleSheetSource;
 use crate::stylesheet_blocking::{
@@ -102,7 +102,7 @@ impl ReadyConnectedStyleLoad {
         self.successful
     }
 
-    pub(crate) fn load_event_binding(&self) -> Option<MainDocumentStyleLoadEventBinding> {
+    pub(crate) fn load_event_binding(&self) -> Option<DocumentStyleLoadEventBinding> {
         match &self.operation {
             ReadyConnectedStyleLoadOperation::Connected(operation) => {
                 operation.load_event_binding()
@@ -217,7 +217,7 @@ impl ConnectedStyleLoadEventPlan {
 /// load-event lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConnectedStyleLoadEventAdmission {
-    LoadDelaying(MainDocumentStyleLoadEventBinding),
+    LoadDelaying(DocumentStyleLoadEventBinding),
     NonBlockingLink(DocumentLinkEventOwner),
 }
 
@@ -242,7 +242,7 @@ impl ConnectedStyleLoadEventAdmission {
 
     pub(in crate::document_runtime) fn load_event_binding(
         self,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
+    ) -> Option<DocumentStyleLoadEventBinding> {
         match self {
             Self::LoadDelaying(binding) => Some(binding),
             Self::NonBlockingLink(_) => None,
@@ -290,7 +290,6 @@ pub(in crate::document_runtime) enum ConnectedLoadParameters {
     ImmediateOwnerProcessing,
     StyleImports {
         source: InlineStyleImportSource,
-        urls: Vec<Url>,
         roots: Vec<ConnectedStyleImportRoot>,
     },
     PreloadLikeLink {
@@ -301,8 +300,7 @@ pub(in crate::document_runtime) enum ConnectedLoadParameters {
 
 /// Exact processing identity for one inline `<style>` import graph.
 ///
-/// Linked stylesheets use a fetch-owned graph lifecycle. A connected event
-/// attached to the child parser's graph tracks only its element processing.
+/// Retains the prepared owner source while its imports are loading.
 #[derive(Debug, Clone)]
 pub(in crate::document_runtime) struct InlineStyleImportSource(Arc<OwnerStyleSheetSource>);
 
@@ -353,7 +351,7 @@ pub(crate) struct ConnectedLoadOperation {
     element_kind: ConnectedStyleEventElementKind,
     pub(in crate::document_runtime) parameters: ConnectedLoadParameters,
     pub(super) blocking_operation: Option<StylesheetBlockingOperation>,
-    load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+    load_event_binding: Option<DocumentStyleLoadEventBinding>,
 }
 
 impl ConnectedLoadOperation {
@@ -372,7 +370,7 @@ impl ConnectedLoadOperation {
         element_kind: ConnectedStyleEventElementKind,
         parameters: ConnectedLoadParameters,
         blocking_operation: Option<StylesheetBlockingOperation>,
-        load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+        load_event_binding: Option<DocumentStyleLoadEventBinding>,
     ) -> Arc<Self> {
         Arc::new(Self {
             owner,
@@ -389,7 +387,7 @@ impl ConnectedLoadOperation {
 
     pub(in crate::document_runtime) fn load_event_binding(
         &self,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
+    ) -> Option<DocumentStyleLoadEventBinding> {
         self.load_event_binding
     }
 
@@ -417,7 +415,7 @@ pub(crate) struct StylesheetLinkClient {
     request_url: Url,
     fetch: StylesheetFetch,
     role: StylesheetLinkClientRole,
-    load_event_binding: OnceLock<MainDocumentStyleLoadEventBinding>,
+    load_event_binding: OnceLock<DocumentStyleLoadEventBinding>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,7 +433,7 @@ impl StylesheetLinkClient {
         owner: DomHandle,
         request_url: Url,
         fetch: StylesheetFetch,
-        load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+        load_event_binding: Option<DocumentStyleLoadEventBinding>,
     ) -> Arc<Self> {
         Self::new_with_role(
             owner,
@@ -450,7 +448,7 @@ impl StylesheetLinkClient {
         owner: DomHandle,
         request_url: Url,
         fetch: StylesheetFetch,
-        load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+        load_event_binding: Option<DocumentStyleLoadEventBinding>,
     ) -> Arc<Self> {
         Self::new_with_role(
             owner,
@@ -466,7 +464,7 @@ impl StylesheetLinkClient {
         request_url: Url,
         fetch: StylesheetFetch,
         role: StylesheetLinkClientRole,
-        load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+        load_event_binding: Option<DocumentStyleLoadEventBinding>,
     ) -> Arc<Self> {
         let binding = OnceLock::new();
         if let Some(load_event_binding) = load_event_binding {
@@ -515,11 +513,11 @@ impl StylesheetLinkClient {
 
     pub(in crate::document_runtime) fn load_event_binding(
         &self,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
+    ) -> Option<DocumentStyleLoadEventBinding> {
         self.load_event_binding.get().copied()
     }
 
-    pub(super) fn bind_load_event(&self, binding: MainDocumentStyleLoadEventBinding) -> bool {
+    pub(super) fn bind_load_event(&self, binding: DocumentStyleLoadEventBinding) -> bool {
         match self.load_event_binding.set(binding) {
             Ok(()) => true,
             Err(candidate) => self.load_event_binding.get() == Some(&candidate),

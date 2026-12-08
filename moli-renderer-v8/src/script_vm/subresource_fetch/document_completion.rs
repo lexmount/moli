@@ -111,18 +111,6 @@ impl ScriptVm {
             .borrow_mut()
             .discard_stale_child_document_load_completion(target);
     }
-    pub(crate) fn apply_child_blocking_stylesheet_load_completion_from_page_turn(
-        &mut self,
-        completion: ChildBlockingStylesheetLoadCompletion,
-    ) -> Result<()> {
-        let context_host = self._context_host.clone();
-        self.with_default_context_scope(move |scope, _host_ptr| {
-            context_host
-                .borrow_mut()
-                .apply_child_blocking_stylesheet_load_completion(scope, completion);
-            Ok(())
-        })
-    }
     pub(crate) fn current_child_document_task_owner(
         &self,
         child_handle: crate::document_runtime::DomHandle,

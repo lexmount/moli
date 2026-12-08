@@ -1,17 +1,14 @@
 use super::PageScriptHost;
 use crate::frame_owner_model::{
-    DocumentLinkEventOwner, DocumentLoadDelaySettlement, DocumentLoadDelayTokenId,
-    FrameDocumentTaskOwner, MainDocumentCompleteLifecycleAction, MainDocumentCompletionCheck,
+    DocumentLoadDelaySettlement, DocumentLoadDelayTokenId, FrameDocumentTaskOwner,
+    MainDocumentCompleteLifecycleAction, MainDocumentCompletionCheck,
     MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
     MainDocumentInteractiveLifecycleAction, MainDocumentLoadCompletionState,
     MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
     MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
-    MainDocumentStyleLoadEventBinding,
 };
 use crate::{
-    document_runtime::{
-        ConnectedStyleLoadEventAdmission, ConnectedStyleLoadEventPlan, DocumentRuntime,
-    },
+    document_runtime::DocumentRuntime,
     host::{
         CommittedInlineClassicScript, PreparedRuntimeScriptStartCommit, RuntimeScriptAdmission,
         RuntimeScriptStartPlan,
@@ -168,62 +165,6 @@ impl PageScriptHost {
     ) -> MainDocumentScriptLoadDelayRelease {
         self.frame_owner_store
             .release_main_document_script_load_delay(binding)
-    }
-
-    pub(crate) fn accept_current_main_style_load_event(
-        &mut self,
-        element: crate::document_runtime::DomHandle,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
-        let owner = self.current_main_document_task_owner()?;
-        self.frame_owner_store
-            .accept_current_main_style_load_event(owner, element)
-    }
-
-    /// Commit the lifecycle authority for a plan prepared by
-    /// `DocumentRuntime`.
-    ///
-    /// This method deliberately does not dereference `self.document_runtime`. The
-    /// caller owns the mutable runtime phase, temporarily borrows the context
-    /// host only for this exact FrameOwnerStore transaction, and then applies
-    /// the committed value back to the runtime synchronously.
-    pub(crate) fn commit_connected_style_load_event_plan(
-        &mut self,
-        plan: ConnectedStyleLoadEventPlan,
-    ) -> Option<ConnectedStyleLoadEventAdmission> {
-        match plan {
-            ConnectedStyleLoadEventPlan::LoadDelaying { element } => {
-                let binding = self.accept_current_main_style_load_event(element)?;
-                Some(ConnectedStyleLoadEventAdmission::LoadDelaying(binding))
-            }
-            ConnectedStyleLoadEventPlan::NonBlockingLink { element } => {
-                let owner = self.accept_current_main_link_event_owner(element)?;
-                Some(ConnectedStyleLoadEventAdmission::NonBlockingLink(owner))
-            }
-        }
-    }
-
-    pub(crate) fn accept_current_main_link_event_owner(
-        &self,
-        element: crate::document_runtime::DomHandle,
-    ) -> Option<DocumentLinkEventOwner> {
-        let owner = self.current_main_document_task_owner()?;
-        self.frame_owner_store
-            .accept_current_main_link_event_owner(owner, element)
-    }
-
-    pub(crate) fn main_style_load_event_is_current(
-        &self,
-        binding: MainDocumentStyleLoadEventBinding,
-    ) -> bool {
-        self.frame_owner_store
-            .main_style_load_event_is_current(binding)
-    }
-
-    pub(crate) fn settle_main_style_load_event(
-        &mut self,
-        binding: MainDocumentStyleLoadEventBinding,
-    ) -> DocumentLoadDelaySettlement {
-        self.frame_owner_store.settle_main_style_load_event(binding)
     }
 
     pub(crate) fn accept_current_main_image_load_delay(

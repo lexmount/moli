@@ -291,7 +291,8 @@ impl DocumentRuntime {
                 // other dependent resources. The empty owner sheet is CSSOM-only.
                 continue;
             }
-            if request_url.scheme() != "data" {
+            let document = host.dom_host().owner_document_handle(load.owner());
+            if request_url.scheme() != "data" && document == Some(self.document_handle()) {
                 linked_stylesheet_import_urls.extend(import_urls);
             }
             for resource in crate::css_resource_urls::stylesheet_load_blocking_font_resources(
@@ -299,12 +300,13 @@ impl DocumentRuntime {
                 &stylesheet_base_url,
                 optional_resource_fetch_mask,
             ) {
-                let Some(binding) = host.accept_current_main_stylesheet_subresource_load_delay()
-                else {
+                let Some(binding) = document.and_then(|document| {
+                    host.accept_current_stylesheet_subresource_load_delay_for_document(document)
+                }) else {
                     tracing::debug!(
                         url = ?resource.request_url(),
                         kind = ?resource.kind(),
-                        "skipping stylesheet subresource for stale main document owner"
+                        "skipping stylesheet subresource for a retired document"
                     );
                     continue;
                 };

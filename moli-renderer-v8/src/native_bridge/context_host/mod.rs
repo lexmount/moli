@@ -14,8 +14,8 @@ use crate::{
         },
         document_runtime::{DocumentRuntime, DomHandle, EventTargetHandle},
         document_script_scheduler::{
-            FrameDocumentScriptSchedulerStore, FrameDocumentStylesheetStore,
-            FrameParserClassicScriptRunnerStore, FrameParserDeferredScriptOrderStore,
+            FrameDocumentScriptSchedulerStore, FrameParserClassicScriptRunnerStore,
+            FrameParserDeferredScriptOrderStore,
         },
         frame_owner_model::{
             FrameDocumentImageLoadEventBinding, FrameDocumentMediaLoadDelayBinding,
@@ -194,6 +194,7 @@ mod font_face_loads;
 mod shared_workers;
 mod signal_bridge;
 mod storage_events;
+mod stylesheet_lifecycle;
 mod stylesheet_subresource_loads;
 mod svg_load;
 mod svg_use;
@@ -967,7 +968,6 @@ pub(crate) struct PageScriptHost {
         Option<Box<document_execution_context::InertDocumentExecutionContexts>>,
     frame_parser_classic_scripts: FrameParserClassicScriptRunnerStore,
     frame_parser_deferred_script_order: FrameParserDeferredScriptOrderStore,
-    frame_document_stylesheets: FrameDocumentStylesheetStore,
     child_document_script_schedulers: FrameDocumentScriptSchedulerStore,
     child_document_parsers: ChildDocumentParserStore,
     child_window_proxy_records: ChildWindowProxyRecords,

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use moli_dom::NodeId;
 use parking_lot::Mutex;
@@ -8,7 +8,6 @@ use crate::discovery::DocumentBlockingStylesheetSignature;
 use crate::fetcher::{StylesheetFetch, StylesheetFetchOptions, StylesheetFetchTerminal};
 
 pub(crate) struct StylesheetFetchEntry {
-    pub(crate) resource_cache_scope: u64,
     pub(crate) signature: StylesheetFetchSignature,
     pub(crate) fetch: StylesheetFetch,
 }
@@ -102,14 +101,29 @@ impl std::fmt::Debug for StylesheetBlockingOperation {
 pub(crate) struct StylesheetBlockingEntry {
     pub(crate) operation: StylesheetBlockingOperation,
     pub(crate) resource: StylesheetBlockingResource,
+    pub(crate) blocks_scripts: bool,
 }
 
 pub(crate) enum StylesheetBlockingResource {
     Link(StylesheetFetch),
     StyleImports {
+        fetch: Arc<StylesheetImportFetch>,
         status: StylesheetFetchStatus,
         completed_graph: Option<Arc<StylesheetImportGraphFetchResult>>,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StylesheetImportKey {
+    pub(crate) resource_scope: u64,
+    pub(crate) document_url: Url,
+    pub(crate) urls: Vec<Url>,
+}
+
+#[derive(Debug)]
+pub(crate) struct StylesheetImportFetch {
+    pub(crate) key: Arc<StylesheetImportKey>,
+    pub(crate) finished: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +167,7 @@ impl StylesheetImportGraphFetchResult {
 
 pub(crate) struct StylesheetImportCompletion {
     pub(crate) operation: StylesheetBlockingOperation,
+    pub(crate) fetch: Arc<StylesheetImportFetch>,
     pub(crate) graph: StylesheetImportGraphFetchResult,
 }
 

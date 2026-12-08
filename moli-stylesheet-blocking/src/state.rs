@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     task::{Context, Poll, Waker},
 };
 
@@ -22,7 +22,8 @@ use crate::types::{
     StylesheetBlockingEntry, StylesheetBlockingOperation, StylesheetBlockingResource,
     StylesheetBlockingStatus, StylesheetCompletion, StylesheetCompletionPayload,
     StylesheetFetchCompletion, StylesheetFetchEntry, StylesheetFetchSignature,
-    StylesheetFetchStatus, StylesheetImportCompletion, StylesheetImportGraphFetchResult,
+    StylesheetFetchStatus, StylesheetImportCompletion, StylesheetImportFetch,
+    StylesheetImportGraphFetchResult, StylesheetImportKey,
 };
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ pub struct StylesheetBlockingState {
     owner_fetches: HashMap<NodeId, StylesheetFetchEntry>,
     blocking_entries: HashMap<NodeId, StylesheetBlockingEntry>,
     url_fetches: HashMap<(u64, Url, StylesheetResourceKey), CachedStylesheetFetch>,
+    pending_import_fetches: HashMap<Arc<StylesheetImportKey>, Arc<StylesheetImportFetch>>,
     completion_source: OwnerTaskSource<StylesheetCompletion>,
     ready_network_results: VecDeque<StylesheetFetchNetworkResult>,
     // The stylesheet queue is local to document processing, not the renderer
@@ -112,30 +114,55 @@ impl StylesheetBlockingState {
     ) where
         F: StylesheetFetcher,
     {
-        if self
-            .blocking_entries
-            .get(&node_id)
-            .is_some_and(|entry| entry.operation.signature() == &signature)
+        self.admit_stylesheet_operation(fetcher, document_url, node_id, signature, true);
+    }
+
+    pub fn adopt_or_begin_style_imports<F: StylesheetFetcher>(
+        &mut self,
+        fetcher: &F,
+        document_url: &Url,
+        node_id: NodeId,
+        urls: Vec<Url>,
+    ) -> StylesheetBlockingOperation {
+        self.admit_stylesheet_operation(
+            fetcher,
+            document_url,
+            node_id,
+            DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls },
+            false,
+        )
+    }
+
+    fn admit_stylesheet_operation<F: StylesheetFetcher>(
+        &mut self,
+        fetcher: &F,
+        document_url: &Url,
+        node_id: NodeId,
+        signature: DocumentBlockingStylesheetSignature,
+        blocks_scripts: bool,
+    ) -> StylesheetBlockingOperation {
+        if let Some(entry) = self.blocking_entries.get_mut(&node_id)
+            && entry.operation.signature() == &signature
         {
-            return;
+            entry.blocks_scripts |= blocks_scripts;
+            return entry.operation.clone();
         }
 
-        let operation =
-            StylesheetBlockingOperation::new(node_id, document_url.clone(), signature.clone());
-        let resource = match &signature {
+        let operation = StylesheetBlockingOperation::new(node_id, document_url.clone(), signature);
+        let resource = match operation.signature() {
             DocumentBlockingStylesheetSignature::Link { url, options } => {
-                let fetch = self.ensure_owner_fetch(
+                StylesheetBlockingResource::Link(self.ensure_owner_fetch(
                     fetcher.clone(),
                     node_id,
                     document_url.clone(),
                     url.clone(),
                     options.clone(),
-                );
-                StylesheetBlockingResource::Link(fetch)
+                ))
             }
             DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls } => {
-                self.spawn_style_import_operation(fetcher.clone(), &operation, urls.clone());
+                let fetch = self.ensure_style_import_fetch(fetcher, &operation, urls);
                 StylesheetBlockingResource::StyleImports {
+                    fetch,
                     status: StylesheetBlockingStatus::Pending,
                     completed_graph: None,
                 }
@@ -144,34 +171,78 @@ impl StylesheetBlockingState {
         self.blocking_entries.insert(
             node_id,
             StylesheetBlockingEntry {
-                operation,
+                operation: operation.clone(),
                 resource,
+                blocks_scripts,
             },
         );
+        operation
+    }
+
+    fn ensure_style_import_fetch<F: StylesheetFetcher>(
+        &mut self,
+        fetcher: &F,
+        operation: &StylesheetBlockingOperation,
+        urls: &[Url],
+    ) -> Arc<StylesheetImportFetch> {
+        let key = StylesheetImportKey {
+            resource_scope: fetcher.resource_cache_scope(),
+            document_url: operation.document_url().clone(),
+            urls: urls.to_vec(),
+        };
+        if let Some(fetch) = self.pending_import_fetches.get(&key)
+            && !fetch.finished.load(Ordering::Acquire)
+        {
+            return fetch.clone();
+        }
+        let key = Arc::new(key);
+        let fetch = Arc::new(StylesheetImportFetch {
+            key: key.clone(),
+            finished: Default::default(),
+        });
+        self.pending_import_fetches.insert(key, fetch.clone());
+        self.spawn_style_import_operation(fetcher.clone(), operation, fetch.clone());
+        fetch
     }
 
     fn spawn_style_import_operation<F>(
         &self,
         fetcher: F,
         operation: &StylesheetBlockingOperation,
-        urls: Vec<Url>,
+        fetch: Arc<StylesheetImportFetch>,
     ) where
         F: StylesheetFetcher,
     {
+        let operation = operation.clone();
+        let graph = fetcher.fetch_stylesheet_import_graph(
+            operation.document_url().clone(),
+            fetch.key.urls.clone(),
+        );
+        self.spawn_stylesheet_completion(&fetcher, async move {
+            let graph = graph.await;
+            fetch.finished.store(true, Ordering::Release);
+            StylesheetCompletion::style_imports(StylesheetImportCompletion {
+                operation,
+                fetch,
+                graph,
+            })
+        });
+    }
+
+    fn spawn_stylesheet_completion<F: StylesheetFetcher>(
+        &self,
+        fetcher: &F,
+        completion: impl Future<Output = StylesheetCompletion> + Send + 'static,
+    ) {
         let sender = self.completion_source.sender();
         let completion_wake = self.completion_wake.clone();
         let completion_publisher = self.completion_publisher.clone();
-        let operation = operation.clone();
-        let document_url = operation.document_url().clone();
         let task_fetcher = fetcher.clone();
         fetcher.spawn_stylesheet_task(Box::pin(async move {
-            let graph = task_fetcher
-                .fetch_stylesheet_import_graph(document_url, urls)
-                .await;
-            let completion = StylesheetCompletion::style_imports(StylesheetImportCompletion {
-                operation,
-                graph,
-            });
+            let completion = completion.await;
+            let Some(completion) = task_fetcher.publish_completion(completion) else {
+                return;
+            };
             if let Some(publisher) = completion_publisher {
                 publisher(completion);
                 return;
@@ -230,7 +301,7 @@ impl StylesheetBlockingState {
             options: options.clone(),
         };
         if let Some(entry) = self.owner_fetches.get(&node_id)
-            && entry.resource_cache_scope == fetcher.resource_cache_scope()
+            && entry.fetch.resource_cache_scope() == fetcher.resource_cache_scope()
             && entry.signature == signature
         {
             return entry.fetch.clone();
@@ -334,17 +405,15 @@ impl StylesheetBlockingState {
             options: options.clone(),
         };
         if let Some(entry) = self.owner_fetches.get(&node_id)
-            && entry.resource_cache_scope == fetcher.resource_cache_scope()
+            && entry.fetch.resource_cache_scope() == fetcher.resource_cache_scope()
             && entry.signature == signature
         {
             return entry.fetch.clone();
         }
-        let resource_cache_scope = fetcher.resource_cache_scope();
         let fetch = self.ensure_resource(fetcher, document_url, url, options, false);
         self.owner_fetches.insert(
             node_id,
             StylesheetFetchEntry {
-                resource_cache_scope,
                 signature,
                 fetch: fetch.clone(),
             },
@@ -378,7 +447,7 @@ impl StylesheetBlockingState {
                 )
             });
             if !failed_transfer
-                && (terminal.is_none()
+                && (!cached.fetch.transport_is_finished()
                     || cached.unused_preload
                     || fetcher.reuse_completed_stylesheets())
             {
@@ -395,14 +464,12 @@ impl StylesheetBlockingState {
         let start_unix_millis = moli_time::unix_epoch_millis();
         let request_url = resource_key.request_url().clone();
         let fetch = StylesheetFetch::new(
+            resource_cache_scope,
             document_url.clone(),
             request_url.clone(),
             options.clone(),
             start_unix_millis,
         );
-        let sender = self.completion_source.sender();
-        let completion_wake = self.completion_wake.clone();
-        let completion_publisher = self.completion_publisher.clone();
         let completion_fetch = fetch.clone();
         self.url_fetches.insert(
             (resource_cache_scope, document_url.clone(), resource_key),
@@ -414,12 +481,7 @@ impl StylesheetBlockingState {
         let poll_on_admission = !preload
             && request_url.scheme() == "data"
             && fetcher.should_poll_data_url_on_admission();
-        let task_fetcher = fetcher.clone();
-        let mut response = Box::pin(async move {
-            task_fetcher
-                .fetch_stylesheet_resource(document_url, request_url, options)
-                .await
-        });
+        let mut response = fetcher.fetch_stylesheet_resource(document_url, request_url, options);
         if poll_on_admission
             && let Poll::Ready(terminal) = response
                 .as_mut()
@@ -431,23 +493,14 @@ impl StylesheetBlockingState {
             }));
             return fetch;
         }
-        fetcher.spawn_stylesheet_task(Box::pin(async move {
+        self.spawn_stylesheet_completion(&fetcher, async move {
             let terminal = response.await;
-            let completion = StylesheetCompletion::fetch(StylesheetFetchCompletion {
+            completion_fetch.mark_transport_finished();
+            StylesheetCompletion::fetch(StylesheetFetchCompletion {
                 fetch: completion_fetch,
                 terminal,
-            });
-            if let Some(publisher) = completion_publisher {
-                publisher(completion);
-                return;
-            }
-            let sent = sender.send(completion);
-            if sent.is_ok()
-                && let Some(wake) = completion_wake
-            {
-                wake();
-            }
-        }));
+            })
+        });
         fetch
     }
 
@@ -560,15 +613,35 @@ impl StylesheetBlockingState {
         document: &(impl StylesheetBlockingReadView + ?Sized),
         node_id: NodeId,
     ) -> bool {
+        self.blocks_script_in_scope(document, node_id, None)
+    }
+
+    pub fn blocks_script_in_scope(
+        &self,
+        document: &(impl StylesheetBlockingReadView + ?Sized),
+        node_id: NodeId,
+        resource_scope: Option<u64>,
+    ) -> bool {
         let blockers = collect_document_owned_blocking_stylesheets_before(document, node_id);
-        self.blocks_on_blockers(blockers.iter())
-            || self
-                .blocking_entries
-                .iter()
-                .any(|(stylesheet_node_id, entry)| {
-                    self.blocking_entry_status(entry) == StylesheetBlockingStatus::Pending
-                        && document_node_precedes(document, *stylesheet_node_id, node_id)
+        let signatures = blockers
+            .iter()
+            .map(|blocker| blocker.signature())
+            .collect::<HashSet<_>>();
+        self.blocking_entries.values().any(|entry| {
+            entry.blocks_scripts
+                && resource_scope.is_none_or(|scope| {
+                    scope
+                        == match &entry.resource {
+                            StylesheetBlockingResource::Link(fetch) => fetch.resource_cache_scope(),
+                            StylesheetBlockingResource::StyleImports { fetch, .. } => {
+                                fetch.key.resource_scope
+                            }
+                        }
                 })
+                && self.blocking_entry_status(entry) == StylesheetBlockingStatus::Pending
+                && (signatures.contains(entry.operation.signature())
+                    || document_node_precedes(document, entry.operation.node_id(), node_id))
+        })
     }
 
     fn blocks_on_blockers<'a>(
@@ -576,15 +649,9 @@ impl StylesheetBlockingState {
         blockers: impl IntoIterator<Item = &'a DocumentOwnedBlockingStylesheet>,
     ) -> bool {
         let pending_signatures = self.pending_signatures();
-        blockers.into_iter().any(|blocker| {
-            self.blocking_entries
-                .get(&blocker.node_id())
-                .is_some_and(|entry| {
-                    entry.operation.signature() == blocker.signature()
-                        && self.blocking_entry_status(entry) == StylesheetBlockingStatus::Pending
-                })
-                || pending_signatures.contains(blocker.signature())
-        })
+        blockers
+            .into_iter()
+            .any(|blocker| pending_signatures.contains(blocker.signature()))
     }
 
     pub fn blocks_on_signatures<'a>(
@@ -598,17 +665,35 @@ impl StylesheetBlockingState {
     }
 
     fn pending_signatures(&self) -> HashSet<DocumentBlockingStylesheetSignature> {
-        self.blocking_entries
-            .values()
-            .filter(|entry| self.blocking_entry_status(entry) == StylesheetBlockingStatus::Pending)
-            .map(|entry| entry.operation.signature().clone())
+        self.pending_operations()
+            .map(|operation| operation.signature().clone())
             .collect()
     }
 
     pub fn has_any_pending_entries(&self) -> bool {
-        self.blocking_entries
-            .values()
-            .any(|entry| self.blocking_entry_status(entry) == StylesheetBlockingStatus::Pending)
+        self.pending_operations().next().is_some()
+    }
+
+    pub fn pending_operations(&self) -> impl Iterator<Item = &StylesheetBlockingOperation> {
+        self.blocking_entries.values().filter_map(|entry| {
+            (entry.blocks_scripts
+                && self.blocking_entry_status(entry) == StylesheetBlockingStatus::Pending)
+                .then_some(&entry.operation)
+        })
+    }
+
+    pub fn retire_resource_scope(&mut self, resource_cache_scope: u64) {
+        self.url_fetches
+            .retain(|(scope, _, _), _| *scope != resource_cache_scope);
+        self.pending_import_fetches
+            .retain(|key, _| key.resource_scope != resource_cache_scope);
+    }
+
+    pub fn owner_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.owner_fetches
+            .keys()
+            .chain(self.blocking_entries.keys())
+            .copied()
     }
 
     pub fn invalidate_node(&mut self, node_id: NodeId) {
@@ -646,6 +731,7 @@ impl StylesheetBlockingState {
                 if !fetch.finish(Arc::clone(&terminal)) || !fetch.claim_physical_observation() {
                     return None;
                 }
+                fetch.mark_transport_finished();
                 self.ready_network_results
                     .push_back(StylesheetFetchNetworkResult {
                         fetch: Some(fetch.clone()),
@@ -660,17 +746,39 @@ impl StylesheetBlockingState {
             }
             StylesheetCompletionPayload::StyleImports(StylesheetImportCompletion {
                 operation,
+                fetch,
                 graph,
             }) => {
-                let accepted = self
-                    .blocking_entries
-                    .get(&operation.node_id())
-                    .is_some_and(|entry| entry.operation.ptr_eq(&operation));
-                let owner_node_ids = accepted
-                    .then_some(vec![operation.node_id()])
-                    .unwrap_or_default();
+                if self
+                    .pending_import_fetches
+                    .get(&fetch.key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &fetch))
+                {
+                    self.pending_import_fetches.remove(&fetch.key);
+                }
                 let retained_graph = Arc::new(graph.clone());
                 let (successful, network_results) = graph.into_parts();
+                let mut owner_node_ids = Vec::new();
+                for (owner, entry) in &mut self.blocking_entries {
+                    let StylesheetBlockingResource::StyleImports {
+                        fetch: current,
+                        status,
+                        completed_graph,
+                    } = &mut entry.resource
+                    else {
+                        continue;
+                    };
+                    if Arc::ptr_eq(current, &fetch) && *status == StylesheetBlockingStatus::Pending
+                    {
+                        *status = if successful {
+                            StylesheetBlockingStatus::Ready
+                        } else {
+                            StylesheetBlockingStatus::Failed
+                        };
+                        *completed_graph = Some(retained_graph.clone());
+                        owner_node_ids.push(*owner);
+                    }
+                }
                 for network_result in network_results {
                     let (request_url, start_unix_millis, terminal) = network_result.into_parts();
                     self.ready_network_results
@@ -683,20 +791,6 @@ impl StylesheetBlockingState {
                             start_unix_millis,
                             terminal: Arc::new(terminal),
                         });
-                }
-                if accepted
-                    && let Some(entry) = self.blocking_entries.get_mut(&operation.node_id())
-                    && let StylesheetBlockingResource::StyleImports {
-                        status,
-                        completed_graph,
-                    } = &mut entry.resource
-                {
-                    *status = if successful {
-                        StylesheetBlockingStatus::Ready
-                    } else {
-                        StylesheetBlockingStatus::Failed
-                    };
-                    *completed_graph = Some(retained_graph);
                 }
                 None
             }
@@ -846,6 +940,26 @@ mod tests {
     #[derive(Clone)]
     struct ImmediateStylesheetFetcher;
 
+    #[tokio::test]
+    async fn stylesheet_signature_fallback_uses_only_its_document_resource_scope() {
+        let document = TestStylesheetDocument {
+            url: Url::parse("https://example.test/").unwrap(),
+        };
+        let mut state = StylesheetBlockingState::default();
+        let blocker = collect_document_owned_blocking_stylesheets(&document)
+            .pop()
+            .unwrap();
+        state.discover_input(
+            &PendingStylesheetFetcher,
+            &document.url,
+            NodeId::new(8),
+            blocker.signature().clone(),
+        );
+        let script = NodeId::new(3);
+        assert!(state.blocks_script_in_scope(&document, script, Some(0)));
+        assert!(!state.blocks_script_in_scope(&document, script, Some(1)));
+    }
+
     fn spawn_test_stylesheet_task(task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
         tokio::spawn(task);
     }
@@ -994,6 +1108,7 @@ mod tests {
         let document_url = Url::parse("https://example.com/").unwrap();
         let stylesheet_url = Url::parse("https://example.com/style.css").unwrap();
         let first = StylesheetFetch::new(
+            0,
             document_url.clone(),
             stylesheet_url.clone(),
             StylesheetFetchOptions::default(),
@@ -1001,6 +1116,7 @@ mod tests {
         );
         let first_clone = first.clone();
         let distinct = StylesheetFetch::new(
+            0,
             document_url,
             stylesheet_url,
             StylesheetFetchOptions::default(),
@@ -1267,12 +1383,28 @@ mod tests {
         let first_a = state
             .blocking_operation(node_id, first_a_input.signature())
             .expect("first A operation");
+        let StylesheetBlockingResource::StyleImports {
+            fetch: first_fetch, ..
+        } = &state.blocking_entries[&node_id].resource
+        else {
+            unreachable!()
+        };
+        let first_fetch = first_fetch.clone();
+        first_fetch.finished.store(true, Ordering::Release);
         state.discover_from_inputs(&PendingStylesheetFetcher, &document_url, [&middle_b_input]);
         state.discover_from_inputs(&PendingStylesheetFetcher, &document_url, [&first_a_input]);
         let current_a = state
             .blocking_operation(node_id, first_a_input.signature())
             .expect("current A operation");
         assert!(!first_a.ptr_eq(&current_a));
+        let StylesheetBlockingResource::StyleImports {
+            fetch: current_fetch,
+            ..
+        } = &state.blocking_entries[&node_id].resource
+        else {
+            unreachable!()
+        };
+        let current_fetch = current_fetch.clone();
 
         state
             .completion_source
@@ -1280,6 +1412,7 @@ mod tests {
             .send(StylesheetCompletion::style_imports(
                 StylesheetImportCompletion {
                     operation: first_a.clone(),
+                    fetch: first_fetch,
                     graph: StylesheetImportGraphFetchResult::new(
                         false,
                         vec![crate::types::StylesheetImportNetworkResult::new(
@@ -1317,6 +1450,7 @@ mod tests {
             .send(StylesheetCompletion::style_imports(
                 StylesheetImportCompletion {
                     operation: current_a.clone(),
+                    fetch: current_fetch,
                     graph: StylesheetImportGraphFetchResult::new(
                         false,
                         vec![crate::types::StylesheetImportNetworkResult::new(
@@ -1349,6 +1483,71 @@ mod tests {
             state.take_ready_network_results()[0].owner_node_ids,
             vec![node_id]
         );
+    }
+
+    #[tokio::test]
+    async fn pending_stylesheet_import_fetch_survives_revocation_and_serves_multiple_owners() {
+        let mut state = StylesheetBlockingState::default();
+        let fetcher = PendingStylesheetFetcher;
+        let document = Url::parse("https://example.test/").unwrap();
+        let url = document.join("style.css").unwrap();
+        let first = NodeId::new(1);
+        let second = NodeId::new(2);
+        let signature = DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
+            urls: vec![url.clone()],
+        };
+        state.discover_input(&fetcher, &document, first, signature.clone());
+        let retired = state.blocking_operation(first, &signature).unwrap();
+        let StylesheetBlockingResource::StyleImports { fetch, .. } =
+            &state.blocking_entries[&first].resource
+        else {
+            unreachable!()
+        };
+        let fetch = fetch.clone();
+
+        state.invalidate_node(first);
+        let second =
+            state.adopt_or_begin_style_imports(&fetcher, &document, second, vec![url.clone()]);
+        assert!(
+            !state.has_any_pending_entries(),
+            "a load-only owner does not gate scripts"
+        );
+        state.discover_input(&fetcher, &document, first, signature.clone());
+        let current = state.blocking_operation(first, &signature).unwrap();
+        assert!(!retired.ptr_eq(&current));
+        assert!(state.has_any_pending_entries());
+        assert_eq!(state.pending_import_fetches.len(), 1);
+        fetch.finished.store(true, Ordering::Release);
+
+        state.apply_completion(StylesheetCompletion::style_imports(
+            StylesheetImportCompletion {
+                operation: retired.clone(),
+                fetch,
+                graph: StylesheetImportGraphFetchResult::new(
+                    false,
+                    vec![crate::types::StylesheetImportNetworkResult::new(
+                        url,
+                        1.0,
+                        StylesheetFetchTerminal::network_error("fixture error"),
+                    )],
+                ),
+            },
+        ));
+        assert!(!state.has_any_pending_entries());
+        assert!(state.pending_import_fetches.is_empty());
+        assert!(
+            state
+                .take_completed_import_graph_for_blocking_operation(&retired)
+                .is_none()
+        );
+        for owner in [current, second] {
+            assert!(
+                state
+                    .take_completed_import_graph_for_blocking_operation(&owner)
+                    .is_some()
+            );
+        }
+        assert_eq!(state.take_ready_network_results().len(), 1);
     }
 
     #[tokio::test]
@@ -1810,6 +2009,7 @@ mod tests {
     }
 
     fn complete_cached_resource(fetch: &StylesheetFetch) {
+        fetch.mark_transport_finished();
         assert!(fetch.finish(Arc::new(StylesheetFetchTerminal::ready(
             moli_page_types::NavigationResponse::from_text_body(
                 fetch.request_url().clone(),

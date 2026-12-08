@@ -1039,7 +1039,7 @@ impl PageScriptHost {
         if !self.frame_parser_classic_scripts.has_runner(document_owner) {
             return None;
         }
-        if self.frame_document_stylesheets.has_pending(document_owner) {
+        if self.child_document_has_script_blocking_stylesheets(document_owner) {
             tracing::debug!(
                 ?handle,
                 ?owner,
@@ -1103,7 +1103,7 @@ impl PageScriptHost {
             );
             return None;
         }
-        if self.frame_document_stylesheets.has_pending(document_owner) {
+        if self.child_document_has_script_blocking_stylesheets(document_owner) {
             return None;
         }
         if !self
@@ -1168,7 +1168,7 @@ impl PageScriptHost {
             }
             return false;
         }
-        if self.frame_document_stylesheets.has_pending(document_owner) {
+        if self.child_document_has_script_blocking_stylesheets(document_owner) {
             return false;
         }
         let Some(head) = self

@@ -71,11 +71,13 @@ impl PageVm {
             if self.vm().stylesheet_task_owner_is_current(
                 self.document_lifecycle.identity().document,
                 event_owner,
-            ) && self
-                .vm()
-                .document_runtime
-                .main_parser_continuation_producer()
-                .is_none()
+            ) && self.vm().current_main_document_task_owner()
+                == Some(event_owner.document_owner())
+                && self
+                    .vm()
+                    .document_runtime
+                    .main_parser_continuation_producer()
+                    .is_none()
             {
                 self.run_ready_document_write_stylesheet_blocked_script()
                     .await?;

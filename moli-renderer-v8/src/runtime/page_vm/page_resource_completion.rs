@@ -65,9 +65,6 @@ impl PageVm {
             RendererPageResourceTerminal::ChildClassicScript { completion } => {
                 self.apply_child_classic_script_terminal(source, owner, completion)?
             }
-            RendererPageResourceTerminal::ChildBlockingStylesheet { completion } => {
-                self.apply_child_blocking_stylesheet_terminal(source, owner, completion)?
-            }
             RendererPageResourceTerminal::ChildParserModuleRootFetch { completion } => {
                 self.apply_child_parser_module_root_fetch_terminal(source, owner, *completion)?
             }

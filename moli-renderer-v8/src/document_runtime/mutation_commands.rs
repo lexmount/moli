@@ -1966,8 +1966,6 @@ pub(super) fn finish_runtime_mutation_effects(
     }
     runtime.apply_pending_stylesheet_source_css_projections(scope, host_ptr);
     if changed && !stylesheet_owner_changes.is_empty() {
-        unsafe { &mut *host_ptr }
-            .reconcile_child_parser_stylesheet_owner_changes(scope, &stylesheet_owner_changes);
         let mut prime_result =
             runtime.prime_stylesheet_owner_runtime_changes(host_ptr, &stylesheet_owner_changes);
         crate::native_bridge::document::apply_stylesheet_owner_css_projections(
@@ -2001,45 +1999,28 @@ impl DocumentRuntime {
             self.prepare_stylesheet_owner_runtime_changes(stylesheet_owner_changes);
         let (canceled_load_event_bindings, prepared_owner_changes) =
             prepared_owner_changes.into_parts();
-        for binding in canceled_load_event_bindings {
-            let settled = unsafe { &mut *host_ptr }.settle_main_style_load_event(binding);
-            tracing::debug!(
-                owner = ?binding.owner(),
-                element = ?binding.element(),
-                load_delay_token = ?binding.load_delay_token(),
-                ?settled,
-                "settled invalidated connected-style lease at mutation commit"
-            );
-        }
+        let changed_documents =
+            unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(canceled_load_event_bindings);
         for prepared_owner_change in prepared_owner_changes {
             let owner = prepared_owner_change.owner();
+            if let Some(input) =
+                unsafe { &*host_ptr }.child_parser_stylesheet_input_after_mutation(owner)
+            {
+                self.discover_child_parser_stylesheet_input(host_ptr, &input);
+            }
             if let Some(url) = prepared_owner_change.cached_linked_stylesheet_url() {
                 let _ = unsafe { &mut *host_ptr }
                     .install_cached_linked_stylesheet_for_owner(owner, url);
             }
-            let inline_source = unsafe { &*host_ptr }.owner_style_sheet_processing_source(owner);
             let prepared_loads = self.prepare_connected_style_loads(owner, false);
             for prepared_load in prepared_loads {
-                // A native DOM callback already owns this exact live host.
-                // Commit touches only FrameOwnerStore and never dereferences
-                // the runtime pointer; apply resumes after that borrow ends.
-                let event_admission = unsafe { &mut *host_ptr }
-                    .commit_connected_style_load_event_plan(prepared_load.event_plan());
-                let Some(event_admission) = event_admission else {
-                    tracing::debug!(
-                        owner = ?prepared_load.owner(),
-                        "discarded mutation connected-style plan rejected by the current main Document"
-                    );
-                    continue;
-                };
                 debug_assert_eq!(prepared_load.owner(), owner);
-                prime_result.extend(self.apply_prepared_connected_style_load(
-                    prepared_load,
-                    inline_source.clone(),
-                    event_admission,
-                    host_ptr,
-                ));
+                prime_result
+                    .extend(self.commit_prepared_connected_style_load(host_ptr, prepared_load));
             }
+        }
+        for owner in changed_documents {
+            unsafe { &mut *host_ptr }.stylesheet_blockers_changed(owner, true);
         }
         prime_result
     }

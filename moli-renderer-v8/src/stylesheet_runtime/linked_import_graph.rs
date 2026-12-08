@@ -54,6 +54,11 @@ pub(in crate::document_runtime) enum LinkedStylesheetImportGraphAdmission {
 }
 
 impl LinkedStylesheetImportGraphs {
+    pub(super) fn retire_resource_scope(&mut self, scope: u64) {
+        self.entries
+            .retain(|_, entry| entry.fetch.resource_cache_scope() != scope);
+    }
+
     pub(super) fn admit(
         &mut self,
         fetch: &crate::stylesheet_blocking::StylesheetFetch,
@@ -345,7 +350,11 @@ impl DocumentRuntime {
     ) {
         let fetch = load.fetch().clone();
         let roots = self.linked_stylesheet_import_roots(&fetch);
-        let urls = match super::import_graph::connected_style_import_readiness(urls.clone()) {
+        let fetcher = self.stylesheet_fetcher_for_owner(load.owner(), host_ptr);
+        let urls = match super::import_graph::stylesheet_import_readiness(
+            fetcher.csp_context().is_some(),
+            urls,
+        ) {
             super::import_graph::ConnectedStyleImportReadiness::Ready(graph_successful) => {
                 if !host_ptr.is_null() {
                     for root in &roots {
@@ -376,7 +385,6 @@ impl DocumentRuntime {
             self.bind_linked_stylesheet_import_blocking_operation(&fetch, blocking_operation, urls);
             return;
         }
-        let fetcher = self.stylesheet_fetcher_for_owner(load.owner(), host_ptr);
         self.spawn_linked_stylesheet_import_graph(fetch, urls, fetcher);
     }
 
@@ -386,28 +394,30 @@ impl DocumentRuntime {
         urls: Vec<Url>,
         stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
     ) {
-        let task_producer = self
-            .stylesheet_lifecycle
-            .task_producer
-            .clone()
-            .expect("linked stylesheet import requires a bound Page task producer");
+        let task_producer = self.stylesheet_completion_producer(&stylesheet_fetcher);
         let resource_loader = stylesheet_fetcher.resource_loader().clone();
         let document_url = resource_loader.fetch_context().document_url().clone();
+        fetch.mark_transport_pending();
         resource_loader.spawn_resource_task(async move {
             let (graph, network_results) =
                 super::import_graph_projection::fetch_observed_stylesheet_import_graph(
-                    stylesheet_fetcher,
+                    stylesheet_fetcher.clone(),
                     document_url,
                     urls,
                     Vec::new(),
+                    Some(&fetch),
                 )
                 .await;
+            fetch.mark_transport_finished();
             let completion = LinkedStylesheetImportGraphCompletion {
                 fetch,
                 graph,
                 network_results,
             };
-            let _ = task_producer.send_linked_import_completion(completion);
+            let _ = task_producer.send_networking_completion_with_csp(
+                crate::page_task_queue::RendererPageStylesheetCompletion::LinkedImport(completion),
+                stylesheet_fetcher.take_csp_violations(),
+            );
         });
     }
 

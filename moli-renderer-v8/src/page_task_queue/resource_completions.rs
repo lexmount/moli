@@ -13,8 +13,7 @@ use crate::runtime::{
 };
 use crate::script_vm::PendingRuntimeEvaluateCall;
 use crate::types::{
-    AsyncSubresourceFetchCompletion, AsyncSubresourceFetchEvent,
-    ChildBlockingStylesheetLoadCompletion, ChildClassicScriptLoadCompletion,
+    AsyncSubresourceFetchCompletion, AsyncSubresourceFetchEvent, ChildClassicScriptLoadCompletion,
     ChildDocumentLoadCompletion, ChildDynamicImportFetchCompletion,
     ChildModuleDependencyFetchCompletion, ChildModulepreloadFetchCompletion,
     ChildParserModuleRootFetchCompletion, DocumentWriteExternalScriptLoadCompletion,
@@ -567,15 +566,6 @@ impl RendererResourceCompletionSender {
         })
     }
 
-    pub(crate) fn send_child_blocking_stylesheet(
-        &self,
-        completion: ChildBlockingStylesheetLoadCompletion,
-    ) -> Result<(), RendererResourceCompletionRouteClosed> {
-        self.send_page_completion(|root_document| {
-            RendererPageResourceCompletion::child_blocking_stylesheet(root_document, completion)
-        })
-    }
-
     pub(crate) fn send_child_parser_module_root_fetch(
         &self,
         completion: ChildParserModuleRootFetchCompletion,
@@ -777,7 +767,6 @@ impl RendererResourceCompletionTestHarness {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use moli_module_script_tree as module_tree;
     use url::Url;
@@ -814,12 +803,11 @@ mod tests {
     use crate::planning::PreparedScriptSourceLoadOutcome;
     use crate::runtime::{RendererDocumentToken, RendererPageToken};
     use crate::types::{
-        AsyncSubresourceFetchCompletion, ChildBlockingStylesheetLoadCompletion,
-        ChildClassicScriptLoadCompletion, ChildDocumentLoadCompletion, ChildDocumentLoadOutcome,
-        ChildDynamicImportFetchCompletion, ChildModuleDependencyFetchCompletion,
-        ChildModulepreloadFetchCompletion, ChildParserModuleRootFetchCompletion,
-        DocumentWriteExternalScriptLoadCompletion, LoadedChildDocument,
-        PopupDocumentLoadCompletion, PopupDocumentLoadOutcome,
+        AsyncSubresourceFetchCompletion, ChildClassicScriptLoadCompletion,
+        ChildDocumentLoadCompletion, ChildDocumentLoadOutcome, ChildDynamicImportFetchCompletion,
+        ChildModuleDependencyFetchCompletion, ChildModulepreloadFetchCompletion,
+        ChildParserModuleRootFetchCompletion, DocumentWriteExternalScriptLoadCompletion,
+        LoadedChildDocument, PopupDocumentLoadCompletion, PopupDocumentLoadOutcome,
     };
 
     fn owner_attached_page_queue(
@@ -1066,24 +1054,6 @@ mod tests {
             LocalWindowId(5),
             DocumentId(document_id),
         )
-    }
-
-    fn child_blocking_stylesheet_completion(
-        child_handle: moli_dom::native::NativeNodeId,
-        owner: FrameDocumentTaskOwner,
-    ) -> ChildBlockingStylesheetLoadCompletion {
-        ChildBlockingStylesheetLoadCompletion {
-            csp_violations: Vec::new(),
-            graph: Arc::new(
-                crate::stylesheet_blocking::StylesheetImportGraphFetchResult::new(true, Vec::new()),
-            ),
-            load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId(1),
-            child_handle,
-            owner,
-            signature: crate::DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
-                urls: Vec::new(),
-            },
-        }
     }
 
     fn child_classic_script_completion(
@@ -1656,33 +1626,37 @@ mod tests {
         let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
         let token =
             crate::runtime::RendererPageToken::new_for_testing(crate::PageId::new_for_testing(29));
-        let mut page_queue = owner_attached_page_queue(token, wake_tx);
+        let mut page_queue = owner_attached_page_queue(token, wake_tx.clone());
         let root_document = RendererDocumentToken::new_for_testing(token.page_id(), 5);
-        let sender = RendererResourceCompletionSender::for_page_resource_test(
-            page_queue.sender(),
+        let sender = super::super::RendererPageStylesheetTaskSender::new(
+            page_queue.route(),
+            super::super::dom_manipulation::RendererPageDomManipulationSource::new(
+                RendererOwnerWakeSender::new(wake_tx, token),
+            )
+            .route(),
             root_document,
         );
-        let child_handle = moli_dom::native::NativeNodeId::new(41);
         let owner = frame_document_task_owner(43);
 
         sender
-            .send_child_blocking_stylesheet(child_blocking_stylesheet_completion(
-                child_handle,
-                owner,
-            ))
+            .bind_producer(owner)
+            .send_networking_completion_with_csp(
+                super::super::RendererPageStylesheetCompletion::LiveImport(
+                    crate::document_runtime::LiveStylesheetImportLoadCompletion::for_test(
+                        Vec::new(),
+                    ),
+                ),
+                Vec::new(),
+            )
             .expect("typed child stylesheet completion should enqueue");
-        let completion = page_queue
-            .pop_front()
-            .expect("page queue should retain the child completion")
-            .1;
-        assert_eq!(
-            completion.owner(),
-            RendererPageResourceCompletionOwner::child_document(root_document, child_handle, owner,)
-        );
-        assert!(matches!(
-            completion.terminal(),
-            RendererPageResourceTerminal::ChildBlockingStylesheet { .. }
-        ));
+        let (_, super::super::RendererPageNetworkingTask::StylesheetCompletion(task)) = page_queue
+            .pop_front_task()
+            .expect("page queue should retain the stylesheet completion")
+        else {
+            panic!("stylesheet must use the shared Networking source");
+        };
+        assert_eq!(task.owner().document_owner(), owner);
+        assert_eq!(task.owner().root_document(), root_document);
         assert_eq!(
             wake_rx
                 .try_recv()

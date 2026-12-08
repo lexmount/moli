@@ -7,7 +7,6 @@ mod frame_document_script_owner;
 mod frame_module_script_owner;
 mod frame_parser_classic;
 mod frame_parser_deferred_order;
-mod frame_stylesheet;
 mod main_document_ready;
 mod main_parser_async_module_admission;
 mod module_ready;
@@ -71,10 +70,6 @@ pub(crate) use self::frame_parser_classic::{
 pub(crate) use self::frame_parser_deferred_order::{
     FrameParserDeferredScriptKind, FrameParserDeferredScriptOrderEntry,
     FrameParserDeferredScriptOrderStore,
-};
-pub(crate) use self::frame_stylesheet::{
-    FrameDocumentStylesheetAdmission, FrameDocumentStylesheetCompletion,
-    FrameDocumentStylesheetFetch, FrameDocumentStylesheetStore,
 };
 pub(crate) use self::main_document_ready::{
     MainDocumentClassicReadyWork, MainDocumentClassicScriptTarget,

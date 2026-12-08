@@ -691,16 +691,20 @@ where
         None
     }
 
-    /// Take one ready action whose Document owner is currently runnable.
-    ///
-    /// Owners rejected by `owner_is_runnable` keep both their payload and
-    /// their relative place in the owner rotation. This is the admission
-    /// boundary needed by child Documents whose script work can become ready
-    /// before their exact realm is executable: a blocked owner must not be
-    /// consumed merely so a later owner can run.
+    /// Keep a ready action in its runner until its realm and execution gates
+    /// allow publication. Other runnable actions keep their FIFO order.
     fn take_next_owned_ready_work_matching(
         &mut self,
-        mut owner_is_runnable: impl FnMut(Owner) -> bool,
+        mut is_runnable: impl FnMut(
+            Owner,
+            &DocumentScriptReadyWork<
+                Target,
+                ParserModuleEvaluation,
+                ParserModuleGraphFailure,
+                ParserClassicReady,
+                ParserClassicSourceFailure,
+            >,
+        ) -> bool,
     ) -> Option<
         DocumentOwnedScriptReadyAction<
             Owner,
@@ -719,17 +723,18 @@ where
                 .ready_work_owners
                 .pop_front()
                 .expect("bounded ready-owner scan must retain its observed owner");
-            if !owner_is_runnable(owner) {
-                self.ready_work_owners.push_unique(owner);
-                continue;
-            }
-            let Some(work) = self.take_next_document_script_ready_work(owner) else {
-                continue;
-            };
+            let work = self.documents.get_mut(&owner).and_then(|document| {
+                document
+                    .runner
+                    .ready_work
+                    .take_first_matching(|work| is_runnable(owner, work))
+            });
             if self.pending_ready_work_count(owner) > 0 {
                 self.ready_work_owners.push_unique(owner);
             }
-            return Some(DocumentOwnedScriptReadyAction::new(owner, work));
+            if let Some(work) = work {
+                return Some(DocumentOwnedScriptReadyAction::new(owner, work));
+            }
         }
         None
     }
@@ -767,7 +772,16 @@ where
 
     pub(crate) fn take_next_ready_dispatch_matching<Route>(
         &mut self,
-        owner_is_runnable: impl FnMut(Owner) -> bool,
+        is_runnable: impl FnMut(
+            Owner,
+            &DocumentScriptReadyWork<
+                Target,
+                ParserModuleEvaluation,
+                ParserModuleGraphFailure,
+                ParserClassicReady,
+                ParserClassicSourceFailure,
+            >,
+        ) -> bool,
     ) -> Option<
         Result<
             DocumentScriptReadyDispatch<
@@ -793,8 +807,27 @@ where
             ParserClassicSourceFailure,
         >: DocumentScriptReadyActionDispatchRoute<Route> + DocumentScriptReadyActionRoute<Owner>,
     {
-        self.take_next_owned_ready_work_matching(owner_is_runnable)
+        self.take_next_owned_ready_work_matching(is_runnable)
             .map(DocumentOwnedScriptReadyAction::into_dispatch)
+    }
+
+    pub(crate) fn return_ready_work(
+        &mut self,
+        owner: Owner,
+        work: DocumentScriptReadyWork<
+            Target,
+            ParserModuleEvaluation,
+            ParserModuleGraphFailure,
+            ParserClassicReady,
+            ParserClassicSourceFailure,
+        >,
+    ) {
+        let document = self
+            .documents
+            .get_mut(&owner)
+            .expect("current script runner");
+        document.runner.ready_work.push_front(work);
+        self.ready_work_owners.push_unique(owner);
     }
 
     pub(crate) fn take_next_claimed_ready_dispatch<Route, Claimed, Claim, ReportMismatch>(

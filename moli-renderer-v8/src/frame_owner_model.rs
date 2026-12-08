@@ -69,15 +69,15 @@ pub(crate) use frame_task_sources::{
 };
 pub(crate) use lifecycle_tasks::{
     ChildDocumentAsyncClassicScriptLoadDelay, DocumentLinkEventOwner,
-    FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
-    FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
-    FrameDocumentLifecycleAction, FrameDocumentLifecycleTaskEffect,
-    FrameDocumentMediaLoadDelayBinding, FrameDocumentUnloadLifecycleAction,
-    MainDocumentCompleteLifecycleAction, MainDocumentDomContentLoadedLifecycleAction,
-    MainDocumentImageLoadDelayBinding, MainDocumentInteractiveLifecycleAction,
-    MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
-    MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
-    MainDocumentStyleLoadEventBinding, StylesheetSubresourceLoadDelayBinding,
+    DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
+    FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentImageLoadEventBinding,
+    FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
+    FrameDocumentLifecycleTaskEffect, FrameDocumentMediaLoadDelayBinding,
+    FrameDocumentUnloadLifecycleAction, MainDocumentCompleteLifecycleAction,
+    MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
+    MainDocumentInteractiveLifecycleAction, MainDocumentMediaLoadDelayBinding,
+    MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
+    MainDocumentScriptLoadDelayRelease, StylesheetSubresourceLoadDelayBinding,
 };
 pub(crate) use load_delivery_tasks::{
     FrameDocumentLoadDeliveryAction, FrameDocumentLoadDeliveryAdmission,

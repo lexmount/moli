@@ -1,7 +1,7 @@
 use tracing::debug;
 
 use super::*;
-use crate::frame_owner_model::MainDocumentStyleLoadEventBinding;
+use crate::frame_owner_model::DocumentStyleLoadEventBinding;
 use crate::link_as::{LinkAsDestination, link_as_destination};
 use crate::module_runtime::{
     ModuleMapKey, NativeModuleSingleFetchRequest, NativeModulepreloadLinkClient,
@@ -127,13 +127,13 @@ pub(crate) struct PreparedStylesheetOwnerRuntimeChange {
 
 #[derive(Debug)]
 pub(crate) struct PreparedStylesheetOwnerRuntimeChanges {
-    canceled_load_event_bindings: Vec<MainDocumentStyleLoadEventBinding>,
+    canceled_load_event_bindings: Vec<DocumentStyleLoadEventBinding>,
     owner_changes: Vec<PreparedStylesheetOwnerRuntimeChange>,
 }
 
 impl PreparedStylesheetOwnerRuntimeChanges {
     fn new(
-        canceled_load_event_bindings: Vec<MainDocumentStyleLoadEventBinding>,
+        canceled_load_event_bindings: Vec<DocumentStyleLoadEventBinding>,
         owner_changes: Vec<PreparedStylesheetOwnerRuntimeChange>,
     ) -> Self {
         Self {
@@ -145,7 +145,7 @@ impl PreparedStylesheetOwnerRuntimeChanges {
     pub(crate) fn into_parts(
         self,
     ) -> (
-        Vec<MainDocumentStyleLoadEventBinding>,
+        Vec<DocumentStyleLoadEventBinding>,
         Vec<PreparedStylesheetOwnerRuntimeChange>,
     ) {
         (self.canceled_load_event_bindings, self.owner_changes)
@@ -257,6 +257,95 @@ impl ConnectedStyleOwnerKind {
 }
 
 impl DocumentRuntime {
+    pub(crate) fn retire_document_stylesheets(
+        &mut self,
+        document: DomHandle,
+        resource_scope: Option<u64>,
+    ) {
+        let lifecycle = &self.stylesheet_lifecycle;
+        let owners = lifecycle
+            .owner_states
+            .owners()
+            .chain(
+                lifecycle
+                    .fetches
+                    .owner_nodes()
+                    .map(|node| DomHandle::new(node.index())),
+            )
+            .chain(
+                lifecycle
+                    .pending_connected_loads
+                    .iter()
+                    .map(|load| load.owner()),
+            )
+            .filter(|owner| self.dom_host.owner_document_handle(*owner) == Some(document))
+            .collect::<HashSet<_>>();
+        for owner in owners {
+            self.invalidate_style_related_state(owner);
+            self.stylesheet_lifecycle.owner_states.remove_owner(owner);
+        }
+        if let Some(scope) = resource_scope {
+            self.stylesheet_lifecycle
+                .fetches
+                .retire_resource_scope(scope);
+            self.stylesheet_lifecycle
+                .linked_stylesheet_import_graphs
+                .retire_resource_scope(scope);
+        }
+    }
+
+    pub(crate) fn discover_child_parser_stylesheet_input(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        input: &crate::stylesheet_blocking::DocumentOwnedStylesheetDiscoveryInput,
+    ) {
+        let owner = DomHandle::new(input.node_id().index());
+        if self.stylesheet_owner_is_csp_blocked(owner) {
+            return;
+        }
+        let fetcher = self.stylesheet_fetcher_for_owner(owner, host_ptr);
+        let context = fetcher.resource_loader().fetch_context();
+        self.stylesheet_lifecycle.fetches.discover_from_inputs(
+            &fetcher,
+            context.document_url(),
+            [input],
+        );
+    }
+
+    pub(crate) fn accept_child_parser_stylesheet_inputs(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        inputs: &[crate::stylesheet_blocking::DocumentOwnedStylesheetDiscoveryInput],
+    ) {
+        let mut handles = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let owner = DomHandle::new(input.node_id().index());
+            if handles.contains(&owner) || !self.dom_host.is_connected(owner) {
+                continue;
+            }
+            if matches!(
+                input.signature(),
+                DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { .. }
+            ) {
+                unsafe { &mut *host_ptr }.install_owner_live_stylesheet(owner);
+            }
+            self.discover_child_parser_stylesheet_input(host_ptr, input);
+            handles.push(owner);
+        }
+        let mut result = ConnectedStyleLoadPrimeResult::default();
+        for load in self.prepare_connected_style_load_handles(&handles, true) {
+            result.extend(self.commit_prepared_connected_style_load(host_ptr, load));
+        }
+        self.settle_stylesheet_link_clients_in_current_scope(
+            scope,
+            host_ptr,
+            result.take_completed_stylesheet_clients(),
+        );
+        self.pending_connected_style_load_prime_result
+            .extend(result);
+    }
+
     /// Parser discovery may need an inline import before the initial scan.
     /// Bind the live owner to its canonical operation before a completed
     /// graph can be published. An owner queued at the DOM mutation boundary
@@ -444,6 +533,8 @@ impl DocumentRuntime {
                 (self.dom_host.is_connected(handle)
                     && (skip_existing
                         || self.initial_connected_style_loads_queued
+                        || self.dom_host.owner_document_handle(handle)
+                            != Some(self.document_handle())
                         || !self.parser_created_style_load_waits_for_initial_scan(handle)))
                 .then_some((handle, kind))
             })
@@ -518,7 +609,7 @@ impl DocumentRuntime {
         else {
             tracing::debug!(
                 owner = ?prepared.owner(),
-                "discarded connected-style plan rejected by the current main Document"
+                    "discarded connected-style plan rejected by the owning Document"
             );
             return ConnectedStyleLoadPrimeResult::default();
         };
@@ -572,7 +663,7 @@ impl DocumentRuntime {
             let admission = match plan {
                 ConnectedStyleLoadEventPlan::LoadDelaying { element } => {
                     ConnectedStyleLoadEventAdmission::LoadDelaying(
-                        MainDocumentStyleLoadEventBinding::unowned_for_document_runtime_test(
+                        DocumentStyleLoadEventBinding::unowned_for_document_runtime_test(
                             element,
                         ),
                     )
@@ -657,7 +748,7 @@ impl DocumentRuntime {
     fn settle_connected_style_load_binding(
         &mut self,
         host_ptr: *mut PageScriptHost,
-        binding: Option<MainDocumentStyleLoadEventBinding>,
+        binding: Option<DocumentStyleLoadEventBinding>,
         reason: &'static str,
     ) -> bool {
         let Some(binding) = binding else {
@@ -668,7 +759,7 @@ impl DocumentRuntime {
             tracing::debug!(?binding, reason, "settled test-only connected style load");
             return true;
         }
-        let settled = unsafe { &mut *host_ptr }.settle_main_style_load_event(binding);
+        let settled = unsafe { &mut *host_ptr }.settle_style_load_event(binding);
         tracing::debug!(
             owner = ?binding.owner(),
             element = ?binding.element(),
@@ -695,7 +786,7 @@ impl DocumentRuntime {
 
     fn load_event_binding_for_connected_admission(
         admission: Option<ConnectedStyleLoadEventAdmission>,
-    ) -> Option<MainDocumentStyleLoadEventBinding> {
+    ) -> Option<DocumentStyleLoadEventBinding> {
         admission.and_then(ConnectedStyleLoadEventAdmission::load_event_binding)
     }
 
@@ -720,11 +811,16 @@ impl DocumentRuntime {
     }
 
     pub(super) fn push_ready_connected_style_load(&mut self, ready: ReadyConnectedStyleLoad) {
-        let producer = self
-            .stylesheet_lifecycle
-            .task_producer
-            .as_ref()
-            .expect("a live Document must bind its stylesheet Page task producer");
+        let producer = if let Some(binding) = ready.load_event_binding() {
+            self.stylesheet_lifecycle
+                .task_sender
+                .bind_producer(binding.owner())
+        } else {
+            self.stylesheet_lifecycle
+                .task_producer
+                .clone()
+                .expect("a live Document must bind its stylesheet Page task producer")
+        };
         let sent = producer.send_connected_style_event(ready);
         assert!(
             sent.is_ok(),
@@ -737,7 +833,7 @@ impl DocumentRuntime {
         handle: DomHandle,
         element_kind: ConnectedStyleEventElementKind,
         successful: bool,
-        load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+        load_event_binding: Option<DocumentStyleLoadEventBinding>,
     ) {
         self.stylesheet_lifecycle
             .owner_states
@@ -801,7 +897,9 @@ impl DocumentRuntime {
     /// handoff window, starting the generic connected-owner operation would
     /// duplicate the imports that the blocking operation is about to start.
     fn parser_created_style_import_waits_for_blocking_discovery(&self, handle: DomHandle) -> bool {
-        if !self.is_parser_insertion_session_active() {
+        if self.dom_host.owner_document_handle(handle) != Some(self.document_handle())
+            || !self.is_parser_insertion_session_active()
+        {
             return false;
         }
         let Some(node) = self.dom_host.node(handle) else {
@@ -918,46 +1016,6 @@ impl DocumentRuntime {
         if let Some(disposition) = stylesheet_link_disposition(&self.dom_host, node_id) {
             let load_event_binding =
                 Self::load_event_binding_for_connected_admission(event_admission);
-            if let Some(document) = self.dom_host.owner_document_handle(handle)
-                && document != self.document_handle()
-                && let Some(host) = unsafe { host_ptr.as_mut() }
-            {
-                let quirks_mode = self
-                    .dom_host
-                    .node(document)
-                    .and_then(Node::as_document)
-                    .is_some_and(|document| document.is_quirks_mode());
-                let signature = DocumentBlockingStylesheetSignature::Link {
-                    url: disposition.url().clone(),
-                    options: disposition
-                        .options()
-                        .clone()
-                        .with_quirks_mode_mime_compatibility(quirks_mode),
-                };
-                let operation = ConnectedLoadOperation::new_with_load_event_binding(
-                    handle,
-                    element_kind,
-                    ConnectedLoadParameters::ImmediateOwnerProcessing,
-                    None,
-                    load_event_binding,
-                );
-                if let Some(joined) = host.subscribe_connected_child_stylesheet_link(
-                    document, node_id, &signature, &operation,
-                ) {
-                    if ConnectedLoadOperation::ptr_eq(&joined, &operation) {
-                        self.stylesheet_lifecycle
-                            .owner_states
-                            .install_pending_operation(operation);
-                    } else {
-                        self.settle_connected_style_load_binding(
-                            host_ptr,
-                            load_event_binding,
-                            "duplicate child stylesheet event admission",
-                        );
-                    }
-                    return result;
-                }
-            }
             // A script-created link can observe a local response in the
             // same insertion. Its load event still belongs to the task queue.
             let script_created = self
@@ -972,7 +1030,9 @@ impl DocumentRuntime {
                 .fetch_context()
                 .document_url()
                 .clone();
-            if disposition.is_blocking() {
+            if disposition.is_blocking()
+                && self.dom_host.owner_document_handle(handle) == Some(self.document_handle())
+            {
                 self.note_discovered_live_blocking_stylesheets();
             }
             let fetch = self.stylesheet_lifecycle.fetches.adopt_or_begin_link_load(
@@ -980,8 +1040,24 @@ impl DocumentRuntime {
                 node_id,
                 document_url.clone(),
                 disposition.url().clone(),
-                disposition.options().clone(),
+                disposition
+                    .options()
+                    .clone()
+                    .with_quirks_mode_mime_compatibility(
+                        stylesheet_fetcher.quirks_mode() == style::context::QuirksMode::Quirks,
+                    ),
             );
+            // A response settled during insertion has no Networking terminal
+            // to deliver its request-time CSP reports.
+            if fetch.terminal().is_some()
+                && let Some(binding) = load_event_binding
+                && let Some(host) = unsafe { host_ptr.as_mut() }
+            {
+                host.queue_stylesheet_fetch_csp_violations(
+                    binding.owner(),
+                    stylesheet_fetcher.take_csp_violations(),
+                );
+            }
             let import_completion =
                 self.initial_stylesheet_import_completion(disposition.url(), &fetch);
             let existing_load = self
@@ -1339,11 +1415,7 @@ impl DocumentRuntime {
             let operation = ConnectedLoadOperation::new_with_load_event_binding(
                 handle,
                 element_kind,
-                ConnectedLoadParameters::StyleImports {
-                    source,
-                    urls,
-                    roots,
-                },
+                ConnectedLoadParameters::StyleImports { source, roots },
                 None,
                 load_event_binding,
             );
@@ -1386,12 +1458,17 @@ impl DocumentRuntime {
         &mut self,
         source: InlineStyleImportSource,
         urls: Vec<Url>,
-        load_event_binding: Option<MainDocumentStyleLoadEventBinding>,
+        load_event_binding: Option<DocumentStyleLoadEventBinding>,
         host_ptr: *mut PageScriptHost,
     ) {
         let handle = source.owner();
         let roots = self.connected_style_import_roots(&source, host_ptr);
-        let urls = match connected_style_import_readiness(urls.clone()) {
+        let check_csp = !host_ptr.is_null()
+            && matches!(
+                unsafe { &*host_ptr }.owner_dispatch_scope_for_node(handle),
+                Some(crate::native_bridge::OwnerDispatchScope::Child(_)),
+            );
+        let urls = match super::import_graph::stylesheet_import_readiness(check_csp, urls) {
             ConnectedStyleImportReadiness::Ready(mut successful) => {
                 if !host_ptr.is_null() {
                     for root in &roots {
@@ -1405,33 +1482,31 @@ impl DocumentRuntime {
                 let operation = ConnectedLoadOperation::new_with_load_event_binding(
                     handle,
                     ConnectedStyleEventElementKind::Style,
-                    ConnectedLoadParameters::StyleImports {
-                        source,
-                        urls,
-                        roots,
-                    },
+                    ConnectedLoadParameters::StyleImports { source, roots },
                     None,
                     load_event_binding,
                 );
                 self.stylesheet_lifecycle
                     .owner_states
                     .install_pending_operation(Arc::clone(&operation));
-                self.complete_connected_stylesheet_load(&operation, successful);
+                self.finish_inline_stylesheet_imports(&operation, successful);
                 return;
             }
             ConnectedStyleImportReadiness::Pending(urls) => urls,
         };
-        let parameters = ConnectedLoadParameters::StyleImports {
-            source,
-            urls: urls.clone(),
-            roots,
-        };
-        let blocking_signature =
-            DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls: urls.clone() };
-        let blocking_operation = self
-            .stylesheet_lifecycle
-            .fetches
-            .blocking_operation(NodeId::new(handle.index()), &blocking_signature);
+        let parameters = ConnectedLoadParameters::StyleImports { source, roots };
+        let fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
+        let stylesheet_context = fetcher.resource_loader().fetch_context();
+        let blocking_operation = Some(
+            self.stylesheet_lifecycle
+                .fetches
+                .adopt_or_begin_style_imports(
+                    &fetcher,
+                    stylesheet_context.document_url(),
+                    NodeId::new(handle.index()),
+                    urls,
+                ),
+        );
         let unchanged = self
             .stylesheet_lifecycle
             .owner_states
@@ -1452,46 +1527,6 @@ impl DocumentRuntime {
         self.stylesheet_lifecycle
             .owner_states
             .install_pending_operation(Arc::clone(&operation));
-        if self.connected_style_import_uses_blocking_stylesheet(&operation) {
-            return;
-        }
-        // The child's parser fetch already owns this live import root. Its
-        // completion installs the sheet and settles this operation's event.
-        if let ConnectedLoadParameters::StyleImports { roots, .. } = &operation.parameters
-            && let [root] = roots.as_slice()
-            && let Some(document) = self.dom_host.owner_document_handle(handle)
-            && let Some(host) = unsafe { host_ptr.as_mut() }
-            && host.subscribe_connected_child_stylesheet_import(document, root, &operation)
-        {
-            return;
-        }
-        let task_producer = self
-            .stylesheet_lifecycle
-            .task_producer
-            .clone()
-            .expect("connected stylesheet import requires a bound Page task producer");
-        let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
-        let document_url = stylesheet_fetcher
-            .resource_loader()
-            .fetch_context()
-            .document_url()
-            .clone();
-        let resource_loader = stylesheet_fetcher.resource_loader().clone();
-        resource_loader.spawn_resource_task(async move {
-            let (graph, network_results) = fetch_observed_stylesheet_import_graph(
-                stylesheet_fetcher,
-                document_url,
-                urls,
-                vec![handle],
-            )
-            .await;
-            let completion = ConnectedLoadCompletion {
-                operation,
-                successful: graph.successful(),
-                network_results,
-            };
-            let _ = task_producer.send_connected_completion(completion);
-        });
     }
 
     fn connected_style_import_roots(
@@ -1534,7 +1569,11 @@ impl DocumentRuntime {
                 )
         });
         let root = ConnectedStyleImportRoot::new(owner, &stylesheet, root_resource_url);
-        let urls = match connected_style_import_readiness(urls) {
+        let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(owner, host_ptr);
+        let urls = match super::import_graph::stylesheet_import_readiness(
+            stylesheet_fetcher.csp_context().is_some(),
+            urls,
+        ) {
             ConnectedStyleImportReadiness::Ready(_) => {
                 let _ = unsafe { &mut *host_ptr }
                     .install_and_refresh_live_stylesheet_import_graph(root, &[]);
@@ -1542,12 +1581,7 @@ impl DocumentRuntime {
             }
             ConnectedStyleImportReadiness::Pending(urls) => urls,
         };
-        let task_producer = self
-            .stylesheet_lifecycle
-            .task_producer
-            .clone()
-            .expect("live stylesheet import requires a bound Page task producer");
-        let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(owner, host_ptr);
+        let task_producer = self.stylesheet_completion_producer(&stylesheet_fetcher);
         let document_url = stylesheet_fetcher
             .resource_loader()
             .fetch_context()
@@ -1556,18 +1590,22 @@ impl DocumentRuntime {
         let resource_loader = stylesheet_fetcher.resource_loader().clone();
         resource_loader.spawn_resource_task(async move {
             let (_, mut network_results) = fetch_observed_stylesheet_import_graph(
-                stylesheet_fetcher,
+                stylesheet_fetcher.clone(),
                 document_url,
                 urls,
                 vec![owner],
+                None,
             )
             .await;
             for result in &mut network_results {
                 result.import_roots.push(root.clone());
             }
-            let _ = task_producer.send_live_import_completion(LiveStylesheetImportLoadCompletion {
-                network_results,
-            });
+            let _ = task_producer.send_networking_completion_with_csp(
+                crate::page_task_queue::RendererPageStylesheetCompletion::LiveImport(
+                    LiveStylesheetImportLoadCompletion { network_results },
+                ),
+                stylesheet_fetcher.take_csp_violations(),
+            );
         });
     }
 
@@ -1698,7 +1736,7 @@ impl DocumentRuntime {
     pub(crate) fn invalidate_style_related_state(
         &mut self,
         handle: DomHandle,
-    ) -> Vec<MainDocumentStyleLoadEventBinding> {
+    ) -> Vec<DocumentStyleLoadEventBinding> {
         let had_pending_blocker = !self.parser_blocking_stylesheet_release_is_ready();
         let node_id = NodeId::new(handle.index());
         self.stylesheet_lifecycle
@@ -2097,7 +2135,7 @@ impl DocumentRuntime {
     #[cfg(test)]
     pub(crate) fn enqueue_pending_connected_style_load_for_test(&mut self, handle: DomHandle) {
         let load_event_binding =
-            Some(MainDocumentStyleLoadEventBinding::unowned_for_document_runtime_test(handle));
+            Some(DocumentStyleLoadEventBinding::unowned_for_document_runtime_test(handle));
         self.stylesheet_lifecycle
             .pending_connected_loads
             .push_back(QueuedConnectedStyleLoad::new(
@@ -3568,7 +3606,6 @@ mod tests {
             ConnectedStyleEventElementKind::Style,
             ConnectedLoadParameters::StyleImports {
                 source: InlineStyleImportSource::new(source),
-                urls: vec![Url::parse("https://example.test/runtime.css").unwrap()],
                 roots: Vec::new(),
             },
             None,
@@ -4384,7 +4421,7 @@ mod tests {
                 None,
                 std::ptr::null_mut(),
                 Some(ConnectedStyleLoadEventAdmission::LoadDelaying(
-                    MainDocumentStyleLoadEventBinding::unowned_for_document_runtime_test(link),
+                    DocumentStyleLoadEventBinding::unowned_for_document_runtime_test(link),
                 )),
             );
 

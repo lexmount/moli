@@ -235,7 +235,6 @@ pub enum RendererOwnerResourceActivitySource {
     WorkerContinueEvent,
     ChildDocument,
     ChildClassicScript,
-    ChildBlockingStylesheet,
     Stylesheet,
     PopupDocument,
     ModuleGraphFetch,

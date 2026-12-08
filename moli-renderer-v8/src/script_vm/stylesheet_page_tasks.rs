@@ -16,6 +16,13 @@ use crate::{
 
 impl ScriptVm {
     pub(crate) fn publish_ready_stylesheet_results(&mut self) {
+        self.publish_ready_stylesheet_results_for_owner(None);
+    }
+
+    fn publish_ready_stylesheet_results_for_owner(
+        &mut self,
+        owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
+    ) {
         let Some(publication) = self.document_runtime.take_ready_stylesheet_publication() else {
             return;
         };
@@ -24,6 +31,7 @@ impl ScriptVm {
                 document_runtime.publish_stylesheet_results_in_current_scope(
                     scope,
                     host_ptr,
+                    owner,
                     publication,
                 );
                 Ok(())
@@ -42,8 +50,7 @@ impl ScriptVm {
             .has_pending_parser_script_blocking_stylesheet_signatures(signatures)
     }
 
-    /// Project one stylesheet task owner onto the currently installed main
-    /// Document.
+    /// Validate both the Page epoch and the Document that owns the stylesheet.
     ///
     /// PageVm and low-level typed-source fixtures share this authorization
     /// boundary. Tests therefore cannot accidentally apply a stale task by
@@ -54,17 +61,31 @@ impl ScriptVm {
         owner: RendererPageStylesheetTaskOwner,
     ) -> bool {
         owner.root_document() == root_document
-            && self.current_main_document_task_owner() == Some(owner.document_owner())
+            && self
+                ._context_host
+                .borrow()
+                .document_task_owner_is_current(owner.document_owner())
     }
 
     pub(crate) fn apply_page_stylesheet_networking_task(
         &mut self,
         root_document: RendererDocumentToken,
-        task: RendererPageStylesheetNetworkingTask,
+        mut task: RendererPageStylesheetNetworkingTask,
     ) -> PageStylesheetNetworkingTargetEffect {
         let owner = task.owner();
         let current = self.stylesheet_task_owner_is_current(root_document, owner);
+        let parser_was_blocked = current
+            && self
+                ._context_host
+                .borrow()
+                .stylesheet_blocks_parser(owner.document_owner());
         let import_authority = if current {
+            self._context_host
+                .borrow_mut()
+                .queue_stylesheet_fetch_csp_violations(
+                    owner.document_owner(),
+                    task.take_csp_violations(),
+                );
             StylesheetImportCompletionAuthority::CurrentDocument
         } else {
             StylesheetImportCompletionAuthority::HistoricalOnly
@@ -83,8 +104,13 @@ impl ScriptVm {
                 .document_runtime
                 .apply_live_stylesheet_import_load_completion(completion, import_authority),
         }
-        self.publish_ready_stylesheet_results();
+        self.publish_ready_stylesheet_results_for_owner(Some(owner.document_owner()));
         if current {
+            if parser_was_blocked {
+                self._context_host
+                    .borrow_mut()
+                    .stylesheet_blockers_changed(owner.document_owner(), true);
+            }
             PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner
         } else {
             PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner
@@ -111,8 +137,15 @@ impl ScriptVm {
         }
         let ready = task.into_ready();
         let binding = ready.load_event_binding();
+        let parser_was_blocked = self
+            ._context_host
+            .borrow()
+            .stylesheet_blocks_parser(owner.document_owner());
         let dispatched = self.dispatch_connected_style_load(ready);
         let load_delay_effect = self.settle_connected_style_load(binding);
+        self._context_host
+            .borrow_mut()
+            .stylesheet_blockers_changed(owner.document_owner(), parser_was_blocked);
         if dispatched {
             PageConnectedStyleEventTargetEffect::DispatchedToCurrentOwner { load_delay_effect }
         } else {
@@ -122,7 +155,7 @@ impl ScriptVm {
 
     pub(crate) fn settle_connected_style_load(
         &mut self,
-        binding: Option<crate::frame_owner_model::MainDocumentStyleLoadEventBinding>,
+        binding: Option<crate::frame_owner_model::DocumentStyleLoadEventBinding>,
     ) -> PageConnectedStyleLoadDelayEffect {
         let Some(binding) = binding else {
             return PageConnectedStyleLoadDelayEffect::NoBindingRequired;
@@ -130,7 +163,7 @@ impl ScriptVm {
         if !self
             ._context_host
             .borrow()
-            .main_style_load_event_is_current(binding)
+            .style_load_event_is_current(binding)
         {
             tracing::debug!(
                 owner = ?binding.owner(),
@@ -143,7 +176,7 @@ impl ScriptVm {
         let settled = self
             ._context_host
             .borrow_mut()
-            .settle_main_style_load_event(binding);
+            .settle_style_load_event(binding);
         assert!(
             settled.settled(),
             "a current connected style event must settle its exact load-delay binding"
@@ -153,7 +186,7 @@ impl ScriptVm {
             element = ?binding.element(),
             load_delay_token = ?binding.load_delay_token(),
             ?settled,
-            "settled main connected style load inside selected event body"
+            "settled connected style load inside selected event body"
         );
         match settled {
             DocumentLoadDelaySettlement::NoDelayRequired => {

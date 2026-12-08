@@ -6,7 +6,7 @@ use crate::{
         RendererPageResourceCompletionOwner,
     },
     runtime::RendererOwnerResourceActivitySource,
-    types::{ChildBlockingStylesheetLoadCompletion, ChildClassicScriptLoadCompletion},
+    types::ChildClassicScriptLoadCompletion,
 };
 
 use super::super::PageVm;
@@ -30,31 +30,6 @@ impl PageVm {
 
         self.vm_mut()
             .apply_child_classic_script_load_completion_from_page_turn(completion)?;
-        Ok(PageResourceCompletionTurnAction::applied(
-            source,
-            owner,
-            PageResourceCompletionOutputEffect::CaptureRequired,
-        ))
-    }
-
-    pub(super) fn apply_child_blocking_stylesheet_terminal(
-        &mut self,
-        source: RendererOwnerResourceActivitySource,
-        owner: RendererPageResourceCompletionOwner,
-        completion: ChildBlockingStylesheetLoadCompletion,
-    ) -> Result<PageResourceCompletionTurnAction> {
-        let current_owner = self.current_page_resource_completion_owner(owner);
-        if current_owner != Some(owner) {
-            return Ok(PageResourceCompletionTurnAction::discarded_stale(
-                source,
-                owner,
-                current_owner,
-                PageResourceCompletionOutputEffect::None,
-            ));
-        }
-
-        self.vm_mut()
-            .apply_child_blocking_stylesheet_load_completion_from_page_turn(completion)?;
         Ok(PageResourceCompletionTurnAction::applied(
             source,
             owner,

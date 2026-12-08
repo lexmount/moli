@@ -144,69 +144,43 @@ async fn stale_child_stylesheet_graph_has_no_network_or_document_effect() {
             vec![("Content-Type".to_owned(), b"text/html".to_vec())],
             "<html>not a stylesheet</html>".to_owned(),
         );
-        let import_urls = vec![request_url.clone(), failed_url.clone()];
-        let graph = Arc::new(
-            crate::stylesheet_blocking::StylesheetImportGraphFetchResult::new(
-                false,
-                vec![
-                    crate::stylesheet_blocking::StylesheetImportNetworkResult::new(
-                        request_url,
-                        0.0,
-                        crate::stylesheet_blocking::StylesheetFetchTerminal::unusable_response(
-                            physical_response,
-                            false,
-                            "stylesheet MIME validation failed",
-                        ),
-                    ),
-                    crate::stylesheet_blocking::StylesheetImportNetworkResult::new(
-                        failed_url,
-                        0.0,
-                        crate::stylesheet_blocking::StylesheetFetchTerminal::network_error(
-                            "import failed",
-                        ),
-                    ),
-                ],
-            ),
-        );
-        let mut queue = RendererPageNetworkingSource::new_for_test();
-        queue.enqueue_local_for_test(RendererPageResourceCompletion::child_blocking_stylesheet(
-            root_document,
-            ChildBlockingStylesheetLoadCompletion {
-                csp_violations: Vec::new(),
-                load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId(1),
-                child_handle,
-                owner: stale_owner,
-                signature: crate::DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
-                    urls: import_urls,
-                },
-                graph,
+        let results = [
+            (request_url, Ok(physical_response)),
+            (failed_url, Err("import failed".to_owned())),
+        ]
+        .into_iter()
+        .map(
+            |(request_url, result)| crate::document_runtime::ConnectedLoadNetworkResult {
+                resource_timing_initiator_type: "css",
+                stylesheet_fetch: None,
+                blocking_operation: None,
+                source_operation: None,
+                import_roots: Vec::new(),
+                parsed_stylesheet: None,
+                request_url,
+                source_owners: vec![child_handle],
+                resource_type: SubresourceResourceType::Stylesheet,
+                start_unix_millis: Some(0.0),
+                origin_clean: false,
+                result,
             },
-        ));
+        )
+        .collect();
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
-
-        let outcome = page_vm
-            .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)
-            .expect("stale child completion arbitration should succeed")
-            .expect("stale child completion should consume one bounded turn");
-        assert_eq!(
-            outcome.action,
-            PageResourceCompletionTurnAction {
-                source: RendererOwnerResourceActivitySource::ChildBlockingStylesheet,
-                owner: RendererPageResourceCompletionOwner::child_document(
-                    root_document,
-                    child_handle,
-                    stale_owner,
-                ),
-                document_effect: PageResourceCompletionDocumentEffect::DiscardedStaleOwner {
-                    current_owner: None,
-                },
-                body_activity: PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
-                post_checkpoint_effect: PageResourceCompletionPostCheckpointEffect::None,
-                output_effect: PageResourceCompletionOutputEffect::None,
-            }
+        let task = RendererPageStylesheetNetworkingTask::live_import_for_test(
+            root_document,
+            stale_owner,
+            crate::document_runtime::LiveStylesheetImportLoadCompletion::for_test(results),
         );
-
-        assert!(!queue.has_ready_completion());
+        let owner = task.owner();
+        let outcome = page_vm
+            .apply_selected_page_stylesheet_networking_turn(task)
+            .unwrap();
+        assert_eq!(outcome.action.owner, owner);
+        assert_eq!(
+            outcome.action.target_effect,
+            PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner
+        );
         assert_eq!(
             page_vm.vm().subresource_activity_epoch(),
             activity_epoch_before,
@@ -325,7 +299,6 @@ parent.__childDeferStylesheetEvents.push(
 
         let (
             mut script_completion_sources,
-            stylesheet_completion,
             execution_sources,
             lifecycle_sources,
             final_events,
@@ -381,11 +354,6 @@ parent.__childDeferStylesheetEvents.push(
                     }
                     let completion =
                         run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
-                    assert_ne!(
-                        completion.action.source(),
-                        RendererOwnerResourceActivitySource::ChildBlockingStylesheet,
-                        "delayed stylesheet must remain pending while both script sources become terminal"
-                    );
                     script_completion_sources.push(completion.action.source());
                     if completion.action.source()
                         == RendererOwnerResourceActivitySource::ModuleGraphFetch
@@ -410,16 +378,7 @@ parent.__childDeferStylesheetEvents.push(
                     "no script or HostLoad turn should be runnable before stylesheet completion"
                 );
 
-                if !page_vm.page_resource_completion_queue().has_ready_completion() {
-                    tokio::time::timeout(
-                        Duration::from_secs(2),
-                        wait_for_typed_page_resource_completion(&mut page_vm),
-                    )
-                    .await
-                    .expect("delayed child stylesheet completion should arrive");
-                }
-                let stylesheet_completion =
-                    run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
                 assert_eq!(
                     page_vm
                         .vm_mut()
@@ -428,6 +387,7 @@ parent.__childDeferStylesheetEvents.push(
                     "stylesheet completion must not inline-execute retained deferred scripts"
                 );
 
+                dispatch_stylesheet_event(&mut page_vm, &loader, false).await?;
                 let execution_sources = vec![
                     run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                         &mut page_vm,
@@ -469,7 +429,6 @@ parent.__childDeferStylesheetEvents.push(
 
                 Ok::<_, anyhow::Error>((
                     script_completion_sources,
-                    stylesheet_completion,
                     execution_sources,
                     lifecycle_sources,
                     final_events,
@@ -489,10 +448,6 @@ parent.__childDeferStylesheetEvents.push(
                 RendererOwnerResourceActivitySource::ChildClassicScript,
                 RendererOwnerResourceActivitySource::ModuleGraphFetch,
             ]
-        );
-        assert_eq!(
-            stylesheet_completion.action.source(),
-            RendererOwnerResourceActivitySource::ChildBlockingStylesheet
         );
         assert_eq!(
             execution_sources,
@@ -532,7 +487,7 @@ async fn page_vm_failed_child_stylesheet_installs_empty_sheet_before_host_load()
         let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), document_url);
         let local_executor = page_vm.local_executor.clone();
 
-        let (completion, child_stylesheet_surface, lifecycle_sources, final_events) = local_executor
+        let (child_stylesheet_surface, lifecycle_sources, final_events) = local_executor
             .run(async move {
                 let mut page_vm = page_vm;
                 page_vm.vm_mut().eval(&format!(
@@ -586,18 +541,7 @@ async fn page_vm_failed_child_stylesheet_installs_empty_sheet_before_host_load()
                     "blocked stylesheet lifecycle must not produce HostLoad progress"
                 );
 
-                if !page_vm
-                    .page_resource_completion_queue()
-                    .has_ready_completion()
-                {
-                    tokio::time::timeout(
-                        Duration::from_secs(2),
-                        wait_for_typed_page_resource_completion(&mut page_vm),
-                    )
-                    .await
-                    .expect("failed stylesheet-only completion should arrive");
-                }
-                let completion = run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
                 let child_context_id = page_vm
                     .live_child_default_runtime_realm_inventory()
                     .into_iter()
@@ -625,6 +569,7 @@ async fn page_vm_failed_child_stylesheet_installs_empty_sheet_before_host_load()
                     "",
                     "stylesheet completion must not inline-dispatch iframe load"
                 );
+                dispatch_stylesheet_event(&mut page_vm, &loader, false).await?;
                 run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
                     &mut page_vm,
                     ChildFrameSemanticTurnKind::DocumentLifecycle,
@@ -642,7 +587,6 @@ async fn page_vm_failed_child_stylesheet_installs_empty_sheet_before_host_load()
                     .eval("__childStylesheetHostLoadEvents.join('|')")?;
 
                 Ok::<_, anyhow::Error>((
-                    completion,
                     child_stylesheet_surface,
                     lifecycle_sources,
                     final_events,
@@ -651,10 +595,6 @@ async fn page_vm_failed_child_stylesheet_installs_empty_sheet_before_host_load()
             .await
             .expect("stylesheet-only child HostLoad test should run");
 
-        assert_eq!(
-            completion.action.source(),
-            RendererOwnerResourceActivitySource::ChildBlockingStylesheet
-        );
         assert_eq!(
             child_stylesheet_surface,
             r#"{"sheet":true,"owner":true,"count":1,"color":"rgb(0, 0, 0)"}"#,
@@ -706,7 +646,7 @@ body { background-image: url('/css-image.png'); }
         let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), document_url);
         let local_executor = page_vm.local_executor.clone();
 
-        let (stylesheet_outcome, lifecycle_ready_after_font, final_events) = local_executor
+        let (lifecycle_ready_after_font, final_events) = local_executor
             .run(async move {
                 let mut page_vm = page_vm;
                 page_vm.vm_mut().eval(&format!(
@@ -742,19 +682,8 @@ body { background-image: url('/css-image.png'); }
                 )
                 .await;
 
-                if !page_vm
-                    .page_resource_completion_queue()
-                    .has_ready_completion()
-                {
-                    tokio::time::timeout(
-                        Duration::from_secs(2),
-                        wait_for_typed_page_resource_completion(&mut page_vm),
-                    )
-                    .await
-                    .expect("stylesheet completion should arrive");
-                }
-                let stylesheet_outcome =
-                    run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
+                apply_stylesheet_networking_task(&mut page_vm).await?;
+                dispatch_stylesheet_event(&mut page_vm, &loader, false).await?;
                 assert!(
                     !page_vm
                         .run_exact_selected_page_task_for_test(
@@ -814,19 +743,11 @@ body { background-image: url('/css-image.png'); }
                     (0, 0, 0, 0, Vec::<String>::new()),
                     "raw stylesheet text must not eagerly admit CSS image slots before paint layout"
                 );
-                Ok::<_, anyhow::Error>((
-                    stylesheet_outcome,
-                    lifecycle_ready_after_font,
-                    final_events,
-                ))
+                Ok::<_, anyhow::Error>((lifecycle_ready_after_font, final_events))
             })
             .await
             .expect("stylesheet subresource lifecycle test should run");
 
-        assert_eq!(
-            stylesheet_outcome.action.source(),
-            RendererOwnerResourceActivitySource::ChildBlockingStylesheet
-        );
         assert!(
             lifecycle_ready_after_font,
             "the exact stylesheet font token must make complete runnable"

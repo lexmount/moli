@@ -21,6 +21,13 @@ pub(crate) struct LiveStylesheetImportLoadCompletion {
     pub(in crate::document_runtime) network_results: Vec<ConnectedLoadNetworkResult>,
 }
 
+#[cfg(test)]
+impl LiveStylesheetImportLoadCompletion {
+    pub(crate) fn for_test(network_results: Vec<ConnectedLoadNetworkResult>) -> Self {
+        Self { network_results }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StylesheetImportCompletionAuthority {
     CurrentDocument,
@@ -186,7 +193,7 @@ impl DocumentRuntime {
     }
 
     /// Queue the connected event once its stylesheet processing has completed.
-    pub(crate) fn complete_connected_stylesheet_load(
+    pub(crate) fn finish_inline_stylesheet_imports(
         &mut self,
         operation: &Arc<ConnectedLoadOperation>,
         successful: bool,
@@ -198,19 +205,6 @@ impl DocumentRuntime {
         {
             self.note_connected_style_import_completion(operation, successful);
         }
-    }
-
-    pub(crate) fn cancel_pending_connected_stylesheet_load(
-        &mut self,
-        operation: &Arc<ConnectedLoadOperation>,
-    ) -> Option<crate::frame_owner_model::MainDocumentStyleLoadEventBinding> {
-        let states = &mut self.stylesheet_lifecycle.owner_states;
-        let pending = states.pending_operation(operation.owner)?;
-        if !ConnectedLoadOperation::ptr_eq(pending, operation) {
-            return None;
-        }
-        states.clear_connected_operation(operation.owner);
-        operation.load_event_binding()
     }
 
     pub(super) fn settle_stylesheet_link_import_completion(
@@ -256,7 +250,7 @@ impl DocumentRuntime {
             // Parser-blocking imports publish their physical terminals here,
             // but their live install authority may not exist until the parser
             // admits the owning CSSStyleSheet. The retained one-shot graph is
-            // consumed through ReadyBlockingStyleImportGraph instead of
+            // consumed through ReadyStyleImportGraph instead of
             // attaching an opportunistic owner/root to these network records.
             result.source_owners.clear();
             result.import_roots.clear();

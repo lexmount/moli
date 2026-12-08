@@ -125,18 +125,18 @@ impl PageScriptHost {
         self.retire_web_mcp_document(crate::native_bridge::WindowDocumentOwner::Frame(
             retired_owner,
         ));
-        let _ = self.retire_document_resource_loader(
+        let loader = self.retire_document_resource_loader(
             crate::native_bridge::WindowDocumentOwner::Frame(retired_owner),
+        );
+        unsafe { &mut *self.document_runtime }.retire_document_stylesheets(
+            document_handle,
+            loader.map(|loader| loader.identity().value()),
         );
         self.cancel_document_visual_subresource_fetches(retired_owner);
         self.retire_image_state_for_document(document_handle);
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);
         self.drop_child_browsing_context_subtree(document_handle);
-        let stylesheet_loads = self
-            .frame_document_stylesheets
-            .remove_document(retired_owner.document_owner());
-        self.cancel_connected_child_stylesheet_loads(stylesheet_loads);
         self.cancel_child_document_script_work_for_owner(handle, retired_owner);
         self.retire_child_frame_realm_materialization_request(handle, retired_owner);
         self.note_style_subtree_context_change(document_handle);

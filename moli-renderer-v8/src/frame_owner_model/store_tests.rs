@@ -820,7 +820,7 @@ fn stopping_a_document_invalidates_resource_delays_by_exact_identity() {
         snapshot.document_id,
     );
     let style = store
-        .accept_current_main_style_load_event(owner, handle(2))
+        .accept_current_style_load_event(owner, handle(2))
         .unwrap();
     let image = store
         .accept_current_main_image_load_delay(owner, handle(3), true)
@@ -852,24 +852,24 @@ fn stopping_a_document_invalidates_resource_delays_by_exact_identity() {
     );
 
     let wrong_reason =
-        MainDocumentStyleLoadEventBinding::new(owner, handle(2), image.load_delay_token());
-    let unknown = MainDocumentStyleLoadEventBinding::new(
+        DocumentStyleLoadEventBinding::new(owner, handle(2), image.load_delay_token());
+    let unknown = DocumentStyleLoadEventBinding::new(
         owner,
         handle(2),
         Some(DocumentLoadDelayTokenId(u64::MAX)),
     );
     assert_eq!(
-        store.settle_main_style_load_event(wrong_reason),
+        store.settle_style_load_event(wrong_reason),
         DocumentLoadDelaySettlement::NotOwned
     );
     assert_eq!(
-        store.settle_main_style_load_event(unknown),
+        store.settle_style_load_event(unknown),
         DocumentLoadDelaySettlement::NotOwned
     );
 
     for _ in 0..2 {
         for settlement in [
-            store.settle_main_style_load_event(style),
+            store.settle_style_load_event(style),
             store.settle_main_image_load_delay(image),
             store.settle_main_media_load_delay(media),
             store.settle_stylesheet_subresource_load_delay(stylesheet_resource),
@@ -894,11 +894,11 @@ fn stopping_a_document_invalidates_resource_delays_by_exact_identity() {
     );
 
     let post_stop = store
-        .accept_current_main_style_load_event(owner, handle(5))
+        .accept_current_style_load_event(owner, handle(5))
         .unwrap();
     assert!(post_stop.load_delay_token().is_none());
     assert_eq!(
-        store.settle_main_style_load_event(post_stop),
+        store.settle_style_load_event(post_stop),
         DocumentLoadDelaySettlement::NoDelayRequired
     );
 
@@ -910,10 +910,10 @@ fn stopping_a_document_invalidates_resource_delays_by_exact_identity() {
         )
         .unwrap();
     let new_style = store
-        .accept_current_main_style_load_event(replacement.current_owner(), handle(6))
+        .accept_current_style_load_event(replacement.current_owner(), handle(6))
         .unwrap();
     assert_eq!(
-        store.settle_main_style_load_event(style),
+        store.settle_style_load_event(style),
         DocumentLoadDelaySettlement::NotOwned
     );
     assert_eq!(
@@ -921,7 +921,7 @@ fn stopping_a_document_invalidates_resource_delays_by_exact_identity() {
         DocumentLoadDelaySettlement::NotOwned
     );
     assert_eq!(
-        store.settle_main_style_load_event(new_style),
+        store.settle_style_load_event(new_style),
         DocumentLoadDelaySettlement::Released
     );
 }
@@ -947,7 +947,7 @@ fn main_style_load_event_binding_delays_complete_until_event_settlement() {
         snapshot.document_id,
     );
     let binding = store
-        .accept_current_main_style_load_event(owner, handle(8))
+        .accept_current_style_load_event(owner, handle(8))
         .expect("current style event should acquire document ownership");
     assert_eq!(binding.owner(), owner);
     assert_eq!(binding.element(), handle(8));
@@ -968,9 +968,9 @@ fn main_style_load_event_binding_delays_complete_until_event_settlement() {
         "the exact style event token must block complete"
     );
 
-    assert!(store.settle_main_style_load_event(binding).settled());
+    assert!(store.settle_style_load_event(binding).settled());
     assert!(
-        !store.settle_main_style_load_event(binding).settled(),
+        !store.settle_style_load_event(binding).settled(),
         "one style event binding must settle exactly once"
     );
     assert_eq!(
@@ -1033,7 +1033,7 @@ fn main_style_load_event_binding_cannot_settle_replacement_document() {
         snapshot.document_id,
     );
     let stale = store
-        .accept_current_main_style_load_event(owner, handle(9))
+        .accept_current_style_load_event(owner, handle(9))
         .expect("current style event should bind");
     let replacement = store
         .replace_main_document(
@@ -1043,9 +1043,9 @@ fn main_style_load_event_binding_cannot_settle_replacement_document() {
         )
         .expect("main replacement");
 
-    assert!(!store.main_style_load_event_is_current(stale));
+    assert!(!store.style_load_event_is_current(stale));
     assert!(
-        !store.settle_main_style_load_event(stale).settled(),
+        !store.settle_style_load_event(stale).settled(),
         "stale style completion must not mutate replacement lifecycle"
     );
     assert_eq!(
@@ -4721,7 +4721,7 @@ fn child_blocking_stylesheet_load_delay_is_exact_and_replacement_owned() {
         .current_child_document_task_owner(child_handle)
         .expect("child document should expose an owner");
     let token = store
-        .acquire_current_child_blocking_stylesheet_load_delay(child_handle, owner)
+        .accept_current_style_load_event(owner, handle(365))
         .expect("accepted stylesheet should acquire a load delay");
 
     let interactive = store
@@ -4739,16 +4739,16 @@ fn child_blocking_stylesheet_load_delay_is_exact_and_replacement_owned() {
         "stylesheet token, not a stylesheet-store scan, must block complete"
     );
 
-    assert!(store.release_blocking_stylesheet_load_delay(owner, token));
+    assert!(store.settle_style_load_event(token).settled());
     assert!(
-        !store.release_blocking_stylesheet_load_delay(owner, token),
+        !store.settle_style_load_event(token).settled(),
         "stylesheet terminal may consume its exact token only once"
     );
     let complete = store
         .prepare_current_child_document_complete_transition(child_handle, owner)
         .expect("the final stylesheet terminal should unblock complete");
     let replacement_pending_token = store
-        .acquire_current_child_blocking_stylesheet_load_delay(child_handle, owner)
+        .accept_current_style_load_event(owner, handle(365))
         .expect("new stylesheet acceptance should invalidate an unconsumed complete action");
     assert!(
         !store.apply_current_child_document_complete_transition(complete),
@@ -4770,7 +4770,9 @@ fn child_blocking_stylesheet_load_delay_is_exact_and_replacement_owned() {
         .expect("replacement child document should commit");
     assert_eq!(transition.retired_owner(), Some(owner));
     assert!(
-        !store.release_blocking_stylesheet_load_delay(owner, replacement_pending_token),
+        !store
+            .settle_style_load_event(replacement_pending_token)
+            .settled(),
         "replacement must retire the old document's stylesheet token"
     );
     let replacement_owner = transition
