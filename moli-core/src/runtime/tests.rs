@@ -3160,6 +3160,17 @@ async fn standalone_download_response_keeps_current_document() -> Result<()> {
             .contains("source-document")
     );
 
+    page.evaluate_runtime_expression_async("location.assign('/truncated-download'); 'requested'")
+        .await
+        .expect_err("a standalone client must consume and check the download body");
+    assert_eq!(
+        page.handle_for_testing()
+            .renderer_page_view_async()
+            .await?
+            .vm_creation_id,
+        initial_view.vm_creation_id
+    );
+
     page.close_async().await?;
     server.abort();
     Ok(())
@@ -6237,11 +6248,13 @@ async fn spawn_non_document_navigation_server() -> Result<(String, JoinHandle<()
                         .await;
                     return;
                 }
-                if request_path(&request).as_deref() == Some("/download") {
+                if let Some(path @ ("/download" | "/truncated-download")) =
+                    request_path(&request).as_deref()
+                {
                     let body = "download";
+                    let length = body.len() + usize::from(path == "/truncated-download");
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fixture.txt\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fixture.txt\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
                     );
                     let _ = stream.write_all(response.as_bytes()).await;
                     return;

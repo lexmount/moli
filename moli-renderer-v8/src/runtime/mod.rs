@@ -113,6 +113,7 @@ mod page_turn_scheduler;
 #[cfg(feature = "molio")]
 mod page_viewport;
 mod page_vm;
+mod viewport_frames;
 pub(crate) use page_vm::dom_agent_state::RendererDomAgentState;
 mod phase_one;
 mod protocol_output;

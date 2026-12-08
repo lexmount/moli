@@ -79,7 +79,6 @@ pub(crate) enum RendererOwnerWake {
         handoff: RendererTopLevelNavigationHandoff,
     },
     /// The response head for a background navigation is ready to commit.
-    #[cfg(feature = "molio")]
     BackgroundLocationNavigationReady {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
@@ -145,9 +144,8 @@ impl RendererOwnerWake {
         match self {
             #[cfg(feature = "devtools")]
             Self::RuntimeInspectorResponsePublication { token, .. } => token.page_id(),
-            #[cfg(feature = "molio")]
-            Self::BackgroundLocationNavigationReady { token, .. } => token.page_id(),
-            Self::Page { token, .. }
+            Self::BackgroundLocationNavigationReady { token, .. }
+            | Self::Page { token, .. }
             | Self::RuntimeEvaluateReady { token, .. }
             | Self::PostResponseDocumentLifecycle { token, .. }
             | Self::CommittedDocumentParserUnblocked { token, .. }
@@ -176,7 +174,6 @@ impl RendererOwnerWake {
             Self::TopLevelNavigationHandoff { .. } => panic!(
                 "a top-level navigation handoff is an execution handoff, not a Page source wake"
             ),
-            #[cfg(feature = "molio")]
             Self::BackgroundLocationNavigationReady { .. } => {
                 panic!("a background navigation response is an owner continuation wake")
             }

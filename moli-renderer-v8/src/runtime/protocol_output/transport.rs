@@ -351,7 +351,6 @@ enum RendererOutputTransportEnvelope {
 pub struct RendererOutputTransportSender {
     tx: mpsc::UnboundedSender<RendererOutputTransportEnvelope>,
     shared: Arc<RendererOutputTransportShared>,
-    #[cfg(feature = "molio")]
     desktop_downloads: bool,
 }
 
@@ -365,13 +364,11 @@ impl fmt::Debug for RendererOutputTransportSender {
 }
 
 impl RendererOutputTransportSender {
-    #[cfg(feature = "molio")]
     pub fn with_desktop_downloads(mut self) -> Self {
         self.desktop_downloads = true;
         self
     }
 
-    #[cfg(feature = "molio")]
     pub(crate) fn receives_desktop_downloads(&self) -> bool {
         self.desktop_downloads && !self.tx.is_closed() && !self.diagnostics().terminal
     }
@@ -380,7 +377,6 @@ impl RendererOutputTransportSender {
         &self,
         message: RendererOutputTransportMessage,
     ) -> Result<(), RendererOutputTransportSendError> {
-        #[cfg(feature = "molio")]
         let message = match message {
             RendererOutputTransportMessage::Publication(mut publication)
                 if self.desktop_downloads =>
@@ -541,7 +537,6 @@ fn renderer_output_transport_channel_with_limits(
         RendererOutputTransportSender {
             tx,
             shared: shared.clone(),
-            #[cfg(feature = "molio")]
             desktop_downloads: false,
         },
         RendererOutputTransportReceiver {
@@ -749,7 +744,6 @@ mod tests {
         assert_eq!(receiver.diagnostics().pending_messages, 0);
     }
 
-    #[cfg(feature = "molio")]
     #[tokio::test]
     async fn oversized_desktop_download_metadata_fails_the_download() {
         let mut limits = test_limits();

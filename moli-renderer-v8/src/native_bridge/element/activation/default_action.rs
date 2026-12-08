@@ -1727,11 +1727,9 @@ fn anchor_download_activation(
         return None;
     }
     let url = url::Url::parse(&resolved).ok();
-    #[cfg(feature = "molio")]
     let desktop = runtime
         .browser_context_runtime()
         .has_desktop_download_receiver();
-    #[cfg(feature = "molio")]
     let navigation_initiator = if desktop
         && url
             .as_ref()
@@ -1763,7 +1761,6 @@ fn anchor_download_activation(
     if !proceed {
         return None;
     }
-    #[cfg(feature = "molio")]
     if desktop && url.as_ref().is_some_and(|url| url.scheme() == "data") {
         // Keep the full URL in the navigation event and pass the decoded
         // bytes as retained backing to the download task.
@@ -1808,14 +1805,10 @@ fn anchor_download_activation(
                 body: crate::runtime::RendererDownloadBody::Blob(data),
             },
         );
-    let activation =
-        RendererPendingDownloadActivation::new(resolved, frame_id, suggested_filename, response);
-    #[cfg(feature = "molio")]
-    let activation = RendererPendingDownloadActivation {
+    Some(RendererPendingDownloadActivation {
         navigation_initiator,
-        ..activation
-    };
-    Some(activation)
+        ..RendererPendingDownloadActivation::new(resolved, frame_id, suggested_filename, response)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

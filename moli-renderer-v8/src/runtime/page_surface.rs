@@ -198,9 +198,9 @@ impl RendererSyntheticResponseBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererPendingDownloadActivation {
-    #[cfg(feature = "molio")]
+    /// Captured document authority for a client that fetches the download.
     pub navigation_initiator: Option<RendererNavigationInitiator>,
-    #[cfg(feature = "molio")]
+    /// Error preparing the download for delivery to the client.
     pub desktop_failure: Option<&'static str>,
     /// The initiating child frame; absent for a top-level activation.
     pub frame_id: Option<String>,
@@ -217,9 +217,7 @@ impl RendererPendingDownloadActivation {
         response: Option<RendererPendingDownloadResponse>,
     ) -> Self {
         Self {
-            #[cfg(feature = "molio")]
             navigation_initiator: None,
-            #[cfg(feature = "molio")]
             desktop_failure: None,
             frame_id,
             url,

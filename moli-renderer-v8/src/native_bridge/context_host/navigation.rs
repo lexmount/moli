@@ -63,7 +63,6 @@ pub(crate) struct PendingLocationNavigation {
     pub(crate) request_body: Option<bytes::Bytes>,
     pub(crate) request_headers: Vec<(String, String)>,
     pub(crate) browser_navigation_kind: BrowserNavigationRequestKind,
-    #[cfg(feature = "molio")]
     pub(crate) from_address_bar: bool,
     pub(crate) navigation_initiator: Option<crate::runtime::RendererNavigationInitiator>,
     pub(crate) initial_document_environment:
@@ -82,7 +81,6 @@ pub(crate) enum LocationNavigationSource {
         initiator: crate::runtime::RendererNavigationInitiator,
         initial_document_environment: Option<crate::runtime::RendererCapturedDocumentEnvironment>,
     },
-    #[cfg(feature = "molio")]
     AddressBar,
 }
 
@@ -210,7 +208,6 @@ impl PageScriptHost {
         let handoff = self.top_level_navigation_handoff_tx.next_handoff();
         let reserved_service_worker_client =
             self.pending_reserved_service_worker_top_level_client_for_navigation(&url);
-        #[cfg(feature = "molio")]
         let from_address_bar = matches!(source, Some(LocationNavigationSource::AddressBar));
         let (navigation_initiator, initial_document_environment) = match source {
             Some(LocationNavigationSource::Document {
@@ -232,7 +229,6 @@ impl PageScriptHost {
                 request_body,
                 request_headers,
                 browser_navigation_kind,
-                #[cfg(feature = "molio")]
                 from_address_bar,
                 navigation_initiator,
                 initial_document_environment,
@@ -268,7 +264,6 @@ impl PageScriptHost {
                 request_body: None,
                 request_headers: Vec::new(),
                 browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
-                #[cfg(feature = "molio")]
                 from_address_bar: false,
                 navigation_initiator: None,
                 initial_document_environment: None,
@@ -356,7 +351,6 @@ impl PageScriptHost {
         Some(pending.handoff)
     }
 
-    #[cfg(feature = "molio")]
     pub(crate) fn pending_location_navigation_can_load_in_background(&self) -> bool {
         matches!(
             self.pending_top_level_navigation.as_ref(),

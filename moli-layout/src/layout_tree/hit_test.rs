@@ -448,7 +448,6 @@ where
     }
 
     /// The generated box's pseudo-element, whose style can differ from its hit source.
-    #[cfg(feature = "molio")]
     pub fn fragment_pseudo(&self, fragment: LayoutFragmentId) -> Option<crate::LayoutPseudo> {
         self.boxes
             .get(self.fragment_box_id(fragment)?.index())?

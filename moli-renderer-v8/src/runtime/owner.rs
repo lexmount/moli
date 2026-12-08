@@ -868,7 +868,6 @@ enum RenderRuntimeTurn {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
     },
-    #[cfg(feature = "molio")]
     CompleteBackgroundLocationNavigation {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
@@ -957,9 +956,8 @@ impl RenderRuntimeTurn {
         match self {
             #[cfg(feature = "devtools")]
             Self::RunDevToolsMainCommand { token, .. } => Some(*token),
-            #[cfg(feature = "molio")]
-            Self::CompleteBackgroundLocationNavigation { token, .. } => Some(*token),
-            Self::RunLivePageCommand { token, .. }
+            Self::CompleteBackgroundLocationNavigation { token, .. }
+            | Self::RunLivePageCommand { token, .. }
             | Self::ContinueLivePageRuntimeCommandLifecycle { token, .. }
             | Self::WaitLivePageIdle { token, .. }
             | Self::WaitLivePageDomStable { token, .. }

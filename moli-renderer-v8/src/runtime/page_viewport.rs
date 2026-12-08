@@ -246,6 +246,7 @@ impl PageVm {
     ) {
         if self
             .viewport_frames
+            .active
             .as_ref()
             .is_some_and(|state| state.subscription.viewport_revision == viewport_revision)
         {
@@ -254,7 +255,7 @@ impl PageVm {
     }
 
     pub(super) fn update_viewport_pointer_position(&mut self, position: Option<(f64, f64)>) {
-        let Some(state) = self.viewport_frames.as_mut() else {
+        let Some(state) = self.viewport_frames.active.as_mut() else {
             return;
         };
         let position = visible_pointer_position(
@@ -276,6 +277,7 @@ impl PageVm {
     fn viewport_pressed_buttons(&self) -> i32 {
         let document = self.document_lifecycle.identity();
         self.viewport_frames
+            .active
             .as_ref()
             .and_then(|state| state.pressed_pointer_for(document))
             .map_or(0, |pointer| pointer.buttons)
@@ -296,6 +298,7 @@ impl PageVm {
         let outcome = self.dispatch_viewport_mouse(input, (0., 0.))?;
         if outcome.is_some() {
             self.viewport_frames
+                .active
                 .as_mut()
                 .expect("input requires a viewport subscription")
                 .pressed_pointer = (input.buttons != 0).then_some(input);
@@ -313,6 +316,7 @@ impl PageVm {
         if document == self.document_lifecycle.identity()
             && self
                 .viewport_frames
+                .active
                 .as_ref()
                 .is_some_and(|state| state.subscription.viewport_revision == viewport_revision)
         {
@@ -323,7 +327,7 @@ impl PageVm {
 
     fn cancel_active_viewport_pointer(&mut self) -> anyhow::Result<()> {
         let document = self.document_lifecycle.identity();
-        let pressed = self.viewport_frames.as_mut().and_then(|state| {
+        let pressed = self.viewport_frames.active.as_mut().and_then(|state| {
             let pressed = state.pressed_pointer_for(document);
             state.pressed_pointer = None;
             pressed
@@ -343,7 +347,7 @@ impl PageVm {
     ) -> bool {
         document == self.document_lifecycle.identity()
             && self.document_settings.document_activity.visible
-            && self.viewport_frames.as_ref().is_some_and(|state| {
+            && self.viewport_frames.active.as_ref().is_some_and(|state| {
                 state.subscription.viewport_revision == revision
                     && state
                         .subscription
@@ -507,7 +511,7 @@ impl PageVm {
         if !self.document_settings.document_activity.focused {
             return None;
         }
-        let editing = &self.viewport_frames.as_ref()?.editing;
+        let editing = &self.viewport_frames.active.as_ref()?.editing;
         self.vm.as_mut()?.viewport_editor_snapshot(editing)
     }
 
@@ -517,6 +521,7 @@ impl PageVm {
     ) -> anyhow::Result<RendererViewportEditReply> {
         let last_frame_sequence = self
             .viewport_frames
+            .active
             .as_ref()
             .map_or(0, |state| state.sequence);
         if edit.document != self.document_lifecycle.identity()
@@ -528,7 +533,8 @@ impl PageVm {
                 last_frame_sequence,
             });
         }
-        let (Some(state), Some(vm)) = (self.viewport_frames.as_mut(), self.vm.as_mut()) else {
+        let (Some(state), Some(vm)) = (self.viewport_frames.active.as_mut(), self.vm.as_mut())
+        else {
             return Ok(RendererViewportEditReply {
                 applied: false,
                 editor: None,
@@ -566,6 +572,7 @@ impl PageVm {
         }
         let editing = self
             .viewport_frames
+            .active
             .as_mut()
             .map(|state| std::mem::take(&mut state.editing))
             .unwrap_or_default();
@@ -589,12 +596,12 @@ impl PageVm {
             state.subscription.viewport_revision,
             state.subscription.display_tick_requests.clone(),
         )));
-        self.viewport_frames = Some(state);
+        self.viewport_frames.active = Some(state);
         self.wake_viewport_frames();
     }
 
     pub(super) fn take_viewport_frames(&mut self) -> Option<Box<ViewportFrameState>> {
-        let frames = self.viewport_frames.take()?;
+        let frames = self.viewport_frames.active.take()?;
         if let Some(vm) = &self.vm {
             vm.set_viewport_display_clock(None);
         }
@@ -608,7 +615,7 @@ impl PageVm {
     ) -> bool {
         if let Some(vm) = &self.vm
             && self.document_settings.document_activity.visible
-            && self.viewport_frames.as_ref().is_some_and(|state| {
+            && self.viewport_frames.active.as_ref().is_some_and(|state| {
                 state.subscription.viewport_revision == revision
                     && !state.subscription.updates.is_closed()
             })
@@ -622,6 +629,7 @@ impl PageVm {
     pub(super) fn wake_viewport_frames(&mut self) {
         if self
             .viewport_frames
+            .active
             .as_ref()
             .is_some_and(|state| !state.subscription.updates.is_closed())
         {
@@ -633,7 +641,7 @@ impl PageVm {
         if !self.document_settings.document_activity.visible {
             return;
         }
-        let Some(state) = self.viewport_frames.as_ref() else {
+        let Some(state) = self.viewport_frames.active.as_ref() else {
             return;
         };
         if state.subscription.updates.is_closed() {
@@ -660,6 +668,7 @@ impl PageVm {
                 });
             let state = self
                 .viewport_frames
+                .active
                 .as_mut()
                 .expect("viewport subscription");
             // Recheck on the next frame if the hover change moves the hit geometry.
@@ -702,6 +711,7 @@ impl PageVm {
         let editor = self.read_viewport_editor();
         let state = self
             .viewport_frames
+            .active
             .as_mut()
             .expect("viewport subscription");
         state.painted = Some(super::page_screenshot::visual_state_for_rendered_frame(

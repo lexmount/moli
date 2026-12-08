@@ -59,7 +59,6 @@ pub(crate) enum LocationNavigationKind {
 struct LocationNavigationOptions<'s> {
     source_element: Option<v8::Local<'s, v8::Object>>,
     user_initiated: bool,
-    #[cfg(feature = "molio")]
     from_address_bar: bool,
     dispatch_child_navigate_event_for_all_kinds: bool,
     force_exact_same_document_navigation: bool,
@@ -159,7 +158,6 @@ fn navigate_top_level_same_document<'s>(
     true
 }
 
-#[cfg(feature = "molio")]
 pub(crate) fn queue_related_popup_navigation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
@@ -400,7 +398,6 @@ fn navigate_location_object_with_options<'s>(
     let LocationNavigationOptions {
         source_element,
         user_initiated,
-        #[cfg(feature = "molio")]
         from_address_bar,
         dispatch_child_navigate_event_for_all_kinds,
         force_exact_same_document_navigation,
@@ -442,7 +439,6 @@ fn navigate_location_object_with_options<'s>(
     };
     // Freeze the incumbent Document before navigation events can run script.
     let navigation_source = match kind {
-        #[cfg(feature = "molio")]
         LocationNavigationKind::Assign
             if from_address_bar && matches!(resolved.scheme(), "http" | "https") =>
         {

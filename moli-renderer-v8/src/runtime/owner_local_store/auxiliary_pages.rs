@@ -184,7 +184,6 @@ impl RendererOwnerLocalStore {
             return;
         };
         let environment = vm.renderer_page_script_environment();
-        #[cfg(feature = "molio")]
         let closed_popup_output = environment.as_ref().and_then(|environment| {
             let runtime = &vm.runtime_hooks.browser_context_runtime;
             let window = environment.window_identity().auxiliary_window()?;
@@ -212,7 +211,6 @@ impl RendererOwnerLocalStore {
                 reservation.token(),
                 reservation.reservation_id(),
             );
-            #[cfg(feature = "molio")]
             if let Some((journal, transport)) = closed_popup_output {
                 // Retirement sequences the final publication and stream close.
                 // Deliver accepted child popups even if the parent never had a tab.

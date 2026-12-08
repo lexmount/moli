@@ -1,20 +1,13 @@
 use std::time::Instant;
 
-#[cfg(feature = "molio")]
-use anyhow::Context;
-use anyhow::{Result, anyhow};
-#[cfg(feature = "molio")]
+use anyhow::{Context, Result, anyhow};
 use moli_fetch::FetchCancelHandle;
-#[cfg(feature = "molio")]
 use tokio::sync::{mpsc, oneshot};
 
 use crate::local_executor::JsLocalExecutor;
-#[cfg(feature = "molio")]
 use crate::page_task_queue::{RendererOwnerWake, RendererTopLevelNavigationHandoff};
-#[cfg(feature = "molio")]
 use crate::runtime::RendererDocumentLifecycleIdentity;
 use crate::runtime::page_vm::DocumentLifecycleTurnOutcome;
-#[cfg(feature = "molio")]
 use crate::runtime::page_vm::{LoadedFollowedLocationNavigation, PageVmFollowedNavigationRequest};
 use crate::runtime::{
     PageVmDocumentCommitPreparation, PageVmFollowNavigationTurnOutcome, PageVmInitStage,
@@ -25,7 +18,6 @@ use crate::runtime::{
 use super::bound::run_typed_entry_on_bound_owner_local_store_local_task;
 use super::{CommittedNavigationEntry, LivePageEntry, PublishedReplacementDocument};
 
-#[cfg(feature = "molio")]
 pub(super) struct BackgroundLocationNavigation {
     document: RendererDocumentLifecycleIdentity,
     request: PageVmFollowedNavigationRequest,
@@ -33,7 +25,6 @@ pub(super) struct BackgroundLocationNavigation {
     follow_count: usize,
 }
 
-#[cfg(feature = "molio")]
 impl BackgroundLocationNavigation {
     pub(super) fn handoff(&self) -> RendererTopLevelNavigationHandoff {
         self.request.handoff()
@@ -42,17 +33,14 @@ impl BackgroundLocationNavigation {
 
 pub(in crate::runtime) enum FollowedLocationNavigation {
     Pending(PageVmInitStage),
-    #[cfg(feature = "molio")]
     BackgroundResponse(Box<BackgroundLocationNavigationResponse>),
 }
 
-#[cfg(feature = "molio")]
 pub(in crate::runtime) struct BackgroundLocationNavigationResponse {
     request: PageVmFollowedNavigationRequest,
     loaded: Result<LoadedFollowedLocationNavigation>,
 }
 
-#[cfg(feature = "molio")]
 impl LivePageEntry {
     pub(in crate::runtime) fn load_background_location_navigation(
         &mut self,
@@ -299,7 +287,6 @@ pub(in crate::runtime) async fn follow_pending_location_navigation_one_turn_on_e
                             )
                             .await
                     }
-                    #[cfg(feature = "molio")]
                     FollowedLocationNavigation::BackgroundResponse(response) => page_vm
                         .finish_followed_document_navigation(response.request, response.loaded),
                 };

@@ -99,6 +99,7 @@ pub(super) async fn load_followed_location_navigation(
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     initiator: Option<&RendererNavigationInitiator>,
+    stream_downloads: bool,
     cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
     debug!(%url, "starting pre-commit location navigation fetch");
@@ -180,15 +181,14 @@ pub(super) async fn load_followed_location_navigation(
     if response_headers_indicate_download(&response.headers) {
         let final_url = response.final_url.as_str().to_owned();
         let status = response.status;
-        #[cfg(feature = "molio")]
-        let (headers, body) = (
-            response.headers.clone(),
-            crate::runtime::RendererDownloadBody::Network(
-                crate::network::ResourceInterceptionBody::new(response, None),
-            ),
-        );
-        #[cfg(not(feature = "molio"))]
-        let (headers, body) = {
+        let (headers, body) = if stream_downloads {
+            (
+                response.headers.clone(),
+                crate::runtime::RendererDownloadBody::Network(
+                    crate::network::ResourceInterceptionBody::new(response, None),
+                ),
+            )
+        } else {
             let mut body = Vec::new();
             while let Some(chunk) = response.next_chunk().await {
                 body.extend_from_slice(&chunk);
@@ -606,14 +606,14 @@ fn build_followed_location_navigation_request(
                 .with_initiator_url(initiator_url)
                 .with_request_origin(moli_url::WebOrigin::from_url(initiator_url))
         } else {
-            let request = request
-                .with_request_origin(moli_url::WebOrigin::Opaque)
-                .without_inferred_referrer();
-            #[cfg(feature = "molio")]
-            let request = request.with_cookie_context(
-                moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(request_method),
-            );
             request
+                .with_request_origin(moli_url::WebOrigin::Opaque)
+                .without_inferred_referrer()
+                .with_cookie_context(
+                    moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
+                        request_method,
+                    ),
+                )
         }
     })
 }
@@ -669,10 +669,10 @@ pub(in crate::runtime) struct PageVmFollowedNavigationRequest {
     pending: PendingLocationNavigation,
     initiator_url: Url,
     stage: PageVmInitStage,
+    stream_downloads: bool,
 }
 
 impl PageVmFollowedNavigationRequest {
-    #[cfg(feature = "molio")]
     pub(in crate::runtime) fn handoff(
         &self,
     ) -> crate::page_task_queue::RendererTopLevelNavigationHandoff {
@@ -684,15 +684,14 @@ impl PageVmFollowedNavigationRequest {
         loader: ResourceRequestClient,
         cancel: FetchCancelHandle,
     ) -> impl Future<Output = Result<LoadedFollowedLocationNavigation>> + use<> {
-        let initiator_url = Some(self.initiator_url.clone());
-        #[cfg(feature = "molio")]
-        let initiator_url = initiator_url.filter(|_| !self.pending.from_address_bar);
+        let initiator_url = (!self.pending.from_address_bar).then(|| self.initiator_url.clone());
         let url = self.pending.url.clone();
         let method = self.pending.request_method.clone();
         let body = self.pending.request_body.clone();
         let headers = self.pending.request_headers.clone();
         let kind = self.pending.browser_navigation_kind;
         let initiator = self.pending.navigation_initiator.clone();
+        let stream_downloads = self.stream_downloads;
         async move {
             load_followed_location_navigation(
                 &loader,
@@ -703,6 +702,7 @@ impl PageVmFollowedNavigationRequest {
                 headers,
                 kind,
                 initiator.as_ref(),
+                stream_downloads,
                 cancel,
             )
             .await
@@ -1014,7 +1014,6 @@ impl PageVm {
         outcome.map(|outcome| PageVmDocumentCommitPreparation::Uncommitted(Box::new(outcome)))
     }
 
-    #[cfg(feature = "molio")]
     pub(in crate::runtime) fn prepare_background_followed_document_navigation(
         &mut self,
         stage: PageVmInitStage,
@@ -1041,6 +1040,10 @@ impl PageVm {
             pending,
             initiator_url: self.vm().document_runtime.document_url().clone(),
             stage,
+            stream_downloads: self
+                .runtime_hooks
+                .browser_context_runtime
+                .has_desktop_download_receiver(),
         })
     }
 
@@ -1053,6 +1056,7 @@ impl PageVm {
             pending,
             initiator_url,
             stage,
+            ..
         } = request;
         let reserved_service_worker_client_id = pending
             .reserved_service_worker_client
@@ -1914,6 +1918,7 @@ mod tests {
                 Vec::new(),
                 BrowserNavigationRequestKind::Navigate,
                 None,
+                false,
                 FetchCancelHandle::new(),
             )
             .await;
@@ -1934,6 +1939,7 @@ mod tests {
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             None,
+            false,
             FetchCancelHandle::new(),
         )
         .await

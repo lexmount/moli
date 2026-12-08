@@ -938,7 +938,6 @@ impl RendererOwnerHandle {
                         moli_url::is_about_blank(&final_url),
                         "a staged auxiliary Page only accepts its initial blank adoption"
                     );
-                    #[cfg(feature = "molio")]
                     if owner
                         .state
                         .browser_context_runtime

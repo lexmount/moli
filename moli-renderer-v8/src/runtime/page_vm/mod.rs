@@ -174,7 +174,6 @@ use backend_node_registry::new_shared_renderer_backend_node_registry;
 #[cfg(feature = "devtools")]
 use css_agent_state::RendererCssAgentSessionState;
 use dom_agent_state::RendererDomAgentState;
-#[cfg(feature = "molio")]
 pub(in crate::runtime) use followed_navigation::{
     LoadedFollowedLocationNavigation, PageVmFollowedNavigationRequest,
 };
@@ -1684,8 +1683,7 @@ pub(crate) struct PageVm {
     pub(super) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
     pub(super) storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
     pub(super) layout_configuration: moli_page_types::LayoutConfiguration,
-    #[cfg(feature = "molio")]
-    pub(super) viewport_frames: Option<Box<super::page_viewport::ViewportFrameState>>,
+    pub(super) viewport_frames: super::viewport_frames::ViewportFrames,
     pub(super) wpt_extensions_enabled: bool,
     pub(crate) runtime_hooks: PageVmRuntimeHooks,
     pub(super) navigation_response: Option<PageVmNavigationResponse>,
@@ -4494,8 +4492,7 @@ impl PageVm {
             indexed_db_manager: env.indexed_db_manager.clone(),
             storage_bucket_store: env.storage_bucket_store.clone(),
             layout_configuration: env.layout_configuration,
-            #[cfg(feature = "molio")]
-            viewport_frames: None,
+            viewport_frames: Default::default(),
             wpt_extensions_enabled: env.wpt_extensions_enabled,
             runtime_hooks,
             navigation_response: None,

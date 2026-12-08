@@ -34,7 +34,6 @@ static NEXT_RENDERER_BROWSER_CONTEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuxiliaryNavigationOwner {
     Browser,
-    #[cfg(feature = "molio")]
     Renderer,
 }
 
@@ -209,7 +208,6 @@ struct RendererBrowserContextRuntimeInner {
     shared_worker_pause_on_start_for_devtools: Arc<AtomicBool>,
     javascript_dialog_handler_enabled: AtomicBool,
     auxiliary_navigation_owner: OnceLock<AuxiliaryNavigationOwner>,
-    #[cfg(feature = "molio")]
     interactive_viewport_navigation: AtomicBool,
     default_viewport_surface: Mutex<Option<moli_page_types::ViewportSurface>>,
     renderer_output_transport_tx: RendererOutputTransportSenderSlot,
@@ -501,7 +499,6 @@ impl RendererBrowserContextRuntime {
                 shared_worker_pause_on_start_for_devtools: Arc::new(AtomicBool::new(false)),
                 javascript_dialog_handler_enabled: AtomicBool::new(false),
                 auxiliary_navigation_owner: OnceLock::new(),
-                #[cfg(feature = "molio")]
                 interactive_viewport_navigation: AtomicBool::new(false),
                 default_viewport_surface: Mutex::new(None),
                 renderer_output_transport_tx,
@@ -563,21 +560,18 @@ impl RendererBrowserContextRuntime {
         self.set_auxiliary_navigation_owner(AuxiliaryNavigationOwner::Browser);
     }
 
-    /// The desktop shell adopts auxiliary Pages while their renderer owns navigation.
-    #[cfg(feature = "molio")]
+    /// The embedder adopts auxiliary Pages while their renderer owns navigation.
     pub fn enable_viewport_auxiliary_pages(&self) {
         self.set_auxiliary_navigation_owner(AuxiliaryNavigationOwner::Renderer);
     }
 
-    /// Keep an interactive viewport available while a page-initiated request is pending.
-    #[cfg(feature = "molio")]
+    /// Keep the source Page resident while an eligible navigation waits for a response.
     pub fn enable_interactive_viewport_navigation(&self) {
         self.inner
             .interactive_viewport_navigation
             .store(true, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "molio")]
     pub(in crate::runtime) fn uses_interactive_viewport_navigation(&self) -> bool {
         self.inner
             .interactive_viewport_navigation
@@ -610,7 +604,6 @@ impl RendererBrowserContextRuntime {
         self.inner.renderer_output_transport_tx.sender()
     }
 
-    #[cfg(feature = "molio")]
     pub(crate) fn has_desktop_download_receiver(&self) -> bool {
         self.renderer_output_transport_sender()
             .is_some_and(|sender| sender.receives_desktop_downloads())
