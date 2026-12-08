@@ -124,6 +124,23 @@ async fn websocket_tls_client_identity_supports_certificate_formats_and_password
 }
 
 #[tokio::test]
+async fn websocket_tls_client_pkcs12_accepts_non_ascii_path() {
+    let fixture = TlsWebSocketFixture::new();
+    let mut tls = fixture.pkcs12_config();
+    let client_cert = tls.client_cert.as_mut().unwrap();
+    let unicode_path = client_cert.with_file_name("客户端证书.p12");
+    std::fs::rename(client_cert.as_path(), &unicode_path).unwrap();
+    *client_cert = unicode_path;
+
+    let (url, server) = fixture.spawn(true).await;
+    exercise_tls_connection(url, tls_context(tls), true).await;
+    assert_eq!(
+        server.await.unwrap().unwrap(),
+        std::slice::from_ref(&fixture.client_certificate)
+    );
+}
+
+#[tokio::test]
 async fn websocket_tls_rejects_missing_wrong_or_locked_client_identity() {
     let fixture = TlsWebSocketFixture::new();
     let unrelated = TlsWebSocketFixture::new();
