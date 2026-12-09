@@ -4052,6 +4052,30 @@ pub(super) fn dispatch_audio_worklet_construct(
     });
 }
 
+pub(super) fn dispatch_audio_worklet_render(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    task: crate::worker::audio_worklet::RenderTask,
+) {
+    use crate::worker::audio_worklet::{self, RenderTask};
+    match task {
+        RenderTask::Process { id, quantum, reply } => {
+            run_worker_task_in_context(isolate, context, |scope, _| {
+                let _ = reply.send(audio_worklet::process(scope, id, quantum));
+                // A quantum can invoke several processors before its checkpoint.
+                false
+            });
+        }
+        RenderTask::Checkpoint { clock, reply } => {
+            run_worker_task_in_context(isolate, context, |scope, _| {
+                audio_worklet::advance_clock(scope, clock);
+                true
+            });
+            let _ = reply.send(());
+        }
+    }
+}
+
 pub(super) fn dispatch_shared_worker_connect_event(
     isolate: &mut v8::OwnedIsolate,
     context: &v8::Global<v8::Context>,

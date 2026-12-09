@@ -1,6 +1,12 @@
 use super::*;
 use graph::{AudioRender, AudioRenderSession, RenderError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
+mod worklets;
+pub(crate) use worklets::OfflineWorkletRenderTask;
 
 const RENDER_HEAD: &str = "__moliAudioRenderHead";
 const COMMITTED: &str = "__moliOfflineCommittedFrames";
@@ -50,6 +56,15 @@ struct OfflineAudioContexts {
 struct OfflineAudioContextState {
     wrapper: v8::Weak<v8::Object>,
     session: Option<AudioRenderSession>,
+    cancel_render: Option<Arc<AtomicBool>>,
+}
+
+impl OfflineAudioContextState {
+    fn cancel(&self) {
+        if let Some(cancel) = &self.cancel_render {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 type ContextStore = RefCell<OfflineAudioContexts>;
@@ -89,6 +104,7 @@ pub(super) fn register_context<'s>(
         OfflineAudioContextState {
             wrapper,
             session: None,
+            cancel_render: None,
         },
     );
     let id = v8::BigInt::new_from_u64(scope, id);
@@ -395,34 +411,17 @@ fn render_next<'s>(
         if session.frame() == session.chunk_end() {
             session.start_chunk(length)?;
         }
-        render_segment(scope, context, session)
+        render_segment(scope, context, session, resumed)
     })();
-    match result {
-        Ok((session, rendered)) => {
-            set_private_value(scope, context, BUSY, v8::Boolean::new(scope, true).into());
-            queue_result(scope, context, session, rendered, resumed);
-            Ok(())
-        }
-        Err(error) => {
-            let exception = render_exception(scope, error);
-            if get_private_value(scope, context, STARTED).is_some() {
-                close_context(scope, context, exception, exception);
-                dispatch_audio_context_statechange(scope, context);
-            } else {
-                // A failed initial graph can be repaired and submitted again.
-                set_web_audio_number_slot(scope, context, COMMITTED, 0.0);
-                reject_requests(scope, context, exception);
-            }
-            Err(exception)
-        }
-    }
+    result.map_err(|error| reject_render(scope, context, error))
 }
 
 fn render_segment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     mut session: AudioRenderSession,
-) -> Result<(AudioRenderSession, AudioRender<'s>), RenderError> {
+    resumed: bool,
+) -> Result<(), RenderError> {
     let end = next_boundary(scope, context, session.chunk_end());
     let rendered = if end == session.frame() {
         AudioRender {
@@ -431,13 +430,21 @@ fn render_segment<'s>(
             ended_sources: Vec::new(),
         }
     } else {
-        graph::render_graph(scope, context, &mut session, end)?
+        let (graph, targets) = graph::snapshot_offline_graph(scope, context, &mut session, end)?;
+        if graph.has_worklets() {
+            return worklets::queue(scope, context, session, graph, targets, resumed);
+        }
+        let rendered = graph.render(&mut session, None)?;
+        graph::publish_rendered_graph(rendered, scope, context, &mut session, targets)
     };
-    Ok((session, rendered))
+    begin_segment(scope, context, resumed);
+    queue_result(scope, context, session, rendered, resumed);
+    Ok(())
 }
 
-fn render_exception<'s>(
+fn reject_render<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     error: RenderError,
 ) -> v8::Local<'s, v8::Value> {
     let message = match error {
@@ -446,7 +453,39 @@ fn render_exception<'s>(
         }
         RenderError::Capacity => "The requested offline audio render is too large.",
     };
-    new_most_derived_dom_exception_value(scope, message, "NotSupportedError")
+    let exception = new_most_derived_dom_exception_value(scope, message, "NotSupportedError");
+    if get_private_value(scope, context, STARTED).is_some() {
+        close_context(scope, context, exception, exception);
+        dispatch_audio_context_statechange(scope, context);
+    } else {
+        // A failed initial graph can be repaired and submitted again.
+        set_web_audio_number_slot(scope, context, COMMITTED, 0.0);
+        reject_requests(scope, context, exception);
+    }
+    exception
+}
+
+fn begin_segment<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    resumed: bool,
+) {
+    set_private_value(scope, context, BUSY, v8::Boolean::new(scope, true).into());
+    let Some(realm) = context.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if resumed || get_private_value(scope, context, STARTED).is_none() {
+        let started = v8::Boolean::new(scope, true);
+        set_private_value(scope, context, STARTED, started.into());
+        set_audio_context_state(scope, context, "running");
+        if let Some(callback) = v8::Function::builder(running_statechange)
+            .data(context.into())
+            .build(scope)
+        {
+            scope.enqueue_microtask(callback);
+        }
+    }
 }
 
 fn queue_result<'s>(
@@ -461,17 +500,6 @@ fn queue_result<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     set_web_audio_number_slot(scope, context, RENDER_HEAD, session.frame() as f64);
-    if resumed || get_private_value(scope, context, STARTED).is_none() {
-        let started = v8::Boolean::new(scope, true);
-        set_private_value(scope, context, STARTED, started.into());
-        set_audio_context_state(scope, context, "running");
-        if let Some(callback) = v8::Function::builder(running_statechange)
-            .data(context.into())
-            .build(scope)
-        {
-            scope.enqueue_microtask(callback);
-        }
-    }
     let segmented = resumed || rendered.buffer.is_none();
     // Both pauses and delivered chunks retain the same DSP timeline.
     store_session(scope, context, session);
@@ -663,9 +691,10 @@ pub(crate) fn retire_offline_audio_contexts_in_current_realm(scope: &mut v8::Pin
     };
     let contexts = std::mem::take(&mut store.borrow_mut().contexts);
     // Drop native render state before settling promises belonging to the departing realm.
-    for OfflineAudioContextState { wrapper, session } in contexts.into_values() {
-        drop(session);
-        if let Some(context) = wrapper.to_local(scope) {
+    for mut record in contexts.into_values() {
+        record.cancel();
+        drop(record.session.take());
+        if let Some(context) = record.wrapper.to_local(scope) {
             close_for_document_unload(scope, context);
         }
     }
@@ -685,9 +714,12 @@ fn close_context<'s>(
     );
     set_private_value(scope, context, BUSY, v8::undefined(scope).into());
     set_private_value(scope, context, PAUSED, v8::undefined(scope).into());
-    if let Some((store, id)) = context_record(scope, context) {
-        store.borrow_mut().contexts.remove(&id);
+    if let Some((store, id)) = context_record(scope, context)
+        && let Some(record) = store.borrow_mut().contexts.remove(&id)
+    {
+        record.cancel();
     }
+    graph::clear_worklets(scope, context);
     set_audio_context_state(scope, context, "closed");
     reject_requests(scope, context, render_error);
     if let Some(scheduled) = suspensions(scope, context) {

@@ -15,7 +15,7 @@ fn audio_param_nodes_use_native_interfaces_options_and_receiver_checks() {
 }
 
 #[tokio::test]
-async fn audio_param_nodes_render_offline_and_guard_unsupported_processing() {
+async fn audio_param_nodes_render_offline_and_silence_failed_worklet_processing() {
     assert_audio_render_fixture(
         "https://audio-param-node-backend.test/",
         include_str!("audio_param_node_backend_guards.js"),

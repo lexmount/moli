@@ -31,6 +31,7 @@ pub use iir::{
 pub use oscillator::{Oscillator, PeriodicWave, Waveform};
 pub use panner::{DistanceModel, Panner, PannerSettings, PanningModel};
 pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold, cancel_scheduled_values};
+pub use render::worklet::{Worklet, WorkletClock, WorkletOutput, WorkletQuantum, WorkletRenderer};
 pub use render::{
     ChannelMode, Channels, InputConnection, MAX_PCM_SAMPLES, Node, Observation, Processor,
     RenderError, RenderFrames, RenderSession, Rendered, render,

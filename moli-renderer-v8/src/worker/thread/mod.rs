@@ -2581,6 +2581,17 @@ async fn worker_main(
                     *request,
                 );
             }
+            WorkerLoopWake::Message(Some(WorkerMessage::AudioWorkletRender(task))) => {
+                if pending_module_bootstrap.is_some() {
+                    pending_bootstrap_messages.push_back(WorkerMessage::AudioWorkletRender(task));
+                    continue;
+                }
+                dispatch::dispatch_audio_worklet_render(
+                    worker_isolate.worker_isolate_mut(),
+                    &context,
+                    *task,
+                );
+            }
             WorkerLoopWake::Message(Some(WorkerMessage::MessagePortWake(port_id, task))) => {
                 if pending_module_bootstrap.is_some() {
                     pending_bootstrap_messages

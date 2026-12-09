@@ -6,8 +6,11 @@ use super::{
     WindowTaskTarget,
 };
 use crate::{
-    context_bootstrap::web_audio_decode::{AudioDecodeJob, AudioDecodeTask},
     context_bootstrap::web_audio_realtime::AudioContextTask,
+    context_bootstrap::{
+        OfflineWorkletRenderTask,
+        web_audio_decode::{AudioDecodeJob, AudioDecodeTask},
+    },
     document_runtime::DomHandle,
     native_bridge::element::MediaLoadEventPhase,
     page_task_queue::{RendererPageMediaElementEventTaskId, RendererPageMediaElementEventTaskKind},
@@ -17,6 +20,7 @@ use crate::{
 pub(super) enum PendingMediaElementEventPayload {
     AudioContext(AudioContextTask),
     AudioDecode(Box<AudioDecodeTask>),
+    OfflineWorkletRender(Box<OfflineWorkletRenderTask>),
     Playback(super::media_playback::MediaPlaybackTask),
     VideoDecode(super::media_playback::MediaVideoDecodeTask),
     Seeking {
@@ -173,6 +177,32 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn queue_offline_worklet_render(
+        &mut self,
+        task: OfflineWorkletRenderTask,
+        render: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        let identity = task.identity();
+        let target = WindowTaskTarget::new(identity.dispatch_scope(), identity.owner());
+        let kind = RendererPageMediaElementEventTaskKind::OfflineWorkletRender;
+        let task_id = self.prepare_media_element_event_for_target(
+            target,
+            kind,
+            PendingMediaElementEventPayload::OfflineWorkletRender(Box::new(task)),
+        );
+        let sender = self.page_media_element_event_sender().clone();
+        let job = move || {
+            if render() {
+                let _ = sender.send(target, task_id, kind);
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(job);
+        } else {
+            std::thread::spawn(job);
+        }
+    }
+
     pub(crate) fn retire_web_audio_in_current_realm(&mut self, scope: &mut v8::PinScope<'_, '_>) {
         crate::context_bootstrap::retire_audio_contexts_in_current_realm(scope);
         let Some(token) = scope
@@ -191,6 +221,11 @@ impl PageScriptHost {
                     Some(id)
                 }
                 PendingMediaElementEventPayload::AudioDecode(task)
+                    if task.identity().realm_token() == *token =>
+                {
+                    Some(id)
+                }
+                PendingMediaElementEventPayload::OfflineWorkletRender(task)
                     if task.identity().realm_token() == *token =>
                 {
                     Some(id)
@@ -447,6 +482,12 @@ impl PageScriptHost {
         {
             return None;
         }
+        if let PendingMediaElementEventPayload::OfflineWorkletRender(task) = pending.payload()
+            && (!task.is_ready()
+                || !self.window_execution_context_identity_is_current(task.identity()))
+        {
+            return None;
+        }
         if let PendingMediaElementEventPayload::Playback(task) = pending.payload()
             && !task.is_current(self)
         {
@@ -524,6 +565,7 @@ impl PageScriptHost {
         let dispatched = match payload {
             PendingMediaElementEventPayload::AudioContext(task) => task.dispatch(scope),
             PendingMediaElementEventPayload::AudioDecode(task) => task.dispatch(scope, host_ptr),
+            PendingMediaElementEventPayload::OfflineWorkletRender(task) => task.dispatch(scope),
             PendingMediaElementEventPayload::Playback(task) => task.dispatch(scope, host_ptr),
             PendingMediaElementEventPayload::VideoDecode(task) => task.dispatch(scope, host_ptr),
             PendingMediaElementEventPayload::RemotePlaybackAvailability(callback) => {
@@ -609,6 +651,13 @@ impl PageScriptHost {
         {
             return false;
         }
+        if let Some(pending) = self.media_element_events.pending(task_id)
+            && let PendingMediaElementEventPayload::OfflineWorkletRender(task) = pending.payload()
+            && !task.is_ready()
+            && self.window_execution_context_identity_is_current(task.identity())
+        {
+            return false;
+        }
         // An early or forged envelope must not consume a decoder registration
         // whose real producer has not published a result yet.
         if let Some(pending) = self.media_element_events.pending(task_id)
@@ -657,6 +706,7 @@ impl PageScriptHost {
             PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::AudioContext(_)
             | PendingMediaElementEventPayload::AudioDecode(_)
+            | PendingMediaElementEventPayload::OfflineWorkletRender(_)
             | PendingMediaElementEventPayload::Playback(_)
             | PendingMediaElementEventPayload::VideoDecode(_)
             | PendingMediaElementEventPayload::RemotePlaybackAvailability(_)

@@ -11,6 +11,10 @@ use super::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
+
+pub(super) mod worklet;
+use worklet::{Worklet, WorkletClock, WorkletRenderer};
 
 const BLOCK: usize = 128;
 
@@ -34,6 +38,16 @@ pub struct Channels {
     pub speakers: bool,
 }
 
+impl Channels {
+    fn mix_width(&self, connected: usize) -> usize {
+        match self.mode {
+            ChannelMode::Max => connected,
+            ChannelMode::ClampedMax => connected.min(self.count),
+            ChannelMode::Explicit => self.count,
+        }
+    }
+}
+
 pub enum Processor {
     Silent,
     Oscillator(Box<Oscillator>),
@@ -51,6 +65,7 @@ pub enum Processor {
     StereoPanner(Box<Param>),
     Panner(Box<Panner>),
     Analyser,
+    Worklet(Box<Worklet>),
     Destination,
     Unsupported,
 }
@@ -71,7 +86,7 @@ impl Processor {
 
     fn generates_signal(&self, frame: usize, active_until: usize) -> bool {
         match self {
-            Self::Oscillator(_) | Self::ConstantSource(_) => true,
+            Self::Oscillator(_) | Self::ConstantSource(_) | Self::Worklet(_) => true,
             Self::BufferSource(source) => source.generates_signal(),
             Self::Biquad(filter) => filter.state.channels.has_tail(),
             Self::Iir(filter) => filter.state.has_tail(),
@@ -94,6 +109,7 @@ impl Processor {
             Self::Delay(node) => std::slice::from_ref(&node.time),
             Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_ref(param.as_ref()),
             Self::Panner(panner) => &panner.parameters,
+            Self::Worklet(worklet) => &worklet.parameters,
             _ => &[],
         }
     }
@@ -108,6 +124,7 @@ impl Processor {
             Self::Delay(node) => std::slice::from_mut(&mut node.time),
             Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_mut(param.as_mut()),
             Self::Panner(panner) => &mut panner.parameters,
+            Self::Worklet(worklet) => &mut worklet.parameters,
             _ => &mut [],
         }
     }
@@ -143,6 +160,7 @@ pub enum Observation {
         reduction: f64,
         parameters: [f32; 5],
     },
+    WorkletParameters(Vec<f32>),
 }
 
 pub enum RenderError {
@@ -186,29 +204,32 @@ impl RenderFrames {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ChannelWidths {
     input: usize,
     output: Outputs,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Outputs {
     Bus(usize),
     MonoPorts(usize),
+    FixedPorts(Arc<[Range<usize>]>),
 }
 
 impl Outputs {
-    fn channel_count(self) -> usize {
+    fn channel_count(&self) -> usize {
         match self {
-            Self::Bus(count) | Self::MonoPorts(count) => count,
+            Self::Bus(count) | Self::MonoPorts(count) => *count,
+            Self::FixedPorts(ports) => ports.last().map_or(0, |port| port.end),
         }
     }
 
-    fn port(self, index: usize) -> Range<usize> {
+    fn port(&self, index: usize) -> Range<usize> {
         match self {
-            Self::Bus(count) => 0..count,
+            Self::Bus(count) => 0..*count,
             Self::MonoPorts(_) => index..index + 1,
+            Self::FixedPorts(ports) => ports.get(index).cloned().unwrap_or(0..0),
         }
     }
 }
@@ -233,11 +254,7 @@ impl Node {
             | Processor::ConstantSource(_)
             | Processor::BufferSource(_)
             | Processor::Silent => 1,
-            _ => match self.channels.mode {
-                ChannelMode::Max => input_width,
-                ChannelMode::ClampedMax => input_width.min(self.channels.count),
-                ChannelMode::Explicit => self.channels.count,
-            },
+            _ => self.channels.mix_width(input_width),
         };
         let output = match &self.processor {
             Processor::BufferSource(source) => Outputs::Bus(source.channel_count()),
@@ -251,6 +268,7 @@ impl Node {
             Processor::WaveShaper(shaper) => Outputs::Bus(input.max(shaper.tail_width())),
             Processor::Convolver(convolver) => Outputs::Bus(convolver.output_width(input)),
             Processor::Delay(delay) => Outputs::Bus(input.max(delay.history_width())),
+            Processor::Worklet(worklet) => worklet.output_widths(input),
             _ => Outputs::Bus(input),
         };
         ChannelWidths { input, output }
@@ -329,6 +347,10 @@ enum NodeState {
     Analyser {
         end: usize,
         samples: Vec<f32>,
+    },
+    Worklet {
+        active_source: bool,
+        failed: bool,
     },
 }
 
@@ -414,11 +436,28 @@ impl RenderSession {
 
     pub fn render_until(
         &mut self,
-        mut nodes: Vec<Node>,
+        nodes: Vec<Node>,
         destination: usize,
         end: usize,
         node_ids: &[u32],
     ) -> Result<Vec<(usize, Observation)>, RenderError> {
+        self.render_until_with_worklets(nodes, destination, end, node_ids, None)
+    }
+
+    pub fn render_until_with_worklets(
+        &mut self,
+        mut nodes: Vec<Node>,
+        destination: usize,
+        end: usize,
+        node_ids: &[u32],
+        mut worklets: Option<&mut dyn WorkletRenderer>,
+    ) -> Result<Vec<(usize, Observation)>, RenderError> {
+        let has_worklets = nodes
+            .iter()
+            .any(|node| matches!(node.processor, Processor::Worklet(_)));
+        if has_worklets && worklets.is_none() {
+            return Err(RenderError::Unsupported);
+        }
         let start = self.frame;
         assert!(
             start <= end
@@ -481,6 +520,16 @@ impl RenderSession {
                 }
                 (Processor::Analyser, NodeState::Analyser { end, samples }) => {
                     prior_history.insert(index, (end, samples));
+                }
+                (
+                    Processor::Worklet(worklet),
+                    NodeState::Worklet {
+                        active_source,
+                        failed,
+                    },
+                ) => {
+                    worklet.active_source = active_source;
+                    worklet.failed = failed;
                 }
                 _ => {}
             }
@@ -576,13 +625,14 @@ impl RenderSession {
             .copied()
             .filter(|&id| plan.feedback[id])
             .collect();
-        let track_activity = nodes.iter().any(|node| {
-            node.processor.outputs_mono_when_inactive()
-                || matches!(
-                    node.processor,
-                    Processor::Delay(_) | Processor::Compressor(_)
-                )
-        });
+        let track_activity = has_worklets
+            || nodes.iter().any(|node| {
+                node.processor.outputs_mono_when_inactive()
+                    || matches!(
+                        node.processor,
+                        Processor::Delay(_) | Processor::Compressor(_)
+                    )
+            });
         let dynamic_channels = track_activity || nodes.iter().any(|node| {
         matches!(&node.processor, Processor::BufferSource(source) if source.channel_count() > 1)
     });
@@ -671,6 +721,45 @@ impl RenderSession {
                         delay.read(start, &mut buffers[id], rate, node.channels.speakers);
                     widths[id].output = Outputs::Bus(channels);
                     active_until[id] = if playing { end } else { start };
+                    continue;
+                }
+                if let Processor::Worklet(worklet) = &mut node.processor {
+                    for param in &mut worklet.parameters {
+                        param.begin_quantum(start);
+                    }
+                    let inputs = worklet_inputs(
+                        worklet.input_count,
+                        &node.channels,
+                        &node.inputs,
+                        &widths,
+                        &buffers,
+                        &active_until,
+                        start..end,
+                    );
+                    widths[id].output = worklet.output_widths(
+                        node.channels
+                            .mix_width(inputs.first().map_or(1, |input| input.len().max(1))),
+                    );
+                    let output = &mut buffers[id][..widths[id].output.channel_count()];
+                    for channel in &mut *output {
+                        channel.fill(0.0);
+                    }
+                    if !worklet.failed
+                        && (worklet.active_source || inputs.iter().any(|port| !port.is_empty()))
+                        && worklet.process(
+                            worklets.as_deref_mut().expect("Worklet render backend"),
+                            WorkletClock {
+                                frame: start,
+                                sample_rate: rate,
+                            },
+                            block_length,
+                            inputs,
+                            &widths[id].output,
+                            output,
+                        )
+                    {
+                        active_until[id] = end;
+                    }
                     continue;
                 }
                 let input_active = track_activity && node.input_is_active(&active_until, start);
@@ -878,6 +967,15 @@ impl RenderSession {
                 };
                 delay.write(start, input, input_active);
             }
+            if has_worklets
+                && let Some(renderer) = worklets.as_deref_mut()
+                && !renderer.finish_quantum(WorkletClock {
+                    frame: end,
+                    sample_rate: rate,
+                })
+            {
+                return Err(RenderError::Unsupported);
+            }
             start = end;
         }
 
@@ -937,6 +1035,20 @@ impl RenderSession {
                     reduction: compressor.reduction(),
                     parameters: compressor.parameter_values(),
                 }),
+                Processor::Worklet(worklet) => {
+                    if !active[id] && end != self.frame {
+                        for param in &mut worklet.parameters {
+                            param.begin_quantum(last_quantum);
+                        }
+                    }
+                    Some(Observation::WorkletParameters(
+                        worklet
+                            .parameters
+                            .iter()
+                            .map(Param::current_value)
+                            .collect(),
+                    ))
+                }
                 _ => None,
             };
             if let Some(observation) = observation {
@@ -995,6 +1107,10 @@ impl RenderSession {
                 Processor::Analyser if !samples.is_empty() => {
                     Some(NodeState::Analyser { end, samples })
                 }
+                Processor::Worklet(worklet) => Some(NodeState::Worklet {
+                    active_source: worklet.active_source,
+                    failed: worklet.failed,
+                }),
                 _ => None,
             };
             if let Some(state) = state {
@@ -1026,7 +1142,7 @@ fn prepare(
     // Other graphs can keep using bounded blocks for large render-size hints.
     let block_size = if nodes.iter().zip(&active).any(|(node, &active)| {
         active
-            && (matches!(node.processor, Processor::Delay(_))
+            && (matches!(node.processor, Processor::Delay(_) | Processor::Worklet(_))
                 || matches!(&node.processor, Processor::Panner(panner) if panner.hrtf.is_some()))
     }) {
         frames.quantum
@@ -1041,7 +1157,8 @@ fn prepare(
     let mut analysing = false;
     for &id in &plan.order {
         let node = &mut nodes[id];
-        let ChannelWidths { input, output } = widths[id];
+        let input = widths[id].input;
+        let output = &widths[id].output;
         // Connected silence still affects mixing format. Prune those edges
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|connection| {
@@ -1105,6 +1222,9 @@ fn prepare(
                 work_per_frame = work_per_frame.saturating_add(5 * output);
                 source.sample_count()
             }
+            Processor::Worklet(worklet) => worklet
+                .storage_samples(node.inputs.len(), input, block_size)
+                .saturating_add(output.saturating_mul(block_size)),
             Processor::Oscillator(oscillator) => {
                 wave_tables.reserve(oscillator.waveform());
                 0
@@ -1125,6 +1245,9 @@ fn prepare(
             Processor::Convolver(_) => 2,
             Processor::Oscillator(oscillator) => oscillator.additional_work_per_frame(),
             Processor::Panner(panner) => panner.parameters.len() + 16,
+            Processor::Worklet(worklet) => worklet
+                .storage_samples(node.inputs.len(), input, block_size)
+                .div_ceil(block_size),
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);
@@ -1176,6 +1299,48 @@ fn prepare(
         block_size,
         work,
     })
+}
+
+fn worklet_inputs(
+    port_count: usize,
+    channels: &Channels,
+    connections: &[InputConnection],
+    widths: &[ChannelWidths],
+    buffers: &[Vec<Block>],
+    active_until: &[usize],
+    frames: Range<usize>,
+) -> Vec<Vec<Block>> {
+    let active = || {
+        connections
+            .iter()
+            .filter(|c| active_until[c.source] > frames.start)
+    };
+    let mut counts = vec![0; port_count];
+    for connection in active() {
+        let source = widths[connection.source].output.port(connection.output);
+        counts[connection.input] = counts[connection.input].max(source.len());
+    }
+    let mut inputs = counts
+        .into_iter()
+        .map(|count| {
+            let count = if count == 0 {
+                0
+            } else {
+                channels.mix_width(count)
+            };
+            (0..count).map(|_| vec![0.0; frames.len()]).collect()
+        })
+        .collect::<Vec<Vec<Block>>>();
+    for connection in active() {
+        let source = widths[connection.source].output.port(connection.output);
+        mix(
+            &buffers[connection.source][source],
+            &mut inputs[connection.input],
+            frames.len(),
+            channels.speakers,
+        );
+    }
+    inputs
 }
 
 fn prepare_channels(

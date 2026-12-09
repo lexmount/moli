@@ -24,6 +24,7 @@ use moli_webapi::web_audio::listener;
 pub(crate) mod decode;
 mod media_element_source;
 mod offline_context;
+pub(crate) use offline_context::OfflineWorkletRenderTask;
 pub(crate) mod realtime_context;
 mod worklet_node;
 use moli_webapi::web_audio::oscillator;
