@@ -235,13 +235,6 @@ fn initialize_node<'s>(
         let key = v8::BigInt::new_from_u64(scope, id);
         pending.set(scope, key.into(), node.into())?;
         set_private_value(scope, node, WORKER, worker.into());
-        graph::register_worklet(
-            scope,
-            context,
-            node,
-            id,
-            options.output_channel_count.as_deref(),
-        );
         worker_host::queue_worker_task(
             scope,
             worker,
@@ -252,6 +245,13 @@ fn initialize_node<'s>(
                 time,
                 frame,
             })),
+        );
+        graph::register_worklet(
+            scope,
+            context,
+            node,
+            id,
+            options.output_channel_count.as_deref(),
         );
         Some(())
     })();
