@@ -130,7 +130,7 @@ impl ProtocolServer {
     }
 }
 
-async fn run_pipe(
+pub(super) async fn run_pipe(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
     endpoint: CdpFrontendEndpoint,
@@ -147,29 +147,25 @@ async fn run_pipe(
     let (sink, mut finished) = spawn_socket_sink(Box::pin(writer));
     let frontend_id = endpoint.attach_browser(sink.clone()).await?;
     let mut reader = BufReader::new(input);
-    let result = async {
-        let mut frame = Vec::new();
-        loop {
-            let finished_frame = tokio::select! {
-                _ = control.shutdown_requested() => break,
-                _ = endpoint.wait_for_shutdown() => break,
-                _ = &mut finished => break,
-                result = read_frame(&mut reader, &mut frame, MAX_INBOUND_MESSAGE_BYTES) => result?,
-            };
-            if !finished_frame {
-                break;
+    let result = tokio::select! {
+        biased;
+        _ = &mut finished => Ok(()),
+        _ = control.shutdown_requested() => Ok(()),
+        _ = endpoint.wait_for_shutdown() => Ok(()),
+        result = async {
+            let mut frame = Vec::new();
+            while read_frame(&mut reader, &mut frame, MAX_INBOUND_MESSAGE_BYTES).await? {
+                let text = String::from_utf8(frame.clone()).context("CDP pipe message is not UTF-8")?;
+                if !endpoint
+                    .command(frontend_id, CdpFrontendRequest::parse_str(&text))
+                    .await
+                {
+                    break;
+                }
             }
-            let text = String::from_utf8(frame.clone()).context("CDP pipe message is not UTF-8")?;
-            if !endpoint
-                .command(frontend_id, CdpFrontendRequest::parse_str(&text))
-                .await
-            {
-                break;
-            }
-        }
-        Ok(())
-    }
-    .await;
+            Ok(())
+        } => result,
+    };
     endpoint.detach_browser(frontend_id);
     sink.close();
     result
