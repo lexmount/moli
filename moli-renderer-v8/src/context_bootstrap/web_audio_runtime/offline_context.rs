@@ -9,7 +9,6 @@ pub(crate) use rendering::retire_offline_audio_contexts_in_current_realm;
 pub(super) use rendering::{close, resume, start_rendering, suspend};
 
 const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";
-const DEFAULT_QUANTUM: u32 = 128;
 
 pub(in crate::context_bootstrap) fn constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -33,7 +32,7 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     }
     let quantum = match options.render_size_hint {
         RenderSizeHint::Category(RenderSizeCategory::Default | RenderSizeCategory::Hardware) => {
-            DEFAULT_QUANTUM
+            DEFAULT_AUDIO_RENDER_QUANTUM
         }
         RenderSizeHint::Frames(frames) => {
             let maximum = (6.0 * f64::from(options.sample_rate)).floor() as u32;
@@ -89,16 +88,6 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     rv.set(context.into());
 }
 
-pub(super) fn current_time<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s>,
-) {
-    rv.set_double(
-        web_audio_number_slot(scope, args.this(), OFFLINE_AUDIO_CURRENT_TIME_SLOT).unwrap_or(0.0),
-    );
-}
-
 pub(super) fn render_quantum_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -111,6 +100,6 @@ pub(super) fn render_quantum<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> usize {
-    web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE).unwrap_or(f64::from(DEFAULT_QUANTUM))
-        as usize
+    web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE)
+        .unwrap_or(f64::from(DEFAULT_AUDIO_RENDER_QUANTUM)) as usize
 }

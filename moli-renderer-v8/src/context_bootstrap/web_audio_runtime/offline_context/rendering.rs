@@ -407,7 +407,7 @@ fn render_next<'s>(
             let exception = render_exception(scope, error);
             if get_private_value(scope, context, STARTED).is_some() {
                 close_context(scope, context, exception, exception);
-                dispatch_statechange(scope, context);
+                dispatch_audio_context_statechange(scope, context);
             } else {
                 // A failed initial graph can be repaired and submitted again.
                 set_web_audio_number_slot(scope, context, COMMITTED, 0.0);
@@ -464,7 +464,7 @@ fn queue_result<'s>(
     if resumed || get_private_value(scope, context, STARTED).is_none() {
         let started = v8::Boolean::new(scope, true);
         set_private_value(scope, context, STARTED, started.into());
-        define_non_enumerable_string_property(scope, context, "state", "running");
+        set_audio_context_state(scope, context, "running");
         if let Some(callback) = v8::Function::builder(running_statechange)
             .data(context.into())
             .build(scope)
@@ -509,7 +509,7 @@ fn running_statechange<'s>(
     if let Ok(context) = v8::Local::<v8::Object>::try_from(args.data())
         && get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_none()
     {
-        dispatch_statechange(scope, context);
+        dispatch_audio_context_statechange(scope, context);
     }
 }
 
@@ -537,7 +537,7 @@ fn deliver_result<'s>(
     set_web_audio_number_slot(
         scope,
         context,
-        OFFLINE_AUDIO_CURRENT_TIME_SLOT,
+        AUDIO_CONTEXT_CURRENT_TIME_SLOT,
         frame / rate,
     );
     if let Some(observations) = web_audio_array_slot(scope, payload, RESULT_OBSERVATIONS) {
@@ -595,9 +595,9 @@ fn deliver_result<'s>(
         let _ = scheduled.delete(scope, key.into());
         set_private_value(scope, context, BUSY, v8::undefined(scope).into());
         set_private_value(scope, context, PAUSED, v8::Boolean::new(scope, true).into());
-        define_non_enumerable_string_property(scope, context, "state", "suspended");
+        set_audio_context_state(scope, context, "suspended");
         let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        dispatch_statechange(scope, context);
+        dispatch_audio_context_statechange(scope, context);
     }
 }
 
@@ -642,7 +642,7 @@ fn stop_rendering<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v
         "InvalidStateError",
     );
     close_context(scope, context, aborted, closed);
-    dispatch_statechange(scope, context);
+    dispatch_audio_context_statechange(scope, context);
 }
 
 fn close_for_document_unload<'s>(
@@ -688,7 +688,7 @@ fn close_context<'s>(
     if let Some((store, id)) = context_record(scope, context) {
         store.borrow_mut().contexts.remove(&id);
     }
-    define_non_enumerable_string_property(scope, context, "state", "closed");
+    set_audio_context_state(scope, context, "closed");
     reject_requests(scope, context, render_error);
     if let Some(scheduled) = suspensions(scope, context) {
         let entries = scheduled.as_array(scope);
@@ -724,10 +724,4 @@ pub(in super::super) fn close<'s>(
     rv.set(resolver.get_promise(scope).into());
     stop_rendering(scope, context);
     let _ = resolver.resolve(scope, v8::undefined(scope).into());
-}
-
-fn dispatch_statechange<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
-    if let Some(event) = events::construct_original_event(scope, "statechange") {
-        let _ = dispatch_simple_event_target_event(scope, context, "statechange", event);
-    }
 }

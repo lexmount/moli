@@ -37,7 +37,9 @@ pub const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
 pub const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
 pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
-pub const OFFLINE_AUDIO_CURRENT_TIME_SLOT: &str = "__moliOfflineAudioCurrentTime";
+pub const AUDIO_CONTEXT_CURRENT_TIME_SLOT: &str = "__moliAudioContextCurrentTime";
+pub const DEFAULT_AUDIO_RENDER_QUANTUM: u32 = 128;
+const REALTIME_AUDIO_STARTED_AT_SLOT: &str = "__moliRealtimeAudioStartedAt";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
@@ -113,6 +115,47 @@ pub fn audio_context_sample_rate<'s>(
     // Realtime contexts currently have a fixed 44.1 kHz sample rate. Do not
     // consult an overridable JS property when constructing native parameters.
     web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT).unwrap_or(44_100.0)
+}
+
+pub fn audio_context_current_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> f64 {
+    let time =
+        web_audio_number_slot(scope, context, AUDIO_CONTEXT_CURRENT_TIME_SLOT).unwrap_or_default();
+    let Some(started_at) = web_audio_number_slot(scope, context, REALTIME_AUDIO_STARTED_AT_SLOT)
+    else {
+        return time;
+    };
+    // The headless output clock advances at the default render quantum cadence.
+    let quantum_duration =
+        f64::from(DEFAULT_AUDIO_RENDER_QUANTUM) / audio_context_sample_rate(scope, context);
+    let elapsed = moli_time::monotonic_timestamp_seconds() - started_at;
+    time + (elapsed / quantum_duration).floor() * quantum_duration
+}
+
+pub fn set_realtime_audio_clock_running<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    running: bool,
+) {
+    if running {
+        set_web_audio_number_slot(
+            scope,
+            context,
+            REALTIME_AUDIO_STARTED_AT_SLOT,
+            moli_time::monotonic_timestamp_seconds(),
+        );
+    } else {
+        let time = audio_context_current_time(scope, context);
+        set_web_audio_number_slot(scope, context, AUDIO_CONTEXT_CURRENT_TIME_SLOT, time);
+        set_private_value(
+            scope,
+            context,
+            REALTIME_AUDIO_STARTED_AT_SLOT,
+            v8::undefined(scope).into(),
+        );
+    }
 }
 
 pub fn web_audio_number_slot<'s>(

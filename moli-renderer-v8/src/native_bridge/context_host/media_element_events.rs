@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     context_bootstrap::web_audio_decode::{AudioDecodeJob, AudioDecodeTask},
+    context_bootstrap::web_audio_realtime::AudioContextTask,
     document_runtime::DomHandle,
     native_bridge::element::MediaLoadEventPhase,
     page_task_queue::{RendererPageMediaElementEventTaskId, RendererPageMediaElementEventTaskKind},
@@ -14,6 +15,7 @@ use crate::{
 };
 
 pub(super) enum PendingMediaElementEventPayload {
+    AudioContext(AudioContextTask),
     AudioDecode(Box<AudioDecodeTask>),
     Playback(super::media_playback::MediaPlaybackTask),
     VideoDecode(super::media_playback::MediaVideoDecodeTask),
@@ -141,6 +143,16 @@ impl MediaElementEventState {
 }
 
 impl PageScriptHost {
+    pub(crate) fn queue_audio_context_task(&mut self, task: AudioContextTask) -> bool {
+        let identity = task.identity();
+        let target = WindowTaskTarget::new(identity.dispatch_scope(), identity.owner());
+        self.queue_media_element_event_for_target(
+            target,
+            RendererPageMediaElementEventTaskKind::AudioContext,
+            PendingMediaElementEventPayload::AudioContext(task),
+        )
+    }
+
     pub(crate) fn queue_audio_decode_task(
         &mut self,
         task: AudioDecodeTask,
@@ -162,7 +174,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn retire_web_audio_in_current_realm(&mut self, scope: &mut v8::PinScope<'_, '_>) {
-        crate::context_bootstrap::retire_offline_audio_contexts_in_current_realm(scope);
+        crate::context_bootstrap::retire_audio_contexts_in_current_realm(scope);
         let Some(token) = scope
             .get_current_context()
             .get_slot::<super::RuntimeObservableContextToken>()
@@ -173,6 +185,11 @@ impl PageScriptHost {
             .media_element_events
             .entries()
             .filter_map(|(id, entry)| match entry.payload() {
+                PendingMediaElementEventPayload::AudioContext(task)
+                    if task.identity().realm_token() == *token =>
+                {
+                    Some(id)
+                }
                 PendingMediaElementEventPayload::AudioDecode(task)
                     if task.identity().realm_token() == *token =>
                 {
@@ -505,6 +522,7 @@ impl PageScriptHost {
         let dispatch_scope = target.dispatch_scope();
         let previous_scope = dispatch_scope.enter(scope);
         let dispatched = match payload {
+            PendingMediaElementEventPayload::AudioContext(task) => task.dispatch(scope),
             PendingMediaElementEventPayload::AudioDecode(task) => task.dispatch(scope, host_ptr),
             PendingMediaElementEventPayload::Playback(task) => task.dispatch(scope, host_ptr),
             PendingMediaElementEventPayload::VideoDecode(task) => task.dispatch(scope, host_ptr),
@@ -637,6 +655,7 @@ impl PageScriptHost {
                 self.cancel_media_load_event_sequence(media_handle, sequence, phase);
             }
             PendingMediaElementEventPayload::Seeking { .. }
+            | PendingMediaElementEventPayload::AudioContext(_)
             | PendingMediaElementEventPayload::AudioDecode(_)
             | PendingMediaElementEventPayload::Playback(_)
             | PendingMediaElementEventPayload::VideoDecode(_)
