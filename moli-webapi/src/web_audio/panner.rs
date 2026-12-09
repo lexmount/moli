@@ -362,12 +362,15 @@ pub(super) fn render_parameters<'s>(
 pub(super) fn settings<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-) -> Option<dsp::PannerSettings> {
+) -> dsp::PannerSettings {
+    let panning_model = get_private_value(scope, node, PANNING_MODEL)
+        .expect("PannerNode panning model")
+        .to_rust_string_lossy(scope);
     let panning_model =
-        get_private_value(scope, node, PANNING_MODEL).expect("PannerNode panning model");
-    if !panning_model.strict_equals(v8str(scope, "equalpower").into()) {
-        return None;
-    }
+        match PanningModel::parse_token(&panning_model).expect("PannerNode panning model") {
+            PanningModel::EqualPower => dsp::PanningModel::EqualPower,
+            PanningModel::Hrtf => dsp::PanningModel::Hrtf,
+        };
     let model = get_private_value(scope, node, DISTANCE_MODEL)
         .expect("PannerNode distance model")
         .to_rust_string_lossy(scope);
@@ -379,7 +382,8 @@ pub(super) fn settings<'s>(
         };
     let mut number =
         |name| web_audio_number_slot(scope, node, name).expect("PannerNode numeric setting");
-    Some(dsp::PannerSettings {
+    dsp::PannerSettings {
+        panning_model,
         distance_model,
         ref_distance: number(REF_DISTANCE),
         max_distance: number(MAX_DISTANCE),
@@ -387,5 +391,5 @@ pub(super) fn settings<'s>(
         cone_inner_angle: number(CONE_INNER_ANGLE),
         cone_outer_angle: number(CONE_OUTER_ANGLE),
         cone_outer_gain: number(CONE_OUTER_GAIN),
-    })
+    }
 }
