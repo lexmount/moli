@@ -256,7 +256,7 @@ impl CacheStorageClient {
             return owner.usage_snapshot().map(CacheStorageResult::Estimate);
         }
         let mut registry = self.store.lock();
-        registry.retry_cache_body_reclamation();
+        registry.retry_cache_reclamation();
         match operation {
             CacheStorageOperation::Open(bucket, name) => {
                 let bucket = bucket.resolve(&mut registry)?;
@@ -387,7 +387,7 @@ impl CacheStorageClient {
         permit: CacheWritePermit,
     ) -> Result<CacheStorageResult> {
         let mut registry = self.store.lock();
-        registry.retry_cache_body_reclamation();
+        registry.retry_cache_reclamation();
         registry.check_cache(&cache)?;
         let body = registry
             .database
@@ -536,9 +536,10 @@ impl StorageBucketRegistry {
             .is_some_and(|lease| lease.strong_count() != 0)
     }
 
-    pub(super) fn retry_cache_body_reclamation(&mut self) {
-        let pending = std::mem::take(&mut self.pending_cache_body_reaps);
-        self.reclaim_cache_bodies_after_commit(pending);
+    pub(super) fn retry_cache_reclamation(&mut self) {
+        for key in std::mem::take(&mut self.pending_cache_reaps) {
+            self.reclaim_unleased_cache_storage(key);
+        }
     }
 
     pub(super) fn reclaim_cache_bodies_after_commit(
@@ -546,27 +547,27 @@ impl StorageBucketRegistry {
         bodies: impl IntoIterator<Item = CacheBodyId>,
     ) {
         for body in bodies {
-            if !self.has_cache_lease(CacheLeaseKey::Body(body))
-                && self.database.reap_cache_body(body).is_err()
-            {
-                self.pending_cache_body_reaps.insert(body);
-            }
+            self.reclaim_unleased_cache_storage(CacheLeaseKey::Body(body));
         }
     }
 
-    fn retire_cache_lease(&mut self, key: CacheLeaseKey) -> Result<()> {
+    fn reclaim_unleased_cache_storage(&mut self, key: CacheLeaseKey) {
         if self.has_cache_lease(key) {
-            return Ok(());
+            return;
         }
         self.cache_leases.remove(&key);
-        match key {
-            CacheLeaseKey::Instance(id) => {
-                let retired = self.database.cache_delete_detached(id)?;
-                self.reclaim_cache_bodies_after_commit(retired);
-            }
-            CacheLeaseKey::Body(id) => self.reclaim_cache_bodies_after_commit([id]),
+        let result = match key {
+            CacheLeaseKey::Instance(id) => self
+                .database
+                .cache_delete_detached(id)
+                .map(|retired| self.reclaim_cache_bodies_after_commit(retired)),
+            CacheLeaseKey::Body(id) => self.database.reap_cache_body(id),
+        };
+        if result.is_err() {
+            self.pending_cache_reaps.insert(key);
+        } else {
+            self.pending_cache_reaps.remove(&key);
         }
-        Ok(())
     }
 }
 
@@ -692,7 +693,7 @@ impl Drop for CacheLease {
         let _ = self.queue.dispatch(
             move || {
                 if let Some(store) = store.upgrade() {
-                    let _ = store.lock().retire_cache_lease(key);
+                    store.lock().reclaim_unleased_cache_storage(key);
                 }
             },
             |_| {},
@@ -884,13 +885,17 @@ mod tests {
         assert_eq!(current(&registry)?, new);
         assert_eq!(registry.database.read_cache_body(new, 0..3)?, b"new");
         assert_eq!(registry.database.cache_body_length(old)?, 3);
-        assert!(registry.pending_cache_body_reaps.contains(&old));
+        assert!(
+            registry
+                .pending_cache_reaps
+                .contains(&CacheLeaseKey::Body(old))
+        );
         registry
             .database
             .execute_cache_fault_sql("DROP TRIGGER fail_reap;")?;
-        registry.retry_cache_body_reclamation();
+        registry.retry_cache_reclamation();
         assert!(registry.database.cache_body_length(old).is_err());
-        assert!(registry.pending_cache_body_reaps.is_empty());
+        assert!(registry.pending_cache_reaps.is_empty());
         assert_eq!(current(&registry)?, new);
         Ok(())
     }
@@ -937,7 +942,11 @@ mod tests {
         assert!(registry.database.cache_named(bucket, "cache")?.is_none());
         assert!(registry.finish_bucket_deletion(&identity)?);
         assert_eq!(registry.database.read_cache_body(body, 0..3)?, b"old");
-        assert!(registry.pending_cache_body_reaps.contains(&body));
+        assert!(
+            registry
+                .pending_cache_reaps
+                .contains(&CacheLeaseKey::Body(body))
+        );
 
         registry
             .database
@@ -945,7 +954,7 @@ mod tests {
         assert_eq!(registry.delete_bucket(origin, "bucket")?, None);
         assert!(registry.database.cache_body_length(body).is_err());
         assert!(registry.database.read_cache_body(body, 0..3).is_err());
-        assert!(registry.pending_cache_body_reaps.is_empty());
+        assert!(registry.pending_cache_reaps.is_empty());
         Ok(())
     }
 

@@ -227,7 +227,7 @@ pub enum StorageBucketCachePutOutcome {
 pub struct StorageBucketRegistry {
     database: BucketDatabase,
     cache_leases: cache::CacheLeases,
-    pending_cache_body_reaps: std::collections::HashSet<database::CacheBodyId>,
+    pending_cache_reaps: std::collections::HashSet<cache::CacheLeaseKey>,
     storage_service: SharedStorageService,
     indexed_db_manager: Option<SharedStorageBucketIndexedDbManager>,
 }
@@ -561,7 +561,7 @@ fn open_bucket_registry(
         Ok::<_, anyhow::Error>(StorageBucketRegistry {
             database,
             cache_leases: Default::default(),
-            pending_cache_body_reaps: Default::default(),
+            pending_cache_reaps: Default::default(),
             indexed_db_manager,
             storage_service,
         })
@@ -670,7 +670,7 @@ impl Default for StorageBucketRegistry {
         Self {
             database: BucketDatabase::open(None).expect("initialize private bucket SQLite"),
             cache_leases: Default::default(),
-            pending_cache_body_reaps: Default::default(),
+            pending_cache_reaps: Default::default(),
             storage_service: StorageService::in_memory(),
             indexed_db_manager: None,
         }
@@ -679,7 +679,7 @@ impl Default for StorageBucketRegistry {
 
 impl StorageBucketRegistry {
     pub fn close(&mut self) -> Result<()> {
-        self.retry_cache_body_reclamation();
+        self.retry_cache_reclamation();
         self.database.close()?;
         self.storage_service.active_buckets.lock().clear();
         self.cache_leases.clear();
@@ -943,7 +943,7 @@ impl StorageBucketRegistry {
         filter: &'static str,
         values: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<StorageBucketIdentity>> {
-        self.retry_cache_body_reclamation();
+        self.retry_cache_reclamation();
         let (identities, retired_bodies) = self.database.revoke(filter, values)?;
         // Publish revocation for every handle as soon as SQLite commits.
         {
@@ -2771,6 +2771,15 @@ mod tests {
 
     #[test]
     fn deleted_cache_mapping_keeps_live_handle_and_reader_until_release() -> Result<()> {
+        check_detached_cache_cleanup(false)
+    }
+
+    #[test]
+    fn deleted_cache_retries_instance_cleanup_after_the_last_handle_drops() -> Result<()> {
+        check_detached_cache_cleanup(true)
+    }
+
+    fn check_detached_cache_cleanup(fail_instance_delete: bool) -> Result<()> {
         let store = super::new_shared_storage_bucket_store();
         let identity = store.lock().open_bucket("https://a.test", "bucket")?;
         let namespace = super::CacheStorageBucket::named(identity.clone());
@@ -2786,14 +2795,23 @@ mod tests {
                 .map_err(anyhow::Error::msg)
         };
         let request_url = "https://a.test/entry";
-        store.lock().put_cache_entry_for_identity(
-            &identity,
-            "cache",
-            request_url,
-            fixture_cache_response(b"before-delete"),
-            10,
-            0,
-        )?;
+        let unleased_url = "https://a.test/unleased";
+        for (url, body) in [
+            (request_url, &b"before-delete"[..]),
+            (unleased_url, &b"unleased"[..]),
+        ] {
+            assert_eq!(
+                store.lock().put_cache_entry_for_identity(
+                    &identity,
+                    "cache",
+                    url,
+                    fixture_cache_response(body),
+                    10,
+                    0,
+                )?,
+                StorageBucketCachePutOutcome::Stored
+            );
+        }
         let Outcome::Opened(handle) = run(Operation::Open(namespace.clone(), "cache".to_owned()))?
         else {
             panic!("cache must open")
@@ -2803,6 +2821,18 @@ mod tests {
             .database
             .cache_named(identity.bucket_id(), "cache")?
             .unwrap();
+        let (leased_body, unleased_body) = {
+            let registry = store.lock();
+            let entries = super::cache::select_entries(&registry, previous, None, 2)?;
+            let body_for = |url: &str| {
+                entries
+                    .iter()
+                    .find(|entry| entry.request_url == url)
+                    .unwrap()
+                    .body
+            };
+            (body_for(request_url), body_for(unleased_url))
+        };
         assert!(matches!(
             run(Operation::DeleteCache(
                 namespace.clone(),
@@ -2814,7 +2844,11 @@ mod tests {
             store.lock().cache_names_for_identity(&identity),
             Some(Vec::new())
         );
-        let Outcome::Responses(responses) = run(Operation::Match(handle.clone(), None, true))?
+        let Outcome::Responses(responses) = run(Operation::Match(
+            handle.clone(),
+            Some(super::test_cache_query(request_url)),
+            false,
+        ))?
         else {
             panic!("detached cache must remain readable")
         };
@@ -2832,7 +2866,7 @@ mod tests {
             Some(previous)
         );
         let Outcome::Responses(reopened) = run(Operation::StorageMatch(
-            namespace,
+            namespace.clone(),
             None,
             super::test_cache_query(request_url),
         ))?
@@ -2841,16 +2875,61 @@ mod tests {
         };
         assert!(reopened.is_empty());
 
+        if fail_instance_delete {
+            store.lock().database.execute_cache_fault_sql(
+                "CREATE TEMP TRIGGER fail_detached_cache_delete BEFORE DELETE ON cache_instances
+                 WHEN OLD.name IS NULL
+                 BEGIN SELECT RAISE(FAIL, 'injected instance deletion error'); END;",
+            )?;
+        }
         drop(handle);
         let service = store.lock().storage_service();
         service.drain_maintenance()?;
+        if fail_instance_delete {
+            {
+                let registry = store.lock();
+                assert!(
+                    registry
+                        .database
+                        .cache_exists(identity.bucket_id(), previous)?
+                );
+                assert_eq!(
+                    super::cache::select_entries(&registry, previous, None, 2)?.len(),
+                    2
+                );
+                assert_eq!(
+                    registry.database.read_cache_body(unleased_body, 0..8)?,
+                    b"unleased"
+                );
+                registry
+                    .database
+                    .execute_cache_fault_sql("DROP TRIGGER fail_detached_cache_delete;")?;
+            }
+            assert!(matches!(
+                run(Operation::CacheNames(namespace))?,
+                Outcome::CacheNames(names) if names == ["cache"]
+            ));
+        }
+        {
+            let registry = store.lock();
+            assert!(
+                !registry
+                    .database
+                    .cache_exists(identity.bucket_id(), previous)?
+            );
+            assert!(super::cache::select_entries(&registry, previous, None, 1)?.is_empty());
+            assert!(registry.database.cache_body_length(unleased_body).is_err());
+        }
+        assert_eq!(body.read_blocking()?, b"before-delete");
+        drop(body);
+        service.drain_maintenance()?;
         assert!(
-            !store
+            store
                 .lock()
                 .database
-                .cache_exists(identity.bucket_id(), previous)?
+                .cache_body_length(leased_body)
+                .is_err()
         );
-        assert_eq!(body.read_blocking()?, b"before-delete");
         Ok(())
     }
 
