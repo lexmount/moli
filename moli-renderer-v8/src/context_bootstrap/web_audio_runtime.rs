@@ -15,6 +15,7 @@ mod offline_context;
 #[cfg(feature = "audio-ext")]
 pub(super) mod realtime;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
+pub(crate) use offline_context::retire_offline_audio_contexts_in_current_realm;
 
 const AUDIO_CONTEXT_MODULES_SLOT: &str = "__moliAudioContextModules";
 const AUDIO_CONTEXT_MODULE_LIST_SLOT: &str = "__moliAudioContextModuleList";
@@ -182,9 +183,6 @@ struct BaseAudioContextPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
 struct OfflineAudioContextPrototypeDeclaration {
-    #[webapi(accessor_property, getter = offline_context::state_getter, enumerable)]
-    state: (),
-
     #[webapi(
         accessor_property = "oncomplete",
         getter = simple_event_target_handler_getter_callback,
