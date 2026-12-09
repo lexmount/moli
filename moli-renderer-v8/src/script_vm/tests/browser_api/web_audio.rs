@@ -134,6 +134,64 @@ fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
 }
 
 #[test]
+fn web_audio_analyser_constructor_validates_the_complete_options() {
+    let mut vm = new_storage_html_test_vm("https://audio-analyser-constructor.test/");
+    let result = vm.eval(r#"
+(() => {
+  const assert = (ok, message) => { if (!ok) throw Error(message); };
+  const thrown = fn => { try { fn(); } catch (error) { return error; } };
+  const context = new OfflineAudioContext(1, 64, 44100);
+  const realm = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const Constructor = realm.AnalyserNode;
+  class Analyser extends Constructor {}
+  assert(Constructor.length === 1, 'constructor arity');
+
+  const smoothing = 0.123456789012345;
+  for (const [minDecibels, maxDecibels] of [[-10, 20], [-200, -150]]) {
+    const node = new Analyser(context, {
+      channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+      fftSize: 64.75, minDecibels, maxDecibels, smoothingTimeConstant: smoothing,
+    });
+    assert(node instanceof Analyser && node.context === context, 'constructor realm and prototype');
+    assert(node.channelCount === 1 && node.channelCountMode === 'explicit' &&
+      node.channelInterpretation === 'discrete', 'inherited channel options');
+    assert(node.minDecibels === minDecibels && node.maxDecibels === maxDecibels,
+      'decibel pair is valid relative to its final values');
+    assert(node.fftSize === 64 && node.frequencyBinCount === 32 &&
+      node.smoothingTimeConstant === smoothing, 'unsigned long and double options');
+  }
+
+  const order = [];
+  const options = new Proxy({}, {get(target, key) { order.push(key); return key === 'fftSize' ? 33 : undefined; }});
+  assert(thrown(() => new Constructor(context, options))?.name === 'IndexSizeError', 'invalid FFT size');
+  assert(order.join(',') === 'channelCount,channelCountMode,channelInterpretation,fftSize,maxDecibels,minDecibels,smoothingTimeConstant',
+    'complete dictionary conversion before validation');
+  const sentinel = {};
+  assert(thrown(() => new Constructor(context, {fftSize: 33, get smoothingTimeConstant() { throw sentinel; }})) === sentinel,
+    'later conversion error propagates');
+  assert(thrown(() => new Constructor(context, {minDecibels: -30}))?.name === 'IndexSizeError', 'equal decibel bounds');
+
+  const defaults = new Constructor(context, null);
+  const factory = context.createAnalyser();
+  const doubleOptions = ['minDecibels', 'maxDecibels', 'smoothingTimeConstant'];
+  for (const key of ['fftSize', 'frequencyBinCount', ...doubleOptions]) {
+    assert(defaults[key] === factory[key], 'factory and constructor defaults for ' + key);
+  }
+  for (const key of doubleOptions) {
+    for (const value of [NaN, Infinity, -Infinity]) {
+      assert(thrown(() => new Constructor(context, {[key]: value})) instanceof realm.TypeError,
+        'nonfinite double option ' + key);
+      assert(thrown(() => { defaults[key] = value; }) instanceof realm.TypeError && defaults[key] === factory[key],
+        'nonfinite double setter preserves the value for ' + key);
+    }
+  }
+  return 'ok';
+})()
+"#).expect("AnalyserNode should initialize through its public constructor");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_analyser_data_methods_are_shared_on_the_prototype() {
     let mut vm = new_storage_test_vm("https://audio-analyser-methods.test/");
     let result = vm
@@ -195,64 +253,6 @@ fn web_audio_factories_reject_forged_contexts_and_keep_nodes_independent() {
 })()
 "#).expect("audio factories should enforce receivers and keep per-node state");
     assert_eq!(result, "[]");
-}
-
-#[test]
-fn web_audio_analyser_constructor_validates_the_complete_options() {
-    let mut vm = new_storage_html_test_vm("https://audio-analyser-constructor.test/");
-    let result = vm.eval(r#"
-(() => {
-  const assert = (ok, message) => { if (!ok) throw Error(message); };
-  const thrown = fn => { try { fn(); } catch (error) { return error; } };
-  const context = new OfflineAudioContext(1, 64, 44100);
-  const realm = document.body.appendChild(document.createElement('iframe')).contentWindow;
-  const Constructor = realm.AnalyserNode;
-  class Analyser extends Constructor {}
-  assert(Constructor.length === 1, 'constructor arity');
-
-  const smoothing = 0.123456789012345;
-  for (const [minDecibels, maxDecibels] of [[-10, 20], [-200, -150]]) {
-    const node = new Analyser(context, {
-      channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'discrete',
-      fftSize: 64.75, minDecibels, maxDecibels, smoothingTimeConstant: smoothing,
-    });
-    assert(node instanceof Analyser && node.context === context, 'constructor realm and prototype');
-    assert(node.channelCount === 1 && node.channelCountMode === 'explicit' &&
-      node.channelInterpretation === 'discrete', 'inherited channel options');
-    assert(node.minDecibels === minDecibels && node.maxDecibels === maxDecibels,
-      'decibel pair is valid relative to its final values');
-    assert(node.fftSize === 64 && node.frequencyBinCount === 32 &&
-      node.smoothingTimeConstant === smoothing, 'unsigned long and double options');
-  }
-
-  const order = [];
-  const options = new Proxy({}, {get(target, key) { order.push(key); return key === 'fftSize' ? 33 : undefined; }});
-  assert(thrown(() => new Constructor(context, options))?.name === 'IndexSizeError', 'invalid FFT size');
-  assert(order.join(',') === 'channelCount,channelCountMode,channelInterpretation,fftSize,maxDecibels,minDecibels,smoothingTimeConstant',
-    'complete dictionary conversion before validation');
-  const sentinel = {};
-  assert(thrown(() => new Constructor(context, {fftSize: 33, get smoothingTimeConstant() { throw sentinel; }})) === sentinel,
-    'later conversion error propagates');
-  assert(thrown(() => new Constructor(context, {minDecibels: -30}))?.name === 'IndexSizeError', 'equal decibel bounds');
-
-  const defaults = new Constructor(context, null);
-  const factory = context.createAnalyser();
-  const doubleOptions = ['minDecibels', 'maxDecibels', 'smoothingTimeConstant'];
-  for (const key of ['fftSize', 'frequencyBinCount', ...doubleOptions]) {
-    assert(defaults[key] === factory[key], 'factory and constructor defaults for ' + key);
-  }
-  for (const key of doubleOptions) {
-    for (const value of [NaN, Infinity, -Infinity]) {
-      assert(thrown(() => new Constructor(context, {[key]: value})) instanceof realm.TypeError,
-        'nonfinite double option ' + key);
-      assert(thrown(() => { defaults[key] = value; }) instanceof realm.TypeError && defaults[key] === factory[key],
-        'nonfinite double setter preserves the value for ' + key);
-    }
-  }
-  return 'ok';
-})()
-"#).expect("AnalyserNode should initialize through its public constructor");
-    assert_eq!(result, "ok");
 }
 
 #[test]
