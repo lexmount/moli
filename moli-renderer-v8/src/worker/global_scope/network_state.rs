@@ -1,5 +1,7 @@
 //! Pending worker network requests, response snapshots and shared request helpers.
 
+use std::sync::atomic::AtomicUsize;
+
 use super::*;
 
 pub(in crate::worker) struct PendingWorkerFetch {
@@ -18,7 +20,7 @@ pub(crate) enum WorkerFetchEvent {
     PolicyViolations(Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>),
     Completion(Box<WorkerFetchCompletion>),
     StreamingStarted(WorkerFetchStreamingStarted),
-    StreamingChunk(WorkerFetchStreamingChunk),
+    BodyReady(WorkerFetchBodyReady),
     StreamingFinished(WorkerFetchStreamingFinished),
 }
 
@@ -36,9 +38,31 @@ pub(crate) struct WorkerFetchStreamingStarted {
     pub(crate) metadata: Arc<moli_fetch_types::FetchResponseMetadata>,
 }
 
-pub(crate) struct WorkerFetchStreamingChunk {
+#[derive(Clone)]
+pub(crate) struct WorkerFetchBodyReady {
     pub(crate) body_source_id: NetworkBodySourceId,
-    pub(crate) len: usize,
+    pending_len: Arc<AtomicUsize>,
+}
+
+impl WorkerFetchBodyReady {
+    pub(crate) fn new(body_source_id: NetworkBodySourceId) -> Self {
+        Self {
+            body_source_id,
+            pending_len: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub(crate) fn publish(&self, len: usize, completion: &mpsc::UnboundedSender<WorkerFetchEvent>) {
+        // One queued event represents all bytes published before the Worker
+        // takes the count. The next publication after that queues a new event.
+        if len != 0 && self.pending_len.fetch_add(len, Ordering::AcqRel) == 0 {
+            let _ = completion.send(WorkerFetchEvent::BodyReady(self.clone()));
+        }
+    }
+
+    pub(super) fn take_len(&self) -> usize {
+        self.pending_len.swap(0, Ordering::AcqRel)
+    }
 }
 
 pub(crate) struct WorkerFetchStreamingFinished {
@@ -111,4 +135,47 @@ pub(in crate::worker) struct WorkerWebSocketState {
     pub(in crate::worker) url: Url,
     pub(in crate::worker) load: Option<ResourceLoadLease>,
     pub(in crate::worker) handshake_recorded: bool,
+}
+
+#[cfg(test)]
+mod body_ready_tests {
+    use super::*;
+
+    #[test]
+    fn worker_fetch_coalesces_unread_body_notifications_before_the_terminal() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let id = crate::network_host::new_network_body_source_id();
+        let ready = WorkerFetchBodyReady::new(id);
+        for _ in 0..1024 {
+            ready.publish(64, &tx);
+        }
+        assert_eq!(rx.len(), 1);
+        let WorkerFetchEvent::BodyReady(event) = rx.try_recv().unwrap() else {
+            panic!("expected a body notification");
+        };
+        assert_eq!(event.body_source_id, id);
+        assert_eq!(event.take_len(), 1024 * 64);
+
+        ready.publish(7, &tx);
+        ready.publish(11, &tx);
+        assert!(
+            tx.send(WorkerFetchEvent::StreamingFinished(
+                WorkerFetchStreamingFinished {
+                    fetch_id: 1,
+                    body_source_id: id,
+                    result: Err("test transport failure".into()),
+                }
+            ))
+            .is_ok()
+        );
+        let WorkerFetchEvent::BodyReady(event) = rx.try_recv().unwrap() else {
+            panic!("expected a second body notification");
+        };
+        assert_eq!(event.take_len(), 18);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerFetchEvent::StreamingFinished(_))
+        ));
+        assert!(rx.is_empty());
+    }
 }

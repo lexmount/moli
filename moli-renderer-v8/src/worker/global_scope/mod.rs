@@ -191,7 +191,7 @@ pub(super) use network_state::{
     PendingWorkerFetch, PendingWorkerXhr, WorkerWebSocketState, WorkerXhrCompletion,
 };
 pub(crate) use network_state::{
-    WorkerFetchCompletion, WorkerFetchEvent, WorkerFetchResponse, WorkerFetchStreamingChunk,
+    WorkerFetchBodyReady, WorkerFetchCompletion, WorkerFetchEvent, WorkerFetchResponse,
     WorkerFetchStreamingFinished, WorkerFetchStreamingStarted,
 };
 use network_state::{merge_worker_request_headers, next_fetch_id, next_xhr_id, worker_url_blocked};

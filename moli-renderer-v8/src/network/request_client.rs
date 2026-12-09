@@ -12,7 +12,7 @@ use moli_cookie_jar::{
 use moli_disk_pool::DiskPool;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, FetchConfig, LocalFilePolicy, NetworkFetchResult,
-    RawResponse, Request, RequestMode, Response, ResponseHead, StreamingRawResponse,
+    RawResponse, Request, RequestMode, Response, StreamingRawResponse,
     validate_cors_response_chain,
 };
 use moli_parkable_image::ParkableImageManager;
@@ -931,14 +931,14 @@ impl ResourceRequestClient {
             return self.fetch_file_stream(request, cancel_handle).await;
         }
         if let Some(response) = self.local_text_response(&request) {
-            return streaming_raw_response_from_local_response(response?);
+            return Ok(streaming_raw_response_from_local_response(response?));
         }
 
         let cache_key = raw_subresource_memory_cache_key(&request).map(|key| {
             key.for_page_cache_partition(self.page_network_policy.memory_cache_partition_id())
         });
         if let Some(cached) = self.lookup_cached_raw_subresource(&request, cache_key.as_ref()) {
-            return streaming_raw_response_from_cached_subresource(cached);
+            return Ok(streaming_raw_response_from_cached_subresource(cached));
         }
 
         let response = self
@@ -967,7 +967,7 @@ impl ResourceRequestClient {
         }
         if let Some(response) = self.local_text_response(&request) {
             return Ok(NetworkFetchResult::without_request_observation(
-                streaming_raw_response_from_local_response(response?)?,
+                streaming_raw_response_from_local_response(response?),
             ));
         }
 
@@ -976,7 +976,7 @@ impl ResourceRequestClient {
         });
         if let Some(cached) = self.lookup_cached_raw_subresource(&request, cache_key.as_ref()) {
             return Ok(NetworkFetchResult::without_request_observation(
-                streaming_raw_response_from_cached_subresource(cached)?,
+                streaming_raw_response_from_cached_subresource(cached),
             ));
         }
 
@@ -1099,12 +1099,7 @@ impl ResourceRequestClient {
                 let _ = completion_tx.send(completion);
             }
         });
-        StreamingRawResponse::new_with_bounded_body(
-            head,
-            body_rx,
-            FetchCancelHandle::new(),
-            completion_rx,
-        )
+        StreamingRawResponse::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
     }
 
     pub(crate) fn fetch_text_callback<F>(&self, request: Request, callback: F) -> Result<()>
@@ -1437,20 +1432,21 @@ async fn collect_streaming_raw_response_as_text(
     response.into_lossy_materialized_text_response().await
 }
 
-fn streaming_raw_response_from_cached_subresource(
-    response: RawResponse,
-) -> Result<StreamingRawResponse> {
+fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> StreamingRawResponse {
     let mut head = response.head();
     head.from_cache = true;
     head.cache_state = moli_fetch::ResponseCacheState::Local;
     head.cookie_set_reports.clear();
     mark_redirects_as_cached(&mut head.redirect_chain);
-    streaming_raw_response_from_head_and_body(head, response.clone_body_bytes())
+    StreamingRawResponse::from_materialized_body(head, response.clone_body_bytes())
 }
 
-fn streaming_raw_response_from_local_response(response: Response) -> Result<StreamingRawResponse> {
+fn streaming_raw_response_from_local_response(response: Response) -> StreamingRawResponse {
     let raw_response = response.into_materialized_raw_response();
-    streaming_raw_response_from_head_and_body(raw_response.head(), raw_response.clone_body_bytes())
+    StreamingRawResponse::from_materialized_body(
+        raw_response.head(),
+        raw_response.clone_body_bytes(),
+    )
 }
 
 fn response_with_memory_cache_hit(mut response: Response) -> Response {
@@ -1470,27 +1466,6 @@ fn mark_redirects_as_cached(redirects: &mut [moli_fetch::RedirectInfo]) {
         redirect.redirect_has_extra_info = false;
         redirect.cookie_set_reports.clear();
     }
-}
-
-fn streaming_raw_response_from_head_and_body(
-    head: ResponseHead,
-    body: Vec<u8>,
-) -> Result<StreamingRawResponse> {
-    let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-    if !body.is_empty() {
-        body_tx
-            .send(body)
-            .map_err(|_| anyhow!("failed to enqueue cached raw subresource body"))?;
-    }
-    drop(body_tx);
-    let _ = completion_tx.send(Ok(()));
-    Ok(StreamingRawResponse::new_with_head(
-        head,
-        body_rx,
-        FetchCancelHandle::new(),
-        completion_rx,
-    ))
 }
 
 #[cfg(test)]

@@ -243,7 +243,7 @@ impl PendingStreamingRawResponse {
             .await
             .map_err(|_| anyhow!("streaming raw start channel closed"))??;
         let network_request_extra_info = started.network_request_extra_info.clone();
-        Ok(StreamingRawResponse::new_with_bounded_body(
+        Ok(StreamingRawResponse::new_with_head(
             started.into_head(),
             self.body_rx,
             self.cancel_handle,

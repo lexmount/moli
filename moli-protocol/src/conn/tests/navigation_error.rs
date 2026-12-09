@@ -441,8 +441,8 @@ async fn context_wrapped_cancellation_preserves_the_committed_page_and_releases_
 fn failing_streamed_document(
     navigation: &NavigationDispatchState,
 ) -> crate::conn::DocumentBodySource {
-    let (chunks_tx, chunks_rx) = tokio::sync::mpsc::unbounded_channel();
-    chunks_tx.send(b"partial document".to_vec()).unwrap();
+    let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel(1);
+    chunks_tx.try_send(b"partial document".to_vec()).unwrap();
     drop(chunks_tx);
     let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
     completion_tx

@@ -29,12 +29,12 @@ fn request(token: &DocumentNavigationToken, id: &str) -> PendingFetchNavigation 
 struct TestStream {
     body: DocumentBodySource,
     cancellation: FetchCancelHandle,
-    chunks: mpsc::UnboundedSender<Vec<u8>>,
+    chunks: mpsc::Sender<Vec<u8>>,
     completion: oneshot::Sender<anyhow::Result<()>>,
 }
 
 fn stream_body() -> TestStream {
-    let (chunks, chunks_rx) = mpsc::unbounded_channel();
+    let (chunks, chunks_rx) = mpsc::channel(1);
     let (completion, completion_rx) = oneshot::channel();
     let cancellation = FetchCancelHandle::new();
     let response = StreamingRawResponse::new_with_head(
@@ -168,7 +168,7 @@ async fn late_body_read_success_and_failure_cannot_restore_superseded_intercepti
             .unwrap();
         assert!(!runtime.renderer_document_navigation_is_suspended());
         if succeeds {
-            stream.chunks.send(b"body".to_vec()).unwrap();
+            stream.chunks.try_send(b"body".to_vec()).unwrap();
         }
         drop(stream.chunks);
         stream
@@ -236,7 +236,7 @@ async fn buffered_body_read_keeps_navigation_registered_until_supersession() {
         assert!(fetch.pending_fetch_request_ids.is_empty());
         assert!(fetch.pending_fetch_response_transfers.is_empty());
         if succeeds {
-            stream.chunks.send(b"body".to_vec()).unwrap();
+            stream.chunks.try_send(b"body".to_vec()).unwrap();
         }
         drop(stream.chunks);
         stream
@@ -392,7 +392,7 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         first.body,
     );
     let old = transfers.start_body_materialization("response").unwrap();
-    first.chunks.send(b"old".to_vec()).unwrap();
+    first.chunks.try_send(b"old".to_vec()).unwrap();
     drop(first.chunks);
     first.completion.send(Ok(())).unwrap();
     let old = old.materialize(1024).await;
@@ -413,7 +413,7 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         transfers.start_body_materialization("response").is_none(),
         "the second read still owns the body"
     );
-    second.chunks.send(b"new".to_vec()).unwrap();
+    second.chunks.try_send(b"new".to_vec()).unwrap();
     drop(second.chunks);
     second.completion.send(Ok(())).unwrap();
     assert_eq!(

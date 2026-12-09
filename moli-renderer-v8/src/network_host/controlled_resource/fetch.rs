@@ -12,7 +12,7 @@ use crate::{
         SubresourcePolicyContext, SubresourceResponseStarted,
     },
     worker::{
-        WorkerFetchEvent, WorkerFetchStreamingChunk, WorkerFetchStreamingFinished,
+        WorkerFetchBodyReady, WorkerFetchEvent, WorkerFetchStreamingFinished,
         WorkerFetchStreamingStarted,
     },
 };
@@ -39,6 +39,7 @@ struct StreamedFetchResponse {
     handle: SubresourceNetworkRequestHandle,
     head: ResponseHead,
     body: ResourceInterceptionBody,
+    body_ready: WorkerFetchBodyReady,
     metadata: Arc<moli_fetch_types::FetchResponseMetadata>,
 }
 
@@ -154,30 +155,22 @@ impl ControlledFetchStream {
             handle,
             head,
             body,
+            body_ready: WorkerFetchBodyReady::new(body_source_id),
             metadata,
         }));
         Ok(())
     }
 
     pub(super) fn chunk(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        let handle = self
-            .response
-            .as_ref()
-            .expect("response precedes body")
-            .handle;
+        let response = self.response.as_ref().expect("response precedes body");
         self.delivered += bytes.len();
         self.interception
             .publish_network(ScriptNetworkOutputItem::SubresourceDataReceived(
-                SubresourceDataReceived::new(handle, bytes.len(), bytes.len()),
+                SubresourceDataReceived::new(response.handle, bytes.len(), bytes.len()),
             ));
         // A detached JS consumer does not cancel a keepalive transport. Its
         // resource lease, rather than this delivery channel, owns cancellation.
-        let _ = self.completion.send(WorkerFetchEvent::StreamingChunk(
-            WorkerFetchStreamingChunk {
-                body_source_id: self.body_source_id.unwrap(),
-                len: bytes.len(),
-            },
-        ));
+        response.body_ready.publish(bytes.len(), &self.completion);
         Ok(())
     }
 

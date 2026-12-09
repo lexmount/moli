@@ -313,7 +313,7 @@ mod tests {
     #[tokio::test]
     async fn download_takes_only_unread_transports_and_keeps_shared_cancellation() {
         for read_prefix in [false, true] {
-            let (chunks, body_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (chunks, body_rx) = tokio::sync::mpsc::channel(1);
             let (complete, completion_rx) = tokio::sync::oneshot::channel();
             let cancel = FetchCancelHandle::new();
             let response = StreamingRawResponse::new(
@@ -329,11 +329,11 @@ mod tests {
                 completion_rx,
             );
             let body = ResourceInterceptionBody::new(response, None);
-            chunks.send(b"first".to_vec()).unwrap();
+            chunks.try_send(b"first".to_vec()).unwrap();
             if read_prefix {
                 assert_eq!(body.read_chunk(0, 5).await.unwrap().0, b"first");
                 assert!(body.take_unread_response().await.is_none());
-                chunks.send(b"second".to_vec()).unwrap();
+                chunks.try_send(b"second".to_vec()).unwrap();
                 drop(chunks);
                 complete.send(Ok(())).unwrap();
                 assert_eq!(
@@ -356,7 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_page_capture_does_not_wait_for_a_protocol_reader() {
-        let (chunks, body_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (chunks, body_rx) = tokio::sync::mpsc::channel(1);
         let (_complete, completion_rx) = tokio::sync::oneshot::channel();
         let response = StreamingRawResponse::new(
             "https://capture.test/body".parse().unwrap(),
@@ -371,7 +371,7 @@ mod tests {
             completion_rx,
         );
         let body = ResourceInterceptionBody::new(response, None);
-        chunks.send(b"first".to_vec()).unwrap();
+        chunks.try_send(b"first".to_vec()).unwrap();
         assert_eq!(body.read_chunk(0, 5).await.unwrap().0, b"first");
         let protocol_read = body.capture(usize::MAX);
         tokio::pin!(protocol_read);
@@ -387,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn transport_failure_retains_the_shared_capture() {
-        let (chunks, body_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (chunks, body_rx) = tokio::sync::mpsc::channel(1);
         let (complete, completion_rx) = tokio::sync::oneshot::channel();
         let response = StreamingRawResponse::new(
             "https://capture.test/body".parse().unwrap(),
@@ -402,7 +402,7 @@ mod tests {
             completion_rx,
         );
         let body = ResourceInterceptionBody::new(response, None);
-        chunks.send(b"partial".to_vec()).unwrap();
+        chunks.try_send(b"partial".to_vec()).unwrap();
         drop(chunks);
         complete.send(Err(anyhow!("transport failed"))).unwrap();
         assert_eq!(body.read_chunk(0, 7).await.unwrap().0, b"partial");

@@ -530,9 +530,9 @@ async fn response_body_materializes_streaming_text_source() {
 
 #[tokio::test]
 async fn streaming_raw_response_materializes_through_response_body_source() {
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
-    body_tx.send(vec![0, 255]).unwrap();
-    body_tx.send(vec![b'a']).unwrap();
+    let (body_tx, body_rx) = mpsc::channel(2);
+    body_tx.try_send(vec![0, 255]).unwrap();
+    body_tx.try_send(vec![b'a']).unwrap();
     drop(body_tx);
     let (completion_tx, completion_rx) = oneshot::channel();
     completion_tx.send(Ok(())).unwrap();

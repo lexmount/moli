@@ -181,17 +181,11 @@ pub struct StreamingRawResponse {
     pub cache_state: crate::ResponseCacheState,
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
-    body_chunks: RawBodyChunks,
+    body_chunks: mpsc::Receiver<Vec<u8>>,
     body_waker: Option<curl::multi::MultiWaker>,
     cancel_handle: FetchCancelHandle,
     completion: Option<oneshot::Receiver<Result<()>>>,
     lifetime_lease: Option<StreamingResponseLifetimeLease>,
-}
-
-#[derive(Debug)]
-enum RawBodyChunks {
-    Unbounded(mpsc::UnboundedReceiver<Vec<u8>>),
-    Bounded(mpsc::Receiver<Vec<u8>>),
 }
 
 impl StreamingRawResponse {
@@ -224,7 +218,7 @@ impl StreamingRawResponse {
         cookie_set_reports: Vec<StoredCookieSetReport>,
         redirected: bool,
         redirect_chain: Vec<RedirectInfo>,
-        body_chunks: mpsc::UnboundedReceiver<Vec<u8>>,
+        body_chunks: mpsc::Receiver<Vec<u8>>,
         cancel_handle: FetchCancelHandle,
         completion: oneshot::Receiver<Result<()>>,
     ) -> Self {
@@ -248,38 +242,10 @@ impl StreamingRawResponse {
         )
     }
 
+    /// Creates a response with backpressure between the producer and consumer.
     pub fn new_with_head(
         head: ResponseHead,
-        body_chunks: mpsc::UnboundedReceiver<Vec<u8>>,
-        cancel_handle: FetchCancelHandle,
-        completion: oneshot::Receiver<Result<()>>,
-    ) -> Self {
-        Self::from_body_channels(
-            head,
-            RawBodyChunks::Unbounded(body_chunks),
-            cancel_handle,
-            completion,
-        )
-    }
-
-    /// Create a response from a producer that can wait for body capacity.
-    pub fn new_with_bounded_body(
-        head: ResponseHead,
         body_chunks: mpsc::Receiver<Vec<u8>>,
-        cancel_handle: FetchCancelHandle,
-        completion: oneshot::Receiver<Result<()>>,
-    ) -> Self {
-        Self::from_body_channels(
-            head,
-            RawBodyChunks::Bounded(body_chunks),
-            cancel_handle,
-            completion,
-        )
-    }
-
-    fn from_body_channels(
-        head: ResponseHead,
-        body_chunks: RawBodyChunks,
         cancel_handle: FetchCancelHandle,
         completion: oneshot::Receiver<Result<()>>,
     ) -> Self {
@@ -304,6 +270,20 @@ impl StreamingRawResponse {
         }
     }
 
+    /// Adapts a complete body without a forwarding task or another copy.
+    pub fn from_materialized_body(head: ResponseHead, body: Vec<u8>) -> Self {
+        let (body_tx, body_rx) = mpsc::channel(1);
+        if !body.is_empty() {
+            body_tx
+                .try_send(body)
+                .expect("new body channel has capacity");
+        }
+        drop(body_tx);
+        let (completion_tx, completion_rx) = oneshot::channel();
+        let _ = completion_tx.send(Ok(()));
+        Self::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
+    }
+
     /// Retains an owning runtime lease until this response finishes or is
     /// dropped. Higher layers use this to keep the exact transport owner alive
     /// after response headers have been delivered.
@@ -323,10 +303,7 @@ impl StreamingRawResponse {
     }
 
     pub async fn next_chunk(&mut self) -> Option<Vec<u8>> {
-        let chunk = match &mut self.body_chunks {
-            RawBodyChunks::Unbounded(chunks) => chunks.recv().await,
-            RawBodyChunks::Bounded(chunks) => chunks.recv().await,
-        };
+        let chunk = self.body_chunks.recv().await;
         self.body_consumed(&chunk);
         chunk
     }
@@ -352,10 +329,7 @@ impl StreamingRawResponse {
 
     pub fn try_next_chunk(&mut self) -> Option<Vec<u8>> {
         // See StreamingHtmlResponse::try_next_chunk.
-        let chunk = match &mut self.body_chunks {
-            RawBodyChunks::Unbounded(chunks) => chunks.try_recv().ok(),
-            RawBodyChunks::Bounded(chunks) => chunks.try_recv().ok(),
-        };
+        let chunk = self.body_chunks.try_recv().ok();
         self.body_consumed(&chunk);
         chunk
     }
@@ -376,10 +350,7 @@ impl StreamingRawResponse {
     /// a streaming consumer distinguish an open, temporarily empty body from
     /// an already exhausted one without waiting.
     pub fn body_chunk_stream_is_exhausted(&self) -> bool {
-        match &self.body_chunks {
-            RawBodyChunks::Unbounded(chunks) => chunks.is_closed() && chunks.is_empty(),
-            RawBodyChunks::Bounded(chunks) => chunks.is_closed() && chunks.is_empty(),
-        }
+        self.body_chunks.is_closed() && self.body_chunks.is_empty()
     }
 
     pub async fn finish(&mut self) -> Result<()> {
@@ -537,7 +508,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_raw_finish_keeps_transfer_cancellation_armed() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(1);
         drop(body_tx);
         let (completion_tx, completion_rx) = oneshot::channel();
         let cancel_handle = FetchCancelHandle::new();
@@ -572,7 +543,7 @@ mod tests {
 
     #[test]
     fn streaming_raw_response_drops_lifetime_lease_before_completion_receiver() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(1);
         drop(body_tx);
         let (completion_tx, completion_rx) = oneshot::channel();
         let dropped_before_completion_closed = Arc::new(AtomicBool::new(false));
