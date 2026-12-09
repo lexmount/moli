@@ -1424,7 +1424,7 @@ globalThis.__indexedDbOpfsProfileWrite = "pending";
         .expect("profile bucket store should reopen");
         let mut vm = new_storage_page_task_executor_test_vm(page_url);
         vm.set_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)));
-        vm.set_storage_bucket_store(bucket_store);
+        vm.set_storage_bucket_store(bucket_store.clone());
 
         vm.eval(
             r#"
@@ -1438,7 +1438,43 @@ globalThis.__indexedDbOpfsProfileRead = "pending";
   const file = await request(
     db.transaction("values").objectStore("values").get("handle")
   );
-  const before = await (await file.getFile()).text();
+  globalThis.__indexedDbOpfsProfileFile = file;
+  db.close();
+})().catch(error => {
+  globalThis.__indexedDbOpfsProfileRead = String(error);
+});
+"#,
+        )
+        .expect("profile OPFS handle should restore");
+        assert_eq!(
+            vm.eval_after_selected_page_tasks(
+                "globalThis.__indexedDbOpfsProfileFile ? 'ready' : globalThis.__indexedDbOpfsProfileRead"
+            ).expect("profile OPFS handle restoration should settle"),
+            "ready",
+        );
+
+        let (locked, metadata_locked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let metadata = std::thread::spawn(move || {
+            let _registry = bucket_store.lock();
+            locked.send(()).unwrap();
+            released.recv_timeout(std::time::Duration::from_secs(10))
+        });
+        metadata_locked.recv().unwrap();
+        let submission =
+            vm.eval("globalThis.__indexedDbOpfsFirstRead = __indexedDbOpfsProfileFile.getFile();");
+        let returned_while_locked = release.send(()).is_ok();
+        assert!(
+            metadata.join().unwrap().is_ok() && returned_while_locked,
+            "getFile should return its promise while the bucket metadata is busy"
+        );
+        submission.expect("profile OPFS read should be submitted");
+
+        vm.eval(
+            r#"
+(async () => {
+  const file = globalThis.__indexedDbOpfsProfileFile;
+  const before = await (await globalThis.__indexedDbOpfsFirstRead).text();
   const writer = await file.createWritable();
   await writer.write("after restart");
   await writer.close();
@@ -1453,14 +1489,13 @@ globalThis.__indexedDbOpfsProfileRead = "pending";
     resolved: await root.resolve(file),
     after: await (await samePath.getFile()).text()
   });
-  db.close();
 })().catch(error => {
   globalThis.__indexedDbOpfsProfileRead =
     `error:${error && error.name}:${error && error.message}`;
 });
 "#,
         )
-        .expect("profile OPFS handle read should schedule");
+        .expect("profile OPFS handle write and read should schedule");
         assert_eq!(
             vm.eval_after_selected_page_tasks("String(globalThis.__indexedDbOpfsProfileRead)")
                 .expect("profile OPFS handle read should settle"),

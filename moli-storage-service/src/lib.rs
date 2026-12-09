@@ -63,6 +63,7 @@ pub struct StorageService {
     maintenance_queue: io_queue::StorageIoQueue,
     quota_queue: io_queue::StorageIoQueue,
     quota_coordinator: quota::StorageQuotaCoordinator,
+    active_opfs_buckets: Arc<Mutex<HashMap<StorageBucketLocator, Option<f64>>>>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
 }
 
@@ -99,6 +100,7 @@ impl StorageService {
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
+            active_opfs_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -110,6 +112,7 @@ impl StorageService {
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
+            active_opfs_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         }))
     }
@@ -248,6 +251,20 @@ impl StorageService {
             }
         };
         OpfsBucketKey::new(serialized)
+    }
+
+    /// Check only buckets already admitted by the metadata owner. The cache
+    /// lock never protects SQL or filesystem work.
+    pub fn opfs_bucket_is_active(&self, locator: &StorageBucketLocator) -> bool {
+        locator.bucket_id().is_none()
+            || self
+                .active_opfs_buckets
+                .lock()
+                .get(locator)
+                .is_some_and(|expires| {
+                    expires
+                        .is_none_or(|expires| expires > buckets::storage_bucket_current_unix_ms())
+                })
     }
 
     /// Materialize and return the virtual root for one bucket.
