@@ -14,7 +14,7 @@ use moli_cookie_jar::{
     NetworkCookieRequestContext, SharedBrowserCookieStore, StoredCookieQueryReport,
     StoredCookieSetReport, same_site_urls,
 };
-use moli_curl::{HostResolveOverrides, ProxyScheme};
+use moli_curl::ProxyScheme;
 use moli_url::{is_potentially_trustworthy_url, same_origin};
 use moli_url_policy::ensure_http_network_transport_url;
 use tracing::debug;
@@ -658,11 +658,14 @@ pub(crate) fn configure_easy<H: Handler>(
     // from re-evaluating environment `no_proxy` after that security decision.
     easy.noproxy("")
         .context("failed to disable curl HTTP no_proxy evaluation")?;
-    if !config.http_host_resolve().is_empty() {
+    // Only the entry for the endpoint this transfer dials is installed.
+    // libcurl loads every entry into its DNS cache when a transfer starts.
+    let resolve_entries = proxy_route.curl_resolve_entries(request_url, config.host_resolve()?);
+    if !resolve_entries.is_empty() {
         let mut resolve = List::new();
-        for entry in normalized_http_host_resolve_entries(config.http_host_resolve())? {
+        for entry in &resolve_entries {
             resolve
-                .append(&entry)
+                .append(entry)
                 .with_context(|| anyhow!("failed to build curl host resolve entry `{entry}`"))?;
         }
         easy.resolve(resolve)
@@ -834,10 +837,8 @@ fn enforce_request_target_address_policy(config: &FetchConfig, request_url: &Url
         .ok_or_else(|| anyhow!("could not determine port for request url `{request_url}`"))?;
 
     let policy = config.network_address_policy();
-    if let Some(addresses) =
-        resolve_host_resolve_override_ips(config.http_host_resolve(), host_text, port)?
-    {
-        return policy.check_addresses(&addresses, request_url.as_str());
+    if let Some(addresses) = config.host_resolve()?.addresses_for(host_text, port) {
+        return policy.check_addresses(addresses, request_url.as_str());
     }
 
     match host {
@@ -845,20 +846,6 @@ fn enforce_request_target_address_policy(config: &FetchConfig, request_url: &Url
         Host::Ipv6(address) => policy.check_address(IpAddr::V6(address), request_url.as_str()),
         Host::Domain(_) => Ok(()),
     }
-}
-
-pub(crate) fn resolve_host_resolve_override_ips(
-    entries: &[String],
-    host: &str,
-    port: u16,
-) -> Result<Option<Vec<IpAddr>>> {
-    Ok(HostResolveOverrides::parse(entries)?
-        .addresses_for(host, port)
-        .map(<[IpAddr]>::to_vec))
-}
-
-pub(crate) fn normalized_http_host_resolve_entries(entries: &[String]) -> Result<Vec<String>> {
-    Ok(HostResolveOverrides::parse(entries)?.normalized_entries())
 }
 
 fn configure_curl_http_protocol_allowlist<H: Handler>(easy: &mut Easy2<H>) -> Result<()> {
@@ -1948,37 +1935,50 @@ mod tests {
     }
 
     #[test]
-    fn http_host_resolve_entries_are_normalized_before_curl_configuration() {
-        let entries = normalized_http_host_resolve_entries(&[
-            " localhost:80: 1.1.1.1 , [2001:db8::1] ".to_owned(),
-            " [2001:db8::2]:443: 192.0.2.1 ".to_owned(),
-        ])
-        .unwrap();
-
-        assert_eq!(
-            entries,
-            vec![
-                "localhost:80:1.1.1.1,[2001:db8::1]".to_owned(),
-                "[2001:db8::2]:443:192.0.2.1".to_owned()
-            ]
-        );
-    }
-
-    #[test]
-    fn http_host_resolve_rejects_curl_prefix_syntax() {
+    fn invalid_http_host_resolve_entries_fail_until_replaced() {
+        let mut config = FetchConfig::default();
         for entry in [
             "+example.test:443:93.184.216.34",
             "-example.test:443",
             "-example.test:443:93.184.216.34",
         ] {
-            let error = normalized_http_host_resolve_entries(&[entry.to_owned()]).unwrap_err();
+            config.set_http_host_resolve(vec![entry.to_owned()]);
+            let error = config
+                .host_resolve()
+                .expect_err("invalid entries must fail");
             assert!(
                 error
                     .to_string()
                     .contains("does not support `+` or `-` prefixes"),
-                "{error:#}"
+                "{entry}: {error:#}"
             );
         }
+        config.set_http_host_resolve(vec!["example.test:443:not-an-address".to_owned()]);
+        assert!(
+            config
+                .host_resolve()
+                .unwrap_err()
+                .to_string()
+                .contains("invalid"),
+            "an unparsable address must be rejected"
+        );
+
+        config.set_http_host_resolve(vec![
+            " localhost:80: 1.1.1.1 , [2001:db8::1] ".to_owned(),
+            " [2001:db8::2]:443: 192.0.2.1 ".to_owned(),
+        ]);
+        let host_resolve = config.host_resolve().unwrap();
+        assert_eq!(
+            host_resolve.normalized_entries(),
+            [
+                "localhost:80:1.1.1.1,[2001:db8::1]",
+                "[2001:db8::2]:443:192.0.2.1"
+            ]
+        );
+        // Clones share the parse result, and equality does not depend on it.
+        let clone = config.clone();
+        assert_eq!(clone.host_resolve().unwrap(), host_resolve);
+        assert_eq!(clone, config);
     }
 
     #[test]

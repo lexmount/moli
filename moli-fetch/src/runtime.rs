@@ -61,6 +61,7 @@ use crate::{
 };
 
 const DEFAULT_RUNTIME_TRANSFERS: usize = 256;
+const MAX_COMMANDS_PER_BATCH: usize = 64;
 const RUNTIME_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // curl-sys does not currently expose CURLINFO_HTTP_VERSION. This value is
 // CURLINFO_LONG + 46 in curl's public curl.h ABI.
@@ -592,8 +593,15 @@ impl RuntimeOwner {
         }
     }
 
+    /// Submissions arrive on an unbounded channel, so bound each batch: a
+    /// sustained stream of new requests must not starve the completed
+    /// transfers waiting on `curl_completion_rx`.
     fn drain_commands(&self, state: &mut OwnerState) {
+        let mut handled = 0;
         loop {
+            if handled == MAX_COMMANDS_PER_BATCH && !state.closed {
+                break;
+            }
             match self.request_rx.try_recv() {
                 Ok(command) => self.handle_command(state, command),
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
@@ -602,6 +610,7 @@ impl RuntimeOwner {
                     break;
                 }
             }
+            handled += 1;
         }
     }
 

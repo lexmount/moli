@@ -21,12 +21,12 @@ pub(crate) fn curl_dns_resolution(
     url: &Url,
     proxy_route: &HttpProxyRoute,
 ) -> Result<CurlDnsResolution> {
-    let host_resolve = HostResolveOverrides::parse(config.http_host_resolve())?;
-    let static_entries = host_resolve.normalized_entries();
-    match curl_dns_admission(url, proxy_route, &host_resolve)? {
+    let host_resolve = config.host_resolve()?;
+    match curl_dns_admission(url, proxy_route, host_resolve)? {
         FetchCurlDnsAdmission::NoSharedResolution => Ok(CurlDnsResolution::no_shared_resolution()),
         FetchCurlDnsAdmission::DirectTarget(target) => {
             let policy = config.network_address_policy();
+            let static_entries = proxy_route.curl_resolve_entries(url, host_resolve);
             Ok(CurlDnsResolution::resolve_endpoint(target, static_entries)
                 .with_network_address_policy(policy, url.to_string()))
         }
@@ -34,6 +34,7 @@ pub(crate) fn curl_dns_resolution(
             // Pin the locally connected proxy, but do not apply origin address
             // policy to it. Configured enterprise proxies commonly live on
             // private networks, and the proxy owns target DNS/admission.
+            let static_entries = proxy_route.curl_resolve_entries(url, host_resolve);
             Ok(CurlDnsResolution::resolve_endpoint(target, static_entries))
         }
     }

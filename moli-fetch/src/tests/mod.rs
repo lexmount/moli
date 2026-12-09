@@ -2267,6 +2267,28 @@ fn fetch_client_uses_host_resolve_for_proxy_endpoint() {
 }
 
 #[test]
+fn fetch_client_pins_a_target_among_many_host_resolve_entries() {
+    let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("pinned-target")]);
+    let mut target = Url::parse(&server.url()).unwrap();
+    let port = target.port().unwrap();
+    target.set_host(Some("pinned.test")).unwrap();
+    // The shape wpt-cross configures: one entry per host and port.
+    let mut entries: Vec<String> = (0..900)
+        .map(|index| format!("host{index}.test:{port}:192.0.2.1"))
+        .collect();
+    entries.push(format!("pinned.test:{port}:127.0.0.1"));
+    let mut config = FetchConfig::default();
+    config.set_http_host_resolve(entries);
+
+    let response = fetch_with_config_for_test(&config, Request::get(target.as_str()).unwrap())
+        .expect("a request must use its own entry among many unrelated entries");
+
+    assert_eq!(response.body_text(), "pinned-target");
+    assert_eq!(server.hits(), 1);
+    server.shutdown();
+}
+
+#[test]
 fn fetch_client_sends_bearer_auth_only_as_http_proxy_header() {
     let proxy = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("authenticated-proxy")]);
     let mut config = FetchConfig::default();
