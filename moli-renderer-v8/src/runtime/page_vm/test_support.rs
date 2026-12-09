@@ -378,6 +378,19 @@ impl PageVmTaskExecutorTestHarness {
             .service_worker_task_sender_for_root_for_test(root_document)
     }
 
+    pub(crate) async fn wait_for_service_worker_registration_tasks(&self, count: usize) {
+        use std::time::Duration;
+
+        let sources = self.page_vm.page_task_executor_sources_for_test();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sources.queued_service_worker_registration_count() < count {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("Service Worker registration replies should arrive before their tasks are run");
+    }
+
     /// Execute one ServiceWorker internal-default task through the production
     /// exact-root arbiter and selected-task completion coordinator.
     pub(crate) async fn run_one_service_worker_internal_task_executor_turn(

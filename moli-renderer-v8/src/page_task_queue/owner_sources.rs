@@ -1863,6 +1863,13 @@ impl RendererPageOwnedTaskSourcesTestHarness {
         self.sources.borrow_mut().has_ready_service_worker_task()
     }
 
+    pub(crate) fn queued_service_worker_registration_count(&self) -> usize {
+        self.sources
+            .borrow_mut()
+            .service_worker_internal
+            .queued_registration_count_for_test()
+    }
+
     pub(crate) fn has_scheduler_task_for_executor_test(
         &self,
         select: impl FnMut(RendererPageReadyDescriptor) -> bool,

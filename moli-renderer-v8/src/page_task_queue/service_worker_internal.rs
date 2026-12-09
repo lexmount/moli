@@ -206,6 +206,18 @@ impl RendererPageServiceWorkerInternalSource {
         !self.source.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn queued_registration_count_for_test(&mut self) -> usize {
+        self.source.with_tasks_mut(|tasks| {
+            tasks
+                .iter()
+                .filter(|task| {
+                    task.value().kind() == RendererServiceWorkerInternalTaskKind::Registration
+                })
+                .count()
+        })
+    }
+
     pub(crate) fn clear(&mut self) {
         self.source.clear_local();
     }
