@@ -380,6 +380,7 @@ mod tests {
             [1.0, 0.0]
                 .map(|value| Param::new(value, value, Vec::new(), rate, f64::MIN..=f64::MAX, true)),
             BufferSourceOptions {
+                has_buffer: true,
                 schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, rate),
                 sample_rate: rate,
                 context_rate: rate,

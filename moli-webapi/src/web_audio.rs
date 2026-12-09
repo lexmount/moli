@@ -34,10 +34,11 @@ pub mod source;
 pub mod wave_shaper;
 
 use audio_param::{audio_param, detune_param};
-const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
-const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
-const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
+pub const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
+pub const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
+pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
+pub const OFFLINE_AUDIO_CURRENT_TIME_SLOT: &str = "__moliOfflineAudioCurrentTime";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
@@ -175,7 +176,7 @@ pub fn set_web_audio_number_slot(
     set_private_value(scope, object, slot, value.into());
 }
 
-fn audio_destination_node<'s>(
+pub fn audio_destination_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
