@@ -11,7 +11,7 @@ use crate::{
     address::{Address, AddressEvent},
     address_target::address_target,
     download_page::{self, DownloadsPage},
-    host::{BrowserEvent, BrowserHost, TabCommand, TabConnection, TabState},
+    host::{BrowserEvent, BrowserHost, TabCommand, TabConnection, TabError, TabState},
     icons::{Icon, glyph},
     palette::Palette,
     surface::MoliSurface,
@@ -70,6 +70,21 @@ impl Tab {
             .navigation
             .as_ref()
             .map_or("about:blank", |nav| nav.url.as_str())
+    }
+
+    fn address_url(&self) -> &str {
+        self.state
+            .certificate_error_url()
+            .map(url::Url::as_str)
+            .or(self.state.pending_url.as_deref())
+            .unwrap_or_else(|| self.url())
+    }
+
+    fn not_secure(&self) -> bool {
+        let url = self.address_url();
+        self.state.certificate_error_url().is_some()
+            || url.starts_with("http:")
+            || (self.state.insecure_tls && url == self.url())
     }
 }
 
@@ -494,7 +509,7 @@ impl BrowserWindow {
     }
 
     fn update_address(&mut self, force: bool, window: &Window, cx: &mut Context<Self>) {
-        let url = self.current().map_or("", Tab::url);
+        let url = self.current().map_or("", Tab::address_url);
         let url = if url == "about:blank" { "" } else { url };
         if force
             || (!self.address.read(cx).focus.is_focused(window) && self.displayed_address != url)
@@ -714,6 +729,17 @@ impl BrowserWindow {
         let forward = nav.is_some_and(|nav| nav.can_go_forward);
         let loading = self.current().is_some_and(|tab| tab.state.loading);
         let focused = self.address.read(cx).focus.is_focused(window);
+        let site_info = if self.current().is_some_and(Tab::not_secure) {
+            menu_row("site-info", "Not secure", colors)
+                .h(px(29.))
+                .py_0()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .text_color(colors.muted)
+        } else {
+            icon("site-info", Icon::Site, "Site information", true, colors).size(px(29.))
+        };
         div()
             .h(px(45.))
             .flex()
@@ -772,11 +798,9 @@ impl BrowserWindow {
                     .bg(colors.field)
                     .pr_2()
                     .child(
-                        icon("site-info", Icon::Site, "Site information", true, colors)
-                            .size(px(29.))
-                            .on_click(
-                                cx.listener(|view, _, _, cx| view.toggle_popup(Popup::Site, cx)),
-                            ),
+                        site_info.on_click(
+                            cx.listener(|view, _, _, cx| view.toggle_popup(Popup::Site, cx)),
+                        ),
                     )
                     .child(self.address.clone()),
             )
@@ -810,7 +834,7 @@ impl BrowserWindow {
                 cx.notify();
             }));
         if *active == Popup::Site {
-            let url = self.current().map_or("about:blank", Tab::url);
+            let url = self.current().map_or("about:blank", Tab::address_url);
             let origin = url::Url::parse(url)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
@@ -822,10 +846,10 @@ impl BrowserWindow {
                     .py_3()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(origin))
                     .child(div().text_size(px(12.)).text_color(colors.muted).child(
-                        if url.starts_with("https:") {
+                        if self.current().is_some_and(Tab::not_secure) {
+                            "Not secure"
+                        } else if url.starts_with("https:") {
                             "HTTPS"
-                        } else if url.starts_with("http:") {
-                            "HTTP"
                         } else {
                             "Browser content"
                         },
@@ -971,6 +995,24 @@ impl Render for BrowserWindow {
         let surface = if showing_downloads {
             surface.child(self.downloads.clone())
         } else if let Some(error) = error {
+            let (title, detail, action) = match error {
+                TabError::Certificate(url) => (
+                    "Certificate could not be verified",
+                    format!(
+                        "Only continue if you trust {}. The exception lasts until molio quits.",
+                        url.origin().ascii_serialization()
+                    ),
+                    menu_row("continue-to-site", "Continue to site", colors).on_click(cx.listener(
+                        move |view, _, _, _| view.send(TabCommand::ContinueToSite(url.clone())),
+                    )),
+                ),
+                TabError::Failed(error) => (
+                    "Unable to load this page",
+                    error,
+                    menu_row("retry", "Try again", colors)
+                        .on_click(cx.listener(|view, _, _, _| view.reload_or_stop())),
+                ),
+            };
             let surface = surface.child(self.surface.clone());
             surface.child(
                 div()
@@ -986,7 +1028,7 @@ impl Render for BrowserWindow {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Unable to load this page"),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -994,14 +1036,9 @@ impl Render for BrowserWindow {
                             .px_4()
                             .text_sm()
                             .text_color(colors.muted)
-                            .child(error),
+                            .child(detail),
                     )
-                    .child(
-                        menu_row("retry", "Try again", colors)
-                            .border_1()
-                            .border_color(colors.border)
-                            .on_click(cx.listener(|view, _, _, _| view.reload_or_stop())),
-                    ),
+                    .child(action.border_1().border_color(colors.border)),
             )
         } else if show_new_tab_page {
             let surface = surface.child(self.surface.clone());

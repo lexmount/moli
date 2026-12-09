@@ -531,8 +531,8 @@ fn request_sec_fetch_site(request: &Request, request_url: &Url) -> String {
     }
 }
 
-pub(crate) fn configure_easy(
-    easy: &mut Easy2<crate::runtime::FetchTransferHandler>,
+pub(crate) fn configure_easy<H: Handler>(
+    easy: &mut Easy2<H>,
     config: &FetchConfig,
     proxy_route: &HttpProxyRoute,
     request: &Request,
@@ -607,9 +607,11 @@ pub(crate) fn configure_easy(
     if request_url.scheme() == "https" {
         // TLS client identities are Fetch credentials. Apply the credentials
         // policy for this redirect target before curl matches reusable connections.
-        config
-            .tls_config()
-            .configure(easy, request.allows_credentials_for_url(request_url))?;
+        config.tls_config().configure_for_url(
+            easy,
+            request_url,
+            request.allows_credentials_for_url(request_url),
+        )?;
     }
     easy.useragent(request.browser_identity(config).user_agent())
         .context("failed to set curl user-agent")?;

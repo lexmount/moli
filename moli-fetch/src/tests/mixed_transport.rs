@@ -242,3 +242,55 @@ async fn http2_multiplexing_survives_paused_wss_and_close() -> Result<()> {
 async fn shared_fetch_shutdown_cancels_pending_http2_and_paused_wss() -> Result<()> {
     mixed_http2_and_websocket(true, true).await
 }
+
+#[tokio::test]
+async fn tls_certificate_exception_pins_wss_peer() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    use tokio_rustls::TlsAcceptor;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let acceptor = TlsAcceptor::from(tls_config());
+        let mut probe = acceptor.accept(listener.accept().await?.0).await?;
+        let mut data = [0; 1];
+        assert!(!matches!(probe.read(&mut data).await, Ok(1)));
+        drop(probe);
+
+        let stream = acceptor.accept(listener.accept().await?.0).await?;
+        let socket = tokio_tungstenite::accept_async(stream).await?;
+        drop(socket);
+
+        let rotated = TlsAcceptor::from(tls_config());
+        let mut stream = rotated.accept(listener.accept().await?.0).await?;
+        assert!(!matches!(stream.read(&mut data).await, Ok(1)));
+        Ok::<_, anyhow::Error>(())
+    });
+    let mut config = FetchConfig::default();
+    config.enable_tls_certificate_exceptions();
+    let config = tokio::task::spawn_blocking(move || {
+        config.approve_tls_certificate(&format!("https://{address}").parse()?)?;
+        Ok::<_, anyhow::Error>(config)
+    })
+    .await??;
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let connector = client.handle().websocket_connector();
+    let request = || {
+        let mut request = CurlWebSocketRequest::new(format!("wss://{address}/socket"));
+        request.tls = config.tls_config().clone();
+        request
+    };
+    let mut connection = connector.connect(request())?;
+    assert!(matches!(
+        event(&mut connection).await,
+        CurlWebSocketEvent::Handshake { result: Ok(()), .. }
+    ));
+    drop(connection);
+    let mut connection = connector.connect(request())?;
+    assert!(matches!(
+        event(&mut connection).await,
+        CurlWebSocketEvent::Handshake { result: Err(_), .. }
+    ));
+    tokio::time::timeout(DEADLINE, server).await???;
+    Ok(())
+}

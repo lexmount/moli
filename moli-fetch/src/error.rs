@@ -74,6 +74,19 @@ pub(crate) fn browser_network_error_text(error: &anyhow::Error) -> &'static str 
     }
 }
 
+/// A failed HTTPS GET that can be retried after a server certificate decision.
+pub fn tls_certificate_error_url(error: &anyhow::Error) -> Option<&url::Url> {
+    let transport = error.downcast_ref::<curl::Error>()?;
+    if !transport.is_peer_failed_verification() && !transport.is_ssl_cacert() {
+        return None;
+    }
+    let request = error
+        .downcast_ref::<crate::NetworkFetchFailureContext>()?
+        .request_context()?;
+    let url = request.current_url();
+    (url.scheme() == "https" && request.request_method() == "GET").then_some(url)
+}
+
 pub fn ensure_http_status_success(
     request_url: &str,
     status: u16,

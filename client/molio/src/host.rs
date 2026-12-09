@@ -57,13 +57,30 @@ pub struct TabState {
     pub favicon: Option<Arc<gpui::RenderImage>>,
     pub pending_url: Option<String>,
     pub loading: bool,
-    pub error: Option<String>,
+    pub error: Option<TabError>,
+    pub insecure_tls: bool,
     pub editor: Option<RendererViewportEditor>,
     pub editor_ack: Option<u64>,
 }
 
+impl TabState {
+    pub fn certificate_error_url(&self) -> Option<&url::Url> {
+        match self.error.as_ref() {
+            Some(TabError::Certificate(url)) => Some(url),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TabError {
+    Certificate(url::Url),
+    Failed(String),
+}
+
 pub enum TabCommand {
     Navigate(Option<String>),
+    ContinueToSite(url::Url),
     History(i64),
     Stop,
     Viewport {
@@ -193,6 +210,7 @@ impl BrowserHost {
                     let mut config = BrowserConfig::default()
                         .with_layout_policy(LayoutPolicy::Realtime)
                         .with_optional_resource_fetch_mask(resources);
+                    config.fetch_mut().enable_tls_certificate_exceptions();
                     if let Some(max_fps) = max_fps {
                         config.set_realtime_max_fps(max_fps);
                     }
@@ -205,7 +223,7 @@ impl BrowserHost {
                                     _ = &mut stopping => break,
                                     tab = requests.recv() => {
                                         let Some(tab) = tab else { break };
-                                        tab.state.send_modify(|state| state.error = Some(error.to_string()));
+                                        tab.state.send_modify(|state| state.error = Some(TabError::Failed(error.to_string())));
                                     }
                                 }
                             }
@@ -351,9 +369,14 @@ async fn next_viewport_update(
     }
 }
 
-type PendingNavigation = JoinHandle<Result<CompletedPageCommand>>;
+enum NavigationCompletion {
+    Page(Box<CompletedPageCommand>),
+    CertificateApproved(url::Url),
+}
 
-async fn navigation_finished(task: &mut Option<PendingNavigation>) -> Result<CompletedPageCommand> {
+type PendingNavigation = JoinHandle<Result<NavigationCompletion>>;
+
+async fn navigation_finished(task: &mut Option<PendingNavigation>) -> Result<NavigationCompletion> {
     match task {
         Some(task) => task.await?,
         None => pending().await,
@@ -388,7 +411,7 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
         Ok(page) => page,
         Err(error) => {
             tab.state
-                .send_modify(|state| state.error = Some(format!("{error:#}")));
+                .send_modify(|state| state.error = Some(TabError::Failed(format!("{error:#}"))));
             return;
         }
     };
@@ -403,7 +426,7 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
         Ok(updates) => updates,
         Err(error) => {
             tab.state
-                .send_modify(|state| state.error = Some(format!("{error:#}")));
+                .send_modify(|state| state.error = Some(TabError::Failed(format!("{error:#}"))));
             return;
         }
     };
@@ -435,16 +458,31 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
                             .and_then(|frame| frame.editor);
                     }
                     state.document = Some(next.document);
+                    state.insecure_tls = browser.config().fetch().has_tls_certificate_exception(&next.navigation.url);
                     state.navigation = Some(next.navigation);
                 });
             }
             result = navigation_finished(&mut navigation) => {
                 navigation = None;
-                let result = result.and_then(|completion| page.finish_viewport_navigation(completion));
+                let result = match result {
+                    Ok(NavigationCompletion::Page(completion)) => page.finish_viewport_navigation(*completion).map(drop),
+                    Ok(NavigationCompletion::CertificateApproved(url)) => {
+                        match start_navigation(&page, &tab.state, Some(url.into())) {
+                            Ok(task) => {
+                                navigation = Some(task);
+                                continue;
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
                 tab.state.send_modify(|state| {
                     state.loading = false;
                     if let Err(error) = result {
-                        state.error = Some(format!("{error:#}"));
+                        state.error = Some(moli_fetch::tls_certificate_error_url(&error)
+                            .filter(|url| !browser.config().fetch().has_tls_certificate_exception(url))
+                            .map_or_else(|| TabError::Failed(format!("{error:#}")), |url| TabError::Certificate(url.clone())));
                     } else {
                         state.pending_url = None;
                     }
@@ -510,8 +548,29 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
                         start_navigation(&page, &tab.state, target)
                             .map(|task| navigation = Some(task))
                     }
+                    TabCommand::ContinueToSite(url)
+                        if tab.state.borrow().certificate_error_url() == Some(&url) => {
+                        tab.state.send_modify(|state| {
+                            state.loading = true;
+                            state.error = None;
+                            state.pending_url = Some(url.to_string());
+                        });
+                        let config = browser.config().fetch().clone();
+                        navigation = Some(tokio::task::spawn_blocking(move || {
+                            config.approve_tls_certificate(&url)?;
+                            Ok(NavigationCompletion::CertificateApproved(url))
+                        }));
+                        Ok(())
+                    }
                     TabCommand::History(delta) => {
-                        tab.state.send_modify(|state| state.error = None);
+                        if let Some(previous) = navigation.take() {
+                            previous.abort();
+                        }
+                        tab.state.send_modify(|state| {
+                            state.error = None;
+                            state.loading = false;
+                            state.pending_url = None;
+                        });
                         page.traverse_viewport_history(delta).await.map(drop)
                     }
                     TabCommand::Stop => {
@@ -521,6 +580,7 @@ async fn run_tab(browser: Browser, downloads: Rc<Downloads>, mut tab: OpenTab) {
                         tab.state.send_modify(|state| {
                             state.loading = false;
                             state.pending_url = None;
+                            state.error = None;
                         });
                         page.stop_document_lifecycle_async().await
                     }
@@ -657,7 +717,12 @@ fn start_navigation(
         state.error = None;
         state.pending_url = target;
     });
-    Ok(tokio::task::spawn_local(pending.wait()))
+    Ok(tokio::task::spawn_local(async move {
+        pending
+            .wait()
+            .await
+            .map(|completion| NavigationCompletion::Page(Box::new(completion)))
+    }))
 }
 
 async fn drop_files(
@@ -743,11 +808,11 @@ mod tests {
     use super::*;
     use crate::downloads::{Download, DownloadCommand, DownloadState};
     use moli_core::RendererViewportCursorKind;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
     async fn read_http_request(
-        socket: &mut BufReader<tokio::net::TcpStream>,
+        socket: &mut BufReader<impl AsyncRead + Unpin>,
     ) -> Result<(String, Option<String>)> {
         let mut line = String::new();
         socket.read_line(&mut line).await?;
@@ -791,6 +856,109 @@ mod tests {
         tab.commands
             .send(TabCommand::Navigate(Some(url.into())))
             .map_err(|_| anyhow::anyhow!("navigate to download fixture"))
+    }
+
+    #[tokio::test]
+    async fn tls_certificate_exception_loads_same_origin_resources_and_is_session_scoped()
+    -> Result<()> {
+        use tokio_rustls::{
+            TlsAcceptor,
+            rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
+        };
+
+        let rcgen::CertifiedKey { cert, key_pair } =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])?;
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into(),
+            )?;
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let first = TcpListener::bind("127.0.0.1:0").await?;
+        let second = TcpListener::bind("127.0.0.1:0").await?;
+        let url = url::Url::parse(&format!("https://{}/", first.local_addr()?))?;
+        let other_port = url::Url::parse(&format!("https://{}/", second.local_addr()?))?;
+        let redirect = Arc::<str>::from(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other_port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        let server = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    accepted = first.accept() => accepted,
+                    accepted = second.accept() => accepted,
+                };
+                let Ok((socket, _)) = accepted else { break };
+                let acceptor = acceptor.clone();
+                let redirect = Arc::clone(&redirect);
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(acceptor.accept(socket).await?);
+                    let (path, _) = read_http_request(&mut stream).await?;
+                    if path == "/redirect" {
+                        stream.get_mut().write_all(redirect.as_bytes()).await?;
+                        stream.get_mut().shutdown().await?;
+                        return Ok(());
+                    }
+                    let (mime, body) = if path == "/ready.js" {
+                        ("text/javascript", "document.title = 'Approved TLS';")
+                    } else {
+                        (
+                            "text/html",
+                            "<!doctype html><title>TLS fixture</title><script src=/ready.js></script>",
+                        )
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.get_mut().write_all(response.as_bytes()).await?;
+                    stream.get_mut().shutdown().await?;
+                    Ok::<_, anyhow::Error>(())
+                });
+            }
+        });
+        let profile = tempfile::tempdir()?;
+        let (host, _) = BrowserHost::start(Some(profile.path().to_owned()), None, None)?;
+        let mut tab = host.open_tab()?;
+        navigate(&tab, url.as_str())?;
+        assert_certificate_challenge(&mut tab, &url).await?;
+        tab.commands.send(TabCommand::ContinueToSite(url.clone()))?;
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            tab.state
+                .wait_for(|state| state.certificate_error_url().is_none()),
+        )
+        .await??;
+        wait_for_navigation(&tab, url.as_str(), "Approved TLS").await?;
+        assert!(tab.state.borrow().insecure_tls);
+
+        navigate(&tab, url.join("redirect")?.as_str())?;
+        assert_certificate_challenge(&mut tab, &other_port).await?;
+        drop(tab);
+        drop(host);
+
+        let (host, _) = BrowserHost::start(Some(profile.path().to_owned()), None, None)?;
+        let mut tab = host.open_tab()?;
+        navigate(&tab, url.as_str())?;
+        assert_certificate_challenge(&mut tab, &url).await?;
+        server.abort();
+        Ok(())
+    }
+
+    async fn assert_certificate_challenge(tab: &mut TabConnection, url: &url::Url) -> Result<()> {
+        let state = tokio::time::timeout(
+            Duration::from_secs(8),
+            tab.state
+                .wait_for(|state| !state.loading && state.error.is_some()),
+        )
+        .await??;
+        assert_eq!(
+            state.certificate_error_url(),
+            Some(url),
+            "{:?}",
+            state.error
+        );
+        Ok(())
     }
 
     #[tokio::test]
