@@ -3,6 +3,7 @@ use dsp::{BiquadFilterType, BiquadFrequencyResponse};
 use webidl::WebIdlEnum;
 
 const TYPE: &str = "__moliBiquadType";
+const TYPE_REVISION: &str = "__moliBiquadTypeRevision";
 const FREQUENCY: &str = "__moliBiquadFrequency";
 const DETUNE: &str = "__moliBiquadDetune";
 const Q: &str = "__moliBiquadQ";
@@ -229,7 +230,15 @@ fn type_setter<'s>(
     // An enum attribute ignores invalid tokens after string conversion.
     if let Some(kind) = Kind::parse_token(&parsed.value) {
         let token = v8str(scope, kind.token());
-        set_private_value(scope, args.this(), TYPE, token.into());
+        let node = args.this();
+        if get_private_value(scope, node, TYPE)
+            .is_some_and(|previous| previous.strict_equals(token.into()))
+        {
+            return;
+        }
+        let revision = web_audio_number_slot(scope, node, TYPE_REVISION).unwrap_or(0.0);
+        set_private_value(scope, node, TYPE, token.into());
+        set_web_audio_number_slot(scope, node, TYPE_REVISION, revision + 1.0);
     }
 }
 
@@ -256,13 +265,23 @@ fn float32_array<'s>(
     )
 }
 
-fn param_value<'s>(
+fn render_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> f64 {
-    let param = web_audio_object_slot(scope, node, slot).expect("BiquadFilterNode AudioParam");
-    audio_param::intrinsic_value(scope, param)
+) -> BiquadFilterType {
+    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
+    Kind::parse_token(&token.to_rust_string_lossy(scope))
+        .expect("BiquadFilterNode type token")
+        .0
+}
+
+pub(super) fn render_biquad<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    parameters: [dsp::Param; 4],
+) -> dsp::Biquad {
+    let revision = web_audio_number_slot(scope, node, TYPE_REVISION).unwrap_or(0.0) as u64;
+    dsp::Biquad::new(render_type(scope, node), parameters, revision)
 }
 
 pub(super) fn render_parameters<'s>(
@@ -271,19 +290,6 @@ pub(super) fn render_parameters<'s>(
 ) -> [v8::Local<'s, v8::Object>; 4] {
     [FREQUENCY, DETUNE, Q, GAIN]
         .map(|slot| web_audio_object_slot(scope, node, slot).expect("BiquadFilterNode AudioParam"))
-}
-
-pub(super) fn render_biquad<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    rate: f64,
-) -> dsp::Biquad {
-    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
-    let kind =
-        Kind::parse_token(&token.to_rust_string_lossy(scope)).expect("BiquadFilterNode type token");
-    let parameters = render_parameters(scope, node)
-        .map(|parameter| audio_param::render_value(scope, parameter, rate));
-    dsp::Biquad::new(kind.0, parameters)
 }
 
 fn get_frequency_response<'s>(
@@ -304,16 +310,15 @@ fn get_frequency_response<'s>(
     };
     let node = args.this();
     let context = graph::node_context(scope, node).expect("BiquadFilterNode context");
-    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
-    let kind =
-        Kind::parse_token(&token.to_rust_string_lossy(scope)).expect("BiquadFilterNode type token");
+    let [frequency, detune, q, gain] =
+        render_parameters(scope, node).map(|param| audio_param::intrinsic_value(scope, param));
     let response = BiquadFrequencyResponse::new(
-        kind.0,
+        render_type(scope, node),
         audio_context_sample_rate(scope, context),
-        param_value(scope, node, FREQUENCY),
-        param_value(scope, node, DETUNE),
-        param_value(scope, node, Q),
-        param_value(scope, node, GAIN),
+        frequency,
+        detune,
+        q,
+        gain,
     );
     arrays.write(|frequency| response.at(frequency));
 }

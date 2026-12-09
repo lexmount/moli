@@ -1,4 +1,4 @@
-use super::{Param, render::Block};
+use super::{Param, render::Block, render::speaker_mix_routes};
 use std::f64::consts::PI;
 use std::mem::size_of;
 
@@ -107,24 +107,29 @@ fn cutoff(frequency: f64, detune: f64, nyquist: f64) -> f64 {
 
 pub struct Biquad {
     kind: BiquadFilterType,
-    parameters: [Param; 4],
-    history: Vec<History>,
+    pub(super) parameters: [Param; 4],
+    pub(super) state: BiquadState,
     coefficients: Option<([f32; 4], Coefficients)>,
+    input_samples: Vec<f64>,
 }
 
 impl Biquad {
-    pub fn new(kind: BiquadFilterType, parameters: [Param; 4]) -> Self {
+    pub fn new(kind: BiquadFilterType, parameters: [Param; 4], type_revision: u64) -> Self {
         Self {
             kind,
             parameters,
-            history: Vec::new(),
+            state: BiquadState {
+                type_revision,
+                ..BiquadState::default()
+            },
             coefficients: None,
+            input_samples: Vec::new(),
         }
     }
 
     pub(super) fn begin_quantum(&mut self, frame: usize) {
-        for parameter in &mut self.parameters {
-            parameter.begin_quantum(frame);
+        for param in &mut self.parameters {
+            param.begin_quantum(frame);
         }
     }
 
@@ -132,18 +137,26 @@ impl Biquad {
         self.parameters.each_ref().map(Param::current_value)
     }
 
-    pub(super) fn storage_samples(channels: usize) -> usize {
-        channels * size_of::<History>() / size_of::<f32>()
+    pub(super) fn storage_samples(&self, channels: usize) -> usize {
+        // Each channel can hold a running history, a decaying history, and a
+        // sample awaiting speaker mixing while the channel count decreases.
+        let current = self.state.current.capacity().max(channels);
+        let tail = self.state.tail.capacity().max(channels);
+        let scratch = self.input_samples.capacity().max(channels);
+        ((current + tail) * size_of::<History>() + scratch * size_of::<f64>()) / size_of::<f32>()
     }
 
-    pub(super) fn render(&mut self, start: usize, end: usize, rate: f64, output: &mut [Block]) {
-        self.history.resize(output.len(), History::default());
+    pub(super) fn render(
+        &mut self,
+        start: usize,
+        end: usize,
+        rate: f64,
+        speakers: bool,
+        output: &mut [Block],
+    ) {
         let mut frame = start;
         while frame < end {
-            let values = self
-                .parameters
-                .each_mut()
-                .map(|parameter| parameter.at(frame));
+            let values = self.parameters.each_mut().map(|param| param.at(frame));
             let span_end = self
                 .parameters
                 .iter_mut()
@@ -160,12 +173,116 @@ impl Biquad {
                     coefficients
                 }
             };
-            for (history, channel) in self.history.iter_mut().zip(&mut *output) {
-                for sample in &mut channel[frame - start..span_end - start] {
-                    *sample = coefficients.tick(history, f64::from(*sample)) as f32;
+            let range = frame - start..span_end - start;
+            if self.state.tail.is_empty() {
+                for (state, channel) in self.state.current.iter_mut().zip(&mut *output) {
+                    for sample in &mut channel[range.clone()] {
+                        *sample = coefficients.tick(state, f64::from(*sample)) as f32;
+                    }
+                }
+            } else {
+                self.input_samples.reserve_exact(
+                    self.state
+                        .current
+                        .len()
+                        .saturating_sub(self.input_samples.len()),
+                );
+                self.input_samples.resize(self.state.current.len(), 0.0);
+                let routes = speaker_mix_routes(speakers, self.input_samples.len(), output.len());
+                for offset in range {
+                    for ((sample, state), input) in self
+                        .input_samples
+                        .iter_mut()
+                        .zip(&mut self.state.current)
+                        .zip(&*output)
+                    {
+                        *sample = coefficients.tick(state, f64::from(input[offset]));
+                    }
+                    for (state, channel) in self.state.tail.iter_mut().zip(&mut *output) {
+                        channel[offset] = coefficients.tick(state, 0.0) as f32;
+                    }
+                    if let Some(routes) = routes {
+                        for &(source, target, gain) in routes {
+                            output[target][offset] +=
+                                (self.input_samples[source] * f64::from(gain)) as f32;
+                        }
+                    } else {
+                        for (channel, sample) in output.iter_mut().zip(&self.input_samples) {
+                            channel[offset] += *sample as f32;
+                        }
+                    }
                 }
             }
             frame = span_end;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BiquadState {
+    type_revision: u64,
+    current: Vec<History>,
+    tail: Vec<History>,
+}
+
+impl BiquadState {
+    pub(super) fn restore(&mut self, previous: Self) {
+        // Changing the filter type resets its memory. A revision detects a
+        // change even if the script switches back before rendering resumes.
+        if self.type_revision == previous.type_revision {
+            *self = previous;
+        }
+    }
+
+    pub(super) fn width(&self) -> usize {
+        self.current.len().max(self.tail.len())
+    }
+
+    pub(super) fn retained_samples(&self) -> usize {
+        (self.current.capacity() + self.tail.capacity()) * size_of::<History>() / size_of::<f32>()
+    }
+
+    pub(super) fn has_tail(&self) -> bool {
+        self.current
+            .iter()
+            .chain(&self.tail)
+            .any(|history| !history.is_silent())
+    }
+
+    pub(super) fn set_input_channels(&mut self, channels: usize, speakers: bool) {
+        if self.tail.iter().all(History::is_silent) {
+            self.tail.clear();
+        }
+        if channels < self.current.len() {
+            // Older, wider input keeps contributing to the original output
+            // channels as it decays. Start filtering the narrower input with
+            // its own history so its width can take effect once the tail ends.
+            if self.current.iter().any(|history| !history.is_silent()) {
+                let width = self.width();
+                self.tail.reserve_exact(width - self.tail.len());
+                self.tail.resize(width, History::default());
+                mix_histories(&self.current, &mut self.tail, speakers);
+            }
+            self.current.clear();
+        }
+        self.current
+            .reserve_exact(channels.saturating_sub(self.current.len()));
+        self.current.resize(channels, History::default());
+        if !self.tail.is_empty() && channels >= self.tail.len() {
+            mix_histories(&self.tail, &mut self.current, speakers);
+            self.tail.clear();
+        }
+    }
+}
+
+fn mix_histories(source: &[History], target: &mut [History], speakers: bool) {
+    if let Some(routes) = speaker_mix_routes(speakers, source.len(), target.len()) {
+        for &(from, to, gain) in routes {
+            target[to].add(source[from], f64::from(gain));
+        }
+    } else {
+        for (&source, target) in source.iter().zip(target) {
+            target.add(source, 1.0);
         }
     }
 }
@@ -174,6 +291,22 @@ impl Biquad {
 struct History {
     input: [f64; 2],
     output: [f64; 2],
+}
+
+impl History {
+    fn add(&mut self, other: Self, gain: f64) {
+        for i in 0..2 {
+            self.input[i] += other.input[i] * gain;
+            self.output[i] += other.output[i] * gain;
+        }
+    }
+
+    fn is_silent(&self) -> bool {
+        self.input
+            .iter()
+            .chain(&self.output)
+            .all(|value| value.abs() < f64::from(f32::MIN_POSITIVE))
+    }
 }
 
 #[derive(Clone, Copy)]
