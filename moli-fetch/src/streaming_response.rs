@@ -199,10 +199,13 @@ impl StreamingRawResponse {
             .with_network_request_extra_info(network_request_extra_info))
     }
 
+    /// Adapts a complete body without a forwarding task or another copy.
     pub fn from_materialized(head: ResponseHead, body: Vec<u8>) -> Self {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(1);
         if !body.is_empty() {
-            let _ = body_tx.send(body);
+            body_tx
+                .try_send(body)
+                .expect("new body channel has capacity");
         }
         drop(body_tx);
         let (completion_tx, completion_rx) = oneshot::channel();
@@ -268,20 +271,6 @@ impl StreamingRawResponse {
             completion: Some(completion),
             lifetime_lease: None,
         }
-    }
-
-    /// Adapts a complete body without a forwarding task or another copy.
-    pub fn from_materialized_body(head: ResponseHead, body: Vec<u8>) -> Self {
-        let (body_tx, body_rx) = mpsc::channel(1);
-        if !body.is_empty() {
-            body_tx
-                .try_send(body)
-                .expect("new body channel has capacity");
-        }
-        drop(body_tx);
-        let (completion_tx, completion_rx) = oneshot::channel();
-        let _ = completion_tx.send(Ok(()));
-        Self::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
     }
 
     /// Retains an owning runtime lease until this response finishes or is

@@ -1438,15 +1438,12 @@ fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> Stre
     head.cache_state = moli_fetch::ResponseCacheState::Local;
     head.cookie_set_reports.clear();
     mark_redirects_as_cached(&mut head.redirect_chain);
-    StreamingRawResponse::from_materialized_body(head, response.clone_body_bytes())
+    StreamingRawResponse::from_materialized(head, response.clone_body_bytes())
 }
 
 fn streaming_raw_response_from_local_response(response: Response) -> StreamingRawResponse {
     let raw_response = response.into_materialized_raw_response();
-    StreamingRawResponse::from_materialized_body(
-        raw_response.head(),
-        raw_response.clone_body_bytes(),
-    )
+    StreamingRawResponse::from_materialized(raw_response.head(), raw_response.clone_body_bytes())
 }
 
 fn response_with_memory_cache_hit(mut response: Response) -> Response {
