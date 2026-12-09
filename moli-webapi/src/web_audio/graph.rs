@@ -867,13 +867,11 @@ fn processor<'s>(
         )));
     }
     if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::PannerNode::DESCRIPTOR)) {
-        let Some(settings) = panner::settings(scope, node) else {
-            return Ok(dsp::Processor::Unsupported);
-        };
+        let settings = panner::settings(scope, node);
         let parameters =
             panner::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
         return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(
-            parameters, settings,
+            parameters, settings, rate,
         ))));
     }
     if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::DelayNode::DESCRIPTOR)) {

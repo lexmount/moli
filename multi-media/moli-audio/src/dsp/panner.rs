@@ -1,4 +1,4 @@
-use super::{Param, render::Block};
+use super::{Param, RenderError, hrtf::Hrtf, render::Block};
 use std::f64::consts::FRAC_PI_2;
 
 #[derive(Clone, Copy)]
@@ -8,7 +8,13 @@ pub enum DistanceModel {
     Exponential,
 }
 
+pub enum PanningModel {
+    EqualPower,
+    Hrtf,
+}
+
 pub struct PannerSettings {
+    pub panning_model: PanningModel,
     pub distance_model: DistanceModel,
     pub ref_distance: f64,
     pub max_distance: f64,
@@ -22,20 +28,47 @@ pub struct Panner {
     // Source position and orientation, then listener position, forward, and up.
     pub(super) parameters: [Param; 15],
     settings: PannerSettings,
+    pub(super) hrtf: Option<Box<Hrtf>>,
 }
 
 impl Panner {
-    pub fn new(parameters: [Param; 15], settings: PannerSettings) -> Self {
+    pub fn new(mut parameters: [Param; 15], settings: PannerSettings, rate: f64) -> Self {
+        let hrtf = if matches!(settings.panning_model, PanningModel::Hrtf) {
+            for parameter in &mut parameters {
+                parameter.use_quantum_rate();
+            }
+            Some(Box::new(Hrtf::new(rate)))
+        } else {
+            None
+        };
         Self {
             parameters,
             settings,
+            hrtf,
         }
     }
 
-    pub(super) fn begin_quantum(&mut self, frame: usize) {
+    pub(super) fn has_tail(&self, frame: usize) -> bool {
+        self.hrtf.as_ref().is_some_and(|hrtf| hrtf.has_tail(frame))
+    }
+
+    pub(super) fn begin_quantum(&mut self, start: usize, end: usize, input_active: bool) -> bool {
         for parameter in &mut self.parameters {
-            parameter.begin_quantum(frame);
+            parameter.begin_quantum(start);
         }
+        if input_active && let Some(hrtf) = &mut self.hrtf {
+            let (direction, gain) = scene(
+                self.parameters.each_ref().map(Param::computed_value),
+                &self.settings,
+            );
+            let azimuth = direction.0.atan2(direction.2).to_degrees();
+            let elevation = direction
+                .1
+                .atan2(direction.0.hypot(direction.2))
+                .to_degrees();
+            hrtf.begin_quantum(start, end, azimuth, elevation, gain);
+        }
+        input_active || self.has_tail(start)
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 15] {
@@ -48,7 +81,11 @@ impl Panner {
         end: usize,
         input_width: usize,
         output: &mut [Block],
-    ) {
+        work: &mut usize,
+    ) -> Result<(), RenderError> {
+        if let Some(hrtf) = &mut self.hrtf {
+            return hrtf.render(start, end, input_width, output, work);
+        }
         let [left, right] = output else {
             unreachable!("PannerNode has two output channels while processing");
         };
@@ -79,6 +116,7 @@ impl Panner {
             }
             frame = span_end;
         }
+        Ok(())
     }
 }
 
@@ -222,6 +260,7 @@ mod tests {
 
     fn settings() -> PannerSettings {
         PannerSettings {
+            panning_model: PanningModel::EqualPower,
             distance_model: DistanceModel::Inverse,
             ref_distance: 1.0,
             max_distance: 100.0,
