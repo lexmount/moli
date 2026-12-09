@@ -51,6 +51,9 @@ struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(method = "createGain", length = 0, callback = gain::create)]
     create_gain: (),
 
+    #[webapi(method = "createPanner", length = 0, callback = panner::create)]
+    create_panner: (),
+
     #[webapi(
         method = "createOscillator",
         length = 0,

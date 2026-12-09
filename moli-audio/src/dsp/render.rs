@@ -1,6 +1,8 @@
 use super::{
     Biquad, BufferSource, Compressor, ConstantSource, Convolver, Delay, IirFilter, MAX_FFT_SIZE,
-    Oscillator, Param, WaveShaper, oscillator::WaveTables,
+    Oscillator, Panner, Param, WaveShaper,
+    oscillator::WaveTables,
+    panner::{equal_power_gains, pan_channels},
 };
 use super::{
     biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState,
@@ -46,8 +48,8 @@ pub enum Processor {
     Delay(Box<Delay>),
     Gain(Box<Param>),
     StereoPanner(Box<Param>),
+    Panner(Box<Panner>),
     Analyser,
-    Panner(Box<super::Panner>),
     Destination,
     Unsupported,
 }
@@ -62,6 +64,7 @@ impl Processor {
                 | Self::Convolver(_)
                 | Self::ChannelMerger(_)
                 | Self::Gain(_)
+                | Self::Panner(_)
         )
     }
 
@@ -88,6 +91,7 @@ impl Processor {
             Self::Compressor(node) => &node.parameters,
             Self::Delay(node) => std::slice::from_ref(&node.time),
             Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_ref(param.as_ref()),
+            Self::Panner(panner) => &panner.parameters,
             _ => &[],
         }
     }
@@ -101,6 +105,7 @@ impl Processor {
             Self::Compressor(node) => &mut node.parameters,
             Self::Delay(node) => std::slice::from_mut(&mut node.time),
             Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_mut(param.as_mut()),
+            Self::Panner(panner) => &mut panner.parameters,
             _ => &mut [],
         }
     }
@@ -122,7 +127,6 @@ pub struct Node {
 pub enum Observation {
     Waveform(Vec<f32>),
     OscillatorParameters([f32; 2]),
-    PannerParameters([f32; 15]),
     ConstantSourceOffset(f32),
     BufferSource {
         parameters: Option<[f32; 2]>,
@@ -131,6 +135,7 @@ pub enum Observation {
     Gain(f32),
     DelayTime(f32),
     StereoPan(f32),
+    PannerParameters([f32; 15]),
     BiquadParameters([f32; 4]),
     Compressor {
         reduction: f64,
@@ -774,9 +779,7 @@ impl RenderSession {
                     Processor::StereoPanner(pan) => {
                         apply_stereo_pan(pan, start, end, input_width, buffer)
                     }
-                    Processor::Panner(panner) => {
-                        panner.render(start, end, input_width, buffer);
-                    }
+                    Processor::Panner(panner) => panner.render(start, end, input_width, buffer),
                     Processor::Analyser if end > history_start => {
                         mono.fill(0.0);
                         mix(buffer, std::slice::from_mut(&mut mono), block_length, true);
@@ -859,14 +862,17 @@ impl RenderSession {
                     }
                     Some(Observation::DelayTime(delay.time.current_value()))
                 }
-                Processor::Panner(panner) if active[id] => {
-                    Some(Observation::PannerParameters(panner.parameter_values()))
-                }
                 Processor::StereoPanner(pan) => {
                     if !active[id] && end != self.frame {
                         pan.begin_quantum(last_quantum);
                     }
                     Some(Observation::StereoPan(pan.current_value()))
+                }
+                Processor::Panner(panner) => {
+                    if !active[id] && end != self.frame {
+                        panner.begin_quantum(last_quantum);
+                    }
+                    Some(Observation::PannerParameters(panner.parameter_values()))
                 }
                 Processor::Biquad(filter) => {
                     if !active[id] && end != self.frame {
@@ -1005,9 +1011,6 @@ fn prepare(
         }
         let output = output.channel_count();
         storage_samples = storage_samples.saturating_add(output.saturating_mul(block_size));
-        if matches!(node.processor, Processor::Panner(_)) {
-            work_per_frame = work_per_frame.saturating_add(32);
-        }
         if matches!(node.processor, Processor::StereoPanner(_)) {
             work_per_frame = work_per_frame.saturating_add(3 * output);
         }
@@ -1056,6 +1059,7 @@ fn prepare(
             Processor::WaveShaper(shaper) => shaper.work_per_channel().saturating_mul(output),
             Processor::Convolver(_) => 2,
             Processor::Oscillator(oscillator) => oscillator.additional_work_per_frame(),
+            Processor::Panner(panner) => panner.parameters.len() + 16,
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);
@@ -1307,36 +1311,23 @@ fn apply_stereo_pan(
         let value = f64::from(pan.at(frame));
         let span_end = end.min(pan.next_change().unwrap_or(end));
         let range = frame - start..span_end - start;
-        let samples = left[range.clone()].iter_mut().zip(&mut right[range]);
-        if input_width == 1 {
-            let (left_gain, right_gain) = pan_gains((value + 1.0) / 2.0);
-            for (left, right) in samples {
-                *right = *left * right_gain;
-                *left *= left_gain;
-            }
-        } else if value < 0.0 {
-            let (left_gain, right_gain) = pan_gains(value + 1.0);
-            for (left, right) in samples {
-                *left += *right * left_gain;
-                *right *= right_gain;
-            }
-        } else if value > 0.0 {
-            let (left_gain, right_gain) = pan_gains(value);
-            for (left, right) in samples {
-                *right += *left * right_gain;
-                *left *= left_gain;
-            }
+        if input_width == 1 || value != 0.0 {
+            pan_channels(
+                value,
+                input_width,
+                &mut left[range.clone()],
+                &mut right[range],
+                |position| {
+                    if position == 1.0 {
+                        (0.0, 1.0)
+                    } else {
+                        equal_power_gains(position)
+                    }
+                },
+            );
         }
         frame = span_end;
     }
-}
-
-fn pan_gains(position: f64) -> (f32, f32) {
-    if position == 1.0 {
-        return (0.0, 1.0);
-    }
-    let (right, left) = (position * std::f64::consts::FRAC_PI_2).sin_cos();
-    (left as f32, right as f32)
 }
 
 pub(super) fn speaker_mix_routes(

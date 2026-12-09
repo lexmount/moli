@@ -666,10 +666,6 @@ pub fn render_offline<'s>(
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
-            dsp::Observation::PannerParameters(values) => {
-                let parameters = panner::render_parameters(scope, node);
-                stage_parameters(scope, &mut observations, parameters, values);
-            }
             dsp::Observation::ConstantSourceOffset(value) => {
                 let offset = source::constant_source_offset(scope, node);
                 stage_parameters(scope, &mut observations, [offset], [value]);
@@ -681,6 +677,10 @@ pub fn render_offline<'s>(
             dsp::Observation::DelayTime(value) | dsp::Observation::StereoPan(value) => {
                 let param = param_nodes::parameter(scope, node);
                 stage_parameters(scope, &mut observations, [param], [value]);
+            }
+            dsp::Observation::PannerParameters(values) => {
+                let parameters = panner::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
             }
             dsp::Observation::BiquadParameters(values) => {
                 let parameters = biquad::render_parameters(scope, node);
@@ -817,6 +817,16 @@ fn processor<'s>(
             nodes.parameter(scope, pan, rate),
         )));
     }
+    if web_api_interfaces::PannerNode::is_instance(scope, node) {
+        let Some(settings) = panner::settings(scope, node) else {
+            return Ok(dsp::Processor::Unsupported);
+        };
+        let parameters =
+            panner::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
+        return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(
+            parameters, settings,
+        ))));
+    }
     if web_api_interfaces::DelayNode::is_instance(scope, node) {
         let time = param_nodes::parameter(scope, node);
         return Ok(dsp::Processor::Delay(Box::new(dsp::Delay::new(
@@ -829,16 +839,6 @@ fn processor<'s>(
         return Ok(dsp::Processor::Compressor(Box::new(dsp::Compressor::new(
             parameters,
         ))));
-    }
-    if web_api_interfaces::PannerNode::is_instance(scope, node) {
-        let Some(settings) = panner::settings(scope, node) else {
-            return Ok(dsp::Processor::Unsupported {
-                generates_signal: false,
-            });
-        };
-        let parameters = panner::render_parameters(scope, node)
-            .map(|param| nodes.parameter(scope, param, rate));
-        return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(parameters, settings))));
     }
     if web_api_interfaces::BiquadFilterNode::is_instance(scope, node) {
         let parameters =
