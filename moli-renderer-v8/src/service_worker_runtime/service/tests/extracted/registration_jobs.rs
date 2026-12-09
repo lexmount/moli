@@ -185,7 +185,7 @@ fn queued_unregister_job_phase_transitions_to_complete() {
     job.mark_pending();
     assert_eq!(job.phase(), ServiceWorkerUnregisterJobPhase::MarkPending);
     assert_eq!(
-        job.send_all(true),
+        job.send_all(Ok(true)),
         ServiceWorkerUnregisterJobPhase::Complete
     );
 }
@@ -627,14 +627,14 @@ fn queued_unregister_coalesces_repeated_callbacks() {
         first_completion.document_owner,
         crate::native_bridge::WindowDocumentOwner::for_test(1)
     );
-    assert!(first_completion.result);
+    assert_eq!(first_completion.result, Ok(true));
     let second_completion = pop_unregister_completion(&mut second_unregister_queue);
     assert_eq!(second_completion.request_id, request_id_for_test(22));
     assert_eq!(
         second_completion.document_owner,
         crate::native_bridge::WindowDocumentOwner::for_test(2)
     );
-    assert!(second_completion.result);
+    assert_eq!(second_completion.result, Ok(true));
 
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 0);
@@ -1553,7 +1553,10 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
     });
 
     assert!(pop_register_completion(&mut register_queue).result.is_ok());
-    assert!(pop_unregister_completion(&mut unregister_queue).result);
+    assert_eq!(
+        pop_unregister_completion(&mut unregister_queue).result,
+        Ok(true)
+    );
     let update_completion = pop_register_completion(&mut update_queue);
     assert_eq!(update_completion.request_id, request_id_for_test(32));
     assert_eq!(
@@ -1935,7 +1938,10 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             result: Ok(()),
         });
         assert!(pop_register_completion(&mut register_queue).result.is_ok());
-        assert!(pop_unregister_completion(&mut unregister_queue).result);
+        assert_eq!(
+            pop_unregister_completion(&mut unregister_queue).result,
+            Ok(true)
+        );
         assert_eq!(
             waiter_rx.try_recv(),
             Ok(()),
@@ -2266,7 +2272,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
 
         let unregister_completion = pop_unregister_completion(&mut unregister_queue);
         assert_eq!(unregister_completion.request_id, request_id_for_test(201));
-        assert!(unregister_completion.result);
+        assert_eq!(unregister_completion.result, Ok(true));
 
         let second_completion = pop_register_completion(&mut second_update_queue);
         assert_eq!(second_completion.request_id, request_id_for_test(202));
@@ -2382,7 +2388,10 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
                 .result
                 .is_ok()
         );
-        assert!(pop_unregister_completion(&mut unregister_queue).result);
+        assert_eq!(
+            pop_unregister_completion(&mut unregister_queue).result,
+            Ok(true)
+        );
         assert!(
             !second_register_queue.has_ready_task(),
             "second register must not coalesce onto v1 and instead start a fresh install after unregister"

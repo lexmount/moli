@@ -279,7 +279,7 @@ pub(super) struct ServiceWorkerUnregisterJob {
 }
 
 impl ServiceWorkerUnregisterJob {
-    pub(super) fn send(self, result: bool) {
+    pub(super) fn send(self, result: Result<bool, ServiceWorkerRegistrationError>) {
         let _ =
             self.completion_tx
                 .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
@@ -328,11 +328,14 @@ impl ServiceWorkerQueuedUnregisterJob {
         self.phase
     }
 
-    pub(super) fn send_all(mut self, result: bool) -> ServiceWorkerUnregisterJobPhase {
+    pub(super) fn send_all(
+        mut self,
+        result: Result<bool, ServiceWorkerRegistrationError>,
+    ) -> ServiceWorkerUnregisterJobPhase {
         debug_assert_eq!(self.phase, ServiceWorkerUnregisterJobPhase::MarkPending);
         self.phase = ServiceWorkerUnregisterJobPhase::Resolve;
         for callback in self.callbacks {
-            callback.send(result);
+            callback.send(result.clone());
         }
         self.phase = ServiceWorkerUnregisterJobPhase::Complete;
         self.phase
@@ -661,9 +664,9 @@ impl ServiceWorkerJobCoordinator {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ServiceWorkerUnregisterStart {
-    Completed(bool),
+    Completed(Result<bool, ServiceWorkerRegistrationError>),
     Queued,
 }
 

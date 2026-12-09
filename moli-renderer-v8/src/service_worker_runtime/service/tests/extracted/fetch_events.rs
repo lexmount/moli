@@ -454,7 +454,7 @@ fn context_shutdown_aborts_queued_unregister_jobs() {
     );
     let unregister_completion = pop_unregister_completion(&mut unregister_queue);
     assert_eq!(unregister_completion.request_id, request_id_for_test(33));
-    assert!(!unregister_completion.result);
+    assert_eq!(unregister_completion.result, Ok(false));
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.queued_unregistration_job_count, 0);
 }

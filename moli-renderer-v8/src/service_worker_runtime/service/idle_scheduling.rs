@@ -14,37 +14,45 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn schedule_idle_timeout(&self, timeout: ServiceWorkerIdleTimeout) {
-        let delay = self.idle_delay();
+        self.schedule_on_service_lane(self.idle_delay(), move |service| {
+            service.enqueue_worker_idle_timeout(timeout);
+        });
+    }
+
+    pub(super) fn schedule_activation_commit_retry(
+        &self,
+        completion: ServiceWorkerLifecycleCompletion,
+    ) {
+        self.schedule_on_service_lane(Duration::from_secs(1), move |service| {
+            service.enqueue_lifecycle_event_completed(completion);
+        });
+    }
+
+    fn schedule_on_service_lane(
+        &self,
+        delay: Duration,
+        enqueue: impl FnOnce(ServiceWorkerRuntimeService) + Send + 'static,
+    ) {
         let service = self.downgrade();
+        let enqueue = move || {
+            if let Some(service) = service.upgrade() {
+                enqueue(service);
+            }
+        };
         if delay.is_zero() {
-            enqueue_idle_timeout_after_delay(service, timeout);
-            return;
-        }
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            enqueue();
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 tokio::time::sleep(delay).await;
-                enqueue_idle_timeout_after_delay(service, timeout);
+                enqueue();
             });
-            return;
+        } else {
+            let _ = std::thread::Builder::new()
+                .name("service-worker-delay".to_owned())
+                .spawn(move || {
+                    std::thread::sleep(delay);
+                    enqueue();
+                });
         }
-        let _ = std::thread::Builder::new()
-            .name(format!(
-                "service-worker-idle-{}",
-                timeout.owner.version_id().as_u64()
-            ))
-            .spawn(move || {
-                std::thread::sleep(delay);
-                enqueue_idle_timeout_after_delay(service, timeout);
-            });
     }
-}
-
-fn enqueue_idle_timeout_after_delay(
-    service: WeakServiceWorkerRuntimeService,
-    timeout: ServiceWorkerIdleTimeout,
-) {
-    let Some(service) = service.upgrade() else {
-        return;
-    };
-    service.enqueue_worker_idle_timeout(timeout);
 }

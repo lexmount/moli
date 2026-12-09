@@ -1204,7 +1204,7 @@ impl PageScriptHost {
                 completion_tx,
             );
         }
-        ServiceWorkerUnregisterStart::Completed(false)
+        ServiceWorkerUnregisterStart::Completed(Ok(false))
     }
 
     pub(crate) fn unregister_service_worker_scope(

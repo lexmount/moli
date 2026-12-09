@@ -102,7 +102,7 @@ impl ServiceWorkerRuntimeService {
             }
             ServiceWorkerAbortedJob::Unregister(callbacks) => {
                 for callback in callbacks {
-                    callback.send(false);
+                    callback.send(Ok(false));
                 }
             }
         }

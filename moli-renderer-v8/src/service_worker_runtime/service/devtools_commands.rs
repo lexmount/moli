@@ -262,7 +262,7 @@ impl ServiceWorkerRuntimeService {
             None,
         );
         Ok(match start {
-            ServiceWorkerUnregisterStart::Completed(result) => result,
+            ServiceWorkerUnregisterStart::Completed(result) => result.unwrap_or(false),
             ServiceWorkerUnregisterStart::Queued => true,
         })
     }

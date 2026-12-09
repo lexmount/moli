@@ -1022,7 +1022,7 @@ pub(super) struct ServiceWorkerReadyCompletion {
 pub(super) struct ServiceWorkerUnregisterCompletion {
     pub(super) request_id: ServiceWorkerUnregisterRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
-    pub(super) result: bool,
+    pub(super) result: Result<bool, crate::service_worker_runtime::ServiceWorkerRegistrationError>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

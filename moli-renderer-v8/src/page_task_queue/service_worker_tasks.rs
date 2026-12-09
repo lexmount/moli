@@ -240,7 +240,7 @@ mod tests {
             .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
                 request_id: request_id_for_test(31),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(37),
-                result: true,
+                result: Ok(true),
             })
             .expect("internal callback should enter its typed source");
         sender

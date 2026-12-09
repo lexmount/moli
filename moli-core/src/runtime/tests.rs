@@ -717,14 +717,17 @@ async fn installed_service_worker_reopens_with_saved_scripts() -> Result<()> {
     assert_eq!(
         page.evaluate_runtime_expression_async("document.body.textContent")
             .await?["value"],
-        "saved:NetworkError",
+        "saved:data:blob:NetworkError:NetworkError:NetworkError",
     );
     let requests = requests.lock().await;
     for path in ["/installed/worker.js", "/installed/dep.js"] {
         assert_eq!(
             requests
                 .iter()
-                .filter(|request| request_path(request).as_deref() == Some(path))
+                .filter(|request| request_path(request)
+                    .as_deref()
+                    .and_then(|path| path.split('?').next())
+                    == Some(path))
                 .count(),
             1,
             "{path} should only be downloaded at installation"
@@ -6228,7 +6231,9 @@ async fn spawn_main_resource_service_worker_server()
                     let _ = stream.write_all(response.as_bytes()).await;
                     return;
                 }
-                let (status, content_type, body) = main_resource_service_worker_response(&path);
+                let response_path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
+                let (status, content_type, body) =
+                    main_resource_service_worker_response(response_path);
                 let extra_headers = match path.as_str() {
                     "/app/preload.html" => {
                         format!("X-Network: preload\r\nX-Seen-Preload: {preload_header_value}\r\n")
@@ -6390,12 +6395,15 @@ fn main_resource_service_worker_response(path: &str) -> (&'static str, &'static 
             "text/html",
             r#"<!doctype html><script>
 globalThis.registrationResult = "pending";
-navigator.serviceWorker.register("worker.js")
+const installedBlob = URL.createObjectURL(new Blob(["self.blobSaved = 'blob';"], {type: "text/javascript"}));
+const lateBlob = URL.createObjectURL(new Blob(["self.late = true;"], {type: "text/javascript"}));
+navigator.serviceWorker.register("worker.js?" + new URLSearchParams({installedBlob, lateBlob}))
   .then(() => navigator.serviceWorker.ready)
   .then(async ({active}) => {
     if (active.state !== "activated") {
       await new Promise(resolve => active.addEventListener("statechange", resolve, {once: true}));
     }
+    URL.revokeObjectURL(installedBlob);
     globalThis.registrationResult = "ready";
   })
   .catch(error => { globalThis.registrationResult = String(error); });
@@ -6404,12 +6412,14 @@ navigator.serviceWorker.register("worker.js")
         "/installed/worker.js" => (
             "200 OK",
             "text/javascript",
-            r#"importScripts("./dep.js");
+            r#"const {installedBlob, lateBlob} = Object.fromEntries(new URL(self.location.href).searchParams);
+importScripts("./dep.js", "data:text/javascript,self.dataSaved='data';", installedBlob);
 self.addEventListener("fetch", event => {
   if (!event.request.url.endsWith("/probe.html")) return;
-  let result = "loaded";
-  try { importScripts("./late.js"); } catch (error) { result = error.name; }
-  event.respondWith(new Response(self.saved + ":" + result, {
+  const lateResults = ["./late.js", "data:text/javascript,self.late=true;", lateBlob].map(url => {
+    try { importScripts(url); return "loaded"; } catch (error) { return error.name; }
+  });
+  event.respondWith(new Response([self.saved, self.dataSaved, self.blobSaved, ...lateResults].join(":"), {
     headers: {"Content-Type": "text/html"}
   }));
 });"#,

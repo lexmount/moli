@@ -422,8 +422,13 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
     );
 }
 #[test]
-fn resource_store_deletes_registration_on_unregistration_clear() {
-    let resource_store = ServiceWorkerResourceStore::default();
+fn unregister_persists_removal_before_releasing_controlled_scripts() {
+    let path = TempJsonStorePath::new("unregister-fault");
+    let sqlite_path = path.store_path().with_extension("sqlite");
+    let sqlite = moli_sqlite::Runtime::new().unwrap();
+    let resource_store =
+        ServiceWorkerResourceStore::open(Some(sqlite_path.clone()), None, sqlite.handle()).unwrap();
+    let document_url = url("https://example.test/app/page.html");
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -438,7 +443,7 @@ fn resource_store_deletes_registration_on_unregistration_clear() {
         version_id,
         script_url.clone(),
         scope_url.clone(),
-        [],
+        [document_url.clone()],
     );
     {
         let mut state = service.inner.state.lock();
@@ -455,12 +460,69 @@ fn resource_store_deletes_registration_on_unregistration_clear() {
     );
     assert_eq!(resource_store.registration_count(), 1);
 
-    assert!(service.mark_registration_unregistered(&scope_url));
+    let client = client_id_for_document(&service, &document_url);
+    let key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
+        &scope_url,
+        ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
+    );
+    resource_store.fail_next_persist_for_test();
+    let ServiceWorkerUnregisterStart::Completed(Err(error)) =
+        service.start_unregistration_job(&scope_url, key.storage_key.clone(), None)
+    else {
+        panic!("a failed durable unregister must reject the job");
+    };
+    assert_eq!(error.kind.dom_exception_name(), "AbortError");
+    assert!(
+        service
+            .matching_registration_for_client(&document_url)
+            .is_some()
+    );
+    assert_eq!(
+        resource_store
+            .registration_for_key(&key)
+            .unwrap()
+            .version_id,
+        version_id
+    );
 
-    assert_eq!(resource_store.registration_count(), 0);
-    let diagnostics = service.diagnostics_snapshot();
-    assert_eq!(diagnostics.registration_count, 0);
+    assert!(service.mark_registration_unregistered(&scope_url));
+    assert!(
+        service
+            .matching_registration_for_client(&document_url)
+            .is_none()
+    );
+    assert!(resource_store.registration_for_key(&key).is_none());
+    assert_eq!(resource_store.registration_count(), 1);
+    assert_eq!(
+        service
+            .load_installed_script_for_run(version_id, &script_url)
+            .unwrap()
+            .unwrap()
+            .1
+            .as_ref(),
+        b"abc",
+    );
+
+    resource_store.fail_next_persist_for_test();
+    service.unregister_client(client);
+    assert_eq!(service.diagnostics_snapshot().registration_count, 0);
+    assert!(
+        service
+            .matching_registration_for_client(&document_url)
+            .is_none()
+    );
+    assert_eq!(
+        resource_store.registration_count(),
+        1,
+        "physical delete was faulted"
+    );
+    drop(service);
+    resource_store.close().unwrap();
+    let reopened =
+        ServiceWorkerResourceStore::open(Some(sqlite_path), None, sqlite.handle()).unwrap();
+    assert_eq!(reopened.registration_count(), 0);
 }
+
 #[test]
 fn resource_store_failure_starts_next_queued_register_job() {
     let resource_store = failing_resource_store();

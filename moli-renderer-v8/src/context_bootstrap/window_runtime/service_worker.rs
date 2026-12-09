@@ -1235,14 +1235,14 @@ fn navigator_service_worker_unregister_callback<'s>(
     let promise = resolver.get_promise(scope);
     let scope_url = service_worker_registration_scope_from_this(scope, args.this());
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        settle_service_worker_unregister_completion(scope, resolver, false);
+        settle_service_worker_unregister_completion(scope, resolver, Ok(false));
         rv.set(promise.into());
         return;
     };
     let host = unsafe { &mut *host_ptr };
     let owner = service_worker_owner_scope_from_object(scope, args.this());
     let Some(request_context) = host.service_worker_window_request_context(owner) else {
-        settle_service_worker_unregister_completion(scope, resolver, false);
+        settle_service_worker_unregister_completion(scope, resolver, Ok(false));
         rv.set(promise.into());
         return;
     };
@@ -1263,7 +1263,7 @@ fn navigator_service_worker_unregister_callback<'s>(
             document_owner,
             completion_tx.clone(),
         ),
-        _ => crate::service_worker_runtime::ServiceWorkerUnregisterStart::Completed(false),
+        _ => crate::service_worker_runtime::ServiceWorkerUnregisterStart::Completed(Ok(false)),
     };
     if let crate::service_worker_runtime::ServiceWorkerUnregisterStart::Completed(removed) = start {
         // A synchronous runtime clear may already have queued lifecycle
@@ -1968,9 +1968,14 @@ fn service_worker_push_subscribe_user_visible_only(
 pub(crate) fn settle_service_worker_unregister_completion<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
-    removed: bool,
+    result: Result<bool, ServiceWorkerRegistrationError>,
 ) {
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, removed).into());
+    match result {
+        Ok(removed) => {
+            let _ = resolver.resolve(scope, v8::Boolean::new(scope, removed).into());
+        }
+        Err(error) => reject_service_worker_registration_promise(scope, resolver, error),
+    }
 }
 
 fn reject_service_worker_promise(
