@@ -53,13 +53,11 @@ globalThis.offlineRetirementResult = 'pending';
     );
 }
 
-#[test]
-fn base_audio_context_getters_report_the_whole_last_render_quantum() {
-    let mut vm = new_storage_test_vm("https://audio-context-clock.test/");
-    vm.exec(
-        r#"
-        globalThis.renderResult = 'pending';
-        (async () => {
+#[tokio::test]
+async fn base_audio_context_getters_report_the_whole_last_render_quantum() {
+    assert_audio_render_fixture(
+        "https://audio-context-clock.test/",
+        r#"(async () => {
             const proto = BaseAudioContext.prototype;
             const time = Object.getOwnPropertyDescriptor(proto, 'currentTime');
             const state = Object.getOwnPropertyDescriptor(proto, 'state');
@@ -82,13 +80,10 @@ fn base_audio_context_getters_report_the_whole_last_render_quantum() {
             await real.close();
             if (state.get.call(real) !== 'closed' || typeof time.get.call(real) !== 'number')
                 return 'realtime close';
-            return 'ok';
-        })().then(value => renderResult = value, error => renderResult = String(error));
-        "#,
-        None,
+            return true;
+        })()"#,
     )
-    .unwrap();
-    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+    .await;
 }
 
 #[test]
@@ -119,16 +114,11 @@ fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
     assert_eq!(result, "ok");
 }
 
-#[test]
-fn offline_audio_suspends_at_quantum_boundaries_and_continues_the_same_render() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://offline-suspension.test/");
-    vm.eval(&format!(
-        "({}).then(() => globalThis.suspendResult = 'pass', error => globalThis.suspendResult = String(error));",
-        include_str!("offline_audio_suspend.js")
-    ))
-    .unwrap();
-    assert_eq!(
-        vm.eval_after_selected_page_tasks("suspendResult").unwrap(),
-        "pass"
-    );
+#[tokio::test]
+async fn offline_audio_suspends_at_quantum_boundaries_and_continues_the_same_render() {
+    assert_audio_render_fixture(
+        "https://offline-suspension.test/",
+        include_str!("offline_audio_suspend.js"),
+    )
+    .await;
 }

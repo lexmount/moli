@@ -496,9 +496,9 @@ impl OfflineRenderSession {
 
 #[derive(Default)]
 struct RenderNodes<'s> {
-    waves: HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
     objects: Vec<v8::Local<'s, v8::Object>>,
     ids: HashMap<v8::Local<'s, v8::Object>, usize>,
+    waves: HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
 }
 
 impl<'s> RenderNodes<'s> {
@@ -802,11 +802,9 @@ fn processor<'s>(
                 generates_signal: false,
             });
         };
-        let parameters =
-            panner::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
-        return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(
-            parameters, settings,
-        ))));
+        let parameters = panner::render_parameters(scope, node)
+            .map(|param| nodes.parameter(scope, param, rate));
+        return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(parameters, settings))));
     }
     if web_api_interfaces::BiquadFilterNode::is_instance(scope, node) {
         let parameters =
@@ -830,9 +828,7 @@ fn processor<'s>(
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
         return Ok(dsp::Processor::Analyser);
     }
-    Ok(dsp::Processor::Unsupported {
-        generates_signal: false,
-    })
+    Ok(dsp::Processor::Unsupported)
 }
 
 fn stage_parameters<'s, const N: usize>(

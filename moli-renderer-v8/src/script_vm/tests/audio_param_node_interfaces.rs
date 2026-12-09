@@ -53,14 +53,11 @@ fn stereo_gain_holds_a_partial_ramp_until_the_next_scheduled_value() {
     assert_eq!(vm.eval_after_selected_page_tasks("result").unwrap(), "ok");
 }
 
-#[test]
-fn audio_param_nodes_render_offline_and_guard_unsupported_processing() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://audio-param-node-backend.test/");
-    vm.eval(&format!("({}).then(value => globalThis.__paramNodesDone = value, error => globalThis.__paramNodesDone = String(error));", include_str!("audio_param_node_backend_guards.js"))).unwrap();
-    assert_eq!(
-        vm.eval_after_selected_page_tasks("JSON.stringify(__nodeReplacementResults.failures)")
-            .unwrap(),
-        "[]"
-    );
-    assert_eq!(vm.eval("__paramNodesDone").unwrap(), "true");
+#[tokio::test]
+async fn audio_param_nodes_render_offline_and_guard_unsupported_processing() {
+    assert_audio_render_fixture(
+        "https://audio-param-node-backend.test/",
+        include_str!("audio_param_node_backend_guards.js"),
+    )
+    .await;
 }

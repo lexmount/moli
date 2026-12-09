@@ -102,19 +102,20 @@
       sample === (frame % 256 === 0 ? 0.5 ** (frame / 256 + 1) : 0)), 'one echo per 256-frame quantum');
   });
   for (const automaticPull of [false, true]) {
-    await check('custom oscillator/unsupported processing/' + automaticPull, async () => {
+    await check('worklet/unsupported processing/' + automaticPull, async () => {
       const context = new OfflineAudioContext(1, 32, 8000);
+      await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
+      const worklet = new AudioWorkletNode(context, 'offline-pcm');
       const source = context.createOscillator();
-      source.setPeriodicWave(context.createPeriodicWave([0, 0], [0, 1]));
       const gain = context.createGain();
       const analyser = context.createAnalyser();
-      source.connect(gain).connect(analyser);
+      source.connect(gain).connect(worklet).connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);
       source.start();
       const rendering = context.startRendering();
       assert(rendering instanceof Promise, 'failure is a rejected Promise');
       let failure; try { await rendering; } catch (error) { failure = error; }
-      assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported waveform rejects rendering');
+      assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported worklet rejects rendering');
       assert(context.state === 'suspended', 'failure preserves context state');
       const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
       assert(bins.every(value => value === -Infinity), 'failure does not commit a synthetic render snapshot');

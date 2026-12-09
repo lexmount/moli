@@ -37,15 +37,15 @@ fn periodic_waves_and_oscillators_use_native_interfaces_and_webidl_controls() {
 }
 
 #[test]
-fn offline_periodic_wave_renders_band_limited_pcm_with_native_coefficients() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://periodic-wave-render.test/");
-    vm.eval(&format!("({}).then(value => globalThis.__periodicRenderDone = value, error => globalThis.__periodicRenderDone = String(error));", include_str!("periodic_wave_processing.js"))).unwrap();
+fn periodic_wave_processing_normalizes_bands_and_retains_phase() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://periodic-processing.test/");
+    vm.eval(&format!("({}).then(value => globalThis.__periodicProcessingDone = value, error => globalThis.__periodicProcessingDone = String(error));", include_str!("periodic_wave_processing.js"))).unwrap();
     assert_eq!(
         vm.eval_after_selected_page_tasks("JSON.stringify(__nodeReplacementResults.failures)")
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__periodicRenderDone").unwrap(), "true");
+    assert_eq!(vm.eval("__periodicProcessingDone").unwrap(), "true");
 }
 
 #[test]
