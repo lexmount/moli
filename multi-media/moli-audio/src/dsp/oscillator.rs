@@ -168,7 +168,7 @@ impl Oscillator {
     }
 }
 
-/// Waves are shared by all oscillators in one offline render. Each
+/// Waves are shared by all oscillators in one render session. Each
 /// shape uses one normalization and materializes its bands only as needed.
 pub(super) struct WaveTables {
     size: usize,
@@ -176,7 +176,7 @@ pub(super) struct WaveTables {
     nyquist: f32,
     shapes: [WaveformTables; Waveform::BUILTIN_COUNT],
     used_shapes: [bool; Waveform::BUILTIN_COUNT],
-    custom: HashMap<*const PeriodicWave, CustomTables>,
+    custom: HashMap<usize, CustomTables>,
 }
 
 #[derive(Default)]
@@ -221,10 +221,15 @@ impl WaveTables {
         }
     }
 
+    pub(super) fn reset_custom(&mut self) {
+        // Custom-wave identities belong to the current graph snapshot.
+        self.custom.clear();
+    }
+
     pub(super) fn reserve(&mut self, waveform: &Waveform) {
         if let Waveform::Custom(wave) = waveform {
             self.custom
-                .entry(Arc::as_ptr(wave))
+                .entry(Arc::as_ptr(wave) as usize)
                 .or_insert_with(|| CustomTables {
                     size: wave.table_size(self.size),
                     harmonics: wave.harmonics,
@@ -262,7 +267,7 @@ impl WaveTables {
         if let Waveform::Custom(wave) = waveform {
             return self
                 .custom
-                .get_mut(&Arc::as_ptr(wave))
+                .get_mut(&(Arc::as_ptr(wave) as usize))
                 .expect("Custom waveform must be accounted for before rendering")
                 .select(wave, self.rate, frequency, work);
         }

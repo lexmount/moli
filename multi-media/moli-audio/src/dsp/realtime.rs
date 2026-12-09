@@ -22,7 +22,7 @@ pub enum Processor {
 }
 
 impl Processor {
-    pub fn convolver(mut ir: Vec<Vec<f32>>, normalize: bool, rate: f64) -> Self {
+    pub fn convolver(mut ir: Arc<[Vec<f32>]>, normalize: bool, rate: f64) -> Self {
         if !matches!(ir.len(), 1 | 2) || ir[0].is_empty() {
             return Self::Silent;
         }
@@ -34,7 +34,7 @@ impl Processor {
                 .sum::<f64>()
                 / (ir.len() * ir[0].len()) as f64;
             let gain = (0.00125 * 44100.0 / rate / power.sqrt().max(0.000125)) as f32;
-            for sample in ir.iter_mut().flatten() {
+            for sample in Arc::make_mut(&mut ir).iter_mut().flatten() {
                 *sample *= gain;
             }
         }

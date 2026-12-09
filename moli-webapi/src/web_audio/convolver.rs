@@ -18,7 +18,7 @@ pub(super) fn realtime_filter<'s>(
     // Bound the cost of partitioned convolution on the device thread.
     let mut budget = (rate * 10.0) as usize;
     let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_CONTENT)
-        .and_then(|content| buffer::render_channels(scope, content, &mut budget).ok())
+        .and_then(|content| buffer::render_channels(scope, content, &mut budget, None).ok())
     else {
         return dsp::realtime::Processor::Silent;
     };
@@ -136,13 +136,14 @@ pub(super) fn render_convolver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
     remaining_samples: &mut usize,
+    cache: Option<(u32, &mut buffer::RenderChannelCache)>,
 ) -> Result<dsp::Processor, dsp::RenderError> {
     let Some(acquired) = web_audio_array_slot(scope, node, ACQUIRED_CONTENT)
         .filter(|acquired| acquired.length() != 0)
     else {
         return Ok(dsp::Processor::Silent);
     };
-    let impulse = buffer::render_channels(scope, acquired, remaining_samples)?;
+    let impulse = buffer::render_channels(scope, acquired, remaining_samples, cache)?;
     let normalize = get_private_value(scope, node, ACQUIRED_NORMALIZE)
         .is_some_and(|value| value.boolean_value(scope));
     let revision = web_audio_number_slot(scope, node, RESPONSE_REVISION)

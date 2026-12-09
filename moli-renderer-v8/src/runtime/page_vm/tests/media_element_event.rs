@@ -1,8 +1,71 @@
 use super::*;
-
 use crate::page_task_queue::{
     PageMediaElementEventTargetEffect, RendererPageMediaElementEventTaskKind,
 };
+
+#[tokio::test]
+async fn realtime_audio_renders_a_buffer_and_preserves_analysis_when_suspended() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm();
+        let executor = page_vm.local_executor.clone();
+        let result = executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                (async () => {
+                  const assert = (value, message) => { if (!value) throw new Error(message); };
+                  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+                  const context = new AudioContext();
+                  await context.suspend();
+                  const buffer = context.createBuffer(1, 4096, context.sampleRate);
+                  buffer.getChannelData(0).fill(0.5);
+                  const source = new AudioBufferSourceNode(context, {buffer, loop: true});
+                  const gain = new GainNode(context, {gain: 0.5});
+                  const analyser = new AnalyserNode(context, {fftSize: 256});
+                  source.connect(gain).connect(analyser);
+                  let endedCount = 0;
+                  const ended = new Promise(resolve => {
+                    source.onended = () => { ++endedCount; resolve(); };
+                  });
+                  const waveform = () => {
+                    const samples = new Float32Array(analyser.fftSize);
+                    analyser.getFloatTimeDomainData(samples);
+                    return samples;
+                  };
+
+                  source.start();
+                  await wait(35);
+                  assert(waveform().every(sample => sample === 0) && endedCount === 0,
+                         'a paused graph should hold its initial silence');
+                  await context.resume();
+                  while (!waveform().some(sample => sample === 0.25)) await wait(4);
+                  await context.suspend();
+                  const time = context.currentTime;
+                  const before = waveform();
+                  await wait(35);
+                  assert(before.some(sample => sample === 0.25), 'the gain node should process the acquired PCM');
+                  assert(waveform().every((sample, index) => sample === before[index]),
+                         'suspension should retain analysis history');
+                  assert(context.currentTime === time && endedCount === 0, 'suspension paused playback');
+                  await context.resume();
+                  source.loop = false;
+                  await ended;
+                  assert(endedCount === 1 && context.currentTime >= buffer.duration,
+                         'rendered PCM should trigger one ended event at the end of playback');
+                  await context.close();
+                })().then(() => globalThis.renderResult = 'ok', error => globalThis.renderResult = String(error));
+            "#)?;
+            let loader = page_vm.main_document_resource_loader();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while page_vm.vm_mut().eval("String(globalThis.renderResult === undefined)")? == "true" {
+                anyhow::ensure!(Instant::now() < deadline, "realtime audio graph did not finish");
+                if !page_vm.run_one_oldest_ready_page_task_on_owner_lane_for_test(loader.request_client()).await? {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+            page_vm.vm_mut().eval("globalThis.renderResult")
+        }).await.expect("realtime audio graph must complete on the page owner");
+        assert_eq!(result, "ok");
+    }).await;
+}
 
 async fn load_video_metadata_for_seek_test(
     page: &mut PageVm,
