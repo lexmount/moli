@@ -1161,7 +1161,7 @@ impl Browser {
         let session_storage = creation
             .popup
             .and_then(|popup| popup.session_storage_store.clone())
-            .unwrap_or_else(|| self.partition.session_storage_store());
+            .unwrap_or_else(|| self.partition.new_session_storage_namespace());
         let mut create_page_request = renderer_owner.build_create_html_page_request_with_env(
             reservation,
             requested_url.clone(),
@@ -1312,7 +1312,7 @@ impl Browser {
                 &page_loader,
                 moli_renderer_v8::RendererWebStorageHandles::new(
                     self.partition.web_storage_store(),
-                    self.partition.session_storage_store(),
+                    self.partition.new_session_storage_namespace(),
                 ),
                 raw_body,
                 self.config.wpt_extensions_enabled(),

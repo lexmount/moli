@@ -119,7 +119,7 @@ pub(crate) struct BrowserContextStoragePartitionHandles {
     web_storage_store: SharedWebStorageStore,
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
-    _owner: Option<std::sync::Arc<StoragePartitionState>>,
+    owner: Option<std::sync::Arc<StoragePartitionState>>,
 }
 
 #[derive(Clone)]
@@ -227,7 +227,7 @@ impl BrowserContextStoragePartitionHandles {
             web_storage_store,
             indexed_db_manager,
             storage_bucket_store,
-            _owner: None,
+            owner: None,
         }
     }
 
@@ -284,8 +284,16 @@ impl BrowserContextStoragePartitionHandles {
         );
         // A context is a partition owner. Its data/service handles are not:
         // retaining a stale SQL client after teardown must not retain files.
-        handles._owner = Some(storage_partition.clone());
+        handles.owner = Some(storage_partition.clone());
         handles
+    }
+
+    pub(crate) fn new_session_storage_namespace(&self) -> SharedWebStorageStore {
+        self.owner
+            .as_ref()
+            .map_or_else(new_shared_web_storage_store, |partition| {
+                partition.new_session_storage_namespace()
+            })
     }
 
     pub(crate) fn resource_storage_handles(
@@ -658,12 +666,18 @@ impl BrowserContext {
         self.storage_partition.identity().kind_label()
     }
 
+    pub(crate) fn new_session_storage_namespace(&self) -> SharedWebStorageStore {
+        self.storage_partition
+            .handles
+            .new_session_storage_namespace()
+    }
+
     pub(crate) fn resource_storage_handles(&self) -> BrowserContextResourceStorageHandles {
         let session_storage_store = self
             .page_targets
             .active()
             .map(|target| target.session_storage_namespace.store().clone())
-            .unwrap_or_else(new_shared_web_storage_store);
+            .unwrap_or_else(|| self.new_session_storage_namespace());
         self.storage_partition
             .handles
             .resource_storage_handles(session_storage_store)
@@ -674,7 +688,7 @@ impl BrowserContext {
             .page_targets
             .active()
             .map(|target| target.session_storage_namespace.store().clone())
-            .unwrap_or_else(new_shared_web_storage_store);
+            .unwrap_or_else(|| self.new_session_storage_namespace());
         self.storage_partition
             .handles
             .page_storage_handles(session_storage_store)
@@ -1857,7 +1871,7 @@ mod temporary_storage_tests {
     #[test]
     fn temporary_storage_handles_keep_the_partition_until_the_last_clone_drops() {
         let handles = BrowserContextStoragePartitionHandles::temporary().unwrap();
-        let owner = std::sync::Arc::downgrade(handles._owner.as_ref().unwrap());
+        let owner = std::sync::Arc::downgrade(handles.owner.as_ref().unwrap());
         let sql = handles.indexed_db_manager.lock().sqlite_service();
         let retained = handles.clone();
 

@@ -276,7 +276,7 @@ async fn page_creation_diagnostics_only_report_materialized_runtime_contexts() -
             &browser.resource_request_client(),
             moli_renderer_v8::RendererWebStorageHandles::new(
                 browser.partition.web_storage_store(),
-                browser.partition.session_storage_store(),
+                browser.partition.new_session_storage_namespace(),
             ),
             page_url.clone(),
             html.to_owned(),
@@ -382,7 +382,7 @@ async fn page_creation_diagnostics_fence_initial_runtime_observable_output() -> 
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url.clone(),
         html,
@@ -1782,7 +1782,7 @@ async fn navigation_engine_bypasses_service_worker_for_main_resource() -> Result
             NavigationResourceStorageHandles::new(
                 browser.partition.cookie_store(),
                 browser.partition.web_storage_store(),
-                browser.partition.session_storage_store(),
+                browser.partition.new_session_storage_namespace(),
             ),
             None,
             BrowserNavigationRequestKind::Navigate,
@@ -1863,7 +1863,7 @@ async fn navigation_engine_service_worker_main_resource_has_no_network_transport
             NavigationResourceStorageHandles::new(
                 browser.partition.cookie_store(),
                 browser.partition.web_storage_store(),
-                browser.partition.session_storage_store(),
+                browser.partition.new_session_storage_namespace(),
             ),
             None,
             BrowserNavigationRequestKind::Navigate,
@@ -1959,7 +1959,7 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                     NavigationResourceStorageHandles::new(
                         browser.partition.cookie_store(),
                         browser.partition.web_storage_store(),
-                        browser.partition.session_storage_store(),
+                        browser.partition.new_session_storage_namespace(),
                     ),
                     Some(&initiator_url),
                     BrowserNavigationRequestKind::Navigate,
@@ -2074,7 +2074,7 @@ async fn navigation_engine_cookie_scope_is_bound_before_service_worker_intercept
         NavigationResourceStorageHandles::new(
             browser.partition.cookie_store(),
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         )
     };
     let navigation = engine
@@ -4011,7 +4011,7 @@ async fn renderer_owner_create_page_command_produces_page() -> Result<()> {
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         response_head.final_url,
         response_body,
@@ -4072,7 +4072,7 @@ async fn renderer_owner_created_page_runs_common_page_commands() -> Result<()> {
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         response_head.final_url,
         response_body,
@@ -5101,7 +5101,7 @@ async fn renderer_owner_created_page_runs_runtime_protocol_commands() -> Result<
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         response_head.final_url,
         response_body,
@@ -5165,7 +5165,7 @@ async fn renderer_owner_created_page_runs_document_start_commands() -> Result<()
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         response_head.final_url,
         response_body,
@@ -5344,7 +5344,7 @@ async fn renderer_owner_created_page_runs_input_commands() -> Result<()> {
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url,
         html,
@@ -5418,7 +5418,7 @@ async fn renderer_owner_created_page_runs_input_query_commands() -> Result<()> {
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url,
         html,
@@ -5517,7 +5517,7 @@ async fn renderer_owner_created_page_reports_real_client_rect_for_positioned_nod
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url,
         html,
@@ -5603,7 +5603,7 @@ async fn renderer_owner_created_page_resolves_backend_node_runtime_object() -> R
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url,
         html,
@@ -5687,7 +5687,7 @@ async fn runtime_object_resolve_uses_live_backend_node_for_stale_snapshot_path()
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url,
         html,
@@ -5821,7 +5821,7 @@ async fn renderer_owner_created_page_runs_inline_stylesheet_commands() -> Result
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         page_url,
         html,
@@ -5934,7 +5934,7 @@ async fn renderer_owner_created_page_runs_subresource_interception_commands() ->
         &browser.resource_request_client(),
         moli_renderer_v8::RendererWebStorageHandles::new(
             browser.partition.web_storage_store(),
-            browser.partition.session_storage_store(),
+            browser.partition.new_session_storage_namespace(),
         ),
         response_head.final_url,
         response_body,

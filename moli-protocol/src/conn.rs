@@ -25,7 +25,7 @@ use crate::automation::{
 
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererOutputTransportMessage,
-    network::{SharedWebStorageStore, new_shared_web_storage_store},
+    network::SharedWebStorageStore,
     page::{NavigationResponse, Page, SubresourceAuthCredentials},
     runtime::{
         NavigationEngine, NavigationRuntimeConfig, storage_partition::StoragePartitionState,
@@ -883,8 +883,8 @@ impl CdpInitialStoragePartition {
 
     fn new(handles: BrowserContextStoragePartitionHandles) -> Self {
         Self {
+            fallback_session_storage_store: handles.new_session_storage_namespace(),
             handles,
-            fallback_session_storage_store: new_shared_web_storage_store(),
         }
     }
 

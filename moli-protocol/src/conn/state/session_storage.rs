@@ -24,6 +24,10 @@ impl TargetSessionStorageNamespace {
         }
     }
 
+    pub(crate) fn initialize(&self, create: impl FnOnce() -> SharedWebStorageStore) {
+        self.store.get_or_init(create);
+    }
+
     pub(crate) fn store(&self) -> &SharedWebStorageStore {
         self.store.get_or_init(new_shared_web_storage_store)
     }

@@ -989,7 +989,7 @@ pub(crate) struct PageScriptHost {
     pending_child_document_navigations: HashMap<u64, PendingChildDocumentNavigation>,
     document_resource_loaders: DocumentResourceLoaderRegistry,
     web_storage_store: SharedWebStorageStore,
-    local_storage_areas: HashMap<WindowExecutionContextOwner, web_storage::WindowStorageArea>,
+    web_storage_areas: HashMap<WindowExecutionContextOwner, web_storage::WindowStorageAreas>,
     session_storage_store: SharedWebStorageStore,
     indexed_db_manager: Option<WeakIndexedDbManager>,
     storage_bucket_store: SharedStorageBucketStore,

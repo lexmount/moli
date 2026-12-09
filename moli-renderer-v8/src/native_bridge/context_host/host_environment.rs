@@ -487,11 +487,14 @@ impl PageScriptHost {
     /// untouched.
     pub(crate) fn set_web_storage_handles(&mut self, handles: &RendererWebStorageHandles) {
         let local = handles.local_storage();
-        if !std::sync::Arc::ptr_eq(&self.web_storage_store, &local) {
-            self.local_storage_areas.clear();
-            self.web_storage_store = local;
+        let session = handles.session_storage();
+        if !std::sync::Arc::ptr_eq(&self.web_storage_store, &local)
+            || !std::sync::Arc::ptr_eq(&self.session_storage_store, &session)
+        {
+            self.web_storage_areas.clear();
         }
-        self.session_storage_store = handles.session_storage();
+        self.web_storage_store = local;
+        self.session_storage_store = session;
     }
 
     pub(crate) fn set_stored_document_start_scripts(

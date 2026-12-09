@@ -7,11 +7,11 @@ use crate::{
     context_bootstrap::{
         SIMPLE_EVENT_TARGET_LISTENERS_SLOT, SharedWebStorageStore, WINDOW_NAME_SLOT,
         apply_local_window_location_navigation, clear_simple_window_event_handler_values,
-        deep_clone_shared_web_storage_store, dispatch_simple_event_target_event,
-        initialize_simple_event_target, install_navigation_bootstrap_entry_for_holder,
-        install_simple_window_event_handlers, install_storage_aliases_for_window,
-        install_window_location_history_navigation_runtime_state, new_shared_web_storage_store,
-        scoped_indexed_db_factory, sync_document_location_runtime_state_from_window,
+        dispatch_simple_event_target_event, initialize_simple_event_target,
+        install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
+        install_storage_aliases_for_window,
+        install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
+        sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
         sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
     },
@@ -926,7 +926,7 @@ impl PageScriptHost {
                 opener_child_handle,
                 &storage_scope,
             ),
-            None => new_shared_web_storage_store(),
+            None => moli_web_storage::new_session_storage_namespace(&self.session_storage_store),
         };
         self.lightweight_popup_browsing_contexts.insert(
             popup_id,
@@ -1259,42 +1259,21 @@ impl PageScriptHost {
         let opener_popup_id = lightweight_popup_id_from_window(scope, opener);
         let source_store = if let Some(popup_id) = opener_popup_id {
             let Some(store) = self.lightweight_popup_session_storage_store(popup_id) else {
-                return new_shared_web_storage_store();
+                return moli_web_storage::new_session_storage_namespace(
+                    &self.session_storage_store,
+                );
             };
             store
         } else {
             self.session_storage_store.clone()
         };
-        let target_store = deep_clone_shared_web_storage_store(&source_store);
-        let Some(source_scope) =
-            self.lightweight_popup_opener_storage_scope(scope, Some(opener), opener_child_handle)
-        else {
-            return target_store;
-        };
-        if source_scope.origin() != target_scope.origin()
-            || source_scope.area_key() == target_scope.area_key()
-        {
-            return target_store;
-        }
-        let entries = {
-            let source = &source_store;
-            source
-                .sorted_keys_utf16(source_scope.area_key())
-                .into_iter()
-                .filter_map(|key| {
-                    source
-                        .get_item_utf16(source_scope.area_key(), &key)
-                        .map(|value| (key, value))
-                })
-                .collect::<Vec<_>>()
-        };
-        {
-            let target = &target_store;
-            for (key, value) in entries {
-                let _ = target.set_item_utf16(target_scope.area_key(), &key, &value);
-            }
-        }
-        target_store
+        let source_scope =
+            self.lightweight_popup_opener_storage_scope(scope, Some(opener), opener_child_handle);
+        let alias = source_scope.as_ref().and_then(|source| {
+            (source.origin() == target_scope.origin())
+                .then(|| (source.area_key(), target_scope.area_key()))
+        });
+        moli_web_storage::clone_session_storage_namespace(&source_store, alias)
     }
 
     fn lightweight_popup_storage_scope_for_initiated_navigation<'s>(

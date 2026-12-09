@@ -236,6 +236,33 @@ impl ScriptVm {
             .set_web_storage_handles(handles);
     }
 
+    pub(crate) async fn prepare_main_session_storage(&mut self) {
+        use crate::native_bridge::OwnerDispatchScope;
+
+        let (owner, store, key) = {
+            let mut host = self._context_host.borrow_mut();
+            let store = host.session_storage_store();
+            if !store.session_storage_may_have_data() {
+                return;
+            }
+            let Some(owner) = host.current_window_execution_context_owner(OwnerDispatchScope::Top)
+            else {
+                return;
+            };
+            let key = host.top_document_storage_context().web_storage_area_key();
+            (owner, store, key)
+        };
+        let area = key.clone();
+        let result =
+            tokio::task::spawn_blocking(move || store.load_session_storage_area(&area)).await;
+        if let Ok(Ok(Some(lease))) = result {
+            let mut host = self._context_host.borrow_mut();
+            if host.current_window_execution_context_owner(OwnerDispatchScope::Top) == Some(owner) {
+                host.retain_initial_session_storage_area(owner, key, lease);
+            }
+        }
+    }
+
     pub(crate) fn web_storage_handles(&self) -> crate::RendererWebStorageHandles {
         let host = self._context_host.borrow();
         crate::RendererWebStorageHandles::new(

@@ -43,7 +43,8 @@ impl ConcurrentParseTimeRuntime {
                         );
                         Ok(())
                     },
-                )?
+                )
+                .await?
             };
             Ok((state, page_vm, triggered_navigation))
         });

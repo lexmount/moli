@@ -5,6 +5,7 @@ use crate::{ConnectionOptions, OpenMode, RuntimeHandle};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
+    collections::VecDeque,
     fmt,
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -50,6 +51,7 @@ struct Pending<B> {
     first_dirty: Option<tokio::time::Instant>,
     failure: Option<WritebackError>,
     closed: bool,
+    sealed_batches: VecDeque<B>,
 }
 struct Shared<B> {
     pending: Mutex<Pending<B>>,
@@ -97,7 +99,7 @@ impl LazyConnection {
     }
 }
 trait Query: Send {
-    fn run(self: Box<Self>, connection: &mut LazyConnection);
+    fn run(self: Box<Self>, connection: &mut LazyConnection, previous: Result<()>);
 }
 struct QueryJob<F, T> {
     query: F,
@@ -105,17 +107,23 @@ struct QueryJob<F, T> {
 }
 impl<F, T> Query for QueryJob<F, T>
 where
-    F: FnOnce(&mut Connection) -> Result<T> + Send,
+    F: FnOnce(&mut LazyConnection) -> Result<T> + Send,
     T: Send,
 {
-    fn run(self: Box<Self>, connection: &mut LazyConnection) {
-        let result = connection.get().and_then(self.query);
-        let _ = self.reply.send(result);
+    fn run(self: Box<Self>, connection: &mut LazyConnection, previous: Result<()>) {
+        let Self { query, reply } = *self;
+        let result = previous.and_then(|()| query(connection));
+        let _ = reply.send(result);
     }
 }
 enum Message {
-    Query(Box<dyn Query>),
-    Flush { reply: mpsc::Sender<Result<()>> },
+    Query {
+        job: Box<dyn Query>,
+        after_writes: bool,
+    },
+    Flush {
+        reply: mpsc::Sender<Result<()>>,
+    },
     Close,
 }
 pub struct WritebackClient<B> {
@@ -176,6 +184,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
                 first_dirty: None,
                 failure: None,
                 closed: false,
+                sealed_batches: VecDeque::new(),
             }),
             changed: Notify::new(),
         });
@@ -290,38 +299,64 @@ impl<B: WriteBatch> WritebackClient<B> {
                 "cannot synchronously query the SQL executor from itself",
             ));
         }
-        let (tx, rx) = mpsc::channel();
-        {
-            let pending = self.shared.pending.lock();
-            if pending.closed {
-                return Err(WritebackError::new("database is closed"));
-            }
-            self.sender
-                .send(Message::Query(Box::new(QueryJob { query, reply: tx })))
-                .map_err(WritebackError::new)?;
-        }
-        rx.recv()
+        self.submit(false, |connection| connection.get().and_then(query))?
+            .recv()
             .map_err(|_| WritebackError::new("database stopped before its query reply"))?
     }
+
     pub fn flush(&self) -> Result<()> {
         if self.runtime.is_current() {
             return Err(WritebackError::new(
                 "cannot synchronously flush the SQL executor from itself",
             ));
         }
-        let (tx, rx) = mpsc::channel();
+        let (reply, receipt) = mpsc::channel();
         {
             let pending = self.shared.pending.lock();
             if pending.closed {
                 return Err(WritebackError::new("database is closed"));
             }
             self.sender
-                .send(Message::Flush { reply: tx })
+                .send(Message::Flush { reply })
                 .map_err(WritebackError::new)?;
         }
-        rx.recv()
+        receipt
+            .recv()
             .map_err(|_| WritebackError::new("database stopped before its flush receipt"))?
     }
+
+    /// Enqueue SQL work after exactly the edits accepted before this call.
+    /// Later writes may be admitted without waiting for the result.
+    pub fn submit_after_writes<T: Send + 'static>(
+        &self,
+        query: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<mpsc::Receiver<Result<T>>> {
+        self.submit(true, |connection| connection.get().and_then(query))
+    }
+
+    fn submit<T: Send + 'static>(
+        &self,
+        include_writes: bool,
+        query: impl FnOnce(&mut LazyConnection) -> Result<T> + Send + 'static,
+    ) -> Result<mpsc::Receiver<Result<T>>> {
+        let (reply, receipt) = mpsc::channel();
+        let mut pending = self.shared.pending.lock();
+        if pending.closed {
+            return Err(WritebackError::new("database is closed"));
+        }
+        self.sender
+            .send(Message::Query {
+                job: Box::new(QueryJob { query, reply }),
+                after_writes: include_writes,
+            })
+            .map_err(WritebackError::new)?;
+        if include_writes {
+            let batch = take_batch(&mut pending);
+            pending.sealed_batches.push_back(batch);
+        }
+        Ok(receipt)
+    }
+
     pub fn ensure_open(&self) -> Result<()> {
         if self.shared.pending.lock().closed {
             Err(WritebackError::new("database is closed"))
@@ -331,36 +366,53 @@ impl<B: WriteBatch> WritebackClient<B> {
     }
 }
 
+fn take_batch<B: WriteBatch>(pending: &mut Pending<B>) -> B {
+    pending.operations = 0;
+    pending.first_dirty = None;
+    std::mem::take(&mut pending.batch)
+}
+
+fn write_batch<B: WriteBatch>(connection: &mut LazyConnection, batch: B) -> Result<()> {
+    let result = connection
+        .get()
+        .and_then(|connection| batch.write(connection));
+    if let Err(error) = &result {
+        tracing::warn!(%error, batch = std::any::type_name::<B>(), "SQLite persistence batch failed; the batch will not be retried");
+    }
+    result
+}
+
 async fn commit<B: WriteBatch>(
     connection: LazyConnection,
     shared: &Shared<B>,
     runtime: &RuntimeHandle,
+    flush: bool,
 ) -> Result<LazyConnection> {
     let batch = {
         let mut pending = shared.pending.lock();
-        if pending.batch.is_empty() {
-            return Ok(connection);
+        match pending.sealed_batches.front_mut() {
+            // A flush already in the mailbox may commit the earlier
+            // edits, while the subsequent snapshot still fences newer ones.
+            Some(batch) if flush => std::mem::take(batch),
+            Some(_) => return Ok(connection),
+            None => take_batch(&mut pending),
         }
-        pending.operations = 0;
-        pending.first_dirty = None;
-        std::mem::take(&mut pending.batch)
     };
+    if batch.is_empty() {
+        return Ok(connection);
+    }
     let (connection, result) = runtime
         .blocking(move || {
             let mut connection = connection;
-            let result = connection
-                .get()
-                .and_then(|connection| batch.write(connection));
+            let result = write_batch(&mut connection, batch);
             (connection, result)
         })
         .await
         .map_err(WritebackError::new)?;
-    if let Err(error) = &result {
-        tracing::warn!(%error, batch = std::any::type_name::<B>(), "SQLite persistence batch failed; the batch will not be retried");
-    }
     shared.pending.lock().failure = result.err();
     Ok(connection)
 }
+
 async fn run<B: WriteBatch>(
     mut connection: LazyConnection,
     mut receiver: async_mpsc::UnboundedReceiver<Message>,
@@ -371,7 +423,9 @@ async fn run<B: WriteBatch>(
     loop {
         let deadline = {
             let pending = shared.pending.lock();
-            if policy
+            if !pending.sealed_batches.is_empty() {
+                None
+            } else if policy
                 .early_commit_operations
                 .is_some_and(|limit| pending.operations >= limit)
             {
@@ -382,19 +436,37 @@ async fn run<B: WriteBatch>(
         };
         tokio::select! {
             message = receiver.recv() => match message {
-                Some(Message::Query(query)) => {
-                    connection = runtime.blocking(move || { query.run(&mut connection); connection }).await.map_err(WritebackError::new)?;
-                    if let Some(error) = connection.failure() {
-                        shared.pending.lock().failure = Some(error);
+                Some(Message::Query { job, after_writes }) => {
+                    let (accepted_writes, prior) = {
+                        let mut pending = shared.pending.lock();
+                        let accepted_writes = after_writes.then(|| {
+                            pending.sealed_batches.pop_front().expect("query has a sealed batch")
+                        });
+                        (accepted_writes, pending.failure.clone().map_or(Ok(()), Err))
+                    };
+                    let (returned, result) = runtime.blocking(move || {
+                        let persistence = match accepted_writes {
+                            Some(batch) if !batch.is_empty() => write_batch(&mut connection, batch),
+                            Some(_) => prior,
+                            None => Ok(()),
+                        };
+                        job.run(&mut connection, persistence.clone());
+                        let result = persistence.and_then(|()| connection.failure().map_or(Ok(()), Err));
+                        (connection, result)
+                    }).await.map_err(WritebackError::new)?;
+                    connection = returned;
+                    let mut pending = shared.pending.lock();
+                    if after_writes || result.is_err() {
+                        pending.failure = result.err();
                     }
                 }
-                Some(Message::Flush {reply}) => {
-                    connection = commit(connection, &shared, &runtime).await?;
+                Some(Message::Flush { reply }) => {
+                    connection = commit(connection, &shared, &runtime, true).await?;
                     let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
                     let _ = reply.send(result);
                 }
                 Some(Message::Close) | None => {
-                    connection = commit(connection, &shared, &runtime).await?;
+                    connection = commit(connection, &shared, &runtime, false).await?;
                     let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
                     let closed = runtime.blocking(move || connection.close()).await.map_err(WritebackError::new)?;
                     return result.and(closed);
@@ -406,7 +478,7 @@ async fn run<B: WriteBatch>(
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
-            } => { connection = commit(connection, &shared, &runtime).await?; }
+            } => { connection = commit(connection, &shared, &runtime, false).await?; }
         }
     }
 }

@@ -6091,6 +6091,7 @@ dependencies = [
  "parking_lot",
  "rusqlite",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

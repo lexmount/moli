@@ -376,6 +376,7 @@ fn virtual_client(
             first_dirty: None,
             failure: None,
             closed: false,
+            sealed_batches: VecDeque::new(),
         }),
         changed: Notify::new(),
     });
@@ -449,7 +450,7 @@ async fn early_commit_counts_accepted_operations_even_when_the_same_key_is_coale
 
 struct Barrier(oneshot::Sender<()>);
 impl Query for Barrier {
-    fn run(self: Box<Self>, _: &mut LazyConnection) {
+    fn run(self: Box<Self>, _: &mut LazyConnection, _: Result<()>) {
         let _ = self.0.send(());
     }
 }
@@ -457,7 +458,10 @@ async fn barrier(client: &WritebackClient<Batch>) {
     let (tx, rx) = oneshot::channel();
     client
         .sender
-        .send(Message::Query(Box::new(Barrier(tx))))
+        .send(Message::Query {
+            job: Box::new(Barrier(tx)),
+            after_writes: false,
+        })
         .unwrap();
     rx.await.unwrap();
 }
@@ -577,4 +581,49 @@ async fn closing_after_a_discarded_failure_reports_it_without_replaying_the_batc
     assert!(task.await.unwrap().is_err());
     assert_eq!(control.attempts.load(Ordering::Acquire), 1);
     awake.abort();
+}
+
+#[test]
+fn ordered_query_seals_only_preceding_edits_even_when_an_earlier_query_is_blocked() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new().unwrap();
+    let owner = owner(&runtime, root.path().join("snapshot-order.sqlite"));
+    let client = owner.client();
+    let control = Arc::new(Control::default());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blocked = client
+        .submit(false, move |_| {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    client.record(Batch::put(1, 10, &control)).unwrap();
+    let snapshot = client
+        .submit_after_writes(|connection| {
+            Ok(
+                connection.query_row("SELECT value FROM data WHERE key=1", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            )
+        })
+        .unwrap();
+    client.record(Batch::put(1, 20, &control)).unwrap();
+    release_tx.send(()).unwrap();
+    blocked
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshot
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap(),
+        10
+    );
+    client.flush().unwrap();
+    assert_eq!(value(&client, 1), 20);
 }

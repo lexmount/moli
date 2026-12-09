@@ -1,4 +1,4 @@
-use super::store::{WebStorageMutationError, WebStorageStore};
+use super::store::{WebStorageAreaKind, WebStorageMutationError, WebStorageStore};
 use super::*;
 use crate::document_runtime::DomHandle;
 use crate::util::{get_private_value, set_private_value};
@@ -172,18 +172,6 @@ pub(super) fn with_storage_store<'s, R>(
     let owner = storage_owner(scope, storage);
     let (_, area_key, host_ptr) = current_storage_host_for_owner(scope, owner)?;
     let host = unsafe { &mut *host_ptr };
-    if !is_session {
-        let dispatch_scope = match owner {
-            WebStorageOwner::ActiveDocument => OwnerDispatchScope::Top,
-            WebStorageOwner::Child(handle) => OwnerDispatchScope::Child(handle),
-            WebStorageOwner::LightweightPopup(id) => OwnerDispatchScope::LightweightPopup(id),
-        };
-        let window_owner = host.current_window_execution_context_owner(dispatch_scope)?;
-        if let Err(error) = host.ensure_local_storage_area(window_owner, &area_key) {
-            throw_storage_persistence_error(scope, &error.to_string());
-            return None;
-        }
-    }
     let store = if is_session {
         match owner {
             WebStorageOwner::ActiveDocument | WebStorageOwner::Child(_) => {
@@ -196,6 +184,21 @@ pub(super) fn with_storage_store<'s, R>(
     } else {
         host.web_storage_store()
     };
+    let dispatch_scope = match owner {
+        WebStorageOwner::ActiveDocument => OwnerDispatchScope::Top,
+        WebStorageOwner::Child(handle) => OwnerDispatchScope::Child(handle),
+        WebStorageOwner::LightweightPopup(id) => OwnerDispatchScope::LightweightPopup(id),
+    };
+    let window_owner = host.current_window_execution_context_owner(dispatch_scope)?;
+    let kind = if is_session {
+        WebStorageAreaKind::Session
+    } else {
+        WebStorageAreaKind::Local
+    };
+    if let Err(error) = host.ensure_web_storage_area(window_owner, kind, &store, &area_key) {
+        throw_storage_persistence_error(scope, &error.to_string());
+        return None;
+    }
     Some(f(&store, &area_key))
 }
 
