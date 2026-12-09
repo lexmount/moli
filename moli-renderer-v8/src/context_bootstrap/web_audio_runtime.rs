@@ -16,7 +16,10 @@ mod offline_context;
 #[cfg(feature = "audio-ext")]
 pub(super) mod realtime;
 pub(crate) mod realtime_context;
+mod worklet_node;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
+pub(in crate::context_bootstrap) use worklet_node::build_template as build_audio_worklet_node_constructor_template;
+pub(crate) use worklet_node::install_registration as install_audio_worklet_registration;
 
 const AUDIO_CONTEXT_MODULES_SLOT: &str = "__moliAudioContextModules";
 const AUDIO_CONTEXT_MODULE_LIST_SLOT: &str = "__moliAudioContextModuleList";
@@ -59,13 +62,6 @@ struct AudioWorkletObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::AudioWorkletNode)]
-struct AudioWorkletNodeObjectDeclaration<'scope> {
-    #[webapi(data_property)]
-    port: v8::Local<'scope, v8::Object>,
-}
-
-#[derive(WebApiObject)]
 #[webapi(plain)]
 struct AudioWorkletModuleStateDeclaration<'scope> {
     #[webapi(slot = AUDIO_WORKLET_MODULE_CONTEXT_SLOT)]
@@ -100,14 +96,6 @@ struct AudioWorkletWorkerOptionsDeclaration {
     #[webapi(data_property = "type")]
     kind: &'static str,
     credentials: &'static str,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain, data_properties, enumerable)]
-struct AudioWorkletProcessorConstructMessageDeclaration<'scope> {
-    #[webapi(data_property = "__moliAudioWorkletType")]
-    message_type: &'static str,
-    name: v8::Local<'scope, v8::String>,
 }
 
 #[derive(WebApiObject)]
@@ -146,25 +134,6 @@ struct AudioContextTemplateDeclaration {
     resume: (),
     #[webapi(method = "createMediaElementSource", length = 1, resolved_callback = moli_webapi::web_audio::media_element_source::create)]
     create_media_element_source: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(
-    interface = web_api_interfaces::AudioWorkletNode,
-    constructor_callback = audio_worklet_node_constructor_callback,
-    constructor_length = 2,
-    enumerable
-)]
-struct AudioWorkletNodeTemplateDeclaration {
-    #[webapi(
-        accessor_property = "onprocessorerror",
-        getter = simple_event_target_handler_getter_callback,
-        setter = simple_event_target_handler_setter_callback,
-        data = v8str(scope, "onprocessorerror"),
-        setter_data = v8str(scope, "onprocessorerror"),
-        enumerable
-    )]
-    onprocessorerror: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -232,12 +201,6 @@ pub(in crate::context_bootstrap) fn build_audio_context_constructor_template<'s>
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
     AudioContextTemplateDeclaration::build(scope)
-}
-
-pub(in crate::context_bootstrap) fn build_audio_worklet_node_constructor_template<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-) -> v8::Local<'s, v8::FunctionTemplate> {
-    AudioWorkletNodeTemplateDeclaration::build(scope)
 }
 
 pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
@@ -505,6 +468,7 @@ fn audio_worklet_add_module_callback<'s>(
     }
     let Some(worker) = create_audio_worklet_module_worker(
         scope,
+        context,
         module_url.as_str(),
         parsed.options.credentials.0.into(),
     ) else {
@@ -569,20 +533,7 @@ fn audio_worklet_worker_message_callback<'s>(
     };
     match message_type.as_str() {
         "processor-registered" => {
-            let Some(name) = object_string_property(scope, message, "name") else {
-                return;
-            };
-            let Some(context) =
-                web_audio_object_slot(scope, module_state, AUDIO_WORKLET_MODULE_CONTEXT_SLOT)
-            else {
-                return;
-            };
-            let Some(processors) =
-                web_audio_object_slot(scope, context, AUDIO_CONTEXT_PROCESSORS_SLOT)
-            else {
-                return;
-            };
-            let _ = map_set_object(scope, processors, &name, module_state);
+            let _ = worklet_node::receive_registration(scope, module_state, message);
         }
         "module-loaded" => settle_audio_worklet_module(scope, module_state, Ok(())),
         "processor-error" => {
@@ -616,80 +567,6 @@ fn audio_worklet_worker_error_callback<'s>(
     // This internal worker failure is reported through addModule's Promise.
     // Cancel the handled error instead of reporting it again on Window.
     rv.set_bool(false);
-}
-
-fn audio_worklet_node_constructor_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if !args.is_construct_call() {
-        throw_type_error(
-            scope,
-            "Failed to construct 'AudioWorkletNode': Please use the 'new' operator.",
-        );
-        return;
-    }
-    let Ok(context) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        throw_type_error(scope, "AudioWorkletNode requires an AudioContext.");
-        return;
-    };
-    let Some(processors) = web_audio_object_slot(scope, context, AUDIO_CONTEXT_PROCESSORS_SLOT)
-    else {
-        throw_type_error(scope, "AudioWorkletNode requires an AudioContext.");
-        return;
-    };
-    let name = args
-        .get(1)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let Some(module_state) = map_get_object(scope, processors, &name) else {
-        let error = new_dom_exception_value(
-            scope,
-            "The processor name is not registered.",
-            "InvalidStateError",
-        );
-        scope.throw_exception(error);
-        return;
-    };
-    if !audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_LOADED_SLOT) {
-        let error = new_dom_exception_value(
-            scope,
-            "The processor name is not registered.",
-            "InvalidStateError",
-        );
-        scope.throw_exception(error);
-        return;
-    }
-    let Some((port1, port2)) = new_message_channel_ports(scope) else {
-        rv.set_undefined();
-        return;
-    };
-
-    let node = args.this();
-    AudioWorkletNodeObjectDeclaration::new(port1)
-        .initialize(scope, node)
-        .expect("AudioWorkletNode declaration should initialize object");
-    graph::initialize_node(scope, node, context);
-    if let Some(worker) =
-        web_audio_object_slot(scope, module_state, AUDIO_WORKLET_MODULE_WORKER_SLOT)
-    {
-        let name_value = v8_string(scope, &name).unwrap_or_else(|| v8::String::empty(scope));
-        let message =
-            AudioWorkletProcessorConstructMessageDeclaration::new("construct", name_value)
-                .bind(scope)
-                .expect("AudioWorklet processor construct message declaration should bind");
-        let transfer = v8::Array::new(scope, 1);
-        let _ = transfer.set_index(scope, 0, port2.into());
-        let _ = call_object_method(
-            scope,
-            worker,
-            "postMessage",
-            &[message.into(), transfer.into()],
-        );
-    }
-    rv.set(node.into());
 }
 
 fn resolved_undefined_promise<'s>(
@@ -762,10 +639,23 @@ fn resolve_audio_worklet_module_url(
 
 fn create_audio_worklet_module_worker<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     module_url: &str,
     credentials: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let worker_source = audio_worklet_worker_bootstrap_source(module_url);
+    let (time, frame) = worklet_node::clock(scope, context);
+    let sample_rate = audio_context_sample_rate(scope, context);
+    let render_quantum = offline_context::render_quantum(scope, context);
+    let module_url_literal = serde_json::to_string(module_url).expect("worklet module URL");
+    let bootstrap = include_str!("web_audio_runtime/worklet_bootstrap.js");
+    let worker_source = format!(
+        "const workletModuleURL = {module_url_literal};
+const workletSampleRate = {sample_rate};
+const workletRenderQuantum = {render_quantum};
+let workletTime = {time};
+let workletFrame = {frame};
+{bootstrap}"
+    );
     let blob = create_text_javascript_blob(scope, &worker_source)?;
     let object_url = create_object_url(scope, blob)?;
     let worker = construct_module_worker(scope, object_url, credentials, module_url);
@@ -837,83 +727,6 @@ fn construct_module_worker<'s>(
         native_module_url.into(),
     );
     worker_constructor.new_instance(scope, &[script_url, options.into()])
-}
-
-fn audio_worklet_worker_bootstrap_source(module_url: &str) -> String {
-    let module_url_literal =
-        serde_json::to_string(module_url).unwrap_or_else(|_| "\"about:blank\"".to_owned());
-    format!(
-        r#"
-const processors = new Map();
-const liveProcessors = [];
-const registerProcessorEntry = processors.set.bind(processors);
-const lookupProcessorEntry = processors.get.bind(processors);
-const retainLiveProcessor = liveProcessors.push.bind(liveProcessors);
-const AudioWorkletTypeError = TypeError;
-const stringifyAudioWorkletError = String;
-let currentAudioWorkletPort = null;
-class AudioWorkletProcessor {{
-  constructor() {{
-    this.port = currentAudioWorkletPort;
-  }}
-}}
-Object.defineProperty(globalThis, "AudioWorkletProcessor", {{
-  value: AudioWorkletProcessor,
-  configurable: true,
-  writable: true
-}});
-Object.defineProperty(globalThis, "registerProcessor", {{
-  value(name, processorCtor) {{
-    if (typeof name !== "string" || name === "") {{
-      throw new AudioWorkletTypeError("AudioWorklet processor name must be a non-empty string.");
-    }}
-    if (typeof processorCtor !== "function") {{
-      throw new AudioWorkletTypeError("AudioWorklet processor constructor must be a function.");
-    }}
-    registerProcessorEntry(name, processorCtor);
-    postMessage({{ __moliAudioWorkletType: "processor-registered", name }});
-  }},
-  configurable: true,
-  writable: true
-}});
-onmessage = (event) => {{
-  const message = event.data || {{}};
-  if (message.__moliAudioWorkletType !== "construct") {{
-    return;
-  }}
-  const Processor = lookupProcessorEntry(message.name);
-  const port = event.ports && event.ports[0];
-  if (!Processor || !port) {{
-    postMessage({{
-      __moliAudioWorkletType: "processor-error",
-      name: message.name,
-      message: "AudioWorklet processor is not registered."
-    }});
-    return;
-  }}
-  const previousAudioWorkletPort = currentAudioWorkletPort;
-  try {{
-    currentAudioWorkletPort = port;
-    const processor = new Processor();
-    retainLiveProcessor(processor);
-    if (typeof port.start === "function") {{
-      port.start();
-    }}
-    postMessage({{ __moliAudioWorkletType: "processor-constructed", name: message.name }});
-  }} catch (error) {{
-    postMessage({{
-      __moliAudioWorkletType: "processor-error",
-      name: message.name,
-      message: stringifyAudioWorkletError(error && error.message || error)
-    }});
-  }} finally {{
-    currentAudioWorkletPort = previousAudioWorkletPort;
-  }}
-}};
-await import({module_url_literal});
-postMessage({{ __moliAudioWorkletType: "module-loaded", url: {module_url_literal} }});
-"#
-    )
 }
 
 fn new_message_channel_ports<'s>(

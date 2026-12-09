@@ -32,6 +32,7 @@ pub mod param_nodes;
 pub mod periodic_wave;
 pub mod source;
 pub mod wave_shaper;
+pub mod worklet_param_map;
 
 use audio_param::{audio_param, detune_param};
 pub const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
@@ -295,6 +296,7 @@ pub fn install<'s>(
         "OscillatorNode" => oscillator::install(scope, template),
         "PannerNode" => panner::install(scope, template),
         "AudioParam" => audio_param::install(scope, template),
+        "AudioParamMap" => worklet_param_map::install(scope, template.prototype_template(scope)),
         "AudioListener" => listener::install(scope, template),
         "BiquadFilterNode" => biquad::install(scope, template),
         "GainNode" => gain::install(scope, template),

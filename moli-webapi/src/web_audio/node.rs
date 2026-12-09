@@ -9,12 +9,13 @@ const CHANNEL_MODE: &str = "__moliAudioNodeChannelMode";
 const INTERPRETATION: &str = "__moliAudioNodeChannelInterpretation";
 
 #[derive(Default, webidl::WebIdlDictionary)]
-#[webidl(prefix = "AudioNodeOptions")]
+#[webidl(prefix = "AudioNodeOptions", snapshot)]
 pub struct AudioNodeOptions {
+    #[webidl(snapshot_default = v8::Integer::new_from_unsigned(scope, 2).into())]
     channel_count: Option<u32>,
-    #[webidl(converter = "enum")]
+    #[webidl(converter = "enum", snapshot_default = v8str(scope, "max").into())]
     channel_count_mode: Option<ChannelCountMode>,
-    #[webidl(converter = "enum")]
+    #[webidl(converter = "enum", snapshot_default = v8str(scope, "speakers").into())]
     channel_interpretation: Option<ChannelInterpretation>,
 }
 
@@ -89,7 +90,7 @@ pub fn install<'s>(
     }
 }
 
-fn set_port_counts<'s>(
+pub fn set_port_counts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
     inputs: u32,
