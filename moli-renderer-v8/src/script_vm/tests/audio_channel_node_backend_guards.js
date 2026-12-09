@@ -99,15 +99,16 @@
     assert(rendered.getChannelData(0).every(sample => sample === 1), 'constant stays in the first channel');
     assert(rendered.getChannelData(1).every((sample, frame) => sample === (frame < quantum || frame >= 2 * quantum ? 1 : 0)), 'the zero-valued source still makes the merger active');
   });
-  await check('channel routing rejects an unsupported custom oscillator', async () => {
+  await check('active channel routing rejects an unsupported worklet', async () => {
     const context = new OfflineAudioContext(1, 32, 8000);
-    const source = context.createOscillator(), merger = context.createChannelMerger(1);
-    source.setPeriodicWave(context.createPeriodicWave([0, 0], [0, 1]));
+    await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
+    const worklet = new AudioWorkletNode(context, 'offline-pcm');
+    const source = bufferSource(context, [1]), merger = context.createChannelMerger(1);
     const analyser = context.createAnalyser();
-    source.connect(merger).connect(analyser).connect(context.destination);
+    source.connect(merger).connect(worklet).connect(analyser).connect(context.destination);
     source.start();
     let error; try { await context.startRendering(); } catch (value) { error = value; }
-    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported source rejects rendering');
+    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported node rejects active input');
     assert(context.state === 'suspended', 'failure preserves the rendering state');
     const bins = new Float32Array(analyser.frequencyBinCount);
     analyser.getFloatFrequencyData(bins);

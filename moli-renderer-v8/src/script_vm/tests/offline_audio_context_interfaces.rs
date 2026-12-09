@@ -1,5 +1,100 @@
 use super::*;
 
+#[tokio::test]
+async fn registered_offline_rendering_uses_the_original_graph_and_clock() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://bindings.test/", &loader);
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(1, 270, 8192);
+        const source = audio.createBufferSource();
+        const data = audio.createBuffer(1, 270, 8192);
+        data.getChannelData(0).fill(0.25);
+        source.buffer = data;
+        source.connect(audio.destination);
+        source.start();
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (view.length !== 270) return 'length';
+        globalThis.done = 'pending';
+        view.startRendering().then(buffer => {
+            done = [buffer.length, buffer.sampleRate, buffer.getChannelData(0)[269],
+                audio.currentTime === 384 / 8192, audio.state].join(':');
+        }, error => { done = String(error); });
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.done !== 'pending')",
+        "true",
+        "registered_offline_rendering_uses_the_original_graph_and_clock",
+    )
+    .await;
+    assert_eq!(vm.eval("done").unwrap(), "270:8192:0.25:true:closed");
+}
+
+#[test]
+fn registered_audio_contexts_keep_their_rates_destinations_and_quantum() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.a = new OfflineAudioContext(1, 256, 8192);
+        globalThis.b = new OfflineAudioContext(2, 128, 48000);
+        globalThis.audioView = new Proxy(a, {});
+        void (globalThis.stereoView = new Proxy(b, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["audioView", "stereoView"]);
+    let result = vm.eval(r###"(() => {
+        if (audioView.sampleRate !== 8192 || stereoView.sampleRate !== 48000) return 'rates';
+        if (audioView.destination !== a.destination || stereoView.destination !== b.destination) return 'destination';
+        if (audioView.destination.context !== a || stereoView.destination.context !== b) return 'context';
+        if (audioView.renderQuantumSize !== 128 || audioView.renderQuantumSize !== a.renderQuantumSize) return 'quantum';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn registered_audio_context_close_only_transitions_the_owner() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new AudioContext();
+        globalThis.other = new AudioContext();
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        globalThis.result = 'pending';
+        view.close().then(() => {
+            result = [audio.state, view.state, other.state !== 'closed'].join(':');
+            other.close();
+        }, error => { result = error.name; });
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("result").unwrap(), "closed:closed:true");
+}
+
 #[test]
 fn bounded_offline_audio_constructors_convert_overloads_and_render_size_in_each_realm() {
     let mut vm = new_storage_page_task_executor_test_vm("https://offline-constructor.test/");
@@ -53,47 +148,11 @@ globalThis.offlineRetirementResult = 'pending';
     );
 }
 
-#[test]
-fn registered_offline_rendering_uses_the_original_graph_and_clock() {
-    let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.audio = new OfflineAudioContext(1, 270, 8192);
-        const source = audio.createBufferSource();
-        const data = audio.createBuffer(1, 270, 8192);
-        data.getChannelData(0).fill(0.25);
-        source.buffer = data;
-        source.connect(audio.destination);
-        source.start();
-        void (globalThis.view = new Proxy(audio, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (view.length !== 270) return 'length';
-        globalThis.done = 'pending';
-        view.startRendering().then(buffer => {
-            done = [buffer.length, buffer.sampleRate, buffer.getChannelData(0)[269],
-                audio.currentTime === 384 / 8192, audio.state].join(':');
-        }, error => { done = String(error); });
-        return 'ok';
-    })()"###,
-        )
-        .unwrap();
-    assert_eq!(result, "ok");
-    assert_eq!(vm.eval("done").unwrap(), "270:8192:0.25:true:closed");
-}
-
-#[test]
-fn base_audio_context_getters_report_the_whole_last_render_quantum() {
-    let mut vm = new_storage_test_vm("https://audio-context-clock.test/");
-    vm.exec(
-        r#"
-        globalThis.renderResult = 'pending';
-        (async () => {
+#[tokio::test]
+async fn base_audio_context_getters_report_the_whole_last_render_quantum() {
+    assert_audio_render_fixture(
+        "https://audio-context-clock.test/",
+        r#"(async () => {
             const proto = BaseAudioContext.prototype;
             const time = Object.getOwnPropertyDescriptor(proto, 'currentTime');
             const state = Object.getOwnPropertyDescriptor(proto, 'state');
@@ -116,36 +175,10 @@ fn base_audio_context_getters_report_the_whole_last_render_quantum() {
             await real.close();
             if (state.get.call(real) !== 'closed' || typeof time.get.call(real) !== 'number')
                 return 'realtime close';
-            return 'ok';
-        })().then(value => renderResult = value, error => renderResult = String(error));
-        "#,
-        None,
+            return true;
+        })()"#,
     )
-    .unwrap();
-    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
-}
-
-#[test]
-fn registered_audio_contexts_keep_their_rates_destinations_and_quantum() {
-    let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.a = new OfflineAudioContext(1, 256, 8192);
-        globalThis.b = new OfflineAudioContext(2, 128, 48000);
-        globalThis.audioView = new Proxy(a, {});
-        void (globalThis.stereoView = new Proxy(b, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["audioView", "stereoView"]);
-    let result = vm.eval(r###"(() => {
-        if (audioView.sampleRate !== 8192 || stereoView.sampleRate !== 48000) return 'rates';
-        if (audioView.destination !== a.destination || stereoView.destination !== b.destination) return 'destination';
-        if (audioView.destination.context !== a || stereoView.destination.context !== b) return 'context';
-        if (audioView.renderQuantumSize !== 128 || audioView.renderQuantumSize !== a.renderQuantumSize) return 'quantum';
-        return 'ok';
-    })()"###).unwrap();
-    assert_eq!(result, "ok");
+    .await;
 }
 
 #[test]
@@ -176,44 +209,11 @@ fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
     assert_eq!(result, "ok");
 }
 
-#[test]
-fn registered_audio_context_close_only_transitions_the_owner() {
-    let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.audio = new AudioContext();
-        globalThis.other = new AudioContext();
-        void (globalThis.view = new Proxy(audio, {}));
-    "###,
+#[tokio::test]
+async fn offline_audio_suspends_at_quantum_boundaries_and_continues_the_same_render() {
+    assert_audio_render_fixture(
+        "https://offline-suspension.test/",
+        include_str!("offline_audio_suspend.js"),
     )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        globalThis.result = 'pending';
-        view.close().then(() => {
-            result = [audio.state, view.state, other.state !== 'closed'].join(':');
-            other.close();
-        }, error => { result = error.name; });
-        return 'ok';
-    })()"###,
-        )
-        .unwrap();
-    assert_eq!(result, "ok");
-    assert_eq!(vm.eval("result").unwrap(), "closed:closed:true");
-}
-
-#[test]
-fn offline_audio_suspends_at_quantum_boundaries_and_continues_the_same_render() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://offline-suspension.test/");
-    vm.eval(&format!(
-        "({}).then(() => globalThis.suspendResult = 'pass', error => globalThis.suspendResult = String(error));",
-        include_str!("offline_audio_suspend.js")
-    ))
-    .unwrap();
-    assert_eq!(
-        vm.eval_after_selected_page_tasks("suspendResult").unwrap(),
-        "pass"
-    );
+    .await;
 }
