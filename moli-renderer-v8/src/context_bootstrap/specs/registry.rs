@@ -200,7 +200,7 @@ const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::PannerNode::DESCRIPTOR,
-        kind: ConstructorKind::Shell { length: 1 },
+        kind: ConstructorKind::PannerNode,
     },
     ConstructorSpec {
         interface: web_api_interfaces::ScriptProcessorNode::DESCRIPTOR,

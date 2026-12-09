@@ -20,7 +20,7 @@ pub struct PannerSettings {
 
 pub struct Panner {
     // Source position and orientation, then listener position, forward, and up.
-    parameters: [Param; 15],
+    pub(super) parameters: [Param; 15],
     settings: PannerSettings,
 }
 
