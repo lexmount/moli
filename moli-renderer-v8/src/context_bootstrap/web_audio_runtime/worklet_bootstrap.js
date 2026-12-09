@@ -1,12 +1,13 @@
 const registerProcessorEntry = globalThis.__moliAudioWorkletRegister;
 const lookupProcessorEntry = globalThis.__moliAudioWorkletLookup;
+const send = globalThis.__moliAudioWorkletPublish;
 delete globalThis.__moliAudioWorkletRegister;
 delete globalThis.__moliAudioWorkletLookup;
+delete globalThis.__moliAudioWorkletPublish;
 
 const apply = Reflect.apply;
 const AudioWorkletTypeError = TypeError;
 const stringifyAudioWorkletError = String;
-const send = postMessage.bind(globalThis);
 const liveProcessors = [];
 const retainLiveProcessor = liveProcessors.push.bind(liveProcessors);
 let pendingPort = null;

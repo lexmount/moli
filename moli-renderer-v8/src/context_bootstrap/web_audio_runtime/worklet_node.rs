@@ -338,9 +338,12 @@ pub(crate) fn install_registration<'s>(
         .data(processors.into())
         .build(scope)
         .ok_or_else(|| anyhow::anyhow!("AudioWorklet processor lookup function"))?;
+    let publish = v8::Function::new(scope, publish_worklet_message)
+        .ok_or_else(|| anyhow::anyhow!("AudioWorklet control message function"))?;
     for (name, function) in [
         ("__moliAudioWorkletRegister", register),
         ("__moliAudioWorkletLookup", lookup),
+        ("__moliAudioWorkletPublish", publish),
     ] {
         if global.create_data_property(scope, v8str(scope, name).into(), function.into())
             != Some(true)
@@ -349,6 +352,24 @@ pub(crate) fn install_registration<'s>(
         }
     }
     Ok(())
+}
+
+fn publish_worklet_message<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let Some(state) = crate::worker::get_worker_state(scope) else {
+        return;
+    };
+    if let Some(payload) = structured_serialize_value_for_post_message(
+        scope,
+        args.get(0),
+        None,
+        "AudioWorkletGlobalScope",
+    ) {
+        state.borrow().send_audio_worklet_message(payload);
+    }
 }
 
 fn register_processor<'s>(
