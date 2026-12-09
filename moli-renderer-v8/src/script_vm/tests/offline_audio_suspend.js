@@ -102,7 +102,7 @@
   const laterResult = rejection(failing.suspend(384 / rate));
   const renderResult = rejection(failing.startRendering());
   await suspended;
-  source.connect(failing.createIIRFilter([0.5], [1])).connect(failing.destination);
+  source.connect(new WaveShaperNode(failing, {curve: [-1, 0, 0.5]})).connect(failing.destination);
   assert(await rejection(failing.resume()) === 'NotSupportedError', 'resume reports an unsupported graph');
   assert(await renderResult === 'NotSupportedError' && await laterResult === 'NotSupportedError', 'pending promises settle after failure');
   assert(failing.state === 'closed', 'failed continuation closes the context');
