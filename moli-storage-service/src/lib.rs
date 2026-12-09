@@ -14,16 +14,17 @@ mod opfs_leases;
 mod quota;
 
 pub use buckets::{
+    CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
+    CacheStorageRequest, CacheStorageResponse, CacheStorageResult, CacheStorageWrite,
     DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
     SharedStorageBucketIndexedDbManager, SharedStorageBucketRegistry, SharedStorageBucketStore,
     SqlBucketDeletion, SqlBucketDeletionResult, SqlBucketMaintenance, SqlBucketOperation,
     SqlBucketOperationResult, SqlBucketOperationValue, StorageBucketCacheId,
-    StorageBucketCacheMatch, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
-    StorageBucketCachedRequest, StorageBucketCachedResponse, StorageBucketDurability,
-    StorageBucketIdentity, StorageBucketQuotaOwner, StorageBucketRegistry, StorageBucketStore,
-    StorageBucketUsageSnapshot, complete_storage_bucket_deletion,
-    new_partition_storage_bucket_store, new_shared_sqlite_storage_bucket_store,
-    new_shared_sqlite_storage_bucket_store_with_cache_root,
+    StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
+    StorageBucketCachedResponse, StorageBucketDurability, StorageBucketIdentity,
+    StorageBucketQuotaOwner, StorageBucketRegistry, StorageBucketStore, StorageBucketUsageSnapshot,
+    complete_storage_bucket_deletion, new_partition_storage_bucket_store,
+    new_shared_sqlite_storage_bucket_store, new_shared_sqlite_storage_bucket_store_with_cache_root,
     new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
     new_shared_sqlite_storage_bucket_store_with_storage_service, new_shared_storage_bucket_store,
     new_shared_storage_bucket_store_with_indexed_db_manager,
@@ -62,8 +63,10 @@ pub struct StorageService {
     opfs: opfs_executor::OpfsExecutor,
     maintenance_queue: io_queue::StorageIoQueue,
     quota_queue: io_queue::StorageIoQueue,
+    cache_pending_write_bytes: Arc<std::sync::atomic::AtomicUsize>,
     quota_coordinator: quota::StorageQuotaCoordinator,
-    active_opfs_buckets: Arc<Mutex<HashMap<StorageBucketLocator, Option<f64>>>>,
+    active_buckets:
+        Arc<Mutex<HashMap<StorageBucketId, (StorageBucketIdentity, buckets::BucketRecord)>>>,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
 }
 
@@ -99,8 +102,9 @@ impl StorageService {
             opfs: opfs_executor::OpfsExecutor::new(Opfs::in_memory()),
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
+            cache_pending_write_bytes: Default::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
-            active_opfs_buckets: Default::default(),
+            active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -111,8 +115,9 @@ impl StorageService {
             opfs: opfs_executor::OpfsExecutor::new(Opfs::on_disk(opfs_root)?),
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
+            cache_pending_write_bytes: Default::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
-            active_opfs_buckets: Default::default(),
+            active_buckets: Default::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         }))
     }
@@ -256,15 +261,27 @@ impl StorageService {
     /// Check only buckets already admitted by the metadata owner. The cache
     /// lock never protects SQL or filesystem work.
     pub fn opfs_bucket_is_active(&self, locator: &StorageBucketLocator) -> bool {
-        locator.bucket_id().is_none()
-            || self
-                .active_opfs_buckets
-                .lock()
-                .get(locator)
-                .is_some_and(|expires| {
-                    expires
-                        .is_none_or(|expires| expires > buckets::storage_bucket_current_unix_ms())
-                })
+        match locator {
+            StorageBucketLocator::Default { .. } => true,
+            StorageBucketLocator::Named {
+                storage_key,
+                bucket_id,
+            } => self
+                .active_bucket_record(storage_key, *bucket_id)
+                .is_some_and(|record| record.is_live()),
+        }
+    }
+
+    fn active_bucket_record(
+        &self,
+        storage_key: &str,
+        bucket_id: StorageBucketId,
+    ) -> Option<buckets::BucketRecord> {
+        self.active_buckets
+            .lock()
+            .get(&bucket_id)
+            .filter(|(identity, _)| identity.storage_key() == storage_key)
+            .map(|(_, record)| *record)
     }
 
     /// Materialize and return the virtual root for one bucket.

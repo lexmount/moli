@@ -286,6 +286,7 @@ mod window_lazy_surface;
 mod window_receiver;
 pub(crate) use window_receiver::{is_window_receiver, require_same_origin_window_receiver};
 mod window_runtime;
+pub(crate) use window_runtime::{stage_cache_body_chunk, write_cache_body_chunk};
 
 pub(crate) use form_data_runtime::{
     construct_form_data_entries_for_form, form_data_entries_multipart_body,

@@ -61,7 +61,7 @@ impl BrowserProfileManifest {
                     &paths.root,
                     &paths.service_worker_resources_path,
                 ),
-                cache_storage: disk_backend(&paths.root, &paths.cache_storage_root),
+                cache_storage: sqlite_backend(&paths.root, &paths.storage_buckets_path),
                 opfs: disk_backend(&paths.root, &paths.opfs_root),
                 indexed_db: sqlite_backend(&paths.root, &paths.indexeddb_root),
                 http_cache: disk_backend(&paths.root, &paths.http_cache_root),

@@ -1524,9 +1524,10 @@ async fn browser_profile_dir_persists_storage_bucket_cache_entries() -> Result<(
 
     let profile_paths = BrowserProfilePaths::new(&profile.path);
     assert!(
-        profile_paths.cache_storage_root.exists(),
-        "StorageBucket CacheStorage root should be profile-backed"
+        profile_paths.storage_buckets_path.is_file(),
+        "StorageBucket CacheStorage should use the profile's SQLite database"
     );
+    assert!(!profile_paths.cache_storage_root.exists());
 
     let browser = Browser::new(config)?;
     let mut page = browser.fetch(&page_url).await?;

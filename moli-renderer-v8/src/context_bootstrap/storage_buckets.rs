@@ -3,11 +3,10 @@
 use crate::util::context_host_ptr_from_global_bridge;
 
 pub use moli_storage_service::{
-    IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME, SharedStorageBucketStore, StorageBucketCacheId,
-    StorageBucketCacheMatch, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
-    StorageBucketCachedRequest, StorageBucketCachedResponse, StorageBucketDurability,
-    StorageBucketIdentity, StorageBucketQuotaOwner, StorageBucketStore,
-    new_shared_sqlite_storage_bucket_store, new_shared_sqlite_storage_bucket_store_with_cache_root,
+    SharedStorageBucketStore, StorageBucketCachePutOutcome, StorageBucketCacheQuery,
+    StorageBucketCachedRequest, StorageBucketDurability, StorageBucketIdentity,
+    StorageBucketQuotaOwner, StorageBucketStore, new_shared_sqlite_storage_bucket_store,
+    new_shared_sqlite_storage_bucket_store_with_cache_root,
     new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
     new_shared_sqlite_storage_bucket_store_with_storage_service, new_shared_storage_bucket_store,
     new_shared_storage_bucket_store_with_indexed_db_manager,

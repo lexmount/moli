@@ -438,6 +438,39 @@ fn cancel_registered_opfs_task(
     }
 }
 
+pub(in crate::context_bootstrap) fn dispatch_cache_storage_operation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    client: moli_storage_service::CacheStorageClient,
+    operation: moli_storage_service::CacheStorageOperation,
+) {
+    let Some(registered) = register_opfs_task(scope, resolver, operation.locator(), None, None)
+    else {
+        reject_dom_exception(
+            scope,
+            resolver,
+            "UnknownError",
+            "CacheStorage has no asynchronous owner.",
+        );
+        return;
+    };
+    let (cancellation, sink) = registered.into_parts();
+    if client
+        .dispatch(operation, move |result| {
+            sink.send(OpfsTaskResult::CacheStorage(result))
+        })
+        .is_err()
+    {
+        cancel_registered_opfs_task(scope, cancellation);
+        reject_dom_exception(
+            scope,
+            resolver,
+            "UnknownError",
+            "Could not dispatch the cache operation.",
+        );
+    }
+}
+
 /// Bucket lifecycle operations share the existing exact-owner storage channel.
 /// Cleanup continues if the accepting Window/Worker retires before delivery.
 pub(in crate::context_bootstrap) fn dispatch_storage_bucket_operation<'s>(
@@ -3479,6 +3512,10 @@ pub(crate) fn settle_opfs_task_result<'s>(
     handle_access: Option<&OpfsHandleAccessContext>,
     result: OpfsTaskResult,
 ) {
+    if let OpfsTaskResult::CacheStorage(result) = result {
+        super::window_runtime::settle_cache_storage_result(scope, resolver, result);
+        return;
+    }
     if let OpfsTaskResult::StorageBucket(result) = result {
         // Lifecycle operations use the manager's storage-key authority. A
         // deleted/expired named locator intentionally no longer authorizes IO.
@@ -3494,8 +3531,8 @@ pub(crate) fn settle_opfs_task_result<'s>(
         }
     };
     match result {
-        OpfsTaskResult::StorageBucket(_) => {
-            unreachable!("bucket lifecycle settled before handle authorization")
+        OpfsTaskResult::CacheStorage(_) | OpfsTaskResult::StorageBucket(_) => {
+            unreachable!("bucket and cache operations settled before file handle authorization")
         }
         OpfsTaskResult::CreateSyncAccessHandle { mode, result } => {
             let Some(lease) = take_opfs_owner_result(

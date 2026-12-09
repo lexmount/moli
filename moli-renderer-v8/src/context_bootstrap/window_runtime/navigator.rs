@@ -1,6 +1,9 @@
 use super::*;
 use crate::web_api_interfaces;
-use moli_storage_service::SqlBucketOperation;
+use moli_storage_service::{
+    CacheStorageBucket, CacheStorageOperation, CacheStorageRequest, CacheStorageResponse,
+    SqlBucketOperation,
+};
 use moli_v8_util::reject_promise_with_type_error as reject_type_error;
 use moli_webapi::navigator_options::{
     MidiPermissionDescriptorMembers, PermissionDescriptorMembers,
@@ -18,18 +21,23 @@ use crate::context_bootstrap::navigator_runtime::{
     current_protocol_user_gesture_activation,
 };
 use crate::context_bootstrap::storage_buckets::{
-    IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME, StorageBucketCacheId, StorageBucketCacheMatch,
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
-    StorageBucketCachedResponse, StorageBucketDurability, StorageBucketIdentity,
-    complete_storage_bucket_deletion_for_context, current_storage_bucket_storage_key,
-    current_storage_bucket_store, storage_bucket_origin_allows_storage,
-    storage_bucket_quota_owner_for_locator, with_storage_bucket_store_entry,
+    StorageBucketDurability, StorageBucketIdentity, complete_storage_bucket_deletion_for_context,
+    current_storage_bucket_storage_key, current_storage_bucket_store,
+    storage_bucket_origin_allows_storage, with_storage_bucket_store_entry,
 };
 use crate::document_runtime::DomHandle;
 use crate::util::{get_private_value, set_private_value};
 use crate::webidl;
 
 mod bucket_maintenance;
+mod cache_runtime;
+pub(in crate::context_bootstrap) use cache_runtime::settle_cache_storage_result;
+use cache_runtime::{
+    build_cache_storage_object, cache_handle, cache_storage_bucket, dispatch_cache_operation,
+    set_cache_many_responses, write_cache_response,
+};
+pub(crate) use cache_runtime::{stage_cache_body_chunk, write_cache_body_chunk};
 mod legacy_storage_quota;
 pub(in crate::context_bootstrap) use bucket_maintenance::settle_storage_bucket_operation;
 use bucket_maintenance::{dispatch_sql_bucket_operation, dispatch_sql_expired_bucket_cleanup};
@@ -49,24 +57,7 @@ const STORAGE_BUCKET_ID_SLOT: &str = "__moliStorageBucketId";
 const STORAGE_BUCKET_NAME_SLOT: &str = "__moliStorageBucketName";
 const STORAGE_BUCKET_ORIGIN_SLOT: &str = "__moliStorageBucketOrigin";
 const STORAGE_BUCKET_STORAGE_KEY_SLOT: &str = "__moliStorageBucketStorageKey";
-const STORAGE_BUCKET_CACHE_NAME_SLOT: &str = "__moliStorageBucketCacheName";
-const STORAGE_BUCKET_CACHE_ID_SLOT: &str = "__moliStorageBucketCacheId";
 const GLOBAL_CACHE_STORAGE_SLOT: &str = "__moliGlobalCacheStorage";
-const STORAGE_BUCKET_CACHE_PUT_RESOLVER_SLOT: &str = "__moliStorageBucketCachePutResolver";
-const STORAGE_BUCKET_CACHE_PUT_BUCKET_ORIGIN_SLOT: &str = "__moliStorageBucketCachePutBucketOrigin";
-const STORAGE_BUCKET_CACHE_PUT_BUCKET_NAME_SLOT: &str = "__moliStorageBucketCachePutBucketName";
-const STORAGE_BUCKET_CACHE_PUT_BUCKET_ID_SLOT: &str = "__moliStorageBucketCachePutBucketId";
-const STORAGE_BUCKET_CACHE_PUT_BUCKET_STORAGE_KEY_SLOT: &str =
-    "__moliStorageBucketCachePutBucketStorageKey";
-const STORAGE_BUCKET_CACHE_PUT_CACHE_NAME_SLOT: &str = "__moliStorageBucketCachePutCacheName";
-const STORAGE_BUCKET_CACHE_PUT_CACHE_ID_SLOT: &str = "__moliStorageBucketCachePutCacheId";
-const STORAGE_BUCKET_CACHE_PUT_REQUEST_KEY_SLOT: &str = "__moliStorageBucketCachePutRequestKey";
-const STORAGE_BUCKET_CACHE_PUT_REQUEST_METHOD_SLOT: &str =
-    "__moliStorageBucketCachePutRequestMethod";
-const STORAGE_BUCKET_CACHE_PUT_REQUEST_HEADERS_SLOT: &str =
-    "__moliStorageBucketCachePutRequestHeaders";
-const STORAGE_BUCKET_CACHE_PUT_RESPONSE_HEAD_SLOT: &str = "__moliStorageBucketCachePutResponseHead";
-
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CacheStorage)]
 struct StorageBucketCacheStorageObjectDeclaration<'scope> {
@@ -121,10 +112,6 @@ struct CacheStoragePrototypeDeclaration {
 struct StorageBucketCacheObjectDeclaration<'scope> {
     #[webapi(prototype)]
     prototype: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = STORAGE_BUCKET_CACHE_NAME_SLOT)]
-    cache_name: String,
-    #[webapi(slot = STORAGE_BUCKET_CACHE_ID_SLOT)]
-    cache_id: String,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -198,13 +185,6 @@ struct StorageBucketHandle {
 }
 
 #[derive(Debug)]
-struct StorageBucketCacheHandle {
-    bucket: StorageBucketHandle,
-    cache_name: String,
-    cache_id: StorageBucketCacheId,
-}
-
-#[derive(Debug)]
 struct CacheRequestInfo {
     url: String,
     method: String,
@@ -270,51 +250,6 @@ struct CachePutArgs<'s> {
     request: CacheRequestInput<'s>,
     #[webidl(required, interface = web_api_interfaces::Response)]
     response: v8::Local<'s, v8::Object>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct StorageBucketCachePutPendingDataDeclaration<'scope> {
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_RESOLVER_SLOT)]
-    resolver: v8::Local<'scope, v8::PromiseResolver>,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_BUCKET_ORIGIN_SLOT)]
-    bucket_origin: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_BUCKET_NAME_SLOT)]
-    bucket_name: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_BUCKET_ID_SLOT)]
-    bucket_id: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_BUCKET_STORAGE_KEY_SLOT)]
-    bucket_storage_key: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_CACHE_NAME_SLOT)]
-    cache_name: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_CACHE_ID_SLOT)]
-    cache_id: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_REQUEST_KEY_SLOT)]
-    request_key: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_REQUEST_METHOD_SLOT)]
-    request_method: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_REQUEST_HEADERS_SLOT)]
-    request_headers_json: String,
-
-    #[webapi(slot = STORAGE_BUCKET_CACHE_PUT_RESPONSE_HEAD_SLOT)]
-    response_head_json: String,
-}
-
-enum StorageBucketCachedResponseMaterialization<'scope> {
-    Ready(StorageBucketCachedResponse),
-    Pending {
-        head: crate::network_host::MaterializedResponseHead,
-        promise: v8::Local<'scope, v8::Promise>,
-    },
 }
 
 struct StorageManagerOwnerContext {
@@ -513,16 +448,22 @@ pub(in crate::context_bootstrap) fn navigator_storage_estimate_callback<'s>(
     else {
         return;
     };
-    let usage = storage_manager_usage_bytes(scope, &context);
-    let estimate = new_storage_estimate(
-        scope,
-        usage.total,
-        usage.indexed_db,
-        usage.cache_storage,
-        usage.opfs,
-        usage.quota,
-    );
-    let _ = resolver.resolve(scope, estimate.into());
+    if current_storage_bucket_store(scope).is_some() {
+        let locator =
+            moli_storage_service::StorageBucketLocator::default_bucket(context.storage_key);
+        dispatch_cache_operation(scope, resolver, CacheStorageOperation::Estimate(locator));
+    } else {
+        let usage = indexed_db_usage_bytes_for_storage_key(scope, &context.storage_key);
+        let estimate = new_storage_estimate(
+            scope,
+            usage,
+            usage,
+            0,
+            0,
+            crate::context_bootstrap::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
+        );
+        let _ = resolver.resolve(scope, estimate.into());
+    }
 }
 
 pub(in crate::context_bootstrap) fn navigator_storage_persisted_callback<'s>(
@@ -655,41 +596,6 @@ fn storage_manager_popup_id<'s>(
     manager: v8::Local<'s, v8::Object>,
 ) -> Option<u64> {
     private_popup_id(scope, manager, STORAGE_MANAGER_POPUP_ID_SLOT)
-}
-
-fn storage_manager_usage_bytes(
-    scope: &mut v8::PinScope<'_, '_>,
-    context: &StorageManagerOwnerContext,
-) -> StorageUsageSnapshot {
-    let locator = moli_storage_service::StorageBucketLocator::default_bucket(&context.storage_key);
-    let bucket_usage = storage_bucket_quota_owner_for_locator(scope, &locator)
-        .and_then(|owner| owner.usage_snapshot().ok());
-    let (quota, indexed_db_usage, cache_storage_usage, opfs_usage) = bucket_usage
-        .map(|usage| {
-            (
-                usage.quota,
-                usage.indexed_db,
-                usage.cache_storage,
-                usage.opfs,
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                crate::context_bootstrap::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
-                indexed_db_usage_bytes_for_storage_key(scope, &context.storage_key),
-                0,
-                0,
-            )
-        });
-    StorageUsageSnapshot {
-        total: indexed_db_usage
-            .saturating_add(cache_storage_usage)
-            .saturating_add(opfs_usage),
-        quota,
-        indexed_db: indexed_db_usage,
-        cache_storage: cache_storage_usage,
-        opfs: opfs_usage,
-    }
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_manager_open_callback<'s>(
@@ -1072,7 +978,8 @@ pub(in crate::context_bootstrap) fn storage_bucket_caches_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let cache_storage = build_storage_bucket_cache_storage_object(scope, &handle);
+    let cache_storage =
+        build_cache_storage_object(scope, CacheStorageBucket::named(handle.identity));
     set_private_value(
         scope,
         args.this(),
@@ -1099,21 +1006,12 @@ pub(in crate::context_bootstrap) fn global_caches_getter_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let opened = with_storage_bucket_store_entry(scope, |store| {
-        store.open_bucket(&storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)
-    });
-    let identity = match opened {
-        Some(Ok(opened)) => opened,
-        Some(Err(_)) | None => {
-            rv.set_undefined();
-            return;
-        }
-    };
-    let handle = StorageBucketHandle {
-        indexed_db_storage_key: identity.indexed_db_storage_key(),
-        identity,
-    };
-    let cache_storage = build_storage_bucket_cache_storage_object(scope, &handle);
+    if current_storage_bucket_store(scope).is_none() {
+        rv.set_undefined();
+        return;
+    }
+    let cache_storage =
+        build_cache_storage_object(scope, CacheStorageBucket::default_for(storage_key));
     set_private_value(
         scope,
         args.this(),
@@ -1202,76 +1100,15 @@ pub(in crate::context_bootstrap) fn storage_bucket_estimate_callback<'s>(
     let Some(resolver) = storage_bucket_resolver(scope, &args, &mut rv, "estimate") else {
         return;
     };
-    let Some(handle) = storage_bucket_live_handle(
-        scope,
-        args.this(),
-        resolver,
-        "estimate",
-        StorageBucketStaleError::Unknown,
-    ) else {
+    let Some(handle) = storage_bucket_handle(scope, args.this()) else {
+        reject_storage_bucket_unknown_error(scope, resolver, "estimate");
         return;
     };
-    let indexed_db_usage = storage_bucket_indexed_db_usage_bytes(scope, &handle);
-    let cache_storage_usage = storage_bucket_cache_storage_usage_bytes(scope, &handle);
-    let opfs_owner = with_storage_bucket_store_entry(scope, |store| {
-        (
-            store.bucket_locator_for_identity(&handle.identity),
-            store.storage_service(),
-        )
-    });
-    let opfs_usage = match opfs_owner {
-        Some((Some(locator), storage_service)) => match storage_service.opfs_usage(&locator) {
-            Ok(usage) => usage,
-            Err(error) => {
-                reject_type_error(scope, resolver, &error.to_string());
-                return;
-            }
-        },
-        Some((None, _)) => {
-            reject_storage_bucket_unknown_error(scope, resolver, "estimate");
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucket.estimate storage bucket store is unavailable.",
-            );
-            return;
-        }
-    };
-    let usage = indexed_db_usage
-        .saturating_add(cache_storage_usage)
-        .saturating_add(opfs_usage);
-    let quota = with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_quota_for_identity(&handle.identity)
-    });
-    let quota = match quota {
-        Some(Some(quota)) => {
-            quota.unwrap_or(crate::context_bootstrap::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES)
-        }
-        Some(None) => {
-            reject_storage_bucket_unknown_error(scope, resolver, "estimate");
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucket.estimate storage bucket store is unavailable.",
-            );
-            return;
-        }
-    };
-    let estimate = new_storage_estimate(
+    dispatch_cache_operation(
         scope,
-        usage,
-        indexed_db_usage,
-        cache_storage_usage,
-        opfs_usage,
-        quota,
+        resolver,
+        CacheStorageOperation::Estimate(handle.identity.locator()),
     );
-    let _ = resolver.resolve(scope, estimate.into());
 }
 
 fn storage_bucket_cache_storage_open_callback<'s>(
@@ -1288,29 +1125,14 @@ fn storage_bucket_cache_storage_open_callback<'s>(
         reject_type_error(scope, resolver, "CacheStorage.open requires a cache name.");
         return;
     };
-    let Some(handle) =
-        storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "open")
-    else {
+    let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "open") else {
         return;
     };
-    let opened = with_storage_bucket_store_entry(scope, |store| {
-        store.open_cache_handle_for_identity(&handle.identity, &cache_name)
-    });
-    match opened {
-        Some(Ok(Some(cache_id))) => {
-            let cache = build_storage_bucket_cache_object(scope, &handle, &cache_name, cache_id);
-            let _ = resolver.resolve(scope, cache.into());
-        }
-        Some(Ok(None)) => reject_storage_bucket_unknown_error(scope, resolver, "caches.open"),
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-        }
-        None => reject_type_error(
-            scope,
-            resolver,
-            "CacheStorage.open storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::Open(bucket, cache_name),
+    );
 }
 
 fn storage_bucket_cache_storage_match_callback<'s>(
@@ -1330,51 +1152,14 @@ fn storage_bucket_cache_storage_match_callback<'s>(
     };
     let options = parsed.options;
     let query = storage_bucket_cache_query(request, &options.base);
-    let Some(handle) =
-        storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "match")
-    else {
+    let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "match") else {
         return;
     };
-    let matched = with_storage_bucket_store_entry(scope, |store| {
-        let cache_names = match options.cache_name.as_ref() {
-            Some(cache_name) => vec![cache_name.clone()],
-            None => store.cache_names_for_identity(&handle.identity)?,
-        };
-        for cache_name in cache_names {
-            if let Some(response) = store
-                .match_cache_entries_for_identity(&handle.identity, &cache_name, &query)?
-                .into_iter()
-                .next()
-                .map(|entry| entry.response)
-            {
-                return Some(Some(response));
-            }
-        }
-        Some(None)
-    });
-    match matched {
-        Some(Some(Some(response))) => {
-            let Some(response) = build_storage_bucket_cached_response_object(scope, response)
-            else {
-                reject_type_error(
-                    scope,
-                    resolver,
-                    "CacheStorage.match failed to build a Response.",
-                );
-                return;
-            };
-            let _ = resolver.resolve(scope, response.into());
-        }
-        Some(Some(None)) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "caches.match"),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "CacheStorage.match storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::StorageMatch(bucket, options.cache_name, query),
+    );
 }
 
 fn storage_bucket_cache_storage_has_callback<'s>(
@@ -1390,26 +1175,14 @@ fn storage_bucket_cache_storage_has_callback<'s>(
         reject_type_error(scope, resolver, "CacheStorage.has requires a cache name.");
         return;
     };
-    let Some(handle) =
-        storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "has")
-    else {
+    let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "has") else {
         return;
     };
-    let names = with_storage_bucket_store_entry(scope, |store| {
-        store.cache_names_for_identity(&handle.identity)
-    });
-    match names {
-        Some(Some(names)) => {
-            let exists = names.iter().any(|name| name == &cache_name);
-            let _ = resolver.resolve(scope, v8::Boolean::new(scope, exists).into());
-        }
-        Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "caches.has"),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "CacheStorage.has storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::Has(bucket, cache_name),
+    );
 }
 
 fn storage_bucket_cache_storage_keys_callback<'s>(
@@ -1421,26 +1194,10 @@ fn storage_bucket_cache_storage_keys_callback<'s>(
     else {
         return;
     };
-    let Some(handle) =
-        storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "keys")
-    else {
+    let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "keys") else {
         return;
     };
-    let names = with_storage_bucket_store_entry(scope, |store| {
-        store.cache_names_for_identity(&handle.identity)
-    });
-    match names {
-        Some(Some(names)) => {
-            let array = strings_to_array(scope, &names);
-            let _ = resolver.resolve(scope, array.into());
-        }
-        Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "caches.keys"),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "CacheStorage.keys storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(scope, resolver, CacheStorageOperation::CacheNames(bucket));
 }
 
 fn storage_bucket_cache_storage_delete_callback<'s>(
@@ -1461,28 +1218,14 @@ fn storage_bucket_cache_storage_delete_callback<'s>(
         );
         return;
     };
-    let Some(handle) =
-        storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "delete")
-    else {
+    let Some(bucket) = cache_storage_bucket(scope, args.this(), resolver, "delete") else {
         return;
     };
-    let deleted = with_storage_bucket_store_entry(scope, |store| {
-        store.delete_cache_for_identity(&handle.identity, &cache_name)
-    });
-    match deleted {
-        Some(Ok(Some(deleted))) => {
-            let _ = resolver.resolve(scope, v8::Boolean::new(scope, deleted).into());
-        }
-        Some(Ok(None)) => reject_storage_bucket_unknown_error(scope, resolver, "caches.delete"),
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-        }
-        None => reject_type_error(
-            scope,
-            resolver,
-            "CacheStorage.delete storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::DeleteCache(bucket, cache_name),
+    );
 }
 
 fn storage_bucket_cache_put_callback<'s>(
@@ -1503,265 +1246,15 @@ fn storage_bucket_cache_put_callback<'s>(
         reject_type_error(scope, resolver, "Cache.put only accepts GET requests.");
         return;
     }
-    let Some(response) =
-        storage_bucket_cached_response_from_value(scope, parsed.response.into(), resolver)
+    let Some((head, response)) =
+        storage_bucket_cached_response_head(scope, parsed.response.into(), resolver)
     else {
         return;
     };
-    let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "put") else {
+    let Some(cache) = cache_handle(scope, args.this(), resolver, "put") else {
         return;
     };
-    match response {
-        StorageBucketCachedResponseMaterialization::Ready(response) => {
-            storage_bucket_cache_put_store_response(scope, resolver, handle, request, response);
-        }
-        StorageBucketCachedResponseMaterialization::Pending { head, promise } => {
-            storage_bucket_cache_put_pending_body(scope, resolver, handle, request, head, promise);
-        }
-    }
-}
-
-fn storage_bucket_cache_put_store_response<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    handle: StorageBucketCacheHandle,
-    request: CacheRequestInfo,
-    response: StorageBucketCachedResponse,
-) {
-    let usage_bytes = cache_entry_usage_bytes(&request, &response);
-    let locator = if handle.bucket.identity.name() == IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME {
-        Some(moli_storage_service::StorageBucketLocator::default_bucket(
-            handle.bucket.identity.storage_key(),
-        ))
-    } else {
-        with_storage_bucket_store_entry(scope, |store| {
-            store.bucket_locator_for_identity(&handle.bucket.identity)
-        })
-        .flatten()
-    };
-    let Some(quota_owner) = locator
-        .as_ref()
-        .and_then(|locator| storage_bucket_quota_owner_for_locator(scope, locator))
-    else {
-        reject_storage_bucket_unknown_error(scope, resolver, "cache.put");
-        return;
-    };
-    let _quota_reservation = quota_owner.reserve_commit();
-    let (_, non_cache_usage) = match quota_owner.quota_and_non_cache_usage() {
-        Ok(usage) => usage,
-        Err(error) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return;
-        }
-    };
-    let stored = with_storage_bucket_store_entry(scope, |store| {
-        store.put_cache_entry_with_request_for_handle_and_identity(
-            &handle.bucket.identity,
-            &handle.cache_name,
-            handle.cache_id,
-            &request.url,
-            StorageBucketCachedRequest {
-                method: request.method,
-                headers: request.headers,
-            },
-            response,
-            usage_bytes,
-            non_cache_usage,
-        )
-    });
-    match stored {
-        Some(Ok(StorageBucketCachePutOutcome::Stored)) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Some(Ok(StorageBucketCachePutOutcome::Stale)) => {
-            reject_storage_bucket_unknown_error(scope, resolver, "cache.put");
-        }
-        Some(Ok(StorageBucketCachePutOutcome::QuotaExceeded { quota, requested })) => {
-            reject_storage_bucket_quota_exceeded(scope, resolver, quota, requested);
-        }
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-        }
-        None => reject_type_error(
-            scope,
-            resolver,
-            "Cache.put storage bucket store is unavailable.",
-        ),
-    }
-}
-
-fn storage_bucket_cache_put_pending_body<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    handle: StorageBucketCacheHandle,
-    request: CacheRequestInfo,
-    head: crate::network_host::MaterializedResponseHead,
-    promise: v8::Local<'s, v8::Promise>,
-) {
-    let data = StorageBucketCachePutPendingDataDeclaration {
-        resolver,
-        bucket_origin: handle.bucket.identity.storage_key().to_owned(),
-        bucket_name: handle.bucket.identity.name().to_owned(),
-        bucket_id: handle.bucket.identity.bucket_id().get().to_string(),
-        bucket_storage_key: handle.bucket.indexed_db_storage_key,
-        cache_name: handle.cache_name,
-        cache_id: handle.cache_id.get().to_string(),
-        request_key: request.url,
-        request_method: request.method,
-        request_headers_json: serde_json::to_string(&request.headers)
-            .unwrap_or_else(|_| "[]".to_owned()),
-        response_head_json: serde_json::to_string(&head)
-            .expect("native Response head should serialize"),
-    }
-    .bind(scope)
-    .expect("Cache.put pending body data should bind");
-    let Some(on_fulfilled) =
-        v8::Function::builder(storage_bucket_cache_put_body_fulfilled_callback)
-            .data(data.into())
-            .build(scope)
-    else {
-        reject_type_error(
-            scope,
-            resolver,
-            "Cache.put failed to attach response body reactions.",
-        );
-        return;
-    };
-    let Some(on_rejected) = v8::Function::builder(storage_bucket_cache_put_body_rejected_callback)
-        .data(data.into())
-        .build(scope)
-    else {
-        reject_type_error(
-            scope,
-            resolver,
-            "Cache.put failed to attach response body reactions.",
-        );
-        return;
-    };
-    if promise.then2(scope, on_fulfilled, on_rejected).is_none() {
-        reject_type_error(
-            scope,
-            resolver,
-            "Cache.put failed to attach response body reactions.",
-        );
-    }
-}
-
-fn storage_bucket_cache_put_body_fulfilled_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(data) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    if !storage_bucket_receiver_execution_context_is_live(scope, data) {
-        return;
-    }
-    let Some(pending) = storage_bucket_cache_put_pending_data(scope, args.data()) else {
-        return;
-    };
-    let body = match crate::network_host::materialized_body_bytes_from_value(scope, args.get(0)) {
-        Ok(body) => body,
-        Err(error) => {
-            reject_type_error(scope, pending.resolver, &format!("Cache.put {error}"));
-            return;
-        }
-    };
-    let response = pending.response_head.with_body(body);
-    storage_bucket_cache_put_store_response(
-        scope,
-        pending.resolver,
-        pending.handle,
-        pending.request,
-        response,
-    );
-}
-
-fn storage_bucket_cache_put_body_rejected_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(pending) = storage_bucket_cache_put_pending_data(scope, args.data()) else {
-        return;
-    };
-    let _ = pending.resolver.reject(scope, args.get(0));
-}
-
-struct StorageBucketCachePutPendingData<'scope> {
-    resolver: v8::Local<'scope, v8::PromiseResolver>,
-    handle: StorageBucketCacheHandle,
-    request: CacheRequestInfo,
-    response_head: moli_fetch_types::FetchResponseHead,
-}
-
-fn storage_bucket_cache_put_pending_data<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<StorageBucketCachePutPendingData<'s>> {
-    let data = v8::Local::<v8::Object>::try_from(value).ok()?;
-    let resolver = get_private_value(scope, data, STORAGE_BUCKET_CACHE_PUT_RESOLVER_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|object| unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(object) })?;
-    let bucket_origin =
-        data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_BUCKET_ORIGIN_SLOT)?;
-    let bucket_name = data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_BUCKET_NAME_SLOT)?;
-    let bucket_id = data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_BUCKET_ID_SLOT)?
-        .parse::<u64>()
-        .ok()
-        .and_then(moli_storage_service::StorageBucketId::new)?;
-    let bucket_storage_key = data_private_string(
-        scope,
-        data,
-        STORAGE_BUCKET_CACHE_PUT_BUCKET_STORAGE_KEY_SLOT,
-    )?;
-    let cache_name = data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_CACHE_NAME_SLOT)?;
-    let cache_id = data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_CACHE_ID_SLOT)?
-        .parse::<u64>()
-        .ok()
-        .map(StorageBucketCacheId::from_raw)?;
-    let request_key = data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_REQUEST_KEY_SLOT)?;
-    let request_method =
-        data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_REQUEST_METHOD_SLOT)?;
-    let request_headers_json =
-        data_private_string(scope, data, STORAGE_BUCKET_CACHE_PUT_REQUEST_HEADERS_SLOT)?;
-    let request_headers =
-        serde_json::from_str::<Vec<(String, String)>>(&request_headers_json).unwrap_or_default();
-    let response_head = serde_json::from_str(&data_private_string(
-        scope,
-        data,
-        STORAGE_BUCKET_CACHE_PUT_RESPONSE_HEAD_SLOT,
-    )?)
-    .ok()?;
-    let bucket = StorageBucketHandle {
-        identity: StorageBucketIdentity::new(&bucket_origin, &bucket_name, bucket_id),
-        indexed_db_storage_key: bucket_storage_key,
-    };
-    Some(StorageBucketCachePutPendingData {
-        resolver,
-        handle: StorageBucketCacheHandle {
-            bucket,
-            cache_name,
-            cache_id,
-        },
-        request: CacheRequestInfo {
-            url: request_key,
-            method: request_method,
-            headers: request_headers,
-        },
-        response_head,
-    })
-}
-
-fn data_private_string<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    data: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<String> {
-    get_private_value(scope, data, slot)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
+    write_cache_response(scope, resolver, cache, request, head, response);
 }
 
 fn storage_bucket_cache_match_callback<'s>(
@@ -1780,39 +1273,14 @@ fn storage_bucket_cache_match_callback<'s>(
     };
     let options = parsed.options;
     let query = storage_bucket_cache_query(request, &options);
-    let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "match")
-    else {
+    let Some(cache) = cache_handle(scope, args.this(), resolver, "match") else {
         return;
     };
-    let matched = with_storage_bucket_store_entry(scope, |store| {
-        store
-            .match_cache_entries_for_handle_and_identity(
-                &handle.bucket.identity,
-                &handle.cache_name,
-                handle.cache_id,
-                &query,
-            )
-            .map(|matches| matches.into_iter().next().map(|entry| entry.response))
-    });
-    match matched {
-        Some(Some(Some(response))) => {
-            let Some(response) = build_storage_bucket_cached_response_object(scope, response)
-            else {
-                reject_type_error(scope, resolver, "Cache.match failed to build a Response.");
-                return;
-            };
-            let _ = resolver.resolve(scope, response.into());
-        }
-        Some(Some(None)) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "cache.match"),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "Cache.match storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::Match(cache, Some(query), false),
+    );
 }
 
 fn storage_bucket_cache_match_all_callback<'s>(
@@ -1837,63 +1305,15 @@ fn storage_bucket_cache_match_all_callback<'s>(
     };
     let options = parsed.options;
     let query = request.map(|request| storage_bucket_cache_query(request, &options));
-    let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "matchAll")
-    else {
+    let Some(cache) = cache_handle(scope, args.this(), resolver, "matchAll") else {
         return;
     };
-    let matched = with_storage_bucket_store_entry(scope, |store| match query.as_ref() {
-        Some(query) => store.match_cache_entries_for_handle_and_identity(
-            &handle.bucket.identity,
-            &handle.cache_name,
-            handle.cache_id,
-            query,
-        ),
-        None => store.cache_entries_for_handle_and_identity(
-            &handle.bucket.identity,
-            &handle.cache_name,
-            handle.cache_id,
-        ),
-    });
-    match matched {
-        Some(Some(matches)) => {
-            let responses = v8::Array::new(scope, matches.len() as i32);
-            for (index, matched) in matches.into_iter().enumerate() {
-                let Some(response) =
-                    build_storage_bucket_cached_response_object(scope, matched.response)
-                else {
-                    reject_type_error(
-                        scope,
-                        resolver,
-                        "Cache.matchAll failed to build a Response.",
-                    );
-                    return;
-                };
-                if responses.set_index(scope, index as u32, response.into()) != Some(true) {
-                    reject_type_error(
-                        scope,
-                        resolver,
-                        "Cache.matchAll failed to build its result.",
-                    );
-                    return;
-                }
-            }
-            if responses.set_integrity_level(scope, v8::IntegrityLevel::Frozen) != Some(true) {
-                reject_type_error(
-                    scope,
-                    resolver,
-                    "Cache.matchAll failed to freeze its result.",
-                );
-                return;
-            }
-            let _ = resolver.resolve(scope, responses.into());
-        }
-        Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "cache.matchAll"),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "Cache.matchAll storage bucket store is unavailable.",
-        ),
-    }
+    set_cache_many_responses(scope, resolver);
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::Match(cache, query, true),
+    );
 }
 
 fn storage_bucket_cache_keys_callback<'s>(
@@ -1918,42 +1338,14 @@ fn storage_bucket_cache_keys_callback<'s>(
     };
     let options = parsed.options;
     let query = request.map(|request| storage_bucket_cache_query(request, &options));
-    let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "keys")
-    else {
+    let Some(cache) = cache_handle(scope, args.this(), resolver, "keys") else {
         return;
     };
-    let entries = with_storage_bucket_store_entry(scope, |store| match query.as_ref() {
-        Some(query) => store.match_cache_entries_for_handle_and_identity(
-            &handle.bucket.identity,
-            &handle.cache_name,
-            handle.cache_id,
-            query,
-        ),
-        None => store.cache_entries_for_handle_and_identity(
-            &handle.bucket.identity,
-            &handle.cache_name,
-            handle.cache_id,
-        ),
-    });
-    match entries {
-        Some(Some(entries)) => {
-            let Some(requests) = cache_entries_to_request_array(scope, &entries) else {
-                reject_type_error(scope, resolver, "Cache.keys failed to build a Request.");
-                return;
-            };
-            if requests.set_integrity_level(scope, v8::IntegrityLevel::Frozen) != Some(true) {
-                reject_type_error(scope, resolver, "Cache.keys failed to freeze its result.");
-                return;
-            }
-            let _ = resolver.resolve(scope, requests.into());
-        }
-        Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "cache.keys"),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "Cache.keys storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::RequestKeys(cache, query),
+    );
 }
 
 fn storage_bucket_cache_delete_callback<'s>(
@@ -1972,30 +1364,14 @@ fn storage_bucket_cache_delete_callback<'s>(
     };
     let options = parsed.options;
     let query = storage_bucket_cache_query(request, &options);
-    let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "delete")
-    else {
+    let Some(cache) = cache_handle(scope, args.this(), resolver, "delete") else {
         return;
     };
-    let deleted = with_storage_bucket_store_entry(scope, |store| {
-        store.delete_cache_entries_for_handle_and_identity(
-            &handle.bucket.identity,
-            &handle.cache_name,
-            handle.cache_id,
-            &query,
-        )
-    });
-    match deleted {
-        Some(Ok(Some(deleted))) => {
-            let _ = resolver.resolve(scope, v8::Boolean::new(scope, deleted).into());
-        }
-        Some(Ok(None)) => reject_storage_bucket_unknown_error(scope, resolver, "cache.delete"),
-        Some(Err(error)) => reject_type_error(scope, resolver, &error.to_string()),
-        None => reject_type_error(
-            scope,
-            resolver,
-            "Cache.delete storage bucket store is unavailable.",
-        ),
-    }
+    dispatch_cache_operation(
+        scope,
+        resolver,
+        CacheStorageOperation::DeleteEntries(cache, query),
+    );
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_durability_callback<'s>(
@@ -2200,47 +1576,6 @@ fn build_storage_bucket_object<'s>(
     bucket
 }
 
-fn build_storage_bucket_cache_storage_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    handle: &StorageBucketHandle,
-) -> v8::Local<'s, v8::Object> {
-    let prototype =
-        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "CacheStorage")
-            .expect("CacheStorage intrinsic prototype should be available");
-    let object = StorageBucketCacheStorageObjectDeclaration::new(prototype)
-        .bind(scope)
-        .expect("CacheStorage declaration should bind");
-    set_storage_bucket_handle_slots(scope, object, handle);
-    object
-}
-
-fn build_storage_bucket_cache_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bucket: &StorageBucketHandle,
-    cache_name: &str,
-    cache_id: StorageBucketCacheId,
-) -> v8::Local<'s, v8::Object> {
-    let prototype = crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "Cache")
-        .expect("Cache intrinsic prototype should be available");
-    let object = StorageBucketCacheObjectDeclaration::new(
-        prototype,
-        cache_name.to_owned(),
-        cache_id.get().to_string(),
-    )
-    .bind(scope)
-    .expect("Cache declaration should bind");
-    set_storage_bucket_handle_slots(scope, object, bucket);
-    if let Some(store) = current_storage_bucket_store(scope) {
-        let identity = bucket.identity.clone();
-        crate::v8_finalizer::track_context_owned_v8_finalizer(scope, object, move || {
-            store
-                .lock()
-                .release_cache_handle_for_identity(&identity, cache_id);
-        });
-    }
-    object
-}
-
 fn set_storage_bucket_handle_slots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -2343,74 +1678,6 @@ fn branded_promise_resolver<'s>(
         return None;
     }
     Some(resolver)
-}
-
-fn storage_bucket_cache_storage_live_handle<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    cache_storage: v8::Local<'s, v8::Object>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    method: &'static str,
-) -> Option<StorageBucketHandle> {
-    let Some(handle) = storage_bucket_handle(scope, cache_storage) else {
-        let message = format!("CacheStorage.{method} bucket handle is unavailable.");
-        reject_type_error(scope, resolver, &message);
-        return None;
-    };
-    if !storage_bucket_handle_is_current(
-        scope,
-        &handle,
-        resolver,
-        method,
-        StorageBucketStaleError::Unknown,
-    ) {
-        return None;
-    }
-    Some(handle)
-}
-
-fn storage_bucket_cache_live_handle<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    cache: v8::Local<'s, v8::Object>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-    method: &'static str,
-) -> Option<StorageBucketCacheHandle> {
-    let Some(bucket) = storage_bucket_handle(scope, cache) else {
-        let message = format!("Cache.{method} bucket handle is unavailable.");
-        reject_type_error(scope, resolver, &message);
-        return None;
-    };
-    let Some(cache_name) = get_private_value(scope, cache, STORAGE_BUCKET_CACHE_NAME_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-    else {
-        let message = format!("Cache.{method} cache name is unavailable.");
-        reject_type_error(scope, resolver, &message);
-        return None;
-    };
-    let Some(cache_id) = get_private_value(scope, cache, STORAGE_BUCKET_CACHE_ID_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(StorageBucketCacheId::from_raw)
-    else {
-        let message = format!("Cache.{method} cache identity is unavailable.");
-        reject_type_error(scope, resolver, &message);
-        return None;
-    };
-    if !storage_bucket_handle_is_current(
-        scope,
-        &bucket,
-        resolver,
-        method,
-        StorageBucketStaleError::Unknown,
-    ) {
-        return None;
-    }
-    Some(StorageBucketCacheHandle {
-        bucket,
-        cache_name,
-        cache_id,
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -2537,24 +1804,6 @@ fn storage_bucket_id<'s>(
         .and_then(moli_storage_service::StorageBucketId::new)
 }
 
-fn storage_bucket_indexed_db_usage_bytes<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    handle: &StorageBucketHandle,
-) -> u64 {
-    indexed_db_usage_bytes_for_storage_key(scope, &handle.indexed_db_storage_key)
-}
-
-fn storage_bucket_cache_storage_usage_bytes<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    handle: &StorageBucketHandle,
-) -> u64 {
-    with_storage_bucket_store_entry(scope, |store| {
-        store.cache_usage_for_identity(&handle.identity)
-    })
-    .flatten()
-    .unwrap_or(0)
-}
-
 fn complete_storage_bucket_deletion(
     scope: &mut v8::PinScope<'_, '_>,
     cleanup: &StorageBucketIdentity,
@@ -2569,11 +1818,14 @@ fn storage_bucket_now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn storage_bucket_cached_response_from_value<'s>(
+fn storage_bucket_cached_response_head<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
-) -> Option<StorageBucketCachedResponseMaterialization<'s>> {
+) -> Option<(
+    crate::network_host::MaterializedResponseHead,
+    v8::Local<'s, v8::Object>,
+)> {
     let (head, response) =
         match crate::network_host::materialize_response_object_head(scope, value, "Cache.put") {
             Ok(result) => result,
@@ -2603,34 +1855,7 @@ fn storage_bucket_cached_response_from_value<'s>(
         );
         return None;
     }
-    let body = match crate::network_host::materialize_response_object_body_preserving_error(
-        scope,
-        response,
-        "Cache.put",
-    ) {
-        Ok(crate::network_host::MaterializedResponseBody::Ready(body)) => body,
-        Ok(crate::network_host::MaterializedResponseBody::Pending(promise)) => {
-            return Some(StorageBucketCachedResponseMaterialization::Pending { head, promise });
-        }
-        Ok(crate::network_host::MaterializedResponseBody::Failure(error)) => {
-            reject_type_error(scope, resolver, &error);
-            return None;
-        }
-        Err(reason) => {
-            let _ = resolver.reject(scope, reason);
-            return None;
-        }
-    };
-    Some(StorageBucketCachedResponseMaterialization::Ready(
-        storage_bucket_cached_response_from_head_body(head, body),
-    ))
-}
-
-fn storage_bucket_cached_response_from_head_body(
-    head: crate::network_host::MaterializedResponseHead,
-    body: Vec<u8>,
-) -> StorageBucketCachedResponse {
-    head.with_body(body)
+    Some((head, response))
 }
 
 fn cache_request_info<'s>(
@@ -2707,20 +1932,16 @@ fn storage_bucket_cache_query(
 
 fn build_storage_bucket_cached_response_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    response: StorageBucketCachedResponse,
+    response: CacheStorageResponse,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let moli_fetch_types::FetchResponse { head, body } = response;
+    let CacheStorageResponse { head, body } = response;
     if !head.metadata.response_type.is_readable() {
-        return crate::network_host::build_filtered_cached_response_object(
-            scope,
-            head.metadata,
-            body,
-        );
+        return crate::network_host::build_filtered_cached_response_object(scope, head, body);
     }
     let body: v8::Local<'s, v8::Value> = if matches!(head.status, 204 | 205 | 304) {
         v8::null(scope).into()
     } else {
-        crate::blob::array_buffer_from_bytes(scope, body)?.into()
+        crate::blob::build_blob_object_from_data(scope, body, String::new())?.into()
     };
     let init = ObjectLiteralDeclaration::bind(scope);
     init.set_string_property(
@@ -2744,13 +1965,13 @@ fn build_storage_bucket_cached_response_object<'s>(
 
 fn cache_entries_to_request_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    entries: &[StorageBucketCacheMatch],
+    entries: &[CacheStorageRequest],
 ) -> Option<v8::Local<'s, v8::Array>> {
     let requests = v8::Array::new(scope, entries.len() as i32);
     for (index, entry) in entries.iter().enumerate() {
         let request = crate::network_host::build_cached_request_object(
             scope,
-            &entry.request_url,
+            &entry.url,
             &entry.request.method,
             &entry.request.headers,
         )?;
@@ -2777,31 +1998,6 @@ fn headers_entries_to_init_array<'s>(
         let _ = array.set_index(scope, index as u32, pair.into());
     }
     array
-}
-
-fn cache_entry_usage_bytes(
-    request: &CacheRequestInfo,
-    response: &StorageBucketCachedResponse,
-) -> u64 {
-    (request.url.len() as u64)
-        .saturating_add(request.method.len() as u64)
-        .saturating_add(
-            request
-                .headers
-                .iter()
-                .map(|(name, value)| name.len().saturating_add(value.len()) as u64)
-                .fold(0u64, |total, bytes| total.saturating_add(bytes)),
-        )
-        .saturating_add(response.body.len() as u64)
-        .saturating_add(
-            response
-                .head
-                .headers
-                .iter()
-                .map(|(name, value)| name.len().saturating_add(value.len()) as u64)
-                .fold(0u64, |total, bytes| total.saturating_add(bytes)),
-        )
-        .saturating_add(1)
 }
 
 fn required_dom_string_argument<'s>(
@@ -3063,14 +2259,6 @@ fn strings_to_array<'s>(
         );
     }
     v8::Array::new_with_elements(scope, &elements)
-}
-
-struct StorageUsageSnapshot {
-    total: u64,
-    quota: u64,
-    indexed_db: u64,
-    cache_storage: u64,
-    opfs: u64,
 }
 
 pub(in crate::context_bootstrap) fn navigator_media_devices_get_user_media_callback<'s>(

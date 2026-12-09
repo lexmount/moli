@@ -1,17 +1,20 @@
-use super::{StorageBucketDurability, StorageBucketId, StorageBucketIdentity};
+use super::{BucketRecord, StorageBucketDurability, StorageBucketId, StorageBucketIdentity};
 use anyhow::{Context, Result, bail};
 use moli_sqlite::{ConnectionOptions, OpenMode};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use std::path::Path;
 
+mod cache;
+pub(super) use cache::{CacheBodyId, StagedCacheEntry, StoredCacheEntry};
+
 const APPLICATION_ID: i32 = 0x4d4c5342; // MLSB
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE registry (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     next_id BLOB NOT NULL CHECK (length(next_id) = 8 AND next_id != zeroblob(8)),
     imported INTEGER NOT NULL CHECK (imported IN (0, 1)),
-    legacy_cache_layout INTEGER NOT NULL CHECK (legacy_cache_layout IN (0, 1))
+    cache_imported INTEGER NOT NULL CHECK (cache_imported IN (0, 1))
 ) STRICT;
 INSERT INTO registry VALUES (1, X'0000000000000001', 0, 0);
 
@@ -30,14 +33,6 @@ CREATE INDEX bucket_expiration ON buckets(expires)
     WHERE deleted = 0 AND expires IS NOT NULL;
 CREATE INDEX bucket_tombstones ON buckets(storage_key, name) WHERE deleted = 1;
 ";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct BucketRecord {
-    pub expires: Option<f64>,
-    pub durability: StorageBucketDurability,
-    pub quota: Option<u64>,
-    pub persisted: bool,
-}
 
 #[derive(Default)]
 pub(super) struct BucketOptions {
@@ -107,12 +102,24 @@ impl BucketDatabase {
         if version == 0 && application == 0 {
             let tx = connection.transaction()?;
             tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(cache::SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.commit()?;
         } else {
             if application != APPLICATION_ID {
                 bail!("SQLite file is not a storage bucket registry");
+            }
+            if version == 1 {
+                let tx = connection.transaction()?;
+                tx.execute_batch(
+                    "ALTER TABLE registry ADD COLUMN cache_imported INTEGER NOT NULL DEFAULT 0
+                     CHECK (cache_imported IN (0, 1));
+                     ALTER TABLE registry DROP COLUMN legacy_cache_layout;",
+                )?;
+                tx.execute_batch(cache::SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
             }
             moli_sqlite::require_schema_version(&connection, SCHEMA_VERSION)?;
         }
@@ -128,7 +135,6 @@ impl BucketDatabase {
     pub(super) fn import(
         &mut self,
         next_id: u64,
-        legacy_cache_layout: bool,
         live: impl IntoIterator<Item = (StorageBucketIdentity, BucketRecord)>,
         deleted: impl IntoIterator<Item = StorageBucketIdentity>,
     ) -> Result<()> {
@@ -140,24 +146,10 @@ impl BucketDatabase {
             Self::insert(&tx, &identity, BucketRecord::default(), true)?;
         }
         tx.execute(
-            "UPDATE registry SET next_id = ?1, imported = 1, legacy_cache_layout = ?2",
-            params![next_id.max(1).to_be_bytes(), legacy_cache_layout],
+            "UPDATE registry SET next_id = ?1, imported = 1",
+            [next_id.max(1).to_be_bytes()],
         )?;
         tx.commit()?;
-        Ok(())
-    }
-
-    pub(super) fn needs_cache_layout_migration(&self) -> Result<bool> {
-        Ok(self
-            .connection()?
-            .query_row("SELECT legacy_cache_layout FROM registry", [], |row| {
-                row.get(0)
-            })?)
-    }
-
-    pub(super) fn finish_cache_layout_migration(&mut self) -> Result<()> {
-        self.connection()?
-            .execute("UPDATE registry SET legacy_cache_layout = 0", [])?;
         Ok(())
     }
 
@@ -290,7 +282,7 @@ impl BucketDatabase {
         &mut self,
         filter: &'static str,
         values: &[&dyn rusqlite::ToSql],
-    ) -> Result<Vec<StorageBucketIdentity>> {
+    ) -> Result<(Vec<StorageBucketIdentity>, Vec<CacheBodyId>)> {
         let tx = self.connection_mut()?.transaction()?;
         let pending = {
             let sql = format!(
@@ -310,10 +302,15 @@ impl BucketDatabase {
             rows.query_map(values, identity)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        tx.commit()?;
         changed
             .sort_unstable_by(|a, b| (a.storage_key(), a.name()).cmp(&(b.storage_key(), b.name())));
-        Ok(pending.into_iter().chain(changed).collect())
+        let identities: Vec<_> = pending.into_iter().chain(changed).collect();
+        let mut retired_bodies = Vec::new();
+        for identity in &identities {
+            retired_bodies.extend(cache::delete_bucket_caches(&tx, identity.bucket_id())?);
+        }
+        tx.commit()?;
+        Ok((identities, retired_bodies))
     }
 
     pub(super) fn set_expires(

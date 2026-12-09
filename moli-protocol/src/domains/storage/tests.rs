@@ -10,8 +10,6 @@ use std::{
 };
 use url::Url;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-
 use crate::{
     conn::{BrowserContext, CdpCommandTaskStep, PageTargetHost},
     domains::page::LOADER_ID,
@@ -266,51 +264,6 @@ fn seed_storage_bucket_opfs_usage_for_test(
     storage_service
         .opfs_usage(&locator)
         .expect("bucket OPFS usage should load")
-}
-
-fn encoded_storage_bucket_cache_component(value: &str) -> String {
-    percent_encoding::percent_encode(value.as_bytes(), percent_encoding::NON_ALPHANUMERIC)
-        .to_string()
-}
-
-fn write_storage_bucket_cache_file(
-    cache_storage_root: &std::path::Path,
-    origin: &str,
-    bucket_id: moli_storage_service::StorageBucketId,
-    cache_name: &str,
-    request_key: &str,
-    body: &[u8],
-    usage_bytes: u64,
-) {
-    let path = cache_storage_root
-        .join(encoded_storage_bucket_cache_component(origin))
-        .join(format!("bucket-{}", bucket_id.get()))
-        .join(format!(
-            "{}.json",
-            encoded_storage_bucket_cache_component(cache_name)
-        ));
-    std::fs::create_dir_all(path.parent().expect("cache file should have a parent"))
-        .expect("StorageBucket CacheStorage seed dir should be created");
-    let mut entries = serde_json::Map::new();
-    entries.insert(
-        request_key.to_owned(),
-        json!({
-            "usageBytes": usage_bytes,
-            "status": 200,
-            "statusText": "OK",
-            "headers": [["x-seed", "cache"]],
-            "bodyBase64": BASE64_STANDARD.encode(body)
-        }),
-    );
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&json!({
-            "version": 1,
-            "entries": entries
-        }))
-        .expect("StorageBucket CacheStorage seed should serialize"),
-    )
-    .expect("StorageBucket CacheStorage seed file should be written");
 }
 
 async fn spawn_cacheable_text_server(
@@ -2720,7 +2673,7 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
             &indexed_db_manager,
         )
         .expect("profile-backed StorageBucket store should open");
-        let (bucket_cache_id, partitioned_cache_id) = {
+        {
             let mut store = store.lock();
             store
                 .open_bucket(&storage_key, "bucket-a")
@@ -2737,33 +2690,42 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
             store
                 .open_bucket(&partitioned_storage_key, "bucket-cache")
                 .expect("partitioned cache bucket should open");
-            (
-                store
-                    .bucket_id(&storage_key, "bucket-cache")
-                    .expect("cache bucket should have identity"),
-                store
-                    .bucket_id(&partitioned_storage_key, "bucket-cache")
-                    .expect("partitioned cache bucket should have identity"),
-            )
-        };
-        write_storage_bucket_cache_file(
-            &cache_storage_root,
-            &storage_key,
-            bucket_cache_id,
-            "receipts",
-            "/receipt.txt",
-            b"bucket cache",
-            cache_usage,
-        );
-        write_storage_bucket_cache_file(
-            &cache_storage_root,
-            &partitioned_storage_key,
-            partitioned_cache_id,
-            "receipts",
-            "/receipt.txt",
-            b"partitioned cache",
-            partitioned_cache_usage,
-        );
+            for (key, body, usage) in [
+                (&storage_key, b"bucket cache".as_slice(), cache_usage),
+                (
+                    &partitioned_storage_key,
+                    b"partitioned cache".as_slice(),
+                    partitioned_cache_usage,
+                ),
+            ] {
+                let identity = store
+                    .bucket_identity(key, "bucket-cache")
+                    .expect("cache bucket identity");
+                let response = moli_storage_service::StorageBucketCachedResponse {
+                    head: serde_json::from_value(json!({
+                        "metadata": moli_fetch::FetchResponseMetadata::default(),
+                        "status": 200,
+                        "status_text": "OK",
+                        "headers": [["x-seed", b"cache"]],
+                    }))
+                    .expect("fixture cache response head"),
+                    body: body.to_vec(),
+                };
+                assert_eq!(
+                    store
+                        .put_cache_entry_for_identity(
+                            &identity,
+                            "receipts",
+                            "/receipt.txt",
+                            response,
+                            usage,
+                            0,
+                        )
+                        .expect("cache entry should persist"),
+                    moli_storage_service::StorageBucketCachePutOutcome::Stored,
+                );
+            }
+        }
         drop(store);
         moli_core::storage::new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager(
             &storage_buckets_path,
