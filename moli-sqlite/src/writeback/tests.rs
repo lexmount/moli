@@ -228,8 +228,7 @@ fn an_in_flight_acknowledgement_cannot_clear_a_newer_batch_and_another_file_can_
     *control.gate.lock() = Some((started_tx, release_rx));
     let client = first.client();
     client.record(Batch::put(1, 10, &control)).unwrap();
-    let (reply, receipt) = mpsc::channel();
-    client.sender.send(Message::Flush { reply }).unwrap();
+    let receipt = client.submit_flush().unwrap();
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     client.record(Batch::put(1, 20, &control)).unwrap();
     let other = Arc::new(Control::default());
@@ -300,8 +299,7 @@ fn a_failed_in_flight_batch_does_not_discard_changes_accepted_during_the_commit(
     let (release_tx, release_rx) = mpsc::channel();
     *control.gate.lock() = Some((started_tx, release_rx));
     client.record(Batch::put(1, 10, &control)).unwrap();
-    let (reply, receipt) = mpsc::channel();
-    client.sender.send(Message::Flush { reply }).unwrap();
+    let receipt = client.submit_flush().unwrap();
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     client.record(Batch::put(2, 20, &control)).unwrap();
     release_tx.send(()).unwrap();
@@ -330,7 +328,7 @@ fn a_failed_in_flight_batch_does_not_discard_changes_accepted_during_the_commit(
 }
 
 #[test]
-fn queued_flush_commits_pending_edits_before_the_following_query() {
+fn queued_flush_seals_its_preceding_edits() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let owner = owner(&runtime, root.path().join("flush-order.sqlite"));
@@ -348,8 +346,7 @@ fn queued_flush_commits_pending_edits_before_the_following_query() {
     });
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     client.record(Batch::put(1, 10, &control)).unwrap();
-    let (reply, receipt) = mpsc::channel();
-    client.sender.send(Message::Flush { reply }).unwrap();
+    let receipt = client.submit_flush().unwrap();
     client.record(Batch::put(2, 20, &control)).unwrap();
     release_tx.send(()).unwrap();
     blocked.join().unwrap().unwrap();
@@ -358,10 +355,21 @@ fn queued_flush_commits_pending_edits_before_the_following_query() {
         .unwrap()
         .unwrap();
     assert_eq!(value(&client, 1), 10);
-    assert_eq!(value(&client, 2), 20);
+    assert_eq!(
+        client
+            .query(|connection| {
+                Ok(
+                    connection.query_row("SELECT count(*) FROM data WHERE key=2", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap(),
+        0
+    );
     assert_eq!(control.commits.load(Ordering::Acquire), 1);
     owner.close().unwrap();
-    assert_eq!(control.commits.load(Ordering::Acquire), 1);
+    assert_eq!(control.commits.load(Ordering::Acquire), 2);
 }
 fn virtual_client(
     runtime: &Runtime,
@@ -376,7 +384,6 @@ fn virtual_client(
             first_dirty: None,
             failure: None,
             closed: false,
-            sealed_batches: VecDeque::new(),
         }),
         changed: Notify::new(),
     });
@@ -419,8 +426,7 @@ async fn the_first_dirty_deadline_is_not_extended_by_later_writes() {
     tokio::time::advance(Duration::from_millis(1)).await;
     done_rx.await.unwrap();
     assert_eq!(control.commits.load(Ordering::Acquire), 1);
-    client.shared.pending.lock().closed = true;
-    client.sender.send(Message::Close).unwrap();
+    client.request_close();
     task.await.unwrap().unwrap();
 }
 #[tokio::test(start_paused = true)]
@@ -443,8 +449,7 @@ async fn early_commit_counts_accepted_operations_even_when_the_same_key_is_coale
     assert_eq!(client.shared.pending.lock().batch.values.len(), 1);
     done_rx.await.unwrap();
     assert_eq!(tokio::time::Instant::now(), start);
-    client.shared.pending.lock().closed = true;
-    client.sender.send(Message::Close).unwrap();
+    client.request_close();
     task.await.unwrap().unwrap();
 }
 
@@ -460,7 +465,7 @@ async fn barrier(client: &WritebackClient<Batch>) {
         .sender
         .send(Message::Query {
             job: Box::new(Barrier(tx)),
-            after_writes: false,
+            writes: None,
         })
         .unwrap();
     rx.await.unwrap();
@@ -514,8 +519,7 @@ async fn a_discarded_failure_does_not_rearm_idle_timers_or_shorten_new_dirty_del
     barrier(&client).await;
     assert_eq!(control.commits.load(Ordering::Acquire), 1);
     assert!(client.shared.pending.lock().failure.is_none());
-    client.shared.pending.lock().closed = true;
-    client.sender.send(Message::Close).unwrap();
+    client.request_close();
     task.await.unwrap().unwrap();
     awake.abort();
 }
@@ -553,8 +557,7 @@ async fn a_failed_early_commit_resets_its_operation_count_and_allows_the_next_ba
     assert_eq!(tokio::time::Instant::now(), now);
     assert_eq!(control.attempts.load(Ordering::Acquire), 2);
     assert!(client.shared.pending.lock().failure.is_none());
-    client.shared.pending.lock().closed = true;
-    client.sender.send(Message::Close).unwrap();
+    client.request_close();
     task.await.unwrap().unwrap();
     awake.abort();
 }
@@ -576,8 +579,7 @@ async fn closing_after_a_discarded_failure_reports_it_without_replaying_the_batc
     client.record(Batch::put(1, 10, &control)).unwrap();
     attempted.await.unwrap();
     barrier(&client).await;
-    client.shared.pending.lock().closed = true;
-    client.sender.send(Message::Close).unwrap();
+    client.request_close();
     assert!(task.await.unwrap().is_err());
     assert_eq!(control.attempts.load(Ordering::Acquire), 1);
     awake.abort();

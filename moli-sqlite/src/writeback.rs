@@ -5,7 +5,6 @@ use crate::{ConnectionOptions, OpenMode, RuntimeHandle};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
-    collections::VecDeque,
     fmt,
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -55,7 +54,6 @@ struct Pending<B> {
     first_dirty: Option<tokio::time::Instant>,
     failure: Option<WritebackError>,
     closed: bool,
-    sealed_batches: VecDeque<B>,
 }
 struct Shared<B> {
     pending: Mutex<Pending<B>>,
@@ -120,19 +118,21 @@ where
         let _ = reply.send(result);
     }
 }
-enum Message {
+enum Message<B> {
     Query {
         job: Box<dyn Query>,
-        after_writes: bool,
+        writes: Option<B>,
     },
     Flush {
         reply: mpsc::Sender<Result<()>>,
+        batch: B,
     },
-    Close,
+    Commit(B),
+    Close(B),
 }
 pub struct WritebackClient<B> {
     shared: Arc<Shared<B>>,
-    sender: async_mpsc::UnboundedSender<Message>,
+    sender: async_mpsc::UnboundedSender<Message<B>>,
     runtime: RuntimeHandle,
 }
 impl<B> Clone for WritebackClient<B> {
@@ -149,7 +149,7 @@ struct CloseReceipt {
     receiver: Option<mpsc::Receiver<Result<()>>>,
     result: Option<Result<()>>,
 }
-pub struct WritebackOwner<B> {
+pub struct WritebackOwner<B: WriteBatch> {
     client: WritebackClient<B>,
     finished: Mutex<CloseReceipt>,
 }
@@ -188,7 +188,6 @@ impl<B: WriteBatch> WritebackOwner<B> {
                 first_dirty: None,
                 failure: None,
                 closed: false,
-                sealed_batches: VecDeque::new(),
             }),
             changed: Notify::new(),
         });
@@ -244,8 +243,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
             return result.clone();
         }
         let receipt = finished.receiver.take().expect("unobserved close receipt");
-        self.client.shared.pending.lock().closed = true;
-        let _ = self.client.sender.send(Message::Close);
+        self.client.request_close();
         let result = receipt
             .recv()
             .map_err(|_| WritebackError::new("database stopped before its close receipt"))
@@ -254,12 +252,11 @@ impl<B: WriteBatch> WritebackOwner<B> {
         result
     }
 }
-impl<B> Drop for WritebackOwner<B> {
+impl<B: WriteBatch> Drop for WritebackOwner<B> {
     fn drop(&mut self) {
         // The native partition closes explicitly and observes the receipt.
         // Drop still seals admission if startup unwinds before that boundary.
-        self.client.shared.pending.lock().closed = true;
-        let _ = self.client.sender.send(Message::Close);
+        self.client.request_close();
         if !self.client.runtime.is_current()
             && let Some(receipt) = self.finished.get_mut().receiver.take()
         {
@@ -314,19 +311,30 @@ impl<B: WriteBatch> WritebackClient<B> {
                 "cannot synchronously flush the SQL executor from itself",
             ));
         }
-        let (reply, receipt) = mpsc::channel();
-        {
-            let pending = self.shared.pending.lock();
-            if pending.closed {
-                return Err(WritebackError::new("database is closed"));
-            }
-            self.sender
-                .send(Message::Flush { reply })
-                .map_err(WritebackError::new)?;
-        }
-        receipt
+        self.submit_flush()?
             .recv()
             .map_err(|_| WritebackError::new("database stopped before its flush receipt"))?
+    }
+
+    fn submit_flush(&self) -> Result<mpsc::Receiver<Result<()>>> {
+        let (reply, receipt) = mpsc::channel();
+        let mut pending = self.shared.pending.lock();
+        if pending.closed {
+            return Err(WritebackError::new("database is closed"));
+        }
+        let batch = take_batch(&mut pending);
+        self.sender
+            .send(Message::Flush { reply, batch })
+            .map_err(WritebackError::new)?;
+        Ok(receipt)
+    }
+
+    fn request_close(&self) {
+        let mut pending = self.shared.pending.lock();
+        if !pending.closed {
+            pending.closed = true;
+            let _ = self.sender.send(Message::Close(take_batch(&mut pending)));
+        }
     }
 
     /// Enqueue SQL work after exactly the edits accepted before this call.
@@ -348,16 +356,13 @@ impl<B: WriteBatch> WritebackClient<B> {
         if pending.closed {
             return Err(WritebackError::new("database is closed"));
         }
+        let writes = include_writes.then(|| take_batch(&mut pending));
         self.sender
             .send(Message::Query {
                 job: Box::new(QueryJob { query, reply }),
-                after_writes: include_writes,
+                writes,
             })
             .map_err(WritebackError::new)?;
-        if include_writes {
-            let batch = take_batch(&mut pending);
-            pending.sealed_batches.push_back(batch);
-        }
         Ok(receipt)
     }
 
@@ -403,18 +408,8 @@ async fn commit<B: WriteBatch>(
     shared: &Shared<B>,
     runtime: &RuntimeHandle,
     failed_writes: &mut Option<B>,
-    flush: bool,
+    batch: B,
 ) -> Result<LazyConnection> {
-    let batch = {
-        let mut pending = shared.pending.lock();
-        match pending.sealed_batches.front_mut() {
-            // A flush already in the mailbox may commit the earlier
-            // edits, while the subsequent snapshot still fences newer ones.
-            Some(batch) if flush => std::mem::take(batch),
-            Some(_) => return Ok(connection),
-            None => take_batch(&mut pending),
-        }
-    };
     let batch = prepend_failed_writes(failed_writes, batch);
     if batch.is_empty() {
         return Ok(connection);
@@ -434,79 +429,103 @@ async fn commit<B: WriteBatch>(
 
 async fn run<B: WriteBatch>(
     mut connection: LazyConnection,
-    mut receiver: async_mpsc::UnboundedReceiver<Message>,
+    mut receiver: async_mpsc::UnboundedReceiver<Message<B>>,
     shared: Arc<Shared<B>>,
     runtime: RuntimeHandle,
     policy: WritebackPolicy,
 ) -> Result<()> {
     let mut failed_writes = None;
     loop {
-        let deadline = {
-            let pending = shared.pending.lock();
-            if !pending.sealed_batches.is_empty() {
-                None
-            } else if policy
-                .early_commit_operations
-                .is_some_and(|limit| pending.operations >= limit)
-            {
-                Some(tokio::time::Instant::now())
-            } else {
-                pending.first_dirty.map(|since| since + policy.delay)
-            }
-        };
-        tokio::select! {
-            message = receiver.recv() => match message {
-                Some(Message::Query { job, after_writes }) => {
-                    let (accepted_writes, prior) = {
-                        let mut pending = shared.pending.lock();
-                        let accepted_writes = after_writes.then(|| {
-                            pending.sealed_batches.pop_front().expect("query has a sealed batch")
-                        });
-                        (accepted_writes, pending.failure.clone().map_or(Ok(()), Err))
-                    };
-                    let accepted_writes = accepted_writes
-                        .map(|batch| prepend_failed_writes(&mut failed_writes, batch));
-                    let (returned, result, remainder) = runtime.blocking(move || {
-                        let (persistence, remainder) = match accepted_writes {
-                            Some(batch) if !batch.is_empty() => write_batch(&mut connection, batch),
-                            Some(_) => (prior, None),
-                            None => (Ok(()), None),
-                        };
-                        job.run(&mut connection, persistence.clone());
-                        let result = persistence.and_then(|()| connection.failure().map_or(Ok(()), Err));
-                        (connection, result, remainder)
-                    }).await.map_err(WritebackError::new)?;
-                    connection = returned;
-                    if after_writes {
-                        failed_writes = remainder;
-                    }
-                    let mut pending = shared.pending.lock();
-                    if after_writes || result.is_err() {
-                        pending.failure = result.err();
-                    }
-                }
-                Some(Message::Flush { reply }) => {
-                    connection = commit(connection, &shared, &runtime, &mut failed_writes, true).await?;
-                    let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
-                    let _ = reply.send(result);
-                }
-                Some(Message::Close) | None => {
-                    connection = commit(connection, &shared, &runtime, &mut failed_writes, false).await?;
-                    let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
-                    let closed = runtime.blocking(move || connection.close()).await.map_err(WritebackError::new)?;
-                    return result.and(closed);
-                }
-            },
-            _ = shared.changed.notified() => {},
+        let deadline = commit_deadline(&shared.pending.lock(), policy);
+        let message = tokio::select! {
+            message = receiver.recv() => message,
+            _ = shared.changed.notified() => continue,
             _ = async {
                 match deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
             } => {
-                connection = commit(connection, &shared, &runtime, &mut failed_writes, false).await?;
+                let mut pending = shared.pending.lock();
+                // Under the admission lock, dequeue earlier work before
+                // sealing a timer commit. A newly admitted fence can also
+                // reset the current batch's deadline.
+                if let Ok(message) = receiver.try_recv() {
+                    Some(message)
+                } else if commit_deadline(&pending, policy)
+                    .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+                {
+                    Some(Message::Commit(take_batch(&mut pending)))
+                } else {
+                    continue;
+                }
+            }
+        };
+        match message.unwrap_or_else(|| Message::Close(take_batch(&mut shared.pending.lock()))) {
+            Message::Query { job, writes } => {
+                let prior = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
+                let after_writes = writes.is_some();
+                let accepted_writes =
+                    writes.map(|batch| prepend_failed_writes(&mut failed_writes, batch));
+                let (returned, result, remainder) = runtime
+                    .blocking(move || {
+                        let (persistence, remainder) = match accepted_writes {
+                            Some(batch) if !batch.is_empty() => write_batch(&mut connection, batch),
+                            Some(_) => (prior, None),
+                            None => (Ok(()), None),
+                        };
+                        job.run(&mut connection, persistence.clone());
+                        let result =
+                            persistence.and_then(|()| connection.failure().map_or(Ok(()), Err));
+                        (connection, result, remainder)
+                    })
+                    .await
+                    .map_err(WritebackError::new)?;
+                connection = returned;
+                if after_writes {
+                    failed_writes = remainder;
+                }
+                let mut pending = shared.pending.lock();
+                if after_writes || result.is_err() {
+                    pending.failure = result.err();
+                }
+            }
+            Message::Flush { reply, batch } => {
+                connection =
+                    commit(connection, &shared, &runtime, &mut failed_writes, batch).await?;
+                let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
+                let _ = reply.send(result);
+            }
+            Message::Commit(batch) => {
+                connection =
+                    commit(connection, &shared, &runtime, &mut failed_writes, batch).await?;
+            }
+            Message::Close(batch) => {
+                connection =
+                    commit(connection, &shared, &runtime, &mut failed_writes, batch).await?;
+                let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
+                let closed = runtime
+                    .blocking(move || connection.close())
+                    .await
+                    .map_err(WritebackError::new)?;
+                return result.and(closed);
             }
         }
+    }
+}
+
+fn commit_deadline<B>(
+    pending: &Pending<B>,
+    policy: WritebackPolicy,
+) -> Option<tokio::time::Instant> {
+    if pending.operations > 0
+        && policy
+            .early_commit_operations
+            .is_some_and(|limit| pending.operations >= limit)
+    {
+        Some(tokio::time::Instant::now())
+    } else {
+        pending.first_dirty.map(|since| since + policy.delay)
     }
 }
 
