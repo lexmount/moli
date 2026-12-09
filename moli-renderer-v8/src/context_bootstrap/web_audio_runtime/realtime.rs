@@ -1,22 +1,17 @@
 //! Window-owned Web Audio tasks. No V8 handle leaves the owner thread.
 
 use super::*;
-use crate::context_bootstrap::{OwnerPromiseResult, owner_promise::OwnerPromiseSink};
-use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
-use crate::webidl_callback_execution::PreparedWebIdlCallbackExecution;
+use crate::{
+    context_bootstrap::{OwnerPromiseResult, owner_promise::OwnerPromiseSink},
+    v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction,
+    webidl_callback_execution::PreparedWebIdlCallbackExecution,
+};
 use moli_audio::{decode, dsp::realtime::Completion};
-use moli_webapi::web_audio::{audio_context_sample_rate, buffer, graph::realtime};
+use moli_webapi::web_audio::{buffer, graph::realtime};
 
 const SOURCE: &str = "__moliAudioEndSource";
 const SUCCESS: &str = "__moliAudioDecodeSuccess";
 const FAILURE: &str = "__moliAudioDecodeFailure";
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
-pub(super) struct BaseMethods {
-    #[webapi(method = "decodeAudioData", length = 1, returns_promise, resolved_callback = decode_audio_data)]
-    decode_audio_data: (),
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioContext, enumerable)]
@@ -76,49 +71,19 @@ fn change_state<'s>(
     }
 }
 
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "BaseAudioContext.decodeAudioData")]
-struct DecodeArgs<'s> {
-    #[webidl(required)]
-    audio_data: v8::Local<'s, v8::ArrayBuffer>,
-    #[webidl(nullable, converter = "callback_function")]
-    success_callback: Option<webidl::WebIdlCallbackFunction>,
-    #[webidl(nullable, converter = "callback_function")]
-    error_callback: Option<webidl::WebIdlCallbackFunction>,
-}
-
-fn decode_audio_data<'s>(
+pub(super) fn decode_audio_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    backing: &v8::BackingStore,
+    rate: f64,
+    success: Option<webidl::WebIdlCallbackFunction>,
+    error: Option<webidl::WebIdlCallbackFunction>,
 ) {
-    let Some(parsed) = webidl::parse_args::<DecodeArgs>(scope, &args) else {
-        return;
-    };
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-        return;
-    };
-    rv.set(resolver.get_promise(scope).into());
-    for (key, callback) in [
-        (SUCCESS, parsed.success_callback),
-        (FAILURE, parsed.error_callback),
-    ] {
+    for (key, callback) in [(SUCCESS, success), (FAILURE, error)] {
         if let Some(callback) = callback {
             let carrier = V8TracedWebIdlCallbackFunction::new(scope, callback).into_object();
             set_private_value(scope, resolver.into(), key, carrier.into());
         }
-    }
-    let input = parsed.audio_data;
-    let backing = input.get_backing_store();
-    if input.was_detached() || !input.is_detachable() || input.detach(None) != Some(true) {
-        let error = new_dom_exception_value(
-            scope,
-            "The audio data could not be detached.",
-            "DataCloneError",
-        );
-        let _ = resolver.reject(scope, error);
-        return;
     }
     if !backing.is_empty()
         && backing.len() <= decode::MAX_ENCODED_BYTES
@@ -126,7 +91,6 @@ fn decode_audio_data<'s>(
         && let Some(sink) = OwnerPromiseSink::register(scope, resolver)
     {
         let bytes = backing.iter().map(std::cell::Cell::get).collect();
-        let rate = audio_context_sample_rate(scope, instance.target());
         handle.spawn(async move {
             static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
             let _permit = DECODERS.acquire().await.expect("audio decoder semaphore");
@@ -204,11 +168,12 @@ impl Reply {
         if let Some(carrier) = web_audio_object_slot(scope, resolver.into(), key)
             && let Some(callback) = PreparedWebIdlCallbackExecution::from_traced(scope, carrier)
         {
+            let receiver = v8::undefined(scope).into();
             callback.invoke_and_report(
                 scope,
-                "decodeAudioData",
+                "webaudio",
                 "decodeAudioData callback",
-                v8::undefined(scope).into(),
+                receiver,
                 &[value],
             );
         }

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "audio-ext")]
 pub mod decode;
+#[cfg(feature = "decode")]
+pub mod decode_file;
 pub mod dsp;
 #[cfg(any(
     feature = "audio-ext",

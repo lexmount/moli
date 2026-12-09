@@ -7,6 +7,17 @@ edition = "2024"
 [features]
 audio-ext = ["dep:fft-convolver", "dep:parking_lot", "dep:symphonia", "symphonia/isomp4", "symphonia/wav", "symphonia/pcm"]
 system-output = ["dep:coreaudio-rs", "dep:objc2-core-audio", "dep:miniaudio"]
+decode = [
+    "dep:symphonia",
+    "symphonia/flac",
+    "symphonia/id3v2",
+    "symphonia/isomp4",
+    "symphonia/mp3",
+    "symphonia/ogg",
+    "symphonia/pcm",
+    "symphonia/vorbis",
+    "symphonia/wav",
+]
 media-ext = [
     "dep:anyhow",
     "dep:parking_lot",

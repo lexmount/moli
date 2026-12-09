@@ -209,7 +209,7 @@ fn materialize<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::O
     }
 }
 
-pub(super) fn rendered<'s>(
+pub fn from_pcm_bytes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: usize,
     sample_rate: f64,
