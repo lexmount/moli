@@ -688,21 +688,20 @@ impl StorageBucketRegistry {
     }
 
     pub fn bucket_locator_is_live(&self, locator: &StorageBucketLocator) -> bool {
-        match locator {
-            StorageBucketLocator::Default { .. } => true,
-            StorageBucketLocator::Named {
-                storage_key,
-                bucket_id,
-            } => self.active.get(storage_key).is_some_and(|buckets| {
-                buckets.values().any(|metadata| {
-                    metadata.bucket_id == Some(*bucket_id)
-                        && !storage_bucket_metadata_expired(
-                            metadata,
-                            storage_bucket_current_unix_ms(),
-                        )
-                })
-            }),
-        }
+        self.opfs_quota_for_locator(locator).is_some()
+    }
+
+    fn live_named_bucket(
+        &self,
+        storage_key: &str,
+        bucket_id: StorageBucketId,
+    ) -> Option<(StorageBucketIdentity, BucketRecord)> {
+        let (identity, record) = self.database.by_id(bucket_id).ok()??;
+        (identity.storage_key() == storage_key
+            && record
+                .expires
+                .is_none_or(|expires| expires > storage_bucket_current_unix_ms()))
+        .then_some((identity, record))
     }
 
     pub fn opfs_quota_for_locator(&self, locator: &StorageBucketLocator) -> Option<u64> {
@@ -712,18 +711,8 @@ impl StorageBucketRegistry {
                 storage_key,
                 bucket_id,
             } => self
-                .active
-                .get(storage_key)
-                .and_then(|buckets| {
-                    buckets.values().find(|metadata| {
-                        metadata.bucket_id == Some(*bucket_id)
-                            && !storage_bucket_metadata_expired(
-                                metadata,
-                                storage_bucket_current_unix_ms(),
-                            )
-                    })
-                })
-                .map(|metadata| metadata.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES)),
+                .live_named_bucket(storage_key, *bucket_id)
+                .map(|(_, record)| record.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES)),
         }
     }
 
@@ -741,24 +730,16 @@ impl StorageBucketRegistry {
             StorageBucketLocator::Named {
                 storage_key,
                 bucket_id,
-            } => self
-                .active
-                .get(storage_key)
-                .and_then(|buckets| {
-                    buckets.values().find(|metadata| {
-                        metadata.bucket_id == Some(*bucket_id)
-                            && !storage_bucket_metadata_expired(
-                                metadata,
-                                storage_bucket_current_unix_ms(),
-                            )
-                    })
-                })
-                .map(|metadata| {
-                    (
-                        metadata.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES),
-                        bucket_cache_storage_usage(metadata),
-                    )
-                }),
+            } => {
+                let (identity, record) = self.live_named_bucket(storage_key, *bucket_id)?;
+                let cache_usage = self
+                    .metadata_for_identity(&identity)
+                    .map_or(0, bucket_cache_storage_usage);
+                Some((
+                    record.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES),
+                    cache_usage,
+                ))
+            }
         }
     }
 
