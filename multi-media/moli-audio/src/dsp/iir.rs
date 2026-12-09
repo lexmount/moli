@@ -1,16 +1,19 @@
-use super::render::Block;
+use super::{
+    filter_channels::{FilterChannels, History},
+    render::Block,
+};
 
 pub const MAX_COEFFICIENTS: usize = 20;
 const MAX_HISTORY: usize = MAX_COEFFICIENTS - 1;
 
-type History = super::filter_channels::History<MAX_HISTORY>;
+pub(super) type IirState = FilterChannels<MAX_HISTORY>;
 
 pub struct IirFilter {
     feedforward: Vec<Tap>,
     feedback: Vec<Tap>,
     input_history: usize,
     output_history: usize,
-    histories: Vec<History>,
+    pub(super) state: IirState,
 }
 
 impl IirFilter {
@@ -20,63 +23,72 @@ impl IirFilter {
         let feedback = normalized_taps(feedback.iter().copied().enumerate().skip(1), a0);
         let input_history = feedforward.last().map_or(0, |tap| tap.delay);
         let output_history = feedback.last().map_or(0, |tap| tap.delay);
+        // Do not discard an input sample before a later tap has read it. An
+        // output history rounded to zero stays inaudible with zero input if
+        // the recurrence cannot amplify past samples.
+        let feedback_gain: f64 = feedback.iter().map(|tap| tap.coefficient.magnitude()).sum();
+        let output_floor = if feedback_gain <= 1.0 {
+            f64::from(f32::from_bits(1)) / 2.0
+        } else {
+            0.0
+        };
         Self {
             feedforward,
             feedback,
             input_history,
             output_history,
-            histories: Vec::new(),
+            state: FilterChannels::new(0.0, output_floor),
         }
     }
 
-    pub(super) fn storage_samples(channels: usize) -> usize {
-        channels * size_of::<History>() / size_of::<f32>()
-    }
-
     pub(super) fn work_per_channel(&self) -> usize {
-        self.feedforward.len() + self.feedback.len() + self.input_history + self.output_history
+        // Both running and decaying histories can require a dot product and
+        // an update on each sample while the input width is shrinking.
+        2 * (self.feedforward.len()
+            + self.feedback.len()
+            + self.input_history
+            + self.output_history)
     }
 
-    pub(super) fn render(&mut self, frames: usize, output: &mut [Block]) {
-        self.histories.resize(output.len(), History::default());
-        for (history, channel) in self.histories.iter_mut().zip(output) {
-            // Input silence alone is insufficient. A delayed tap may still
-            // produce output, and a feedback path can ring for many blocks.
-            if history.input[..self.input_history]
-                .iter()
-                .all(|&x| x == 0.0)
-                && history.output[..self.output_history]
-                    .iter()
-                    .all(|&y| y == 0.0)
-                && channel[..frames].iter().all(|&x| x == 0.0)
-            {
-                continue;
-            }
-            for sample in &mut channel[..frames] {
-                let input = f64::from(*sample);
-                let forward: f64 = self
-                    .feedforward
+    pub(super) fn render(&mut self, frames: usize, speakers: bool, output: &mut [Block]) {
+        let Self {
+            feedforward,
+            feedback,
+            input_history,
+            output_history,
+            state,
+        } = self;
+        state.render(
+            0..frames,
+            speakers,
+            output,
+            // A delayed tap or feedback can still produce samples on silent input.
+            |history| {
+                history.input[..*input_history].iter().all(|&x| x == 0.0)
+                    && history.output[..*output_history].iter().all(|&y| y == 0.0)
+            },
+            |history: &mut History<MAX_HISTORY>, input| {
+                let forward: f64 = feedforward
                     .iter()
                     .map(|tap| {
-                        let delayed = if tap.delay == 0 {
+                        let sample = if tap.delay == 0 {
                             input
                         } else {
                             history.input[tap.delay - 1]
                         };
-                        tap.coefficient.apply(delayed)
+                        tap.coefficient.apply(sample)
                     })
                     .sum();
-                let back: f64 = self
-                    .feedback
+                let back: f64 = feedback
                     .iter()
                     .map(|tap| tap.coefficient.apply(history.output[tap.delay - 1]))
                     .sum();
                 let output = forward - back;
-                push_sample(&mut history.input[..self.input_history], input);
-                push_sample(&mut history.output[..self.output_history], output);
-                *sample = output as f32;
-            }
-        }
+                push_sample(&mut history.input[..*input_history], input);
+                push_sample(&mut history.output[..*output_history], output);
+                output
+            },
+        );
     }
 }
 
@@ -135,6 +147,15 @@ impl Coefficient {
             }
         }
     }
+
+    fn magnitude(&self) -> f64 {
+        match *self {
+            Self::Normalized(value) => value.abs(),
+            // Conservatively retain feedback when normalization overflowed
+            // or underflowed before it was applied to the signal.
+            Self::Ratio { .. } => f64::INFINITY,
+        }
+    }
 }
 
 // Scaling each polynomial avoids overflowing sums of valid finite doubles;
@@ -190,14 +211,15 @@ mod history_tests {
     #[test]
     fn delayed_input_and_feedback_survive_a_block_boundary_per_channel() {
         let mut filter = IirFilter::new(&[1.0, 0.0, 0.25], &[1.0, -0.5]);
-        let mut data = [[0.0; 128]; 2];
+        let mut data = vec![vec![0.0; 128]; 2];
+        filter.state.set_input_channels(data.len(), true);
         let last = data[0].len() - 1;
         data[0][last] = 1.0;
-        filter.render(last + 1, &mut data);
+        filter.render(last + 1, true, &mut data);
         assert_eq!(data[0][last], 1.0);
         data[0].fill(0.0);
         data[1][0] = -1.0;
-        filter.render(3, &mut data);
+        filter.render(3, true, &mut data);
         assert_eq!(&data[0][..3], &[0.5, 0.5, 0.25]);
         assert_eq!(&data[1][..3], &[-1.0, -0.5, -0.5]);
     }
@@ -212,19 +234,21 @@ mod silence_tests {
         let mut data = [vec![0.0; 128], vec![0.0; 128]];
         data[0][0] = 1.0;
         data[1][3] = 7.0;
+        filter.state.set_input_channels(data.len(), true);
         for expected in [0.0, 0.0, 1.0, 0.5, 0.25] {
-            filter.render(1, &mut data);
+            filter.render(1, true, &mut data);
             assert_eq!(data[0][0], expected);
             assert_eq!(data[1][0], 0.0);
             assert_eq!(data[1][3], 7.0);
             data[0][0] = 0.0;
         }
         let mut fir = IirFilter::new(&[1.0, -1.0], &[1.0]);
+        fir.state.set_input_channels(data.len(), true);
         data[0][0] = 1.0;
-        fir.render(3, &mut data);
+        fir.render(3, true, &mut data);
         assert_eq!(&data[0][..3], &[1.0, -1.0, 0.0]);
         data[0].fill(0.0);
-        fir.render(3, &mut data);
+        fir.render(3, true, &mut data);
         assert_eq!(&data[0][..3], &[0.0; 3]);
         assert_eq!(data[1][3], 7.0);
     }
