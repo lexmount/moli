@@ -238,6 +238,81 @@ fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
     );
 }
 
+#[tokio::test]
+async fn web_audio_realtime_context_orders_transitions_and_freezes_its_clock() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://realtime-audio-context.test/",
+        &loader,
+    );
+    vm.exec(
+        r#"
+        globalThis.audio = new AudioContext();
+        globalThis.log = [audio.state, audio.currentTime];
+        audio.onstatechange = () => log.push('event ' + audio.state);
+        audio.resume().then(() => log.push('resume ' + audio.state));
+        audio.suspend().then(() => log.push('suspend ' + audio.state));
+        audio.suspend().then(() => log.push('repeat ' + audio.state));
+    "#,
+        None,
+    )
+    .unwrap();
+    for phase in [
+        "start",
+        "running event",
+        "resume",
+        "suspend",
+        "suspended event",
+        "repeat",
+    ] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"["suspended",0,"event running","resume running","suspend suspended","event suspended","repeat suspended"]"#,
+    );
+    vm.exec("globalThis.pausedTime = audio.currentTime;", None)
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(vm.eval("audio.currentTime === pausedTime").unwrap(), "true");
+    vm.exec("audio.resume();", None).unwrap();
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "resume clock").await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "resumed event").await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(
+        vm.eval(
+            r#"
+        globalThis.runningTime = audio.currentTime;
+        const quanta = runningTime * audio.sampleRate / audio.renderQuantumSize;
+        runningTime > pausedTime && Math.abs(quanta - Math.round(quanta)) < 1e-8;
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.exec(
+        r#"
+        globalThis.result = [];
+        audio.close().then(() => result.push(audio.state));
+        audio.resume().catch(error => result.push(error.name));
+    "#,
+        None,
+    )
+    .unwrap();
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "close clock").await;
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "closed event").await;
+    vm.exec("globalThis.closedTime = audio.currentTime;", None)
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([result, closedTime >= runningTime, audio.currentTime === closedTime])"
+        )
+        .unwrap(),
+        r#"[["InvalidStateError","closed"],true,true]"#,
+    );
+}
+
 #[test]
 fn borrowed_level_processing_factories_keep_connections_in_one_graph() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
@@ -1541,13 +1616,16 @@ fn biquad_response_uses_the_rendered_filter_controls() {
     assert_eq!(result, "true");
 }
 
-#[test]
-fn audio_context_close_rejects_invalid_receivers() {
-    let mut vm =
-        new_storage_html_test_vm("https://audio-context-close-rejects-invalid-receivers.test/");
-    let result = vm
-        .evaluate_expression_payload_with_await(
-            r#"
+#[tokio::test]
+async fn audio_context_close_rejects_invalid_receivers() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://audio-context-close-rejects-invalid-receivers.test/",
+        &loader,
+    );
+    vm.exec(
+        r#"
+globalThis.closedResult = "pending";
 (async () => {
     const context = new AudioContext();
     const close = AudioContext.prototype.close;
@@ -1560,11 +1638,13 @@ fn audio_context_close_rejects_invalid_receivers() {
     await close.call(context);
     if (context.state !== "closed") return "still open";
     return "ok";
-})()
+})().then(result => closedResult = result);
 "#,
-            true,
-            false,
-        )
-        .unwrap();
-    assert_eq!(result["value"], "ok");
+        None,
+    )
+    .unwrap();
+    for phase in ["start", "running event", "close", "closed event"] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
+    assert_eq!(vm.eval("closedResult").unwrap(), "ok");
 }
