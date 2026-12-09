@@ -663,6 +663,60 @@ media.src = canplaythroughVideoFixture;
     .expect("media source changes should reset playback");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn explicit_media_reload_queues_abort_and_emptied_before_new_load() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://media-reload.test/")?,
+        );
+        page.vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        install_canplaythrough_video_fixture(&mut page)?;
+        page.vm_mut().eval(
+            r#"
+globalThis.reloadEvents = [];
+globalThis.media = document.body.appendChild(document.createElement('video'));
+for (const name of ['abort', 'emptied', 'loadstart']) {
+  media.addEventListener(name, () => {
+    reloadEvents.push(name);
+    if (name === 'abort') Promise.resolve().then(() => reloadEvents.push('after-abort'));
+  });
+}
+media.src = canplaythroughVideoFixture;
+"#,
+        )?;
+        run_video_load_turns(&mut page, &loader, 5).await?;
+        assert_eq!(
+            page.vm_mut()
+                .eval("reloadEvents.length = 0; media.load(); media.load(); reloadEvents.length")?,
+            "0"
+        );
+        // Retired notifications can still have route entries ahead of the live load.
+        for _ in 0..8 {
+            let Some(task) = page.claim_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::MediaElementEvent,
+            ) else {
+                break;
+            };
+            page.run_claimed_selected_page_task_for_test(task, &loader)
+                .await?;
+            if page.vm_mut().eval("reloadEvents.includes('loadstart')")? == "true" {
+                break;
+            }
+        }
+        assert_eq!(
+            page.vm_mut().eval("reloadEvents.join('|')")?,
+            "abort|after-abort|emptied|loadstart"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("explicit reload queues reset events ahead of the replacement load");
+}
+
 fn install_canplaythrough_video_fixture(page: &mut PageVm) -> anyhow::Result<()> {
     use base64::Engine as _;
 

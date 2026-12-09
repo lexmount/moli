@@ -3,11 +3,11 @@ use crate::webidl;
 use moli_web_mime::media_mime_support;
 
 use super::super::{
-    apply_default_text_track_modes_for_media, construct_simple_event, dispatch_public_event,
-    dispatch_text_control_event, html_media_element_method_receiver,
-    refresh_media_active_text_track_cues,
+    apply_default_text_track_modes_for_media, dispatch_text_control_event,
+    html_media_element_method_receiver, refresh_media_active_text_track_cues,
 };
 use super::attributes::{queue_media_load_for_explicit_request, reset_media_load_state};
+use crate::dom::native::Node;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLMediaElement.canPlayType")]
@@ -109,16 +109,30 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
+    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+        return;
+    };
+    let previous_network_state = element.media_network_state();
+    let position = element.media_current_time();
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    runtime.reset_video_playback(scope, handle);
-    if reset_media_load_state(runtime, handle)
-        && let Some(event) = construct_simple_event(scope, "emptied", false, false, false)
-    {
-        let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
+    let position = {
+        let current_time = runtime.video_current_time(handle).unwrap_or(position);
+        runtime.reset_video_playback(scope, handle);
+        current_time
+    };
+    reset_media_load_state(runtime, handle);
+    if matches!(previous_network_state, 1 | 2) {
+        runtime.queue_media_load_reset_event(scope, handle, "abort");
+    }
+    if previous_network_state != 0 {
+        runtime.queue_media_load_reset_event(scope, handle, "emptied");
+        if position != 0.0 {
+            runtime.queue_media_load_reset_event(scope, handle, "timeupdate");
+        }
     }
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     rv.set_undefined();

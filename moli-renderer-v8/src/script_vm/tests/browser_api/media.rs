@@ -628,6 +628,7 @@ async fn media_invalid_request_url_fails_before_load() {
   const video = document.createElement('video');
   video.onloadeddata = () => __lmMediaInvalidUrlEvents.push('loadeddata');
   video.onerror = () => __lmMediaInvalidUrlEvents.push('error');
+  video.onemptied = () => __lmMediaInvalidUrlEvents.push('emptied');
   video.src = 'http://[';
   (document.body || document.documentElement || document).appendChild(video);
   globalThis.__lmMediaInvalidUrlVideo = video;
@@ -667,6 +668,22 @@ async fn media_invalid_request_url_fails_before_load() {
         "error|0|3|true|4|true|true|true"
     );
 
+    run_next_page_media_element_event_for_test(
+        &mut vm,
+        &loader,
+        "reloaded invalid-URL media emptied turn",
+    )
+    .await;
+    assert_eq!(
+        vm.eval(
+            r#"[
+  __lmMediaInvalidUrlEvents.join("|"),
+  __lmMediaInvalidUrlVideo.error === null
+].join("|")"#,
+        )
+        .expect("reload empties the previous invalid media resource"),
+        "error|emptied|true"
+    );
     run_next_page_media_element_event_for_test(
         &mut vm,
         &loader,
