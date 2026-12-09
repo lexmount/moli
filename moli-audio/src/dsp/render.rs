@@ -9,7 +9,7 @@ use super::{
     biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState,
     wave_shaper::WaveShaperState,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 const BLOCK: usize = 128;
@@ -159,6 +159,7 @@ pub struct RenderFrames {
     output: usize,
     processing: usize,
     quantum: usize,
+    capture_output: bool,
 }
 
 impl RenderFrames {
@@ -167,11 +168,21 @@ impl RenderFrames {
             output,
             processing: output.checked_next_multiple_of(quantum)?,
             quantum,
+            capture_output: true,
         })
     }
 
     pub fn processing_frames(&self) -> usize {
         self.processing
+    }
+
+    pub fn discard_output(processing: usize, quantum: usize) -> Option<Self> {
+        Some(Self {
+            output: 0,
+            processing: processing.checked_next_multiple_of(quantum)?,
+            quantum,
+            capture_output: false,
+        })
     }
 }
 
@@ -346,6 +357,7 @@ pub struct RenderSession {
     channels: Vec<Vec<u8>>,
     states: HashMap<u32, NodeState>,
     remaining_work: usize,
+    wave_tables: WaveTables,
 }
 
 impl RenderSession {
@@ -359,7 +371,22 @@ impl RenderSession {
             channels: Vec::new(),
             states: HashMap::new(),
             remaining_work: MAX_SAMPLE_OPERATIONS,
+            wave_tables: WaveTables::new(rate),
         }
+    }
+
+    pub fn streaming(frame: usize, quantum: usize, rate: f64) -> Self {
+        let frames = RenderFrames::new(0, quantum).expect("Valid audio quantum");
+        assert!(frame.is_multiple_of(quantum));
+        let mut session = Self::new(frames, rate);
+        session.frame = frame;
+        session.chunk_start = frame;
+        session.processing_limit = frame;
+        session
+    }
+
+    pub fn retain_nodes(&mut self, live: &HashSet<u32>) {
+        self.states.retain(|id, _| live.contains(id));
     }
 
     pub fn frame(&self) -> usize {
@@ -491,7 +518,8 @@ impl RenderSession {
             remaining_work: self.remaining_work,
             signals: &signals,
         };
-        let mut wave_tables = WaveTables::new(self.rate);
+        let wave_tables = &mut self.wave_tables;
+        wave_tables.reset_custom();
         let frames = &self.frames;
         let rate = self.rate;
         let Prepared {
@@ -508,7 +536,7 @@ impl RenderSession {
             frames,
             self.processing_limit,
             rate,
-            &mut wave_tables,
+            wave_tables,
         )?;
         let mut remaining_work = self.remaining_work - work;
         for (node, &active) in nodes.iter_mut().zip(&active) {
@@ -527,7 +555,7 @@ impl RenderSession {
                 _ => {}
             }
         }
-        if self.channels.is_empty() {
+        if self.channels.is_empty() && frames.capture_output {
             let byte_length = frames.output * SAMPLE_BYTES;
             let output_channel_count = widths[destination].output.channel_count();
             let mut channels = Vec::with_capacity(output_channel_count);
@@ -763,7 +791,7 @@ impl RenderSession {
                         oscillator.render(
                             start,
                             &mut buffer[0][..block_length],
-                            &mut wave_tables,
+                            wave_tables,
                             &mut remaining_work,
                         )?;
                     }

@@ -334,6 +334,7 @@ fn audio_media_source_delegates_native_ownership_before_graph_binding() {
         scope,
         audio::AudioRuntime {
             initialize_media_source: bind_media_source,
+            realtime_graph_changed: None,
         },
     );
     let media = v8::FunctionTemplate::new(scope, illegal_constructor);

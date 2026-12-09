@@ -1,6 +1,7 @@
 //! AudioBuffer metadata, channel storage and Web IDL entrypoints.
 
 use super::*;
+use std::{collections::HashMap, sync::Arc};
 
 const LENGTH: &str = "__moliAudioBufferLength";
 const SAMPLE_RATE: &str = "__moliAudioBufferSampleRate";
@@ -367,11 +368,46 @@ pub fn acquire<'s>(
     result
 }
 
+#[derive(Default)]
+pub(super) struct RenderChannelCache {
+    entries: HashMap<u32, CachedChannels>,
+}
+
+struct CachedChannels {
+    acquired: v8::Global<v8::Array>,
+    samples: Arc<[Vec<f32>]>,
+    used: bool,
+}
+
+impl RenderChannelCache {
+    pub(super) fn begin_snapshot(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.used = false;
+        }
+    }
+
+    pub(super) fn finish_snapshot(&mut self) {
+        self.entries.retain(|_, entry| entry.used);
+    }
+}
+
 pub(super) fn render_channels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     acquired: v8::Local<'s, v8::Array>,
     remaining_samples: &mut usize,
-) -> Result<Vec<Vec<f32>>, dsp::RenderError> {
+    mut cache: Option<(u32, &mut RenderChannelCache)>,
+) -> Result<Arc<[Vec<f32>]>, dsp::RenderError> {
+    if let Some((id, cache)) = &mut cache
+        && let Some(entry) = cache.entries.get_mut(id)
+        && v8::Local::new(scope, &entry.acquired) == acquired
+    {
+        let count = entry.samples.iter().map(Vec::len).sum();
+        *remaining_samples = remaining_samples
+            .checked_sub(count)
+            .ok_or(dsp::RenderError::Capacity)?;
+        entry.used = true;
+        return Ok(Arc::clone(&entry.samples));
+    }
     let mut samples = Vec::with_capacity(acquired.length() as usize);
     for index in 0..acquired.length() {
         let channel = acquired
@@ -393,6 +429,17 @@ pub(super) fn render_channels<'s>(
                 .map(|sample| f32::from_ne_bytes(std::array::from_fn(|i| sample[i].get()))),
         );
         samples.push(channel);
+    }
+    let samples = Arc::from(samples);
+    if let Some((id, cache)) = cache {
+        cache.entries.insert(
+            id,
+            CachedChannels {
+                acquired: v8::Global::new(scope, acquired),
+                samples: Arc::clone(&samples),
+                used: true,
+            },
+        );
     }
     Ok(samples)
 }

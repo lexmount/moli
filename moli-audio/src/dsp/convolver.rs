@@ -1,7 +1,7 @@
 use super::RenderError;
 use super::fft::{Complex, transform};
 use super::render::Block;
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 const HEAD: usize = 32;
 
@@ -41,14 +41,15 @@ pub struct Convolver {
     channels: usize,
     length: usize,
     normalize: bool,
-    impulse: Vec<Vec<f32>>,
+    impulse: Arc<[Vec<f32>]>,
     state: Option<Convolution>,
     tail_until: usize,
     stereo_until: usize,
 }
 
 impl Convolver {
-    pub fn new(impulse: Vec<Vec<f32>>, normalize: bool, revision: u64) -> Self {
+    pub fn new(impulse: impl Into<Arc<[Vec<f32>]>>, normalize: bool, revision: u64) -> Self {
+        let impulse = impulse.into();
         Self {
             revision,
             channels: impulse.len(),
@@ -132,7 +133,7 @@ impl Convolver {
         for offset in partition_offsets(length) {
             let count = offset.min(length - offset);
             let mut spectra = Vec::with_capacity(self.channels);
-            for channel in &impulse {
+            for channel in impulse.iter() {
                 let samples = &channel[offset..offset + count];
                 spend(work, count)?;
                 let Some(support) = signal_support(samples, |&sample| sample != 0.0) else {

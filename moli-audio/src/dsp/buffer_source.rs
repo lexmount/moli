@@ -1,4 +1,5 @@
 use super::Param;
+use std::sync::Arc;
 
 pub struct BufferSourceSchedule {
     first: usize,
@@ -33,7 +34,7 @@ pub struct BufferSourceOptions {
 }
 
 pub struct BufferSource {
-    samples: Vec<Vec<f32>>,
+    samples: Arc<[Vec<f32>]>,
     has_buffer: bool,
     length: f64,
     pub(super) parameters: [Param; 2],
@@ -54,10 +55,11 @@ pub(super) struct BufferSourceState {
 
 impl BufferSource {
     pub fn new(
-        samples: Vec<Vec<f32>>,
+        samples: impl Into<Arc<[Vec<f32>]>>,
         parameters: [Param; 2],
         options: BufferSourceOptions,
     ) -> Self {
+        let samples = samples.into();
         let length = samples.first().map_or(0, Vec::len) as f64;
         let to_frames = |time| sample_position(time, options.sample_rate);
         let loop_points = options.loop_points.map(|(start, end)| {
@@ -185,7 +187,7 @@ impl BufferSource {
                 } else {
                     self.wrap_loop((index + 1) as f64)
                 };
-                for (channel, samples) in output.iter_mut().zip(&self.samples) {
+                for (channel, samples) in output.iter_mut().zip(self.samples.iter()) {
                     let value = samples[index];
                     channel.as_mut()[frame - start] = if fraction == 0.0 {
                         value
