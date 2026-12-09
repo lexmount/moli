@@ -66,6 +66,10 @@ impl WriteBatch for Batch {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    fn retain_on_failure(&self) -> bool {
+        self.0.values().all(|edit| edit.session)
+    }
     fn merge(&mut self, newer: Self) {
         for (key, mut next) in newer.0 {
             if let Some(mut previous) = self.0.remove(&key)
