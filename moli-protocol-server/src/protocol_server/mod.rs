@@ -31,6 +31,8 @@ pub use instance_control::{BrowserInstanceControl, InstanceCommand};
 pub mod browser_runtime;
 mod cdp;
 mod cdp_agent_host;
+#[cfg(test)]
+mod cdp_backpressure_tests;
 mod cdp_owner;
 #[cfg(unix)]
 mod cdp_pipe;

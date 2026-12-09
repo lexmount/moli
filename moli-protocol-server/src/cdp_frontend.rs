@@ -20,6 +20,8 @@ pub(crate) struct CdpFrontendEndpoint {
     control_tx: mpsc::UnboundedSender<CdpFrontendControlRequest>,
     command_tx: mpsc::Sender<CdpFrontendCommand>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
+    #[cfg(test)]
+    command_backpressure: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 pub(crate) enum CdpFrontendControlRequest {
@@ -179,6 +181,8 @@ pub(crate) fn cdp_frontend_channel() -> (CdpFrontendEndpoint, CdpFrontendReceive
             control_tx: control_tx.clone(),
             command_tx,
             shutdown_tx,
+            #[cfg(test)]
+            command_backpressure: None,
         },
         CdpFrontendReceivers {
             control_tx: control_tx.downgrade(),
@@ -237,11 +241,26 @@ impl CdpFrontendEndpoint {
         frontend_id: u64,
         command: Result<CdpFrontendRequest, CdpCommandParseError>,
     ) -> bool {
+        #[cfg(test)]
+        if let Some(backpressure) = &self.command_backpressure
+            && self.command_tx.capacity() == 0
+        {
+            backpressure.notify_one();
+        }
         tokio::select! {
             biased;
             _ = self.wait_for_shutdown() => false,
             result = self.command_tx.send(CdpFrontendCommand { frontend_id, command }) => result.is_ok(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_command_backpressure_for_test(
+        &mut self,
+    ) -> std::sync::Arc<tokio::sync::Notify> {
+        self.command_backpressure
+            .get_or_insert_with(Default::default)
+            .clone()
     }
 
     pub(crate) fn detach_browser(&self, frontend_id: u64) {

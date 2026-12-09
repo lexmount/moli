@@ -48,27 +48,27 @@ pub(super) async fn run_cdp_frontend_socket(
         },
     };
 
-    let exit = loop {
-        tokio::select! {
-            _ = control.shutdown_requested() => break CdpSocketExit::TransportClose,
-            _ = endpoint.wait_for_shutdown() => break CdpSocketExit::TransportClose,
-            _ = &mut writer_finished_rx => break CdpSocketExit::WriterFinished,
-            maybe_message = socket_rx.next() => {
-                let Some(Ok(message)) = maybe_message else {
-                    break CdpSocketExit::TransportClose;
-                };
+    // Keep writer completion observable while command admission is backpressured.
+    let exit = tokio::select! {
+        biased;
+        _ = &mut writer_finished_rx => CdpSocketExit::WriterFinished,
+        _ = control.shutdown_requested() => CdpSocketExit::TransportClose,
+        _ = endpoint.wait_for_shutdown() => CdpSocketExit::TransportClose,
+        exit = async {
+            while let Some(Ok(message)) = socket_rx.next().await {
                 match message {
                     Message::Text(text) => {
                         let command = CdpFrontendRequest::parse_str(text.as_str());
                         if !endpoint.command(frontend_id, command).await {
-                            break CdpSocketExit::TransportClose;
+                            break;
                         }
                     }
-                    Message::Close(_) => break CdpSocketExit::PeerClose,
+                    Message::Close(_) => return CdpSocketExit::PeerClose,
                     _ => {}
                 }
             }
-        }
+            CdpSocketExit::TransportClose
+        } => exit,
     };
     if matches!(exit, CdpSocketExit::WriterFinished) {
         return true;
