@@ -44,7 +44,7 @@ use crate::{
         load_cached_streaming_response_lookup, log_request_completion,
         merge_cached_not_modified_streaming_response_lookup,
         network_request_extra_info_from_headers, next_followed_redirect_url_from_parts,
-        outgoing_request_headers_for_url, remove_cached_response,
+        outgoing_request_headers_for_url, remove_cached_response, request_sends_body,
         response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
     },
@@ -278,8 +278,15 @@ impl FetchRuntimeOwner {
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let owner_started = Arc::new(AtomicBool::new(false));
-        let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new(curl_runtime_config(config))
-            .expect("failed to start fetch curl multi runtime");
+        let (curl_runtime, curl_completion_rx) = CurlMultiRuntime::new_with_write_resume(
+            curl_runtime_config(config),
+            Some(|handler: &mut FetchTransferHandler| {
+                handler
+                    .raw_streaming_mut()
+                    .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
+            }),
+        )
+        .expect("failed to start fetch curl multi runtime");
         let websocket_connector = curl_runtime
             .websocket_connector()
             .with_network_address_policy(config.network_address_policy());
@@ -808,6 +815,7 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((job.response_tx, error)),
         };
+        easy.get_mut().prepare_upload(&prepared_request.request);
         let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
             network_request_extra_info_from_headers(
                 &self.config,
@@ -844,7 +852,6 @@ impl RuntimeOwner {
             response_policy: prepared_request.response_policy,
         };
         let curl_job = CurlMultiJob {
-            resume_write: None,
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
@@ -1009,6 +1016,7 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
+        easy.get_mut().prepare_upload(&prepared_request.request);
         let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
             network_request_extra_info_from_headers(
                 &self.config,
@@ -1063,7 +1071,6 @@ impl RuntimeOwner {
             effective_request: prepared_request.request,
         };
         let curl_job = CurlMultiJob {
-            resume_write: None,
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
@@ -1239,6 +1246,7 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
+        easy.get_mut().prepare_upload(&prepared_request.request);
         let request_extra_info = matches!(job.current_url.scheme(), "http" | "https").then(|| {
             network_request_extra_info_from_headers(
                 &self.config,
@@ -1296,11 +1304,6 @@ impl RuntimeOwner {
             effective_request: prepared_request.request,
         };
         let curl_job = CurlMultiJob {
-            resume_write: Some(|handler: &mut FetchTransferHandler| {
-                handler
-                    .raw_streaming_mut()
-                    .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
-            }),
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
@@ -2590,8 +2593,13 @@ enum FetchResponseCollector {
 }
 
 impl FetchTransferHandler {
-    pub(crate) fn set_upload_body(&mut self, body: Option<bytes::Bytes>) {
-        self.upload = Cursor::new(body.unwrap_or_default());
+    fn prepare_upload(&mut self, request: &Request) {
+        let body = if request_sends_body(request) {
+            request.body.clone().unwrap_or_default()
+        } else {
+            bytes::Bytes::new()
+        };
+        self.upload = Cursor::new(body);
     }
 
     fn mark_response_body_received(&mut self) {

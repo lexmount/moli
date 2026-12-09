@@ -48,7 +48,6 @@ fn request(url: &str, handler: HttpCapture, timeout: Duration) -> CurlMultiJob<H
     easy.verbose(easy.get_ref().queued.is_some()).unwrap();
     let url = url::Url::parse(url).unwrap();
     CurlMultiJob {
-        resume_write: None,
         easy,
         context: (),
         origin: Some(CurlOriginKey {

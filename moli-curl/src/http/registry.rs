@@ -30,6 +30,7 @@ pub(crate) struct HttpRegistry<H: Handler, C> {
     config: CurlMultiRuntimeConfig,
     completion_tx: Sender<CurlMultiCompletion<H, C>>,
     closed: bool,
+    resume_write: Option<fn(&mut H) -> bool>,
     pending: VecDeque<CurlPendingJob<H, C>>,
     dns: CurlDnsOwnerResidence<CurlTransferId, CurlPendingJob<H, C>>,
     active: HashMap<CurlTransferId, CurlActiveTransfer<H, C>>,
@@ -39,11 +40,13 @@ impl<H: Handler, C> HttpRegistry<H, C> {
     pub(crate) fn new(
         config: CurlMultiRuntimeConfig,
         completion_tx: Sender<CurlMultiCompletion<H, C>>,
+        resume_write: Option<fn(&mut H) -> bool>,
     ) -> Self {
         Self {
             config,
             completion_tx,
             closed: false,
+            resume_write,
             pending: VecDeque::new(),
             dns: CurlDnsOwnerResidence::default(),
             active: HashMap::new(),
@@ -81,10 +84,12 @@ impl<H: Handler, C> HttpRegistry<H, C> {
         self.drain_dns_completions();
         self.expire_waiting_jobs();
         self.start_eligible_jobs(multi);
+        let Some(resume) = self.resume_write else {
+            return;
+        };
         let mut failed = Vec::new();
         for (&id, transfer) in &mut self.active {
-            if let Some(resume) = transfer.resume_write
-                && resume(transfer.handle.get_mut())
+            if resume(transfer.handle.get_mut())
                 && let Err(error) = transfer.handle.unpause_write()
             {
                 failed.push((id, Err(error)));
@@ -360,7 +365,6 @@ impl<H: Handler, C> HttpRegistry<H, C> {
                     transfer_id,
                     CurlActiveTransfer {
                         handle,
-                        resume_write: job.resume_write,
                         context: job.context,
                         origin: job.origin,
                         priority: job.priority,
@@ -541,7 +545,6 @@ mod tests {
         origin: Option<CurlOriginKey>,
     ) -> CurlMultiJob<TestHandler, String> {
         CurlMultiJob {
-            resume_write: None,
             easy: Easy2::new(TestHandler),
             context: label.to_owned(),
             origin,
@@ -565,7 +568,7 @@ mod tests {
         };
         let (completion_tx, _completed) = crossbeam_channel::unbounded();
         let mut multi = Multi::new();
-        let mut registry = HttpRegistry::new(config, completion_tx);
+        let mut registry = HttpRegistry::new(config, completion_tx, None);
         let origin = |host: &str| CurlOriginKey {
             scheme: "https".to_owned(),
             host: host.to_owned(),
@@ -622,7 +625,8 @@ mod tests {
         enqueue_pending_job(&mut pending, test_transfer_id(1), later_job);
         enqueue_pending_job(&mut pending, test_transfer_id(2), earlier_job);
         let (completion_tx, _) = crossbeam_channel::unbounded();
-        let mut registry = HttpRegistry::new(CurlMultiRuntimeConfig::default(), completion_tx);
+        let mut registry =
+            HttpRegistry::new(CurlMultiRuntimeConfig::default(), completion_tx, None);
         registry.pending = pending;
 
         assert_eq!(registry.next_deadline(), Some(earlier));

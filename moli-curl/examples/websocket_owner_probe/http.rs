@@ -105,7 +105,6 @@ fn request(
     easy.proxy("")?;
     sender
         .submit(CurlMultiJob {
-            resume_write: None,
             easy,
             context: (),
             origin: None,
