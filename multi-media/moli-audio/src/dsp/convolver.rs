@@ -324,7 +324,7 @@ fn signal_support<T>(samples: &[T], nonzero: impl Fn(&T) -> bool) -> Option<Rang
     Some(start..end)
 }
 
-fn spend(work: &mut usize, amount: usize) -> Result<(), RenderError> {
+pub(super) fn spend(work: &mut usize, amount: usize) -> Result<(), RenderError> {
     *work = work.checked_sub(amount).ok_or(RenderError::Capacity)?;
     Ok(())
 }

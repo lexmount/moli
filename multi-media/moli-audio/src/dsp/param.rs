@@ -298,6 +298,10 @@ impl Param {
         self.inputs.push(ParamInput { source, output });
     }
 
+    pub(super) fn use_quantum_rate(&mut self) {
+        self.k_rate = true;
+    }
+
     pub(super) fn modulation_frames(&self, frames: usize, quantum_offset: usize) -> usize {
         if self.k_rate {
             usize::from(quantum_offset == 0)
