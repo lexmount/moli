@@ -63,6 +63,7 @@ pub(crate) enum RequestHttpVersion {
 
 #[derive(Debug)]
 pub struct StreamingHtmlResponseStart {
+    pub(crate) body_backing: Option<moli_file_api::body_data::BodyData>,
     pub final_url: Url,
     pub status: u16,
     pub status_text: Option<String>,

@@ -183,6 +183,7 @@ pub struct StreamingRawResponse {
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     body_chunks: mpsc::Receiver<Vec<u8>>,
     body_waker: Option<curl::multi::MultiWaker>,
+    body_backing: Option<moli_file_api::body_data::BodyData>,
     cancel_handle: FetchCancelHandle,
     completion: Option<oneshot::Receiver<Result<()>>>,
     lifetime_lease: Option<StreamingResponseLifetimeLease>,
@@ -267,6 +268,7 @@ impl StreamingRawResponse {
             network_request_extra_info: None,
             body_chunks,
             body_waker: None,
+            body_backing: None,
             cancel_handle,
             completion: Some(completion),
             lifetime_lease: None,
@@ -284,6 +286,15 @@ impl StreamingRawResponse {
             _value: Box::new(lease),
         });
         self
+    }
+
+    pub fn with_body_backing(mut self, body: Option<moli_file_api::body_data::BodyData>) -> Self {
+        self.body_backing = body;
+        self
+    }
+
+    pub fn body_backing(&self) -> Option<&moli_file_api::body_data::BodyData> {
+        self.body_backing.as_ref()
     }
 
     pub(crate) fn with_body_waker(mut self, waker: curl::multi::MultiWaker) -> Self {

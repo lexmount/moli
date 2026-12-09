@@ -1030,6 +1030,7 @@ impl ResourceRequestClient {
         let (body_tx, body_rx) = tokio::sync::mpsc::channel(8);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let resource_runtime = self.resource_runtime.clone();
+        let backing = response.body_backing().cloned();
         tokio::spawn(async move {
             let limit = resource_runtime
                 .memory_cache()
@@ -1100,6 +1101,7 @@ impl ResourceRequestClient {
             }
         });
         StreamingRawResponse::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
+            .with_body_backing(backing)
     }
 
     pub(crate) fn fetch_text_callback<F>(&self, request: Request, callback: F) -> Result<()>

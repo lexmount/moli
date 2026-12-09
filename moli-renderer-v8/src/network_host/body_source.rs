@@ -21,6 +21,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
@@ -871,7 +872,7 @@ pub(crate) fn enqueue_pending_network_body_chunk<'s>(
             clones,
             id,
             bytes.len(),
-            Some(&bytes),
+            Some(bytes),
         );
     });
 }
@@ -882,18 +883,23 @@ fn enqueue_pending_network_body_chunk_in_maps(
     clones: &HashMap<NetworkBodySourceId, Vec<NetworkBodySourceId>>,
     id: NetworkBodySourceId,
     len: usize,
-    bytes: Option<&[u8]>,
+    mut bytes: Option<Vec<u8>>,
 ) {
     let clone_ids = pending_body_clone_descendants(clones, id);
     if let Some(state) = sources.get_mut(&id)
         && !state.closed
         && state.error.is_none()
     {
-        append_pending_body_state_bytes(scope, state, len, bytes);
+        let chunk = if clone_ids.is_empty() {
+            bytes.take().map(Cow::Owned)
+        } else {
+            bytes.as_deref().map(Cow::Borrowed)
+        };
+        append_pending_body_state_bytes(scope, state, len, chunk);
     }
     for clone_id in clone_ids {
         if let Some(clone) = sources.get_mut(&clone_id) {
-            append_pending_body_state_bytes(scope, clone, len, bytes);
+            append_pending_body_state_bytes(scope, clone, len, bytes.as_deref().map(Cow::Borrowed));
         }
     }
 }
@@ -1813,7 +1819,7 @@ fn append_pending_body_state_bytes(
     scope: &mut v8::PinScope<'_, '_>,
     state: &mut PendingNetworkBodySourceState,
     len: usize,
-    bytes: Option<&[u8]>,
+    bytes: Option<Cow<'_, [u8]>>,
 ) {
     if state.closed || state.error.is_some() {
         return;
@@ -1824,7 +1830,7 @@ fn append_pending_body_state_bytes(
             return;
         }
         state.captured_len += len;
-    } else if let Some(bytes) = bytes {
+    } else if let Some(bytes) = bytes.as_deref() {
         state.bytes.extend_from_slice(bytes);
     }
     if !state.pull_requested
@@ -1843,7 +1849,7 @@ fn append_pending_body_state_bytes(
     {
         state.stream_offset += bytes.len();
         state.pull_requested = false;
-        enqueue_pending_body_chunk(scope, state, bytes.to_vec());
+        enqueue_pending_body_chunk(scope, state, bytes.into_owned());
     } else if state.pull_requested {
         emit_pending_body_state_chunk(scope, state);
     }

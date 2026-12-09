@@ -5177,6 +5177,7 @@ dependencies = [
  "moli-curl",
  "moli-dns-resolver",
  "moli-fetch-types",
+ "moli-file-api",
  "moli-header-field",
  "moli-http-cache",
  "moli-site",

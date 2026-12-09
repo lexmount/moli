@@ -242,6 +242,7 @@ impl PendingStreamingRawResponse {
             .started_rx
             .await
             .map_err(|_| anyhow!("streaming raw start channel closed"))??;
+        let body_backing = started.body_backing.clone();
         let network_request_extra_info = started.network_request_extra_info.clone();
         Ok(StreamingRawResponse::new_with_head(
             started.into_head(),
@@ -249,6 +250,7 @@ impl PendingStreamingRawResponse {
             self.cancel_handle,
             self.completion_rx,
         )
+        .with_body_backing(body_backing)
         .with_body_waker(self.body_waker)
         .with_network_request_extra_info(network_request_extra_info))
     }
@@ -2197,6 +2199,7 @@ impl RuntimeOwner {
             }
             if let Some(started_tx) = started_tx {
                 let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+                    body_backing: None,
                     status_text: status_text.clone(),
                     final_url,
                     status,
@@ -2848,6 +2851,7 @@ fn complete_streaming_html_job(job: StreamingRuntimeJob, response: Response) {
     let (head, body) = response.into_text_parts();
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+            body_backing: None,
             status_text: head.status_text,
             final_url: head.final_url,
             status: head.status,
@@ -2948,6 +2952,7 @@ fn complete_cached_streaming_html_job(
     let response_timing = job.response_progress.mark_cached_response_available();
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+            body_backing: None,
             status_text: metadata.status_text,
             final_url,
             status,
@@ -3052,7 +3057,7 @@ fn complete_cached_streaming_raw_job(
         final_url,
         status,
         headers,
-        mut body,
+        body,
         ..
     } = cached;
     let final_url = match Url::parse(&final_url) {
@@ -3071,10 +3076,18 @@ fn complete_cached_streaming_raw_job(
         }
     };
 
+    let body = match moli_file_api::body_data::BodyData::from_file(body.into_inner()) {
+        Ok(body) => body,
+        Err(error) => {
+            fail_raw_streaming_job(job, anyhow!(error).context("open cached response body"));
+            return;
+        }
+    };
     let response_timing = job.response_progress.mark_cached_response_available();
 
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+            body_backing: Some(body.clone()),
             status_text: metadata.status_text,
             final_url,
             status,
@@ -3095,7 +3108,7 @@ fn complete_cached_streaming_raw_job(
         // Keep cached raw-stream hits reader-backed past the cache boundary
         // instead of rebuilding a full RawResponse body in memory.
         thread::spawn(move || {
-            let completion = send_cached_raw_body_chunks(&mut body, &body_tx);
+            let completion = send_cached_raw_body_chunks(body, &body_tx);
             response_timing.finish();
             let _ = completion_tx.send(completion);
         });
@@ -3106,19 +3119,17 @@ fn complete_cached_streaming_raw_job(
 }
 
 fn send_cached_raw_body_chunks(
-    body: &mut impl Read,
+    body: moli_file_api::body_data::BodyData,
     body_tx: &mpsc::Sender<Vec<u8>>,
 ) -> Result<()> {
-    let mut buffer = [0u8; 16 * 1024];
-    loop {
-        let read = body
-            .read(&mut buffer)
+    let mut offset = 0;
+    while offset < body.len() {
+        let bytes = body
+            .read_range(offset, 16 * 1024)
             .context("failed to read cached raw streaming response body")?;
-        if read == 0 {
+        offset += bytes.len();
+        if body_tx.blocking_send(bytes).is_err() {
             break;
-        }
-        if body_tx.blocking_send(buffer[..read].to_vec()).is_err() {
-            return Ok(());
         }
     }
     Ok(())
@@ -3470,6 +3481,7 @@ fn proxy_connect_response_start(
     response: ProxyConnectResponse,
 ) -> StreamingHtmlResponseStart {
     StreamingHtmlResponseStart {
+        body_backing: None,
         final_url: current_url.clone(),
         status: response.status,
         status_text: Some(response.status_text),

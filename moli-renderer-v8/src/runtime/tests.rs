@@ -2149,46 +2149,45 @@ async fn spawn_gated_resource_with_concurrent_effect(
     let (effect_seen_tx, effect_seen_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let server = tokio::spawn(async move {
-        let (mut resource_stream, _) = listener
-            .accept()
-            .await
-            .expect("accept gated resource request");
-        let request = read_owner_wake_http_request_head(&mut resource_stream).await;
-        let path = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .expect("gated resource request path");
-        assert_eq!(path, resource_path);
-        resource_seen_tx
-            .send(())
-            .expect("signal gated resource request");
-
-        // Keep the resource response parked while the renderer owner admits
-        // an independent timer turn. Accepting the effect on the same listener
-        // proves that turn ran; no protocol-output wake is used as a scheduler
-        // observation surrogate.
-        let (mut effect_stream, _) = listener
-            .accept()
-            .await
-            .expect("accept concurrent effect request");
-        let request = read_owner_wake_http_request_head(&mut effect_stream).await;
-        let path = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .expect("concurrent effect request path");
-        assert_eq!(path, effect_path);
-        effect_seen_tx
-            .send(())
-            .expect("signal concurrent effect request");
-        effect_stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-            )
-            .await
-            .expect("write concurrent effect response");
-
+        let mut resource_seen = Some(resource_seen_tx);
+        let mut effect_seen = Some(effect_seen_tx);
+        let mut resource_stream = None;
+        // The script and timer use independent transports. Gate the script
+        // response on both requests without imposing socket arrival order.
+        for _ in 0..2 {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("accept gated resource or concurrent effect request");
+            let request = read_owner_wake_http_request_head(&mut stream).await;
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .expect("request path");
+            if path == resource_path {
+                resource_seen
+                    .take()
+                    .expect("one gated resource request")
+                    .send(())
+                    .expect("signal gated resource request");
+                resource_stream = Some(stream);
+            } else {
+                assert_eq!(path, effect_path);
+                effect_seen
+                    .take()
+                    .expect("one concurrent effect request")
+                    .send(())
+                    .expect("signal concurrent effect request");
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await
+                    .expect("write concurrent effect response");
+            }
+        }
+        let mut resource_stream = resource_stream.expect("gated resource was requested");
         release_rx.await.expect("release gated resource response");
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {resource_content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

@@ -120,7 +120,7 @@ pub(crate) struct BrowserContextStoragePartitionHandles {
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
     // Keep an owned partition alive for as long as a context uses these stores.
-    _partition_owner: std::sync::Arc<StoragePartitionState>,
+    owner: std::sync::Arc<StoragePartitionState>,
 }
 
 #[derive(Clone)]
@@ -217,6 +217,10 @@ impl BrowserContextStoragePartitionIdentity {
 }
 
 impl BrowserContextStoragePartitionHandles {
+    pub(crate) fn configure_http_cache(&self, fetch: &mut moli_fetch::FetchConfig) {
+        self.owner.configure_http_cache(fetch);
+    }
+
     pub(crate) fn temporary() -> anyhow::Result<Self> {
         let owner = std::sync::Arc::new(StoragePartitionState::open(None)?);
         Ok(Self::from_storage_partition(&owner))
@@ -240,7 +244,7 @@ impl BrowserContextStoragePartitionHandles {
             web_storage_store: shared.web_storage_store(),
             indexed_db_manager: shared.indexed_db_manager(),
             storage_bucket_store: shared.storage_bucket_store(),
-            _partition_owner: storage_partition.clone(),
+            owner: storage_partition.clone(),
         }
     }
 
@@ -419,12 +423,18 @@ impl BrowserContext {
 
     pub(crate) fn new_ephemeral_with_http_cache(
         id: String,
-        http_cache_root: Option<PathBuf>,
+        configured_root: Option<PathBuf>,
+        temporary_cache: bool,
         http_cache_max_bytes: Option<u64>,
         debugger_enabled: bool,
     ) -> Result<Self, String> {
         let partition = BrowserContextStoragePartitionHandles::temporary()
             .map_err(|error| format!("{error:#}"))?;
+        let http_cache_root = if temporary_cache {
+            Some(partition.owner.http_cache_directory().to_path_buf())
+        } else {
+            configured_root
+        };
         Ok(Self::new_ephemeral_with_storage_partition_handles(
             id,
             partition,
@@ -550,9 +560,16 @@ impl BrowserContext {
 
     pub(crate) fn bind_page_navigation_engines(
         &mut self,
-        config: NavigationRuntimeConfig,
+        mut config: NavigationRuntimeConfig,
         renderer_output_transport_sender: Option<moli_core::RendererOutputTransportSender>,
     ) {
+        if config.fetch_config().temporary_http_cache()
+            && let Some(root) = self.http_cache_root.clone()
+        {
+            config
+                .fetch_config_mut()
+                .set_temporary_http_cache_root(root);
+        }
         self.page_navigation_runtime_config = Some(config.clone());
         self.renderer_output_transport_sender = renderer_output_transport_sender;
         if self.renderer_output_transport_sender.is_some() {
@@ -1825,7 +1842,7 @@ mod temporary_storage_tests {
     #[test]
     fn temporary_storage_handles_keep_the_partition_until_the_last_clone_drops() {
         let handles = BrowserContextStoragePartitionHandles::temporary().unwrap();
-        let owner = std::sync::Arc::downgrade(&handles._partition_owner);
+        let owner = std::sync::Arc::downgrade(&handles.owner);
         let sql = handles.indexed_db_manager.lock().sqlite_service();
         let retained = handles.clone();
 

@@ -657,6 +657,10 @@ pub struct CommonArgs {
     #[arg(long)]
     pub http_cache_dir: Option<String>,
 
+    /// Enable a temporary HTTP disk cache for a browser without a profile or explicit cache directory.
+    #[arg(long)]
+    pub temporary_http_cache: bool,
+
     /// Persist browser storage in this directory. Without it, IndexedDB and OPFS use temporary files.
     #[arg(short = 'P', long)]
     pub profile_dir: Option<String>,

@@ -120,16 +120,7 @@ impl ProtocolServer {
         storage_partition: Arc<StoragePartitionState>,
         mut navigation_runtime_config: NavigationRuntimeConfig,
     ) -> Self {
-        if navigation_runtime_config
-            .fetch_config()
-            .http_cache_dir()
-            .is_none()
-            && let Some(http_cache_root) = storage_partition.http_cache_root()
-        {
-            navigation_runtime_config
-                .fetch_config_mut()
-                .set_http_cache_dir(Some(http_cache_root.display().to_string()));
-        }
+        storage_partition.configure_http_cache(navigation_runtime_config.fetch_config_mut());
         Self {
             #[cfg(feature = "ace-protocol")]
             runtime_ready: None,

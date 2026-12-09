@@ -1404,8 +1404,11 @@ impl CdpConnection {
     /// frontend attaches to its page.
     pub fn new_with_deferred_navigation_runtime(
         initial_storage_partition: CdpInitialStoragePartition,
-        navigation_runtime_config: NavigationRuntimeConfig,
+        mut navigation_runtime_config: NavigationRuntimeConfig,
     ) -> Self {
+        initial_storage_partition
+            .handles
+            .configure_http_cache(navigation_runtime_config.fetch_config_mut());
         let startup_document_start_scripts = navigation_runtime_config
             .document_start_scripts()
             .iter()
@@ -3159,10 +3162,11 @@ impl CdpConnection {
     }
 
     pub(crate) fn new_browser_context(&self, id: String) -> BrowserContext {
+        let fetch = self.standalone_navigation_engine.fetch_config();
         let mut browser_context = self.initial_storage_partition.new_default_browser_context(
             id,
-            self.fetch_config().http_cache_dir().map(PathBuf::from),
-            self.fetch_config().http_cache_max_bytes(),
+            fetch.http_cache_dir().map(PathBuf::from),
+            fetch.http_cache_max_bytes(),
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),
@@ -3201,10 +3205,12 @@ impl CdpConnection {
         &self,
         id: String,
     ) -> Result<BrowserContext, String> {
+        let fetch = self.standalone_navigation_engine.fetch_config();
         let mut browser_context = BrowserContext::new_ephemeral_with_http_cache(
             id,
-            self.fetch_config().http_cache_dir().map(PathBuf::from),
-            self.fetch_config().http_cache_max_bytes(),
+            fetch.http_cache_dir().map(PathBuf::from),
+            fetch.temporary_http_cache(),
+            fetch.http_cache_max_bytes(),
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),

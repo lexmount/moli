@@ -142,6 +142,7 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 http_timeout: Some(5000),
                 http_max_response_size: Some(4096),
                 http_cache_dir: None,
+                temporary_http_cache: false,
                 profile_dir: None,
                 image: false,
                 font: false,

@@ -38,7 +38,7 @@ pub struct StoragePartitionState {
     storage_service: SharedStorageService,
     storage_bucket_store: SharedStorageBucketStore,
     service_worker_resource_store: SharedServiceWorkerResourceStore,
-    http_cache_root: Option<PathBuf>,
+    http_cache_root: PathBuf,
     profile: Option<Arc<BrowserProfile>>,
     sqlite_runtime: parking_lot::Mutex<Option<moli_sqlite::Runtime>>,
     // Drop after storage handles: temporary disk backing has partition scope,
@@ -246,7 +246,7 @@ impl StoragePartitionState {
             storage_service,
             storage_bucket_store,
             service_worker_resource_store,
-            http_cache_root,
+            http_cache_root: http_cache_root.unwrap_or_else(|| root.join("http-cache")),
             profile,
             sqlite_runtime: parking_lot::Mutex::new(Some(sqlite_runtime)),
             temporary_directory,
@@ -301,7 +301,24 @@ impl StoragePartitionState {
     }
 
     pub fn http_cache_root(&self) -> Option<&Path> {
-        self.http_cache_root.as_deref()
+        self.profile.as_ref().map(|_| self.http_cache_directory())
+    }
+
+    /// Partition-owned directory used when its disk cache is enabled.
+    pub fn http_cache_directory(&self) -> &Path {
+        &self.http_cache_root
+    }
+
+    /// Resolve browser cache policy before constructing its network runtime.
+    pub fn configure_http_cache(&self, fetch: &mut moli_fetch::FetchConfig) {
+        if let Some(root) = self
+            .http_cache_root()
+            .filter(|_| fetch.temporary_http_cache() || fetch.http_cache_dir().is_none())
+        {
+            fetch.set_http_cache_dir(Some(root.display().to_string()));
+        } else if fetch.temporary_http_cache() {
+            fetch.set_temporary_http_cache_root(self.http_cache_directory().to_path_buf());
+        }
     }
 
     #[cfg(test)]
@@ -595,6 +612,54 @@ mod tests {
         partition.flush()?;
 
         assert_eq!(partition.cookies()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn temporary_http_cache_uses_partition_lifetime_and_respects_explicit_path() -> Result<()> {
+        let partition = StoragePartitionState::open(None)?;
+        let mut config = moli_fetch::FetchConfig::default();
+        partition.configure_http_cache(&mut config);
+        assert!(config.http_cache_dir().is_none());
+
+        config.set_temporary_http_cache(true);
+        config.set_http_cache_max_bytes(Some(1024));
+        partition.configure_http_cache(&mut config);
+        let temporary_root = partition.http_cache_directory().to_path_buf();
+        assert_eq!(config.http_cache_dir(), temporary_root.to_str());
+        assert_eq!(config.http_cache_max_bytes(), Some(1024));
+        assert!(config.temporary_http_cache());
+
+        let other = StoragePartitionState::open(None)?;
+        let mut other_config = config.clone();
+        other.configure_http_cache(&mut other_config);
+        let other_root = other.http_cache_directory();
+        assert_ne!(other_root, temporary_root);
+        assert_eq!(other_config.http_cache_dir(), other_root.to_str());
+        assert_eq!(config.http_cache_dir(), temporary_root.to_str());
+        std::fs::create_dir_all(other_root)?;
+
+        std::fs::create_dir_all(&temporary_root)?;
+        std::fs::write(temporary_root.join("sentinel"), b"partition data")?;
+        drop(partition);
+        assert!(!temporary_root.exists());
+        assert!(other_root.exists());
+
+        let profile = TempProfileDir::new("temporary-cache-policy");
+        let persistent = StoragePartitionState::open(Some(&profile.path))?;
+        persistent.configure_http_cache(&mut config);
+        assert_eq!(
+            config.http_cache_dir(),
+            persistent
+                .http_cache_root()
+                .and_then(std::path::Path::to_str)
+        );
+        assert!(!config.temporary_http_cache());
+
+        let custom = profile.path.join("custom-cache");
+        config.set_http_cache_dir(Some(custom.display().to_string()));
+        persistent.configure_http_cache(&mut config);
+        assert_eq!(config.http_cache_dir(), custom.to_str());
         Ok(())
     }
 

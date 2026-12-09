@@ -43,6 +43,7 @@ pub struct FetchConfig {
     http_proxy: Option<String>,
     http_no_proxy: Option<String>,
     http_cache: Option<HttpCacheStore>,
+    temporary_http_cache: bool,
     http_cache_max_bytes: Option<u64>,
     http_host_resolve: Vec<String>,
     proxy_bearer_token: Option<String>,
@@ -373,9 +374,37 @@ impl FetchConfig {
     }
 
     pub fn set_http_cache_dir(&mut self, http_cache_dir: Option<String>) {
+        self.temporary_http_cache = false;
         if self.http_cache_dir() != http_cache_dir.as_deref() {
             self.http_cache = http_cache_dir
                 .map(|dir| HttpCacheStore::with_max_bytes(dir, self.http_cache_max_bytes));
+        }
+    }
+
+    /// Opt in to the same disk cache in a temporary browser partition when
+    /// neither a profile nor an explicit cache directory provides the path.
+    pub fn set_temporary_http_cache(&mut self, enabled: bool) {
+        if self.http_cache.is_none() {
+            self.temporary_http_cache = enabled;
+        }
+    }
+
+    pub fn temporary_http_cache(&self) -> bool {
+        self.temporary_http_cache
+    }
+
+    /// The caller owns the directory for this partition's lifetime.
+    pub fn set_temporary_http_cache_root(&mut self, root: PathBuf) {
+        self.temporary_http_cache = true;
+        if self
+            .http_cache
+            .as_ref()
+            .is_none_or(|store| store.root() != root)
+        {
+            self.http_cache = Some(HttpCacheStore::with_max_bytes(
+                root,
+                self.http_cache_max_bytes,
+            ));
         }
     }
 
@@ -498,6 +527,7 @@ impl Default for FetchConfig {
             http_proxy: None,
             http_no_proxy: None,
             http_cache: None,
+            temporary_http_cache: false,
             http_cache_max_bytes: Some(100 * 1024 * 1024),
             http_host_resolve: Vec::new(),
             proxy_bearer_token: None,
