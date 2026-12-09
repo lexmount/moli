@@ -1,6 +1,7 @@
 use super::{
     sqlite_namespaces::{
         SessionNamespace, clear_session_area, retire_namespace, session_area_for_write,
+        session_area_id,
     },
     store::Edit,
     *,
@@ -42,7 +43,13 @@ pub(super) struct SqliteBackend {
 const LOCAL_ORIGIN_KEYS_SQL: &str = "SELECT storage_key FROM areas
     WHERE storage_key=?1 OR (storage_key>=?2 AND storage_key<?3)";
 const SESSION_ORIGIN_KEYS_SQL: &str = "SELECT storage_key FROM session_areas
-    WHERE storage_key=?1 OR (storage_key>=?2 AND storage_key<?3)";
+    WHERE namespace_id=?4 AND (storage_key=?1 OR (storage_key>=?2 AND storage_key<?3))";
+pub(super) const ENTRIES_SCHEMA: &str = "CREATE TABLE entries(
+    area_id INTEGER NOT NULL REFERENCES areas(area_id) ON DELETE CASCADE,
+    key BLOB NOT NULL CHECK(length(key)%2=0),
+    value BLOB NOT NULL CHECK(length(value)%2=0),
+    PRIMARY KEY(area_id,key)
+) WITHOUT ROWID;";
 
 fn origin_prefix_range(origin: &str) -> (String, String) {
     let prefix = web_storage_area_key_prefix_for_origin(origin);
@@ -54,20 +61,24 @@ fn origin_prefix_range(origin: &str) -> (String, String) {
 }
 #[derive(Default)]
 pub(super) struct Batch {
-    areas: BTreeMap<String, AreaDelta>,
-    retired_namespaces: BTreeSet<String>,
+    areas: BTreeMap<AreaKey, AreaDelta>,
+    retired_namespaces: BTreeSet<i64>,
 }
 
 impl Batch {
-    pub(super) fn retire_namespace(prefix: String) -> Self {
+    pub(super) fn retire_namespace(namespace_id: i64) -> Self {
         Self {
-            retired_namespaces: BTreeSet::from([prefix]),
+            retired_namespaces: BTreeSet::from([namespace_id]),
             ..Self::default()
         }
     }
 }
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct AreaKey {
+    namespace_id: Option<i64>,
+    storage_key: String,
+}
 struct AreaDelta {
-    session: bool,
     clear: bool,
     changes: BTreeMap<WebStorageString, KeyChange>,
     _pin: Arc<Area>,
@@ -82,18 +93,15 @@ impl WriteBatch for Batch {
     }
 
     fn retain_on_failure(&self) -> bool {
-        self.areas.values().all(|edit| edit.session)
+        self.areas.keys().all(|key| key.namespace_id.is_some())
     }
     fn merge(&mut self, newer: Self) {
         // A retired namespace has no later writers. Snapshots seal prior
         // batches, so dropping its edits here cannot change a queued snapshot.
         if !newer.retired_namespaces.is_empty() {
-            self.areas.retain(|key, delta| {
-                !delta.session
-                    || !key
-                        .split_inclusive('/')
-                        .next()
-                        .is_some_and(|prefix| newer.retired_namespaces.contains(prefix))
+            self.areas.retain(|key, _| {
+                key.namespace_id
+                    .is_none_or(|id| !newer.retired_namespaces.contains(&id))
             });
             self.retired_namespaces.extend(newer.retired_namespaces);
         }
@@ -110,10 +118,11 @@ impl WriteBatch for Batch {
     }
     fn write(&self, connection: &mut Connection) -> std::result::Result<(), WritebackError> {
         let tx = connection.transaction()?;
-        for (key, delta) in &self.areas {
+        for (area_key, delta) in &self.areas {
+            let key = &area_key.storage_key;
             if delta.clear {
-                if delta.session {
-                    clear_session_area(&tx, key)?;
+                if let Some(namespace_id) = area_key.namespace_id {
+                    clear_session_area(&tx, namespace_id, key)?;
                 } else {
                     tx.execute("DELETE FROM areas WHERE storage_key=?1", [key])?;
                 }
@@ -121,8 +130,8 @@ impl WriteBatch for Batch {
             if delta.changes.is_empty() {
                 continue;
             }
-            let area = if delta.session {
-                session_area_for_write(&tx, key)?
+            let area = if let Some(namespace_id) = area_key.namespace_id {
+                session_area_for_write(&tx, namespace_id, key)?
             } else {
                 write_area(&tx, key)?
             };
@@ -144,8 +153,8 @@ impl WriteBatch for Batch {
                 [area],
             )?;
         }
-        for prefix in &self.retired_namespaces {
-            retire_namespace(&tx, prefix)?;
+        for &id in &self.retired_namespaces {
+            retire_namespace(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
@@ -236,7 +245,7 @@ pub fn import_sqlite_web_storage(
             if entries.is_empty() {
                 continue;
             }
-            let mut area = read_area(&tx, &key, false)?;
+            let mut area = read_area(&tx, &key, None)?;
             let mut changes = Vec::new();
             for (key, value) in entries {
                 let key = WebStorageString::from_utf16_units(key);
@@ -277,19 +286,28 @@ pub(super) fn write_area(
 pub(super) fn read_area(
     connection: &Connection,
     key: &str,
-    session: bool,
+    namespace_id: Option<i64>,
 ) -> std::result::Result<MemoryWebStorageArea, WritebackError> {
-    let lookup = if session {
-        "SELECT area_id FROM session_areas WHERE storage_key=?1"
-    } else {
-        "SELECT area_id FROM areas WHERE storage_key=?1"
+    let area = match namespace_id {
+        Some(id) => session_area_id(connection, id, key)?,
+        None => connection
+            .query_row(
+                "SELECT area_id FROM areas WHERE storage_key=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?,
     };
-    let id: Option<i64> = connection
-        .query_row(lookup, [key], |r| r.get(0))
-        .optional()?;
-    let Some(id) = id else {
-        return Ok(MemoryWebStorageArea::default());
-    };
+    match area {
+        Some(id) => read_entries(connection, id),
+        None => Ok(MemoryWebStorageArea::default()),
+    }
+}
+
+pub(super) fn read_entries(
+    connection: &Connection,
+    id: i64,
+) -> std::result::Result<MemoryWebStorageArea, WritebackError> {
     let mut statement = connection.prepare("SELECT key,value FROM entries WHERE area_id=?1")?;
     let rows = statement.query_map([id], |r| {
         Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
@@ -317,8 +335,10 @@ pub(super) fn initialize(connection: &mut Connection) -> std::result::Result<(),
             return Err(WritebackError::new("unidentified localStorage database"));
         }
         let tx = connection.transaction()?;
-        tx.execute_batch("CREATE TABLE areas(area_id INTEGER PRIMARY KEY,storage_key TEXT NOT NULL UNIQUE);
-            CREATE TABLE entries(area_id INTEGER NOT NULL REFERENCES areas(area_id) ON DELETE CASCADE,key BLOB NOT NULL CHECK(length(key)%2=0),value BLOB NOT NULL CHECK(length(value)%2=0),PRIMARY KEY(area_id,key)) WITHOUT ROWID;")?;
+        tx.execute_batch(
+            "CREATE TABLE areas(area_id INTEGER PRIMARY KEY,storage_key TEXT NOT NULL UNIQUE);",
+        )?;
+        tx.execute_batch(ENTRIES_SCHEMA)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -349,10 +369,10 @@ fn decode(bytes: Vec<u8>) -> std::result::Result<WebStorageString, WritebackErro
     ))
 }
 impl SqliteBackend {
-    fn database_key(&self, key: &str) -> String {
-        match &self.session {
-            Some(session) => format!("{}{key}", session.prefix),
-            None => key.to_owned(),
+    fn area_key(&self, storage_key: &str) -> AreaKey {
+        AreaKey {
+            namespace_id: self.session.as_ref().map(|session| session.id),
+            storage_key: storage_key.to_owned(),
         }
     }
 
@@ -374,21 +394,22 @@ impl SqliteBackend {
             session.wait_for_snapshot()?;
         }
         let (prefix, upper) = origin_prefix_range(origin);
-        let key = self.database_key(origin);
-        let prefix = self.database_key(&prefix);
-        let upper = self.database_key(&upper);
-        let offset = key.len() - origin.len();
-        let sql = if self.session.is_some() {
-            SESSION_ORIGIN_KEYS_SQL
-        } else {
-            LOCAL_ORIGIN_KEYS_SQL
-        };
+        let key = self.area_key(origin);
         Ok(self.client.query(move |connection| {
+            let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match &key.namespace_id {
+                Some(id) => (
+                    SESSION_ORIGIN_KEYS_SQL,
+                    vec![&key.storage_key, &prefix, &upper, id],
+                ),
+                None => (
+                    LOCAL_ORIGIN_KEYS_SQL,
+                    vec![&key.storage_key, &prefix, &upper],
+                ),
+            };
             let mut statement = connection.prepare_cached(sql)?;
             Ok(statement
-                .query_map(params![key, prefix, upper], |row| {
-                    let stored = row.get::<_, String>(0)?;
-                    Ok(stored[offset..].to_owned())
+                .query_map(rusqlite::params_from_iter(args), |row| {
+                    row.get::<_, String>(0)
                 })?
                 .collect::<std::result::Result<BTreeSet<_>, _>>()?)
         })?)
@@ -425,12 +446,11 @@ impl SqliteBackend {
             }
             session.wait_for_snapshot()?;
         }
-        let key = self.database_key(origin);
-        let session = self.session.is_some();
-        *state = Some(
-            self.client
-                .query(move |connection| read_area(connection, &key, session))?,
-        );
+        let key = self.area_key(origin);
+        *state =
+            Some(self.client.query(move |connection| {
+                read_area(connection, &key.storage_key, key.namespace_id)
+            })?);
         Ok(())
     }
     pub(super) fn read<R>(
@@ -472,7 +492,6 @@ impl SqliteBackend {
             let mut batch = Batch::default();
             if let Some(mutation) = &result.mutation {
                 let mut delta = AreaDelta {
-                    session: self.session.is_some(),
                     clear: false,
                     changes: BTreeMap::new(),
                     _pin: area.clone(),
@@ -496,7 +515,7 @@ impl SqliteBackend {
                 if let Some(session) = &self.session {
                     session.note_mutation();
                 }
-                batch.areas.insert(self.database_key(origin), delta);
+                batch.areas.insert(self.area_key(origin), delta);
             }
             Ok::<_, WebStorageMutationError>((result, batch))
         })?;
@@ -530,9 +549,8 @@ impl SqliteBackend {
                 // later put composes after clear in the same writeback FIFO.
                 *state = Some(MemoryWebStorageArea::default());
                 batch.areas.insert(
-                    self.database_key(key),
+                    self.area_key(key),
                     AreaDelta {
-                        session: self.session.is_some(),
                         clear: true,
                         changes: BTreeMap::new(),
                         _pin: area.clone(),

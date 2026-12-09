@@ -336,7 +336,7 @@ fn persistence_failure_discards_the_batch_but_keeps_live_values_and_accepts_new_
     assert!(
         backend(&store)
             .client
-            .query(move |connection| read_area(connection, key, false))
+            .query(move |connection| read_area(connection, key, None))
             .unwrap()
             .values
             .is_empty()
@@ -463,9 +463,11 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
     });
     let delta = |clear, changes| Batch {
         areas: BTreeMap::from([(
-            "area".to_owned(),
+            AreaKey {
+                namespace_id: None,
+                storage_key: "area".to_owned(),
+            },
             AreaDelta {
-                session: false,
                 clear,
                 changes,
                 _pin: pin.clone(),
@@ -490,7 +492,7 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
     ));
     batch.write(&mut connection).unwrap();
     batch.write(&mut connection).unwrap();
-    let area = read_area(&connection, "area", false).unwrap();
+    let area = read_area(&connection, "area", None).unwrap();
     assert_eq!(area.values, HashMap::from([(key("keep"), key("v"))]));
 
     batch.merge(delta(true, BTreeMap::new()));
@@ -500,7 +502,7 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
     ));
     batch.write(&mut connection).unwrap();
     batch.write(&mut connection).unwrap();
-    let area = read_area(&connection, "area", false).unwrap();
+    let area = read_area(&connection, "area", None).unwrap();
     assert_eq!(area.values, HashMap::from([(key("new"), key("latest"))]));
 }
 
@@ -542,7 +544,7 @@ fn sqlite_full_discards_failed_edits_and_allows_new_edits_to_persist_after_space
     assert_eq!(
         backend(&store)
             .client
-            .query(|connection| read_area(connection, "area", false))
+            .query(|connection| read_area(connection, "area", None))
             .unwrap()
             .values,
         HashMap::from([(

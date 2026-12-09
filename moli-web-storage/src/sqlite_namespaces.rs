@@ -1,6 +1,6 @@
 use super::{
     Result, SharedWebStorageStore,
-    sqlite::{self, Batch, create_sqlite_owner, encode, read_area, sqlite_store},
+    sqlite::{Batch, ENTRIES_SCHEMA, create_sqlite_owner, encode, read_entries, sqlite_store},
     store::merge_area,
 };
 use moli_sqlite::{
@@ -97,7 +97,7 @@ impl SnapshotReceipt {
 }
 
 pub(super) struct SessionNamespace {
-    pub(super) prefix: String,
+    pub(super) id: i64,
     ids: Arc<AtomicU64>,
     may_have_rows: AtomicBool,
     snapshot: Option<Arc<SnapshotReceipt>>,
@@ -105,10 +105,10 @@ pub(super) struct SessionNamespace {
 
 impl SessionNamespace {
     fn new(ids: Arc<AtomicU64>) -> Self {
-        let next = ids.fetch_add(1, Ordering::Relaxed);
-        assert_ne!(next, u64::MAX, "sessionStorage namespace IDs exhausted");
+        let id = i64::try_from(ids.fetch_add(1, Ordering::Relaxed))
+            .expect("sessionStorage namespace IDs exhausted");
         Self {
-            prefix: format!("{next:016x}/"),
+            id,
             ids,
             may_have_rows: AtomicBool::new(false),
             snapshot: None,
@@ -143,15 +143,15 @@ impl SessionNamespace {
             return self.fresh(client);
         }
         let mut namespace = Self::new(self.ids.clone());
-        let source = self.prefix.clone();
-        let target_prefix = namespace.prefix.clone();
+        let source = self.id;
+        let target = namespace.id;
         let previous = self.snapshot.clone();
         let alias = alias.map(|(old, new)| (old.to_owned(), new.to_owned()));
         let result = client.submit_after_writes(move |connection| {
             if let Some(previous) = previous {
                 previous.wait()?;
             }
-            clone_rows(connection, &source, &target_prefix, alias)
+            clone_rows(connection, source, target, alias)
         });
         namespace.snapshot = Some(Arc::new(SnapshotReceipt::new(result)));
         namespace.note_mutation();
@@ -160,33 +160,39 @@ impl SessionNamespace {
 
     pub(super) fn retire(&self, client: &WritebackClient<Batch>) {
         if self.may_have_rows() {
-            let _ = client.record(Batch::retire_namespace(self.prefix.clone()));
+            let _ = client.record(Batch::retire_namespace(self.id));
         }
     }
 }
 
-fn upper_bound(prefix: &str) -> String {
-    // All prefixes end in '/'; the first byte after the range is '0'.
-    format!("{}0", &prefix[..prefix.len() - 1])
-}
-
 fn initialize(connection: &mut Connection) -> SnapshotResult {
-    sqlite::initialize(connection)?;
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS session_areas(
-            storage_key TEXT PRIMARY KEY,
-            area_id INTEGER NOT NULL REFERENCES areas(area_id) ON DELETE CASCADE
+    connection.pragma_update(None, "foreign_keys", true)?;
+    // Session databases live in a partition's temporary directory.
+    let tx = connection.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE areas(area_id INTEGER PRIMARY KEY);
+         CREATE TABLE session_areas(
+            namespace_id INTEGER NOT NULL,
+            storage_key TEXT NOT NULL,
+            area_id INTEGER NOT NULL REFERENCES areas(area_id) ON DELETE CASCADE,
+            PRIMARY KEY(namespace_id, storage_key)
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS session_areas_by_contents ON session_areas(area_id);",
+         CREATE INDEX session_areas_by_contents ON session_areas(area_id);",
     )?;
+    tx.execute_batch(ENTRIES_SCHEMA)?;
+    tx.commit()?;
     Ok(())
 }
 
-pub(super) fn clear_session_area(connection: &Connection, key: &str) -> SnapshotResult {
+pub(super) fn clear_session_area(
+    connection: &Connection,
+    namespace_id: i64,
+    key: &str,
+) -> SnapshotResult {
     let removed = connection
         .query_row(
-            "DELETE FROM session_areas WHERE storage_key = ?1 RETURNING area_id",
-            [key],
+            "DELETE FROM session_areas WHERE namespace_id = ?1 AND storage_key = ?2 RETURNING area_id",
+            params![namespace_id, key],
             |row| row.get::<_, i64>(0),
         )
         .optional()?;
@@ -200,36 +206,36 @@ pub(super) fn clear_session_area(connection: &Connection, key: &str) -> Snapshot
     Ok(())
 }
 
-pub(super) fn retire_namespace(connection: &Connection, prefix: &str) -> SnapshotResult {
-    let upper = upper_bound(prefix);
+pub(super) fn retire_namespace(connection: &Connection, namespace_id: i64) -> SnapshotResult {
     // Delete contents only when every remaining reference belongs to this
     // namespace. The foreign key drops the corresponding aliases.
     connection.execute(
         "DELETE FROM areas
          WHERE area_id IN (
-             SELECT area_id FROM session_areas WHERE storage_key >= ?1 AND storage_key < ?2
+             SELECT area_id FROM session_areas WHERE namespace_id = ?1
          )
          AND NOT EXISTS(
              SELECT 1 FROM session_areas AS retained WHERE retained.area_id = areas.area_id
-             AND (retained.storage_key < ?1 OR retained.storage_key >= ?2)
+             AND retained.namespace_id != ?1
          )",
-        params![prefix, upper],
+        [namespace_id],
     )?;
     connection.execute(
-        "DELETE FROM session_areas WHERE storage_key >= ?1 AND storage_key < ?2",
-        params![prefix, upper],
+        "DELETE FROM session_areas WHERE namespace_id = ?1",
+        [namespace_id],
     )?;
     Ok(())
 }
 
-fn session_area_id(
+pub(super) fn session_area_id(
     connection: &Connection,
+    namespace_id: i64,
     key: &str,
 ) -> std::result::Result<Option<i64>, WritebackError> {
     Ok(connection
         .query_row(
-            "SELECT area_id FROM session_areas WHERE storage_key = ?1",
-            [key],
+            "SELECT area_id FROM session_areas WHERE namespace_id = ?1 AND storage_key = ?2",
+            params![namespace_id, key],
             |row| row.get(0),
         )
         .optional()?)
@@ -237,13 +243,14 @@ fn session_area_id(
 
 pub(super) fn session_area_for_write(
     connection: &Connection,
+    namespace_id: i64,
     key: &str,
 ) -> std::result::Result<i64, WritebackError> {
-    let old = session_area_id(connection, key)?;
+    let old = session_area_id(connection, namespace_id, key)?;
     if let Some(area) = old {
         let shared = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_areas WHERE area_id = ?1 AND storage_key != ?2)",
-            params![area, key],
+            "SELECT EXISTS(SELECT 1 FROM session_areas WHERE area_id = ?1 AND (namespace_id != ?2 OR storage_key != ?3))",
+            params![area, namespace_id, key],
             |row| row.get::<_, bool>(0),
         )?;
         if !shared {
@@ -251,10 +258,8 @@ pub(super) fn session_area_for_write(
         }
     }
 
-    // The inherited schema keeps a unique key on each physical area. Session
-    // lookups use session_areas, leaving this identity independent of aliases.
     let area: i64 = connection.query_row(
-        "INSERT INTO areas(storage_key) VALUES (lower(hex(randomblob(16)))) RETURNING area_id",
+        "INSERT INTO areas DEFAULT VALUES RETURNING area_id",
         [],
         |row| row.get(0),
     )?;
@@ -266,57 +271,52 @@ pub(super) fn session_area_for_write(
         )?;
     }
     connection.execute(
-        "INSERT INTO session_areas(storage_key, area_id) VALUES (?1, ?2)
-         ON CONFLICT(storage_key) DO UPDATE SET area_id = excluded.area_id",
-        params![key, area],
+        "INSERT INTO session_areas(namespace_id, storage_key, area_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT(namespace_id, storage_key) DO UPDATE SET area_id = excluded.area_id",
+        params![namespace_id, key, area],
     )?;
     Ok(area)
 }
 
 fn clone_rows(
     connection: &mut Connection,
-    source: &str,
-    target: &str,
+    source: i64,
+    target: i64,
     alias: Option<(String, String)>,
 ) -> SnapshotResult {
-    let upper = upper_bound(source);
     let tx = connection.transaction()?;
     tx.execute(
-        "INSERT INTO session_areas(storage_key, area_id)
-         SELECT ?3 || substr(storage_key, length(?1) + 1), area_id
-         FROM session_areas WHERE storage_key >= ?1 AND storage_key < ?2",
-        params![source, upper, target],
+        "INSERT INTO session_areas(namespace_id, storage_key, area_id)
+         SELECT ?2, storage_key, area_id FROM session_areas WHERE namespace_id = ?1",
+        params![source, target],
     )?;
-    if let Some((old, new)) = alias {
-        let source_key = format!("{source}{old}");
-        let target_key = format!("{target}{new}");
-        if let Some(original) = session_area_id(&tx, &source_key)? {
-            match session_area_id(&tx, &target_key)? {
-                None => {
-                    tx.execute(
-                        "INSERT INTO session_areas(storage_key, area_id) VALUES (?1, ?2)",
-                        params![target_key, original],
-                    )?;
-                }
-                Some(current) if current != original => {
-                    let source = read_area(&tx, &source_key, true)?;
-                    let mut mapped = read_area(&tx, &target_key, true)?;
-                    merge_area(&mut mapped, source);
-                    let area = session_area_for_write(&tx, &target_key)?;
-                    let mut statement = tx.prepare_cached(
-                        "INSERT INTO entries(area_id, key, value) VALUES (?1, ?2, ?3)
-                         ON CONFLICT(area_id, key) DO UPDATE SET value = excluded.value",
-                    )?;
-                    for (key, value) in mapped.values {
-                        statement.execute(params![
-                            area,
-                            encode(key.as_units()),
-                            encode(value.as_units())
-                        ])?;
-                    }
-                }
-                Some(_) => {}
+    if let Some((old, new)) = alias
+        && let Some(original) = session_area_id(&tx, source, &old)?
+    {
+        match session_area_id(&tx, target, &new)? {
+            None => {
+                tx.execute(
+                    "INSERT INTO session_areas(namespace_id, storage_key, area_id) VALUES (?1, ?2, ?3)",
+                    params![target, new, original],
+                )?;
             }
+            Some(current) if current != original => {
+                let mut mapped = read_entries(&tx, current)?;
+                merge_area(&mut mapped, read_entries(&tx, original)?);
+                let area = session_area_for_write(&tx, target, &new)?;
+                let mut statement = tx.prepare_cached(
+                    "INSERT INTO entries(area_id, key, value) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(area_id, key) DO UPDATE SET value = excluded.value",
+                )?;
+                for (key, value) in mapped.values {
+                    statement.execute(params![
+                        area,
+                        encode(key.as_units()),
+                        encode(value.as_units())
+                    ])?;
+                }
+            }
+            Some(_) => {}
         }
     }
     tx.commit()?;
