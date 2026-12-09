@@ -1,4 +1,5 @@
 use super::*;
+use tokio_tungstenite::tungstenite::{Error as WebSocketError, error::ProtocolError};
 
 mod auto_attach_startup;
 mod auxiliary_module_completion;
@@ -151,15 +152,32 @@ async fn wait_for_websocket_close(socket: &mut TestCdpSocket, label: &str) {
     let wait_for_close = async {
         loop {
             match socket.next().await {
-                None | Some(Ok(WsMessage::Close(_))) => break,
+                Some(Ok(WsMessage::Close(_))) => break,
                 Some(Ok(_)) => continue,
-                Some(Err(error)) => panic!("{label} websocket close failed: {error}"),
+                message => panic!("{label} expected a WebSocket close reply, got {message:?}"),
             }
         }
     };
     timeout(Duration::from_secs(5), wait_for_close)
         .await
         .expect("websocket should close");
+}
+
+async fn wait_for_cdp_eof(socket: &mut TestCdpSocket, label: &str) {
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(WsMessage::Text(_))) => {}
+                Some(Err(WebSocketError::Protocol(
+                    ProtocolError::ResetWithoutClosingHandshake,
+                )))
+                | None => break,
+                message => panic!("{label} expected CDP transport EOF, got {message:?}"),
+            }
+        }
+    })
+    .await
+    .expect("CDP socket reaches EOF");
 }
 
 fn response_by_id(messages: &[serde_json::Value], id: u64) -> &serde_json::Value {
@@ -2771,19 +2789,15 @@ async fn popup_close_routes_script_and_protocol_requests_to_the_same_target() {
                 ).await;
                 // The current JS task must finish (as in Blink Page::CloseSoon),
                 // but retiring its own endpoint need not wait for a writer flush.
-                // Validate a delivered reply; otherwise require an orderly close.
+                // Validate a delivered reply and the direct transport's EOF.
                 let replied = timeout(Duration::from_secs(5), async {
                     loop {
-                        let message: serde_json::Value = match popup
-                            .next()
-                            .await
-                            .expect("self-close terminal")
-                            .expect("self-close transport")
-                        {
-                            WsMessage::Text(text) => serde_json::from_str(&text).unwrap(),
-                            WsMessage::Binary(bytes) => serde_json::from_slice(&bytes).unwrap(),
-                            WsMessage::Close(_) => break false,
-                            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+                        let message: serde_json::Value = match popup.next().await {
+                            Some(Ok(WsMessage::Text(text))) => serde_json::from_str(&text).unwrap(),
+                            Some(Err(WebSocketError::Protocol(
+                                ProtocolError::ResetWithoutClosingHandshake,
+                            )))
+                            | None => break false,
                             other => panic!("unexpected self-close message: {other:?}"),
                         };
                         if message.get("id").is_some() {
@@ -2798,7 +2812,7 @@ async fn popup_close_routes_script_and_protocol_requests_to_the_same_target() {
                 .await
                 .expect("self-close reply or close");
                 if replied {
-                    wait_for_websocket_close(&mut popup, "self-closed popup").await;
+                    wait_for_cdp_eof(&mut popup, "self-closed popup").await;
                 }
             }
             "reference" => {
@@ -3988,7 +4002,7 @@ async fn http_cdp_target_management_uses_live_agent_host_directory() {
         std::str::from_utf8(&close_body).expect("close response"),
         "Target is closing"
     );
-    wait_for_websocket_close(&mut page, "HTTP-closed target page").await;
+    wait_for_cdp_eof(&mut page, "HTTP-closed target page").await;
 
     let listed = fetch_server_json(addr, "/json/list").await;
     assert!(
@@ -4232,6 +4246,7 @@ async fn websocket_cdp_dynamic_page_detach_reconnect_and_target_close_follow_hos
         .close(None)
         .await
         .expect("close first page socket");
+    wait_for_websocket_close(&mut first_page, "client-closed direct page").await;
     let mut reconnected_page = connect_dynamic_page(addr, &target_id).await;
     let reconnected_read = send_cdp_command(
         &mut reconnected_page,
@@ -4256,19 +4271,26 @@ async fn websocket_cdp_dynamic_page_detach_reconnect_and_target_close_follow_hos
     )
     .await;
     assert_eq!(response_by_id(&close, 2)["result"]["success"], json!(true));
+    recv_until_match(&mut reconnected_page, |message| {
+        message["method"] == "Inspector.detached"
+    })
+    .await;
+    wait_for_cdp_eof(&mut reconnected_page, "closed target page").await;
+
+    let version = send_cdp_command(&mut browser, 3, "Browser.getVersion", None, json!({})).await;
+    assert!(response_by_id(&version, 3)["result"]["product"].is_string());
     assert!(
         close
             .iter()
             .all(|message| message["method"] != json!("Target.detachedFromTarget")),
         "browser frontend received a private direct-page detach event: {close:#?}"
     );
-    if let Ok(message) =
-        tokio::time::timeout(Duration::from_millis(100), recv_ws_json(&mut browser)).await
-    {
-        panic!("browser frontend received private direct-page output: {message:#?}");
-    }
+    assert_eq!(
+        version.len(),
+        1,
+        "unexpected direct-page output: {version:#?}"
+    );
 
-    wait_for_websocket_close(&mut reconnected_page, "closed target page").await;
     assert_eq!(
         rejected_websocket_status(format!("ws://{addr}/devtools/page/{target_id}")).await,
         404
@@ -5189,7 +5211,7 @@ async fn websocket_cdp_dynamic_page_survives_browser_frontend_disconnect_until_t
     )
     .await;
     assert_eq!(response_by_id(&close, 2)["result"]["success"], json!(true));
-    wait_for_websocket_close(&mut reconnected_page, "last closed target page").await;
+    wait_for_cdp_eof(&mut reconnected_page, "last closed target page").await;
     assert_eq!(
         owner_registry.owner_count(),
         1,
@@ -5221,8 +5243,8 @@ async fn websocket_cdp_owner_registry_shutdown_closes_frontends_and_joins_owner(
         .await
         .expect("owner registry shutdown should join all owner threads");
     assert_eq!(owner_registry.owner_count(), 0);
-    wait_for_websocket_close(&mut browser, "registry-shutdown browser").await;
-    wait_for_websocket_close(&mut page, "registry-shutdown page").await;
+    wait_for_cdp_eof(&mut browser, "registry-shutdown browser").await;
+    wait_for_cdp_eof(&mut page, "registry-shutdown page").await;
     assert_eq!(
         rejected_websocket_status(format!("ws://{addr}/devtools/page/{target_id}")).await,
         404
@@ -5601,7 +5623,7 @@ async fn websocket_cdp_owner_registry_shutdown_joins_shared_default_page_owner()
         .await
         .expect("registry shutdown should join shared default page owner");
     assert_eq!(owner_registry.owner_count(), 0);
-    wait_for_websocket_close(&mut page, "shared owner default page").await;
+    wait_for_cdp_eof(&mut page, "shared owner default page").await;
 
     abort_test_cdp_server(server).await;
 }

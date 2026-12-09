@@ -144,7 +144,7 @@ async fn run_pipe(
         }
         Ok::<_, std::io::Error>(output)
     });
-    let (sink, mut finished) = spawn_socket_sink(Box::pin(writer), control.clone());
+    let (sink, mut finished) = spawn_socket_sink(Box::pin(writer));
     let frontend_id = endpoint.attach_browser(sink.clone()).await?;
     let mut reader = BufReader::new(input);
     let result = async {

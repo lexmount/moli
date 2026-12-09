@@ -1,13 +1,11 @@
 use moli_inspector_json::InspectorJson;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::ws::Message;
 use futures_util::{Sink, SinkExt};
 use moli_bounded_json::{BoundedJsonError, json_string_between_with_limit, to_string_with_limit};
 use serde_json::{Number, Value};
 use tokio::sync::{mpsc, oneshot};
-
-use crate::BrowserInstanceControl;
 
 use self::pending_bytes::{PendingByteBudget, PendingByteReservation};
 
@@ -20,17 +18,14 @@ mod tests;
 const DEFAULT_WRITER_QUEUE_CAPACITY: usize = 1024;
 const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
-const WRITER_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct CdpSocketSink {
     output_tx: mpsc::Sender<SocketWriterCommand>,
-    close_tx: tokio::sync::watch::Sender<SocketCloseSignal>,
+    close_tx: tokio::sync::watch::Sender<bool>,
     pending_byte_budget: PendingByteBudget,
     max_message_bytes: usize,
 }
-
-pub(crate) type CdpSocketWriterFinishedReceiver = oneshot::Receiver<()>;
 
 struct ProtocolOutputEnvelope {
     message: String,
@@ -43,20 +38,11 @@ enum SocketWriterCommand {
     CloseAfterFlush,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SocketCloseSignal {
-    Open,
-    ImmediateClose,
-    PeerCloseReceived,
-}
-
 pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
     socket: S,
-    control: BrowserInstanceControl,
-) -> (CdpSocketSink, CdpSocketWriterFinishedReceiver) {
+) -> (CdpSocketSink, oneshot::Receiver<S>) {
     spawn_socket_sink_with_limits(
         socket,
-        control,
         DEFAULT_WRITER_QUEUE_CAPACITY,
         DEFAULT_MAX_PENDING_WRITER_BYTES,
         DEFAULT_MAX_WRITER_MESSAGE_BYTES,
@@ -65,26 +51,20 @@ pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
 
 fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
     socket: S,
-    control: BrowserInstanceControl,
     queue_capacity: usize,
     max_pending_bytes: usize,
     max_message_bytes: usize,
-) -> (CdpSocketSink, CdpSocketWriterFinishedReceiver) {
+) -> (CdpSocketSink, oneshot::Receiver<S>) {
     let (output_tx, mut output_rx) = mpsc::channel::<SocketWriterCommand>(queue_capacity);
-    let (close_tx, mut close_rx) = tokio::sync::watch::channel(SocketCloseSignal::Open);
-    let (finished_tx, finished_rx) = oneshot::channel::<()>();
+    let (close_tx, mut close_rx) = tokio::sync::watch::channel(false);
+    let (finished_tx, finished_rx) = oneshot::channel();
     let pending_byte_budget = PendingByteBudget::new(max_pending_bytes);
     tokio::spawn(async move {
         let mut socket = socket;
-        let mut finished_tx = Some(finished_tx);
-        let mut close_signal = SocketCloseSignal::Open;
-        'writer: loop {
+        loop {
             let command = tokio::select! {
                 biased;
-                _ = close_rx.changed() => {
-                    close_signal = *close_rx.borrow();
-                    break;
-                }
+                _ = close_rx.changed() => break,
                 command = output_rx.recv() => {
                     let Some(command) = command else {
                         break;
@@ -120,26 +100,13 @@ fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
                     messages = 1,
                 );
             }
-            let send = send_socket_text(&mut socket, message);
-            tokio::pin!(send);
             let sent = tokio::select! {
                 biased;
-                _ = close_rx.changed() => {
-                    close_signal = *close_rx.borrow();
-                    if close_signal == SocketCloseSignal::PeerCloseReceived {
-                        // Do not leave a partially-started SplitSink send in
-                        // its slot ahead of tungstenite's automatic close reply.
-                        let _ = send.await;
-                    }
-                    false
-                },
-                sent = &mut send => sent,
+                _ = close_rx.changed() => false,
+                sent = send_socket_text(&mut socket, message) => sent,
             };
             if !sent {
-                if close_signal == SocketCloseSignal::Open {
-                    close_signal = SocketCloseSignal::ImmediateClose;
-                }
-                break 'writer;
+                break;
             }
             if let Some(started) = trace_started {
                 tracing::info!(
@@ -150,20 +117,7 @@ fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
                 );
             }
         }
-        match close_signal {
-            SocketCloseSignal::PeerCloseReceived => {
-                let _ = tokio::time::timeout(WRITER_CLOSE_TIMEOUT, socket.flush()).await;
-            }
-            SocketCloseSignal::Open | SocketCloseSignal::ImmediateClose => {
-                // Chromium ends the CDP stream with EOF when the instance shuts down.
-                tokio::select! {
-                    biased;
-                    _ = control.shutdown_requested() => {}
-                    _ = tokio::time::timeout(WRITER_CLOSE_TIMEOUT, socket.close()) => {}
-                }
-            }
-        }
-        notify_socket_writer_finished(&mut finished_tx);
+        let _ = finished_tx.send(socket);
     });
     (
         CdpSocketSink {
@@ -237,17 +191,7 @@ impl CdpSocketSink {
     }
 
     pub(crate) fn close(&self) {
-        self.close_tx.send_if_modified(|signal| {
-            if *signal == SocketCloseSignal::PeerCloseReceived {
-                return false;
-            }
-            *signal = SocketCloseSignal::ImmediateClose;
-            true
-        });
-    }
-
-    pub(crate) fn peer_close_received(&self) {
-        let _ = self.close_tx.send(SocketCloseSignal::PeerCloseReceived);
+        self.close_tx.send_replace(true);
     }
 
     pub(crate) fn close_after_flush(&self) {
@@ -263,7 +207,7 @@ impl CdpSocketSink {
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         let (output_tx, _output_rx) = mpsc::channel(1);
-        let (close_tx, _close_rx) = tokio::sync::watch::channel(SocketCloseSignal::Open);
+        let (close_tx, _close_rx) = tokio::sync::watch::channel(false);
         Self {
             output_tx,
             close_tx,
@@ -277,7 +221,7 @@ impl CdpSocketSink {
         queue_capacity: usize,
     ) -> (Self, StalledCdpSocketWriter) {
         let (output_tx, output_rx) = mpsc::channel(queue_capacity);
-        let (close_tx, close_rx) = tokio::sync::watch::channel(SocketCloseSignal::Open);
+        let (close_tx, close_rx) = tokio::sync::watch::channel(false);
         (
             Self {
                 output_tx,
@@ -384,7 +328,7 @@ fn take_owned_outer_html_response(message: Value) -> Result<OwnedOuterHtmlRespon
 #[cfg(test)]
 pub(crate) struct StalledCdpSocketWriter {
     output_rx: mpsc::Receiver<SocketWriterCommand>,
-    close_rx: tokio::sync::watch::Receiver<SocketCloseSignal>,
+    close_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 #[cfg(test)]
@@ -409,16 +353,10 @@ impl StalledCdpSocketWriter {
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        *self.close_rx.borrow() == SocketCloseSignal::Open
+        !*self.close_rx.borrow()
     }
 }
 
 async fn send_socket_text<S: Sink<Message> + Unpin>(socket: &mut S, text: String) -> bool {
     socket.send(Message::Text(text.into())).await.is_ok()
-}
-
-fn notify_socket_writer_finished(finished_tx: &mut Option<oneshot::Sender<()>>) {
-    if let Some(finished_tx) = finished_tx.take() {
-        let _ = finished_tx.send(());
-    }
 }
