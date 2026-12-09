@@ -121,6 +121,45 @@ fn typed_color_objects_parse_serialize_and_validate_mutation() {
 }
 
 #[test]
+fn css_color_missing_components_survive_style_serialization_and_mixing() {
+    let mut vm = new_parsed_test_vm(
+        "https://missing-color-components.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const equal = (actual, expected, label) => {
+    if (actual !== expected) throw new Error(label + ': expected ' + expected + ', got ' + actual);
+  };
+  for (const [source, expected] of [
+    ['rgb(255 none 0 / none)', 'color(srgb 1 none 0 / none)'],
+    ['hsla(none 40% 50% / none)', 'hsl(none 40% 50% / none)'],
+    ['hwb(120 none 50%)', 'hwb(120 none 50%)'],
+  ]) {
+    target.style.color = source;
+    equal(target.style.color, expected, source + ' specified');
+    equal(String(target.attributeStyleMap.get('color')), expected, source + ' attribute map');
+    equal(computed.color, expected, source + ' computed');
+    equal(String(computedMap.get('color')), expected, source + ' computed map');
+  }
+  target.style.color = 'color-mix(in hsl, hsl(none 40% 50%), hsl(none 40% 50%))';
+  equal(computed.color, 'hsl(none 40% 50%)', 'mixed missing hue');
+  target.style.color = 'hsl(120 100% 50%)';
+  equal(computed.color, 'rgb(0, 255, 0)', 'fully specified HSL');
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
