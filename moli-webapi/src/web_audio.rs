@@ -99,7 +99,7 @@ fn audio_node_disconnect_callback<'s>(
     graph::disconnect(scope, &args);
 }
 
-fn audio_context_sample_rate<'s>(
+pub fn audio_context_sample_rate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> f64 {

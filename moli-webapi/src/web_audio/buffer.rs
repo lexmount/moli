@@ -182,7 +182,7 @@ fn new_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object>
     buffer
 }
 
-pub(super) fn rendered<'s>(
+pub fn from_pcm_bytes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: usize,
     sample_rate: f64,
