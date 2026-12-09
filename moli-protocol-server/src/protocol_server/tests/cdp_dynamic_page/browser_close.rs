@@ -60,26 +60,6 @@ async fn closed(socket: &mut TestCdpSocket) {
     .expect("owned socket terminates");
 }
 
-async fn cdp_transport_reaches_eof(socket: &mut TestCdpSocket) {
-    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
-
-    timeout(Duration::from_secs(2), async {
-        loop {
-            match socket.next().await {
-                Some(Ok(WsMessage::Text(_))) => {}
-                Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))) | None => {
-                    break;
-                }
-                message => {
-                    panic!("expected CDP transport EOF on instance shutdown, got {message:?}")
-                }
-            }
-        }
-    })
-    .await
-    .expect("CDP socket reaches EOF");
-}
-
 async fn close_instance(socket: &mut TestCdpSocket, id: u64) {
     let response = send_cdp_command(socket, id, "Browser.close", None, json!({})).await;
     assert_eq!(
@@ -344,8 +324,8 @@ async fn assert_instance_shutdown(native: bool) {
         close_instance(&mut root, 100).await;
     }
     joined(task).await;
-    cdp_transport_reaches_eof(&mut root).await;
-    cdp_transport_reaches_eof(&mut page).await;
+    wait_for_cdp_eof(&mut root, "instance shutdown browser").await;
+    wait_for_cdp_eof(&mut page, "instance shutdown page").await;
     closed(&mut bidi).await;
     closed(&mut attached).await;
     assert!(
@@ -521,7 +501,7 @@ async fn browser_close_accepts_owned_browser_page_tab_and_nested_routes() {
         }
         assert_eq!(response_by_id(&response, 20), &expected, "scope={scope}");
         joined(task).await;
-        closed(&mut selected).await;
+        wait_for_cdp_eof(&mut selected, "Browser.close frontend").await;
     }
 }
 
@@ -591,7 +571,7 @@ async fn browser_close_does_not_wait_for_an_unresolved_runtime_command() {
     assert!(!started.iter().any(|message| message["id"] == 3));
     close_instance(&mut root, 4).await;
     joined(task).await;
-    closed(&mut page).await;
+    wait_for_cdp_eof(&mut page, "interrupted page during Browser.close").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

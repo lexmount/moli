@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::json;
 
 use super::*;
@@ -5,7 +7,7 @@ use super::*;
 fn test_sink() -> (
     CdpSocketSink,
     mpsc::Receiver<SocketWriterCommand>,
-    tokio::sync::watch::Receiver<SocketCloseSignal>,
+    tokio::sync::watch::Receiver<bool>,
 ) {
     test_sink_with_limits(
         1,
@@ -21,10 +23,10 @@ fn test_sink_with_limits(
 ) -> (
     CdpSocketSink,
     mpsc::Receiver<SocketWriterCommand>,
-    tokio::sync::watch::Receiver<SocketCloseSignal>,
+    tokio::sync::watch::Receiver<bool>,
 ) {
     let (output_tx, output_rx) = mpsc::channel(queue_capacity);
-    let (close_tx, close_rx) = tokio::sync::watch::channel(SocketCloseSignal::Open);
+    let (close_tx, close_rx) = tokio::sync::watch::channel(false);
     (
         CdpSocketSink {
             output_tx,
@@ -42,7 +44,33 @@ fn page_sink_overflow_requests_frontend_close_without_waiting() {
     let (sink, _output_rx, close_rx) = test_sink();
     assert!(sink.enqueue_owned_message(json!({ "id": 1, "result": {} })));
     assert!(!sink.enqueue_owned_message(json!({ "id": 2, "result": {} })));
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::ImmediateClose);
+    assert!(*close_rx.borrow());
+}
+
+#[tokio::test]
+async fn queue_overflow_finishes_only_the_affected_writer() {
+    let (slow, slow_finished) = spawn_socket_sink_with_limits(
+        futures_util::sink::drain(),
+        1,
+        DEFAULT_MAX_PENDING_WRITER_BYTES,
+        DEFAULT_MAX_WRITER_MESSAGE_BYTES,
+    );
+    let (healthy, healthy_finished) = spawn_socket_sink(futures_util::sink::drain());
+
+    assert!(slow.enqueue_owned_message(json!({"id": 1, "result": {}})));
+    assert!(!slow.enqueue_owned_message(json!({"id": 2, "result": {}})));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = slow_finished.await.expect("overflowing writer finishes");
+
+        assert!(healthy.enqueue_owned_message(json!({"id": 3, "result": {}})));
+        assert!(healthy.flush().await);
+        healthy.close_after_flush();
+        let _ = healthy_finished
+            .await
+            .expect("healthy writer flushes and finishes");
+    })
+    .await
+    .expect("both writers finish within their deadline");
 }
 
 #[test]
@@ -56,7 +84,7 @@ fn graceful_close_is_queued_after_existing_output() {
 
     sink.close_after_flush();
 
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::Open);
+    assert!(!*close_rx.borrow());
     assert!(matches!(
         output_rx.try_recv(),
         Ok(SocketWriterCommand::Output(_))
@@ -94,25 +122,6 @@ async fn flush_confirmation_is_ordered_after_output_and_propagates_failure() {
 }
 
 #[test]
-fn peer_close_signal_has_priority_over_immediate_close() {
-    let (sink, _output_rx, close_rx) = test_sink();
-
-    sink.peer_close_received();
-    sink.close();
-
-    assert_eq!(
-        *close_rx.borrow(),
-        SocketCloseSignal::PeerCloseReceived,
-        "an immediate close must not suppress the automatic peer-close reply"
-    );
-
-    let (sink, _output_rx, close_rx) = test_sink();
-    sink.close();
-    sink.peer_close_received();
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::PeerCloseReceived);
-}
-
-#[test]
 fn pending_byte_budget_closes_only_the_overflowing_sink() {
     let message = json!({ "id": 1, "result": { "value": "bounded" } });
     let message_bytes = to_string_with_limit(&message, usize::MAX)
@@ -123,7 +132,7 @@ fn pending_byte_budget_closes_only_the_overflowing_sink() {
     assert!(sink.enqueue_owned_message(message.clone()));
     assert_eq!(sink.pending_byte_budget.current(), message_bytes);
     assert!(!sink.enqueue_owned_message(message));
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::ImmediateClose);
+    assert!(*close_rx.borrow());
     assert_eq!(sink.pending_byte_budget.current(), message_bytes);
 
     drop(output_rx);
@@ -142,7 +151,7 @@ fn oversized_single_message_is_rejected_before_queue_allocation() {
     assert!(!sink.enqueue_owned_message(message));
     assert!(output_rx.try_recv().is_err());
     assert_eq!(sink.pending_byte_budget.current(), 0);
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::ImmediateClose);
+    assert!(*close_rx.borrow());
 }
 
 #[test]
@@ -173,7 +182,7 @@ fn owned_outer_html_response_reuses_the_html_allocation() {
             serde_json::from_str::<Value>(&envelope.message).expect("queued response JSON"),
             expected
         );
-        assert_eq!(*close_rx.borrow(), SocketCloseSignal::Open);
+        assert!(!*close_rx.borrow());
     }
 }
 
@@ -195,7 +204,7 @@ fn owned_outer_html_response_without_session_matches_generic_json() {
     };
 
     assert_eq!(envelope.message, expected);
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::Open);
+    assert!(!*close_rx.borrow());
 }
 
 #[test]
@@ -213,7 +222,7 @@ fn oversized_owned_outer_html_response_is_rejected() {
     assert!(!sink.enqueue_owned_message(message));
     assert!(output_rx.try_recv().is_err());
     assert_eq!(sink.pending_byte_budget.current(), 0);
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::ImmediateClose);
+    assert!(*close_rx.borrow());
 }
 
 #[test]
@@ -235,7 +244,7 @@ fn owned_non_outer_html_message_uses_the_generic_serializer() {
     };
 
     assert_eq!(envelope.message, expected);
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::Open);
+    assert!(!*close_rx.borrow());
 }
 
 #[test]
@@ -254,7 +263,7 @@ fn raw_inspector_output_preserves_utf16_and_enforces_exact_wire_byte_limits() {
     };
     assert_eq!(envelope.message, expected);
     assert!(envelope.message.contains(&body));
-    assert_eq!(*close.borrow(), SocketCloseSignal::Open);
+    assert!(!*close.borrow());
     assert!(
         !sink.enqueue_owned_message(message.clone()),
         "the first output still reserves the exact byte budget"
@@ -262,7 +271,7 @@ fn raw_inspector_output_preserves_utf16_and_enforces_exact_wire_byte_limits() {
     drop(envelope);
     let (sink, _output, close) = test_sink_with_limits(2, expected.len(), expected.len() - 1);
     assert!(!sink.enqueue_owned_message(message.clone()));
-    assert_eq!(*close.borrow(), SocketCloseSignal::ImmediateClose);
+    assert!(*close.borrow());
     assert!(!message.is_materialized());
 }
 
