@@ -64,6 +64,10 @@ pub(crate) enum RendererDedicatedWorkerMessageEvent {
         id: crate::types::MessagePortId,
         error: Option<crate::worker::audio_worklet::ProcessorError>,
     },
+    AudioWorkletModuleLoaded {
+        url: url::Url,
+        error: Option<String>,
+    },
 }
 
 /// One owner-side task emitted by a DedicatedWorker relay.
@@ -118,7 +122,8 @@ impl RendererDedicatedWorkerClientEvent {
             }
             Self::Message(
                 RendererDedicatedWorkerMessageEvent::Message(_)
-                | RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed { .. },
+                | RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed { .. }
+                | RendererDedicatedWorkerMessageEvent::AudioWorkletModuleLoaded { .. },
             ) => RendererDedicatedWorkerClientEventKind::Message,
             Self::Message(RendererDedicatedWorkerMessageEvent::Error(_)) => {
                 RendererDedicatedWorkerClientEventKind::Error

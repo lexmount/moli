@@ -1,6 +1,82 @@
 use super::*;
 
 #[tokio::test]
+async fn audio_worklet_modules_share_one_scope_and_keep_their_own_load_options() {
+    run_page_vm_async_test(async move {
+        let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server_for_request_count(
+            r#"
+            if (new URL(import.meta.url).pathname === "/first.js") {
+                globalThis.sharedPort = port;
+                globalThis.sharedValue = 41;
+                port.onmessage = event => port.postMessage(event.data + 1);
+            } else {
+                if (port !== globalThis.sharedPort) throw Error("The shared port changed");
+                const value = globalThis.sharedValue + 1;
+                registerProcessor("derived", class extends AudioWorkletProcessor {
+                    static get parameterDescriptors() {
+                        return [{ name: "value", defaultValue: value }];
+                    }
+                    process() {
+                        return false;
+                    }
+                });
+            }
+            "#,
+            2,
+        )
+        .await;
+        let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
+        let mut page_vm = test_page_vm_with_document_url(document_url);
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                    (async () => {
+                        document.cookie = "worklet_fixture=present; Path=/";
+                        const context = new AudioContext();
+                        const worklet = context.audioWorklet;
+                        const port = worklet.port;
+                        if (!(port instanceof MessagePort)) throw Error("Missing shared port");
+                        const echo = new Promise(resolve => { port.onmessage = resolve; });
+                        port.postMessage(40);
+                        await worklet.addModule("/first.js", { credentials: "omit" });
+                        if ((await echo).data !== 41) throw Error("Queued message was not delivered");
+                        await worklet.addModule("/second.js");
+                        const node = new AudioWorkletNode(context, "derived");
+                        if (port !== worklet.port || node.parameters.get("value").value !== 42) {
+                            throw Error("Modules did not share the worklet global");
+                        }
+                        await context.close();
+                        globalThis.sharedWorkletResult = "ok";
+                    })().catch(error => { globalThis.sharedWorkletResult = String(error); })
+                    "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page_vm,
+                    "String(typeof globalThis.sharedWorkletResult === 'string')",
+                    "AudioWorklet modules should load in the same scope as the shared port",
+                )
+                .await?;
+                page_vm.vm_mut().eval("globalThis.sharedWorkletResult")
+            })
+            .await
+            .expect("shared AudioWorklet test should run on owner lane");
+        assert_eq!(result, "ok");
+        let requests = request_rx.await.expect("worklet module requests");
+        server.await.expect("worklet module server");
+        let [first, second] = requests.as_slice() else {
+            panic!("expected requests for both worklet modules")
+        };
+        assert!(first.starts_with("GET /first.js "));
+        assert!(second.starts_with("GET /second.js "));
+        assert!(!first.contains("worklet_fixture=present"));
+        assert!(second.contains("worklet_fixture=present"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn realtime_worklet_publishes_pcm_and_retains_its_clock_when_suspended() {
     run_page_vm_async_test(async move {
         let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(

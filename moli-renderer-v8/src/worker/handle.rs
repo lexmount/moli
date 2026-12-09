@@ -101,6 +101,7 @@ pub(crate) enum WorkerMessage {
     Post(V8StructuredClonePayload),
     /// Construct a processor, retaining its node identity even if options fail to decode.
     AudioWorkletConstruct(Box<super::audio_worklet::ProcessorConstruction>),
+    AudioWorkletAddModule(Box<super::audio_worklet::ModuleLoad>),
     AudioWorkletRender(Box<super::audio_worklet::RenderTask>),
     /// Dispatch a ServiceWorker message at this client's container, retaining
     /// the source version and origin rather than using the parent message port.

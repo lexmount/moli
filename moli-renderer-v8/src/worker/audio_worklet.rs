@@ -4,11 +4,27 @@ use crate::{
     types::MessagePortId, util::get_private_value,
 };
 use moli_audio::dsp::{WorkletClock, WorkletOutput, WorkletQuantum};
+use moli_fetch::RequestCredentialsMode;
 use moli_webapi::web_audio::buffer::sample_view;
-use std::sync::mpsc::Sender;
+use std::sync::{Arc, mpsc::Sender};
+use url::Url;
 
 pub(crate) const CONSTRUCTOR_SLOT: &str = "__moliAudioWorkletConstructor";
 pub(crate) const PROCESS_SLOT: &str = "__moliAudioWorkletProcess";
+
+#[derive(Debug)]
+pub(crate) struct ModuleSettings {
+    pub(crate) credentials: RequestCredentialsMode,
+    pub(crate) policy: crate::blob::ObjectUrlPolicySnapshot,
+    pub(crate) referrer_url: Option<Url>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ModuleLoad {
+    pub(crate) url: Url,
+    pub(crate) settings: Arc<ModuleSettings>,
+    pub(crate) initial_port: Option<V8StructuredClonePayload>,
+}
 
 #[derive(Debug)]
 pub(crate) struct ProcessorConstruction {
@@ -86,6 +102,45 @@ pub(super) fn construct(scope: &mut v8::PinScope<'_, '_>, request: ProcessorCons
     state
         .borrow()
         .send_audio_worklet_construction_result(request.id, error);
+}
+
+pub(super) fn load_module(scope: &mut v8::PinScope<'_, '_>, request: ModuleLoad) {
+    let Some(state) = super::get_worker_state(scope) else {
+        return;
+    };
+    if let Some(payload) = request.initial_port
+        && !install_shared_port(scope, &payload)
+    {
+        state
+            .borrow()
+            .message_port_registry
+            .discard_message(payload);
+        state.borrow().send_audio_worklet_module_result(
+            request.url,
+            Some("Failed to initialize the AudioWorklet port.".to_owned()),
+        );
+        return;
+    }
+    super::module_runtime::queue_audio_worklet_module(scope, request.url, request.settings);
+}
+
+fn install_shared_port(
+    scope: &mut v8::PinScope<'_, '_>,
+    payload: &V8StructuredClonePayload,
+) -> bool {
+    let Some((_, ports)) = structured_deserialize_value_for_message_event(scope, payload) else {
+        return false;
+    };
+    let Some(port) = ports.get_index(scope, 0) else {
+        return false;
+    };
+    let global = scope.get_current_context().global(scope);
+    global.define_own_property(
+        scope,
+        crate::util::v8str(scope, "port").into(),
+        port,
+        v8::PropertyAttribute::READ_ONLY,
+    ) == Some(true)
 }
 
 fn invoke_constructor<'s>(
