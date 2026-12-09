@@ -22,7 +22,7 @@ pub use iir::{
     frequency_response as iir_frequency_response,
 };
 pub use oscillator::{Oscillator, Waveform};
-pub use param::{AutomationEvent, AutomationKind, Param};
+pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold, cancel_scheduled_values};
 pub use render::{
     ChannelMode, Channels, InputConnection, MAX_PCM_SAMPLES, Node, Observation, Processor,
     RenderError, RenderFrames, Rendered, render,
