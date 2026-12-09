@@ -1,6 +1,110 @@
 use super::*;
 
 #[tokio::test]
+async fn realtime_worklet_publishes_pcm_and_retains_its_clock_when_suspended() {
+    run_page_vm_async_test(async move {
+        let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
+            r#"
+            class Processor extends AudioWorkletProcessor {
+                static get parameterDescriptors() {
+                    return [{ name: "gain", defaultValue: 2, automationRate: "k-rate" }];
+                }
+                constructor() {
+                    super();
+                    this.port.onmessage = () => this.port.postMessage({ kind: "clock", frame: currentFrame });
+                }
+                process(inputs, outputs, parameters) {
+                    const input = inputs[0][0];
+                    if (input === undefined) return false;
+                    const output = outputs[0][0];
+                    const gain = parameters.gain[0];
+                    for (let frame = 0; frame < output.length; frame++) {
+                        output[frame] = gain * input[frame];
+                    }
+                    if (this.lastGain !== gain) {
+                        this.lastGain = gain;
+                        this.port.postMessage({ kind: "samples", value: output[0] });
+                    }
+                    return false;
+                }
+            }
+            registerProcessor("realtime", Processor);
+            "#,
+        )
+        .await;
+        let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
+        let mut page_vm = test_page_vm_with_document_url(document_url);
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                    (async () => {
+                        const context = new AudioContext();
+                        await context.suspend();
+                        await context.audioWorklet.addModule("/processor.js");
+                        const worklet = new AudioWorkletNode(context, "realtime");
+                        const analyser = new AnalyserNode(context, { fftSize: 32 });
+                        const source = new ConstantSourceNode(context, { offset: 0.25 });
+                        source.connect(worklet).connect(analyser);
+                        source.start();
+                        const message = kind => new Promise(resolve => {
+                            const listener = event => {
+                                if (event.data.kind === kind) {
+                                    worklet.port.removeEventListener("message", listener);
+                                    resolve(event.data);
+                                }
+                            };
+                            worklet.port.addEventListener("message", listener);
+                        });
+                        worklet.port.start();
+                        async function renderAndSuspend(gain, expected) {
+                            worklet.parameters.get("gain").value = gain;
+                            const samples = message("samples");
+                            await context.resume();
+                            if ((await samples).value !== expected) {
+                                throw new Error("Incorrect PCM in the Worklet");
+                            }
+                            await context.suspend();
+                            const output = new Float32Array(analyser.fftSize);
+                            analyser.getFloatTimeDomainData(output);
+                            if (output.some(sample => sample !== expected)) {
+                                throw new Error("Incorrect analyser PCM");
+                            }
+                            const clock = message("clock");
+                            worklet.port.postMessage(null);
+                            const { frame } = await clock;
+                            if (frame !== Math.round(context.currentTime * context.sampleRate)) {
+                                throw new Error("Suspended context and Worklet frames differ");
+                            }
+                            return frame;
+                        }
+                        const first = await renderAndSuspend(2, 0.5);
+                        const resumed = await renderAndSuspend(3, 0.75);
+                        if (resumed <= first) throw new Error("Worklet timeline did not advance");
+                        await context.close();
+                        globalThis.realtimeWorkletResult = "ok";
+                    })().catch(error => { globalThis.realtimeWorkletResult = String(error); })
+                    "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page_vm,
+                    "String(typeof globalThis.realtimeWorkletResult === 'string')",
+                    "Realtime AudioWorklet should publish its PCM and drain the in-flight block before suspending",
+                )
+                .await?;
+                page_vm.vm_mut().eval("globalThis.realtimeWorkletResult")
+            })
+            .await
+            .expect("Realtime AudioWorklet test should run on owner lane");
+        assert_eq!(result, "ok");
+        request_rx.await.expect("worklet module request");
+        server.await.expect("worklet module server");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn offline_worklet_renders_separate_ports_across_suspension() {
     run_page_vm_async_test(async move {
         let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
