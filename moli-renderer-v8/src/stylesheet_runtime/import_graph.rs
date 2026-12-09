@@ -142,7 +142,13 @@ pub(crate) fn fetch_complete_stylesheet_import_graph(
     let options = stylesheet_fetcher.prepare_stylesheet_fetch_options(
         StylesheetFetchOptions::default().with_render_blocking(render_blocking),
     );
-    fetch_stylesheet_import_graph(stylesheet_fetcher, document_url, groups, None, Some(options))
+    fetch_stylesheet_import_graph(
+        stylesheet_fetcher,
+        document_url,
+        groups,
+        None,
+        Some(options),
+    )
 }
 
 pub(super) fn stylesheet_import_readiness(
@@ -176,7 +182,11 @@ pub(super) fn fetch_stylesheet_import_graph(
                 .map(|response| (fetch.key().request_url(), &response.final_url))
         });
     let render_blocking = root.map_or_else(
-        || options.as_ref().is_some_and(StylesheetFetchOptions::render_blocking),
+        || {
+            options
+                .as_ref()
+                .is_some_and(StylesheetFetchOptions::render_blocking)
+        },
         crate::stylesheet_blocking::StylesheetFetch::render_blocking,
     );
     let initial_options = options
@@ -216,12 +226,16 @@ pub(super) fn fetch_stylesheet_import_graph(
             for (index, result) in pending_results {
                 successful &= result.terminal().is_ready();
                 let render_blocking = result.render_blocking();
-                let import_options = stylesheet_import_options(result.terminal(), &document_options)
-                    .map(|options| options.with_render_blocking(render_blocking));
+                let import_options =
+                    stylesheet_import_options(result.terminal(), &document_options)
+                        .map(|options| options.with_render_blocking(render_blocking));
                 let mut result = result.with_import_options(import_options.clone());
                 let (_, graph) = &mut groups[index];
                 let imports = graph.response_imports(&mut result, stylesheet_fetcher.quirks_mode());
-                graph.extend(imports, import_options.as_ref().unwrap_or(&document_options));
+                graph.extend(
+                    imports,
+                    import_options.as_ref().unwrap_or(&document_options),
+                );
                 responses[index].1.push(result);
             }
             pending_results = join_all(prepare_import_requests(
@@ -267,18 +281,15 @@ fn prepare_import_requests(
                         .with_request_initiator_type(
                             crate::types::SubresourceRequestInitiatorType::Css,
                         )
-                        .fetch_stylesheet_resource(
-                            document_url.clone(),
-                            url.clone(),
-                            options,
-                        )
+                        .fetch_stylesheet_resource(document_url.clone(), url.clone(), options)
                 };
                 Box::pin(async move {
                     crate::stylesheet_blocking::StylesheetImportNetworkResult::new(
                         url,
                         started,
                         terminal.await,
-                    ).with_render_blocking(render_blocking)
+                    )
+                    .with_render_blocking(render_blocking)
                 })
             };
             // The data expansion budget applies independently to each graph.
@@ -408,6 +419,14 @@ fn connected_style_import_readiness(
 mod tests {
     use super::*;
 
+    fn take_pending_urls(graph: &mut ConnectedNetworkStyleImportGraph) -> Vec<Url> {
+        graph
+            .take_pending()
+            .into_iter()
+            .map(|request| request.url)
+            .collect()
+    }
+
     #[test]
     fn connected_style_import_readiness_preserves_local_parent_sheets() {
         let local =
@@ -489,8 +508,11 @@ mod tests {
         let second = Url::parse("https://example.test/second.css").unwrap();
         let mut graph = ConnectedNetworkStyleImportGraph::default();
 
-        graph.extend([first.clone(), duplicate, second.clone()]);
-        assert_eq!(graph.take_pending(), vec![first, second]);
+        graph.extend(
+            [first.clone(), duplicate, second.clone()],
+            &StylesheetFetchOptions::default(),
+        );
+        assert_eq!(take_pending_urls(&mut graph), vec![first, second]);
         assert!(graph.take_pending().is_empty());
     }
 
@@ -502,8 +524,14 @@ mod tests {
         let branch = Url::parse("https://example.test/branch.css").unwrap();
         let direct = Url::parse("https://example.test/real.css#direct").unwrap();
         let mut graph = ConnectedNetworkStyleImportGraph::default();
-        graph.extend([alias.clone(), branch.clone()]);
-        assert_eq!(graph.take_pending(), [alias.clone(), branch.clone()]);
+        graph.extend(
+            [alias.clone(), branch.clone()],
+            &StylesheetFetchOptions::default(),
+        );
+        assert_eq!(
+            take_pending_urls(&mut graph),
+            [alias.clone(), branch.clone()]
+        );
 
         let mut redirected = StylesheetImportNetworkResult::new(
             alias,
@@ -538,9 +566,12 @@ mod tests {
             ),
         );
         let imports = graph.response_imports(&mut sibling, QuirksMode::NoQuirks);
-        graph.extend(imports);
-        assert_eq!(graph.take_pending(), [direct]);
-        graph.extend([Url::parse("https://example.test/real.css#duplicate").unwrap()]);
+        graph.extend(imports, &StylesheetFetchOptions::default());
+        assert_eq!(take_pending_urls(&mut graph), [direct]);
+        graph.extend(
+            [Url::parse("https://example.test/real.css#duplicate").unwrap()],
+            &StylesheetFetchOptions::default(),
+        );
         assert!(graph.take_pending().is_empty());
     }
 
@@ -572,13 +603,16 @@ mod tests {
             imports,
             [Url::parse("https://example.test/leaf.css").unwrap()]
         );
-        graph.extend(imports);
-        graph.extend([
-            root.request_url().clone(),
-            Url::parse("https://example.test/redirected.css#nested-cycle").unwrap(),
-        ]);
+        graph.extend(imports, &StylesheetFetchOptions::default());
+        graph.extend(
+            [
+                root.request_url().clone(),
+                Url::parse("https://example.test/redirected.css#nested-cycle").unwrap(),
+            ],
+            &StylesheetFetchOptions::default(),
+        );
         assert_eq!(
-            graph.take_pending(),
+            take_pending_urls(&mut graph),
             [Url::parse("https://example.test/leaf.css").unwrap()]
         );
     }
@@ -589,7 +623,7 @@ mod tests {
             .map(|index| Url::parse(&format!("https://example.test/import-{index}.css")).unwrap());
         let mut graph = ConnectedNetworkStyleImportGraph::default();
 
-        graph.extend(urls);
+        graph.extend(urls, &StylesheetFetchOptions::default());
 
         assert_eq!(graph.take_pending().len(), 1_100);
         assert!(graph.take_pending().is_empty());

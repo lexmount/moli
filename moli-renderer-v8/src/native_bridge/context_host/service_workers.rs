@@ -1408,7 +1408,7 @@ impl PageScriptHost {
                 .browser_context_runtime
                 .update_service_worker_client_document_and_page_endpoint(
                     client_id,
-                    document_url.clone(),
+                    document_url.clone().into(),
                     storage_key.clone(),
                     ServiceWorkerClientFrameType::TopLevel,
                     owner,

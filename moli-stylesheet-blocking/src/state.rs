@@ -125,7 +125,14 @@ impl StylesheetBlockingState {
     ) where
         F: StylesheetFetcher,
     {
-        self.admit_stylesheet_operation(fetcher, document_url, node_id, signature, true, render_blocking);
+        self.admit_stylesheet_operation(
+            fetcher,
+            document_url,
+            node_id,
+            signature,
+            true,
+            render_blocking,
+        );
     }
 
     pub fn adopt_or_begin_style_imports<F: StylesheetFetcher>(
@@ -177,7 +184,8 @@ impl StylesheetBlockingState {
                 ))
             }
             DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls } => {
-                let (fetch, requests) = self.begin_style_import_fetch(fetcher, &operation, urls, render_blocking);
+                let (fetch, requests) =
+                    self.begin_style_import_fetch(fetcher, &operation, urls, render_blocking);
                 StylesheetBlockingResource::pending_style_imports(
                     fetch,
                     StylesheetImportFetchRequests {
@@ -267,7 +275,7 @@ impl StylesheetBlockingState {
         let mut original_urls = Vec::new();
         let mut requests = StylesheetImportFetchRequests::default();
         let mut groups = Vec::new();
-        for StylesheetImportRule { id, url } in rules {
+        for StylesheetImportRule { id, url, .. } in rules {
             let existing = previous_requests.inserted.remove(&id);
             if existing.is_none()
                 && previous_requests.original.is_some()
@@ -301,7 +309,13 @@ impl StylesheetBlockingState {
         }
         // The previous revision can still finish its transfers and report
         // Network activity. Only the current revision can settle this owner.
-        let fetch = self.start_style_import_fetch(fetcher, operation, previous.key.clone(), groups, entry.render_blocking);
+        let fetch = self.start_style_import_fetch(
+            fetcher,
+            operation,
+            previous.key.clone(),
+            groups,
+            entry.render_blocking,
+        );
         self.blocking_entries
             .get_mut(&node)
             .expect("current import owner")
@@ -318,16 +332,22 @@ impl StylesheetBlockingState {
         render_blocking: bool,
     ) -> Arc<StylesheetImportFetch> {
         let fetch = Arc::new(StylesheetImportFetch { key });
-        let graph = fetcher.fetch_stylesheet_import_graph(operation.document_url().clone(), groups, render_blocking);
+        let graph = fetcher.fetch_stylesheet_import_graph(
+            operation.document_url().clone(),
+            groups,
+            render_blocking,
+        );
         let operation = operation.clone();
         let completed_fetch = fetch.clone();
         let publish = self.stylesheet_completion_route(fetcher);
         fetcher.spawn_stylesheet_task(Box::pin(async move {
-            publish(StylesheetCompletion::style_imports(StylesheetImportCompletion {
-                operation,
-                fetch: completed_fetch,
-                graph: graph.await,
-            }));
+            publish(StylesheetCompletion::style_imports(
+                StylesheetImportCompletion {
+                    operation,
+                    fetch: completed_fetch,
+                    graph: graph.await,
+                },
+            ));
         }));
         fetch
     }
@@ -838,7 +858,8 @@ impl StylesheetBlockingState {
 
     /// Query script blockers for a particular embedding Document.
     pub fn has_pending_entries_matching(&self, mut includes: impl FnMut(NodeId) -> bool) -> bool {
-        self.pending_operations().any(|operation| includes(operation.node_id()))
+        self.pending_operations()
+            .any(|operation| includes(operation.node_id()))
     }
 
     pub fn invalidate_node(&mut self, node_id: NodeId) {
@@ -1103,6 +1124,7 @@ mod tests {
             &document.url,
             NodeId::new(8),
             blocker.signature().clone(),
+            blocker.render_blocking(),
         );
         let script = NodeId::new(3);
         assert!(state.blocks_script_in_scope(&document, script, Some(0)));
@@ -1724,19 +1746,24 @@ mod tests {
                     panic!("the import should already have been admitted")
                 })
         };
-        state.discover_input(&fetcher, &document, first, signature.clone());
+        state.discover_input(&fetcher, &document, first, signature.clone(), false);
         let retired = state.blocking_operation(first, &signature).unwrap();
         fetcher.started.notified().await;
         let transfer = transfer_for(&state, first);
 
         state.invalidate_node(first);
-        let second =
-            state.adopt_or_begin_style_imports(&fetcher, &document, second, vec![url.clone()], false);
+        let second = state.adopt_or_begin_style_imports(
+            &fetcher,
+            &document,
+            second,
+            vec![url.clone()],
+            false,
+        );
         assert!(
             !state.has_any_pending_entries(),
             "a load-only owner does not gate scripts"
         );
-        state.discover_input(&fetcher, &document, first, signature.clone());
+        state.discover_input(&fetcher, &document, first, signature.clone(), false);
         let current = state.blocking_operation(first, &signature).unwrap();
         assert!(!retired.ptr_eq(&current));
         assert!(state.has_any_pending_entries());
