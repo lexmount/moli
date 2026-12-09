@@ -102,21 +102,19 @@
       sample === (frame % 256 === 0 ? 0.5 ** (frame / 256 + 1) : 0)), 'one echo per 256-frame quantum');
   });
   for (const automaticPull of [false, true]) {
-    await check('ConvolverNode/unsupported processing/' + automaticPull, async () => {
+    await check('custom oscillator/unsupported processing/' + automaticPull, async () => {
       const context = new OfflineAudioContext(1, 32, 8000);
       const source = context.createOscillator();
-      const impulse = context.createBuffer(1, 2, context.sampleRate);
-      impulse.getChannelData(0).set([1, 0.5]);
-      const node = new ConvolverNode(context, {buffer: impulse});
+      source.setPeriodicWave(context.createPeriodicWave([0, 0], [0, 1]));
+      const gain = context.createGain();
       const analyser = context.createAnalyser();
-      source.connect(node); node.connect(analyser);
+      source.connect(gain).connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);
-      node.__moliAudioNodeNeedsProcessingBackend = false;
       source.start();
       const rendering = context.startRendering();
       assert(rendering instanceof Promise, 'failure is a rejected Promise');
       let failure; try { await rendering; } catch (error) { failure = error; }
-      assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported processor cannot pass through the synthetic oscillator');
+      assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported waveform rejects rendering');
       assert(context.state === 'suspended', 'failure preserves context state');
       const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
       assert(bins.every(value => value === -Infinity), 'failure does not commit a synthetic render snapshot');
