@@ -5,7 +5,9 @@ use moli_webapi::web_audio::offline_context_options::{
     RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
 };
 mod rendering;
-pub(crate) use rendering::retire_offline_audio_contexts_in_current_realm;
+pub(crate) use rendering::{
+    OfflineWorkletRenderTask, retire_offline_audio_contexts_in_current_realm,
+};
 pub(super) use rendering::{close, resume, start_rendering, suspend};
 
 const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";

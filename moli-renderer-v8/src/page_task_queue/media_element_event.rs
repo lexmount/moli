@@ -27,6 +27,7 @@ impl RendererPageMediaElementEventTaskId {
 pub(crate) enum RendererPageMediaElementEventTaskKind {
     AudioContext,
     AudioDecode,
+    OfflineWorkletRender,
     Playback,
     Seeking,
     VolumeChange,

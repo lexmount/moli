@@ -94,18 +94,19 @@
   const resetTail = await renderFilterTail(true);
   assert(resetTail.getChannelData(1).subarray(128).every(sample => sample === 0), 'an actual filter type change resets the history');
 
-  const failing = new OfflineAudioContext(1, 512, rate);
+  const failing = new OfflineAudioContext(1, 65536, rate);
   const source = new ConstantSourceNode(failing);
   source.connect(failing.destination);
   source.start();
   const suspended = failing.suspend(128 / rate);
-  const laterResult = rejection(failing.suspend(384 / rate));
+  const laterResult = rejection(failing.suspend((128 + 32768) / rate));
   const renderResult = rejection(failing.startRendering());
   await suspended;
-  await failing.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
-  const worklet = new AudioWorkletNode(failing, 'offline-pcm');
-  source.connect(worklet).connect(failing.destination);
-  assert(await rejection(failing.resume()) === 'NotSupportedError', 'resume reports an unsupported graph');
+  const shaper = new WaveShaperNode(failing, {
+    curve: new Float32Array([-1, 1]), oversample: '4x', channelCount: 32, channelCountMode: 'explicit',
+  });
+  source.connect(shaper).connect(failing.destination);
+  assert(await rejection(failing.resume()) === 'NotSupportedError', 'resume reports a render over capacity');
   assert(await renderResult === 'NotSupportedError' && await laterResult === 'NotSupportedError', 'pending promises settle after failure');
   assert(failing.state === 'closed', 'failed continuation closes the context');
 })()
