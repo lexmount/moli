@@ -7,6 +7,7 @@ mod compressor;
 mod constant_source;
 mod delay;
 mod fft;
+mod filter_channels;
 mod iir;
 mod oscillator;
 mod param;

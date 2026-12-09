@@ -102,10 +102,10 @@
       sample === (frame % 256 === 0 ? 0.5 ** (frame / 256 + 1) : 0)), 'one echo per 256-frame quantum');
   });
   for (const automaticPull of [false, true]) {
-    await check('IIRFilterNode/unsupported processing/' + automaticPull, async () => {
+    await check('WaveShaperNode/unsupported processing/' + automaticPull, async () => {
       const context = new OfflineAudioContext(1, 32, 8000);
       const source = context.createOscillator();
-      const node = context.createIIRFilter([0.5], [1]);
+      const node = new WaveShaperNode(context, {curve: [-1, 0, 0.5]});
       const analyser = context.createAnalyser();
       source.connect(node); node.connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);
