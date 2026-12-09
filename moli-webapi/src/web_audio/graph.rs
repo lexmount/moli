@@ -667,6 +667,10 @@ pub fn render_offline<'s>(
                 let param = param_nodes::parameter(scope, node);
                 stage_parameters(scope, &mut observations, [param], [value]);
             }
+            dsp::Observation::BiquadParameters(values) => {
+                let parameters = biquad::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
+            }
             dsp::Observation::BufferSource {
                 parameters,
                 ended_at,
@@ -833,6 +837,13 @@ fn processor<'s>(
             .map(|param| nodes.parameter(scope, param, rate));
         return Ok(dsp::Processor::Compressor(Box::new(dsp::Compressor::new(
             parameters,
+        ))));
+    }
+    if web_api_interfaces::BiquadFilterNode::is_instance(scope, node) {
+        let parameters =
+            biquad::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
+        return Ok(dsp::Processor::Biquad(Box::new(biquad::render_biquad(
+            scope, node, parameters,
         ))));
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {

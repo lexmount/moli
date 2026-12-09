@@ -13,7 +13,7 @@ mod param;
 mod render;
 mod wave_shaper;
 
-pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
+pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
 pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
 pub use constant_source::ConstantSource;
