@@ -11,7 +11,7 @@ const REQUEST_RESOLVER: &str = "__moliOfflineRequestResolver";
 const STARTED: &str = "__moliOfflineRenderStarted";
 const BUSY: &str = "__moliOfflineRenderBusy";
 const SUSPENSIONS: &str = "__moliOfflineSuspensions";
-const SESSION_ID: &str = "__moliOfflineRenderSession";
+const CONTEXT_ID: &str = "__moliOfflineAudioContextId";
 const PAUSED: &str = "__moliOfflineRenderPaused";
 const RESULT_CONTEXT: &str = "__moliOfflineRenderResultContext";
 const RESULT_BUFFER: &str = "__moliOfflineRenderResultBuffer";
@@ -42,63 +42,93 @@ struct RenderResult<'s> {
 }
 
 #[derive(Default)]
-struct RenderSessions {
+struct OfflineAudioContexts {
     next_id: u64,
-    sessions: HashMap<u64, (v8::Weak<v8::Object>, OfflineRenderSession)>,
+    contexts: HashMap<u64, OfflineAudioContextState>,
 }
 
-type SessionStore = Rc<RefCell<RenderSessions>>;
+struct OfflineAudioContextState {
+    wrapper: v8::Weak<v8::Object>,
+    session: Option<OfflineRenderSession>,
+}
+
+type ContextStore = RefCell<OfflineAudioContexts>;
+
+pub(super) fn register_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let realm = context
+        .get_creation_context(scope)
+        .expect("OfflineAudioContext creation realm");
+    let store = realm.get_slot::<ContextStore>().unwrap_or_else(|| {
+        let store = Rc::new(ContextStore::default());
+        let _ = realm.set_slot(store.clone());
+        store
+    });
+    let id = {
+        let mut store = store.borrow_mut();
+        store.next_id = store
+            .next_id
+            .checked_add(1)
+            .expect("OfflineAudioContext identity exhausted");
+        store.next_id
+    };
+    let weak_store = Rc::downgrade(&store);
+    let wrapper = v8::Weak::with_finalizer(
+        scope,
+        context,
+        Box::new(move |_| {
+            if let Some(store) = weak_store.upgrade() {
+                store.borrow_mut().contexts.remove(&id);
+            }
+        }),
+    );
+    store.borrow_mut().contexts.insert(
+        id,
+        OfflineAudioContextState {
+            wrapper,
+            session: None,
+        },
+    );
+    let id = v8::BigInt::new_from_u64(scope, id);
+    set_private_value(scope, context, CONTEXT_ID, id.into());
+}
+
+fn context_record<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<(Rc<ContextStore>, u64)> {
+    let id = get_private_value(scope, context, CONTEXT_ID)
+        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())?
+        .u64_value()
+        .0;
+    let store = context
+        .get_creation_context(scope)?
+        .get_slot::<ContextStore>()?;
+    Some((store, id))
+}
 
 fn store_session<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     session: OfflineRenderSession,
 ) {
-    let store = if let Some(store) = scope.get_slot::<SessionStore>() {
-        store.clone()
-    } else {
-        let store = SessionStore::default();
-        scope.set_slot(store.clone());
-        store
-    };
-    let id = {
-        let mut store = store.borrow_mut();
-        store.next_id = store
-            .next_id
-            .checked_add(1)
-            .expect("OfflineAudioContext session identity");
-        store.next_id
-    };
-    let weak_store = Rc::downgrade(&store);
-    let owner = v8::Weak::with_finalizer(
-        scope,
-        context,
-        Box::new(move |_| {
-            if let Some(store) = weak_store.upgrade() {
-                store.borrow_mut().sessions.remove(&id);
-            }
-        }),
-    );
-    store.borrow_mut().sessions.insert(id, (owner, session));
-    let id = v8::BigInt::new_from_u64(scope, id);
-    set_private_value(scope, context, SESSION_ID, id.into());
+    let (store, id) = context_record(scope, context).expect("OfflineAudioContext registry");
+    store
+        .borrow_mut()
+        .contexts
+        .get_mut(&id)
+        .expect("registered OfflineAudioContext")
+        .session = Some(session);
 }
 
 fn take_session<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> Option<OfflineRenderSession> {
-    let id = get_private_value(scope, context, SESSION_ID)
-        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())?
-        .u64_value()
-        .0;
-    set_private_value(scope, context, SESSION_ID, v8::undefined(scope).into());
-    scope
-        .get_slot::<SessionStore>()?
-        .borrow_mut()
-        .sessions
-        .remove(&id)
-        .map(|(_, session)| session)
+    let (store, id) = context_record(scope, context)?;
+    store.borrow_mut().contexts.get_mut(&id)?.session.take()
 }
 
 fn suspensions<'s>(
@@ -389,6 +419,7 @@ fn render_next<'s>(
             let exception = render_exception(scope, error);
             if get_private_value(scope, context, STARTED).is_some() {
                 close_context(scope, context, exception, exception);
+                dispatch_statechange(scope, context);
             } else {
                 // A failed initial graph can be repaired and submitted again.
                 set_web_audio_number_slot(scope, context, COMMITTED, 0.0);
@@ -508,7 +539,7 @@ fn deliver_result<'s>(
         return;
     }
     if !document_is_active(scope, context) {
-        stop_rendering(scope, context);
+        close_for_document_unload(scope, context);
         return;
     }
     let frame = web_audio_number_slot(scope, context, RENDER_HEAD)
@@ -623,6 +654,33 @@ fn stop_rendering<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v
         "InvalidStateError",
     );
     close_context(scope, context, aborted, closed);
+    dispatch_statechange(scope, context);
+}
+
+fn close_for_document_unload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let error = new_most_derived_dom_exception_value(
+        scope,
+        "The OfflineAudioContext document was unloaded.",
+        "InvalidStateError",
+    );
+    close_context(scope, context, error, error);
+}
+
+pub(crate) fn retire_offline_audio_contexts_in_current_realm(scope: &mut v8::PinScope<'_, '_>) {
+    let Some(store) = scope.get_current_context().remove_slot::<ContextStore>() else {
+        return;
+    };
+    let contexts = std::mem::take(&mut store.borrow_mut().contexts);
+    // Drop native render state before settling promises belonging to the departing realm.
+    for OfflineAudioContextState { wrapper, session } in contexts.into_values() {
+        drop(session);
+        if let Some(context) = wrapper.to_local(scope) {
+            close_for_document_unload(scope, context);
+        }
+    }
 }
 
 fn close_context<'s>(
@@ -639,7 +697,9 @@ fn close_context<'s>(
     );
     set_private_value(scope, context, BUSY, v8::undefined(scope).into());
     set_private_value(scope, context, PAUSED, v8::undefined(scope).into());
-    let _ = take_session(scope, context);
+    if let Some((store, id)) = context_record(scope, context) {
+        store.borrow_mut().contexts.remove(&id);
+    }
     define_non_enumerable_string_property(scope, context, "state", "closed");
     reject_requests(scope, context, render_error);
     if let Some(scheduled) = suspensions(scope, context) {
@@ -651,7 +711,6 @@ fn close_context<'s>(
             }
         }
     }
-    dispatch_statechange(scope, context);
 }
 
 pub(in super::super) fn close<'s>(

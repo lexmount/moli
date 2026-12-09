@@ -35,3 +35,12 @@ async fn offline_audio_chunks_preserve_filter_history_and_timeline() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn offline_audio_document_unload_closes_contexts_and_rejects_pending_work() {
+    assert_audio_render_fixture(
+        "https://offline-unload.test/",
+        include_str!("offline_audio_unload.js"),
+    )
+    .await;
+}
