@@ -107,15 +107,26 @@ pub(crate) fn insert_break_in_editing_host(
         runtime.document_is_fully_active(document)
             && editing_host_at_boundary(runtime, document, node) == Some(host)
     };
-    let changed = match input_type {
-        TextEditInputType::InsertLineBreak => {
-            replace_editable_selection_line_break(scope, runtime_ptr, document, host, is_editable)
-        }
-        TextEditInputType::InsertParagraph => {
-            replace_editable_selection_paragraph(scope, runtime_ptr, document, host, is_editable)
-        }
-        _ => None,
-    };
+    let changed =
+        super::editing_history::record_in_host(scope, runtime_ptr, document, host, |scope| {
+            match input_type {
+                TextEditInputType::InsertLineBreak => replace_editable_selection_line_break(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    host,
+                    is_editable,
+                ),
+                TextEditInputType::InsertParagraph => replace_editable_selection_paragraph(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    host,
+                    is_editable,
+                ),
+                _ => None,
+            }
+        });
     let Some(changed) = changed else {
         return false;
     };

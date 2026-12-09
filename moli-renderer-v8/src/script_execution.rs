@@ -84,5 +84,7 @@ fn run<'s, R>(
     execute: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
 ) -> R {
     let _sample = freeze_animation_time(scope);
-    moli_v8_util::with_microtasks_scope(scope, execute)
+    crate::native_bridge::document::editing_history::without_recording(scope, |scope| {
+        moli_v8_util::with_microtasks_scope(scope, execute)
+    })
 }

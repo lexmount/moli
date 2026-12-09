@@ -188,6 +188,7 @@ pub struct DomHost {
     pub(super) hovered_elements: RefCell<IndexSet<DomHandle>>,
     pub(super) mutation_observer_records_enabled: Cell<bool>,
     pub(super) devtools_mutation_records_enabled: Cell<bool>,
+    pub(super) editing_mutation_records_enabled: Cell<bool>,
 }
 
 #[derive(Debug, Clone)]

@@ -734,6 +734,7 @@ enum EditingCommand {
     JustifyLeft,
     JustifyRight,
     Outdent,
+    Redo,
     RemoveFormat,
     SelectAll,
     StrikeThrough,
@@ -741,6 +742,7 @@ enum EditingCommand {
     Subscript,
     Superscript,
     Underline,
+    Undo,
     Unlink,
     UseCss,
 }
@@ -852,6 +854,8 @@ fn execute_document_editing_command<'s>(
     command: EditingCommand,
     rv: &mut v8::ReturnValue<'s, v8::Value>,
 ) {
+    use super::editing_history::{Direction, apply, record};
+
     match command {
         EditingCommand::SelectAll => {
             let selected =
@@ -862,29 +866,46 @@ fn execute_document_editing_command<'s>(
             let copied = run_document_copy_command(scope, runtime_ptr, document_handle, false);
             rv.set(v8::Boolean::new(scope, copied).into());
         }
+        EditingCommand::Undo | EditingCommand::Redo => {
+            let direction = if matches!(command, EditingCommand::Undo) {
+                Direction::Undo
+            } else {
+                Direction::Redo
+            };
+            let applied = apply(scope, runtime_ptr, document_handle, direction);
+            rv.set_bool(applied);
+        }
         EditingCommand::CreateLink => {
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
-            let applied = exec_command_link(scope, runtime_ptr, document_handle, Some(&value));
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_link(scope, runtime_ptr, document_handle, Some(&value))
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::Unlink => {
-            let applied = exec_command_link(scope, runtime_ptr, document_handle, None);
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_link(scope, runtime_ptr, document_handle, None)
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::InsertText => {
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
-            let inserted = exec_command_insert_text(scope, runtime_ptr, document_handle, &value);
+            let inserted = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_insert_text(scope, runtime_ptr, document_handle, &value)
+            });
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertHtml => {
             let Some(value) = editing_command_insert_html_value(scope, runtime_ptr, args) else {
                 return;
             };
-            let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
+            let inserted = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_insert_html(scope, runtime_ptr, document_handle, &value)
+            });
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertImage => {
@@ -896,23 +917,31 @@ fn execute_document_editing_command<'s>(
                     return;
                 };
                 let value = DomStringValue::from_utf16(value.as_slice());
-                exec_command_insert_image(scope, runtime_ptr, document_handle, &value)
+                record(scope, runtime_ptr, document_handle, |scope| {
+                    exec_command_insert_image(scope, runtime_ptr, document_handle, &value)
+                })
             };
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertHorizontalRule => {
-            let inserted = exec_command_insert_horizontal_rule(scope, runtime_ptr, document_handle);
+            let inserted = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_insert_horizontal_rule(scope, runtime_ptr, document_handle)
+            });
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::FormatBlock => {
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
-            let applied = exec_command_format_block(scope, runtime_ptr, document_handle, &value);
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_format_block(scope, runtime_ptr, document_handle, &value)
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::RemoveFormat => {
-            let applied = exec_command_remove_format(scope, runtime_ptr, document_handle);
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_remove_format(scope, runtime_ptr, document_handle)
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::Bold
@@ -922,12 +951,14 @@ fn execute_document_editing_command<'s>(
         | EditingCommand::Superscript
         | EditingCommand::Underline => {
             let style = command.inline_style().expect("inline style command");
-            let applied = exec_command_inline_style(
-                scope,
-                runtime_ptr,
-                document_handle,
-                InlineStyleCommand::Toggle(style),
-            );
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_inline_style(
+                    scope,
+                    runtime_ptr,
+                    document_handle,
+                    InlineStyleCommand::Toggle(style),
+                )
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::FontName
@@ -939,21 +970,25 @@ fn execute_document_editing_command<'s>(
             let Some(value) = editing_command_value(scope, args) else {
                 return;
             };
-            let applied = exec_command_inline_style(
-                scope,
-                runtime_ptr,
-                document_handle,
-                InlineStyleCommand::SetValue(property, &value),
-            );
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_inline_style(
+                    scope,
+                    runtime_ptr,
+                    document_handle,
+                    InlineStyleCommand::SetValue(property, &value),
+                )
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::Indent | EditingCommand::Outdent => {
-            let applied = exec_command_indent(
-                scope,
-                runtime_ptr,
-                document_handle,
-                matches!(command, EditingCommand::Outdent),
-            );
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_indent(
+                    scope,
+                    runtime_ptr,
+                    document_handle,
+                    matches!(command, EditingCommand::Outdent),
+                )
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::JustifyCenter
@@ -961,7 +996,9 @@ fn execute_document_editing_command<'s>(
         | EditingCommand::JustifyLeft
         | EditingCommand::JustifyRight => {
             let alignment = command.alignment().expect("alignment command");
-            let applied = exec_command_align(scope, runtime_ptr, document_handle, alignment);
+            let applied = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_align(scope, runtime_ptr, document_handle, alignment)
+            });
             rv.set(v8::Boolean::new(scope, applied).into());
         }
         EditingCommand::InsertOrderedList | EditingCommand::InsertUnorderedList => {
@@ -970,7 +1007,9 @@ fn execute_document_editing_command<'s>(
             } else {
                 EditingListKind::Unordered
             };
-            let inserted = exec_command_insert_list(scope, runtime_ptr, document_handle, kind);
+            let inserted = record(scope, runtime_ptr, document_handle, |scope| {
+                exec_command_insert_list(scope, runtime_ptr, document_handle, kind)
+            });
             rv.set(v8::Boolean::new(scope, inserted).into());
         }
         EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph => {
@@ -1089,6 +1128,18 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     };
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::Undo) => super::editing_history::can_apply(
+            scope,
+            runtime_ptr,
+            document_handle,
+            super::editing_history::Direction::Undo,
+        ),
+        Ok(EditingCommand::Redo) => super::editing_history::can_apply(
+            scope,
+            runtime_ptr,
+            document_handle,
+            super::editing_history::Direction::Redo,
+        ),
         Ok(
             EditingCommand::InsertLineBreak
             | EditingCommand::InsertParagraph
