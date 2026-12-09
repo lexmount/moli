@@ -9,6 +9,9 @@ use std::{
 
 const CONTEXT_ID: &str = "__moliRealtimeAudioContextId";
 const INACTIVE_DOCUMENT: &str = "The audio context document is no longer active.";
+const QUANTUM: usize = DEFAULT_AUDIO_RENDER_QUANTUM as usize;
+const RENDER_BATCH: usize = 4 * QUANTUM;
+const MAX_CATCH_UP: usize = 4 * RENDER_BATCH;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -38,6 +41,9 @@ struct RealtimeContext {
     closing: bool,
     task_pending: bool,
     transitions: VecDeque<Transition>,
+    render: Option<graph::AudioRenderSession>,
+    render_task_pending: bool,
+    playing: Option<v8::Global<v8::Object>>,
 }
 
 #[derive(Default)]
@@ -89,6 +95,9 @@ pub(super) fn register_context<'s>(
                 state: State::Running,
                 resolver: None,
             }]),
+            render: None,
+            render_task_pending: false,
+            playing: None,
         },
     );
     let key = v8::BigInt::new_from_u64(scope, id);
@@ -223,8 +232,18 @@ impl AudioContextTask {
                     transition.state == State::Running,
                 );
                 set_audio_context_state(scope, context, transition.state.name());
-                if transition.state == State::Closed {
-                    release_audio_worklets(scope, context);
+                match transition.state {
+                    State::Running => wake_render(scope, context),
+                    State::Suspended => {
+                        if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
+                            record.playing = None;
+                        }
+                    }
+                    State::Closed => {
+                        stop_render(scope, context, &store, id);
+                        graph::close_realtime_graph(scope, context);
+                        release_audio_worklets(scope, context);
+                    }
                 }
             }
             if let Some(resolver) = transition.resolver {
@@ -251,6 +270,135 @@ impl AudioContextTask {
         }
         true
     }
+}
+
+pub(super) fn wake_render<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let Some((store, id)) = context_record(scope, context) else {
+        return;
+    };
+    let Some(realm) = active_audio_context_realm(scope, context) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if !graph::needs_realtime_render(scope, context) {
+        stop_render(scope, context, &store, id);
+        return;
+    }
+    let target = realtime_clock_frame(scope, context);
+    let rate = audio_context_sample_rate(scope, context);
+    let playing =
+        graph::has_scheduled_sources(scope, context).then(|| v8::Global::new(scope, context));
+    let (frame, needs_task) = {
+        let mut store = store.borrow_mut();
+        let Some(record) = store
+            .contexts
+            .get_mut(&id)
+            .filter(|record| record.state == State::Running)
+        else {
+            return;
+        };
+        // A scheduled source can finish even if author code drops its reference.
+        record.playing = playing;
+        let frame = record
+            .render
+            .get_or_insert_with(|| graph::AudioRenderSession::realtime(target, QUANTUM, rate))
+            .frame();
+        (
+            frame,
+            !std::mem::replace(&mut record.render_task_pending, true),
+        )
+    };
+    set_realtime_rendered_frame(scope, context, Some(frame));
+    if !needs_task {
+        return;
+    }
+    let frames_until_batch = frame.saturating_add(RENDER_BATCH).saturating_sub(target);
+    let delay = (frames_until_batch as f64 * 1000.0 / rate).ceil() as u64;
+    let key = v8::BigInt::new_from_u64(scope, id);
+    let queued = v8::Function::builder(render_tick)
+        .data(key.into())
+        .build(scope)
+        .zip(context_host_ptr_from_context_slot(realm))
+        .is_some_and(|(task, host)| {
+            unsafe { &mut *host }
+                .queue_internal_task_after(scope, task, delay)
+                .is_some()
+        });
+    if !queued {
+        if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
+            record.render_task_pending = false;
+        }
+        stop_render(scope, context, &store, id);
+    }
+}
+
+fn render_tick<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let key = v8::Local::<v8::BigInt>::try_from(args.data()).expect("Audio render task ID");
+    let id = key.u64_value().0;
+    let Some(store) = scope.get_current_context().get_slot::<ContextStore>() else {
+        return;
+    };
+    let (context, mut session) = {
+        let mut store = store.borrow_mut();
+        let Some(record) = store.contexts.get_mut(&id) else {
+            return;
+        };
+        record.render_task_pending = false;
+        if record.state != State::Running {
+            return;
+        }
+        let (Some(context), Some(session)) = (record.wrapper.to_local(scope), record.render.take())
+        else {
+            return;
+        };
+        (context, session)
+    };
+    if active_audio_context_realm(scope, context).is_none() {
+        stop_render(scope, context, &store, id);
+        return;
+    }
+    if !graph::needs_realtime_render(scope, context) {
+        stop_render(scope, context, &store, id);
+        return;
+    }
+    let target = realtime_clock_frame(scope, context);
+    let end = target.min(session.frame().saturating_add(MAX_CATCH_UP));
+    if end > session.frame() {
+        let Ok(rendered) = session.render_realtime(scope, context, end) else {
+            tracing::debug!("Realtime audio exceeded the native render budget");
+            stop_render(scope, context, &store, id);
+            return;
+        };
+        set_realtime_rendered_frame(scope, context, Some(end));
+        graph::publish_observations(scope, rendered.observations);
+        for source in rendered.ended_sources {
+            queue_audio_source_ended(scope, source);
+        }
+    }
+    if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
+        record.render = Some(session);
+    }
+    wake_render(scope, context);
+}
+
+fn stop_render<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    store: &ContextStore,
+    id: u64,
+) {
+    if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
+        record.render = None;
+        record.playing = None;
+    }
+    set_realtime_rendered_frame(scope, context, None);
 }
 
 fn schedule<'s>(
@@ -301,6 +449,8 @@ fn retire<'s>(
 ) {
     if let Some(context) = context {
         set_realtime_audio_clock_running(scope, context, false);
+        set_realtime_rendered_frame(scope, context, None);
+        graph::close_realtime_graph(scope, context);
         set_audio_context_state(scope, context, "closed");
     }
     for resolver in record
