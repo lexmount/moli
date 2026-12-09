@@ -52,19 +52,47 @@
   });
 
   await check('normalization handles zero and full-scale coefficients', async () => {
+    const context = new OfflineAudioContext(2, 128, rate);
     const maximum = Math.fround(3.402823466e38);
-    for (const [options, expected] of [
-      [{imag: [50, 0]}, () => 0],
-      [{real: [0, maximum, maximum]}, frame =>
-        (Math.cos(angle(frame, 16)) + Math.cos(angle(frame, 32))) / 2],
-    ]) {
-      const context = new OfflineAudioContext(1, 128, rate);
-      const periodicWave = new PeriodicWave(context, options);
+    const merger = new ChannelMergerNode(context, {numberOfInputs: 2});
+    const zero = new PeriodicWave(context, {imag: [50, 0]});
+    const large = new PeriodicWave(context, {real: [0, maximum, maximum]});
+    [zero, large].forEach((periodicWave, channel) => {
       const source = new OscillatorNode(context, {frequency: 16, periodicWave});
-      source.connect(context.destination);
+      source.connect(merger, 0, channel);
       source.start();
-      assertSamples((await context.startRendering()).getChannelData(0), expected, 1e-6);
-    }
+    });
+    merger.connect(context.destination);
+    const output = await context.startRendering();
+    assertSamples(output.getChannelData(0), () => 0, 0);
+    assertSamples(output.getChannelData(1), frame =>
+      (Math.cos(angle(frame, 16)) + Math.cos(angle(frame, 32))) / 2, 1e-6);
+  });
+
+  await check('phase survives disconnection and switching wavetable size at a suspension', async () => {
+    const context = new OfflineAudioContext(1, 384, rate);
+    const frequency = 31;
+    const source = new OscillatorNode(context, {frequency, periodicWave: new PeriodicWave(context)});
+    source.connect(context.destination);
+    source.start();
+    const disconnect = context.suspend(128 / rate);
+    const reconnect = context.suspend(256 / rate);
+    const result = context.startRendering();
+    await disconnect;
+    source.disconnect();
+    await context.resume();
+    await reconnect;
+    const real = new Float32Array(8192);
+    real[1] = 0.5;
+    real[8191] = 2;
+    source.setPeriodicWave(new PeriodicWave(context, {real, disableNormalization: true}));
+    source.connect(context.destination);
+    await context.resume();
+    assertSamples((await result).getChannelData(0), frame => {
+      if (frame < 128) return Math.sin(angle(frame, frequency));
+      if (frame < 256) return 0;
+      return 0.5 * Math.cos(angle(frame, frequency));
+    }, 1e-6);
   });
 
   await check('automatic analyser pull renders a custom oscillator', async () => {
