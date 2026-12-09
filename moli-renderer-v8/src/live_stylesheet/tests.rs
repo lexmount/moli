@@ -192,14 +192,17 @@ fn descendant_import_replacement_invalidates_a_root_graph_snapshot() {
             root.id(),
             root_revision,
             stale_import_generation,
-            &[LiveStylesheetImportResponse {
-                request_url: stale_leaf_request.url.clone(),
-                response_url: stale_leaf_request.url,
-                css_text: ".stale { color: red; }".to_owned(),
-                parsed_stylesheet: None,
-                successful: true,
-                origin_clean: true,
-            }],
+            [(
+                None,
+                &[LiveStylesheetImportResponse {
+                    request_url: stale_leaf_request.url.clone(),
+                    response_url: stale_leaf_request.url,
+                    css_text: ".stale { color: red; }".to_owned(),
+                    parsed_stylesheet: None,
+                    successful: true,
+                    origin_clean: true,
+                }][..]
+            )],
             Some(root.base_url()),
         ),
         None
@@ -248,7 +251,7 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
                 root.id(),
                 root.contents_revision(),
                 root.import_generation(),
-                std::slice::from_ref(&response),
+                [(None, std::slice::from_ref(&response))],
                 Some(&root_url),
             ),
             Some(true)
@@ -320,7 +323,7 @@ fn import_graph_uses_each_response_url_as_the_nested_parser_base() {
             root.id(),
             root.contents_revision(),
             root.import_generation(),
-            &responses,
+            [(None, responses.as_slice())],
             Some(root.base_url()),
         ),
         Some(true)
@@ -392,14 +395,17 @@ fn deep_import_graph_walks_and_generation_propagation_are_iterative() {
             root.id(),
             root.contents_revision(),
             generation_before_terminal,
-            &[LiveStylesheetImportResponse {
-                request_url: pending[0].url.clone(),
-                response_url: pending[0].url.clone(),
-                css_text: ".terminal { color: green; }".to_owned(),
-                parsed_stylesheet: None,
-                successful: true,
-                origin_clean: true,
-            }],
+            [(
+                None,
+                &[LiveStylesheetImportResponse {
+                    request_url: pending[0].url.clone(),
+                    response_url: pending[0].url.clone(),
+                    css_text: ".terminal { color: green; }".to_owned(),
+                    parsed_stylesheet: None,
+                    successful: true,
+                    origin_clean: true,
+                }][..]
+            )],
             Some(root.base_url()),
         ),
         Some(true)
@@ -427,7 +433,7 @@ fn data_imports_are_native_children_and_cycles_finish_as_empty_sheets() {
             root.id(),
             root.contents_revision(),
             root.import_generation(),
-            &[],
+            [],
             None,
         ),
         Some(true)
@@ -459,7 +465,7 @@ fn data_imports_are_native_children_and_cycles_finish_as_empty_sheets() {
             cycle_root.id(),
             cycle_root.contents_revision(),
             cycle_root.import_generation(),
-            &[],
+            [],
             Some(&cycle_url),
         ),
         Some(false)
@@ -490,7 +496,7 @@ fn data_import_ignores_the_declared_mime_type_like_chromium() {
             root.id(),
             root.contents_revision(),
             root.import_generation(),
-            &[],
+            [],
             None,
         ),
         Some(true)

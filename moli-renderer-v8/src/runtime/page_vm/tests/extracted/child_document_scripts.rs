@@ -349,10 +349,15 @@ async fn hold_child_responses(
                         .to_owned(),
                 )
             } else {
+                let imports = if path == "/nested.css" {
+                    "@import '/held.css'; @import '/slow.css';"
+                } else {
+                    ""
+                };
                 (
                     "text/css",
                     format!(
-                        ":root {{ --held-import: {path}; --held-import-request: {request_count}; }}"
+                        "{imports}:root {{ --held-import: {path}; --held-import-request: {request_count}; }}"
                     ),
                 )
             };
@@ -533,8 +538,56 @@ async fn page_vm_child_parser_cssom_deleting_an_import_keeps_the_remaining_style
 
 #[tokio::test]
 async fn page_vm_child_parser_cssom_reinserted_stylesheet_import_refetches_no_store_response() {
+    child_parser_rebinds_held_stylesheet_imports(
+        r#"held.sheet.deleteRule(0); held.sheet.insertRule('@import "/held.css";', 0);"#,
+        false,
+        "2|1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_cssom_insert_before_delete_refetches_no_store_stylesheet_import() {
+    child_parser_rebinds_held_stylesheet_imports(
+        r#"held.sheet.insertRule('@import "/held.css";', 0); held.sheet.deleteRule(1);"#,
+        false,
+        "2|1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_cssom_duplicate_stylesheet_imports_keep_their_own_responses() {
+    child_parser_rebinds_held_stylesheet_imports(
+        r#"held.sheet.insertRule('@import "/held.css";', 0);"#,
+        false,
+        "2|1|1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn page_vm_child_parser_cssom_reinserted_stylesheet_refetches_nested_no_store_imports() {
+    child_parser_rebinds_held_stylesheet_imports(
+        r#"held.sheet.deleteRule(0); held.sheet.insertRule('@import "/nested.css";', 0);"#,
+        true,
+        "2|2",
+    )
+    .await;
+}
+
+async fn child_parser_rebinds_held_stylesheet_imports(
+    mutation: &'static str,
+    nested: bool,
+    expected_versions: &'static str,
+) {
     run_page_vm_async_test(async move {
-        let (url, gates, server) = hold_child_responses(&["/held.css", "/slow.css"]).await;
+        let paths: &[_] = if nested {
+            &["/nested.css", "/held.css", "/slow.css"]
+        } else {
+            &["/held.css", "/slow.css"]
+        };
+        let (url, gates, server) = hold_child_responses(paths).await;
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), url);
         let local_executor = page_vm.local_executor.clone();
@@ -542,10 +595,19 @@ async fn page_vm_child_parser_cssom_reinserted_stylesheet_import_refetches_no_st
             .run(async move {
                 start_child_with_held_stylesheet(
                     &mut page_vm,
-                    r#"<style id="held">@import url("/held.css"); @import url("/slow.css");</style>"#,
+                    if nested {
+                        r#"<style id="held">@import "/nested.css";</style>"#
+                    } else {
+                        r#"<style id="held">@import "/held.css"; @import "/slow.css";</style>"#
+                    },
                 )
                 .await?;
                 let mut gates = gates.into_iter();
+                if nested {
+                    let entry = gates.next().unwrap();
+                    tokio::time::timeout(Duration::from_secs(10), entry.request).await??;
+                    entry.release.send(true)?;
+                }
                 let original = gates.next().unwrap();
                 let slow = gates.next().unwrap();
                 tokio::time::timeout(Duration::from_secs(10), original.request).await??;
@@ -581,29 +643,31 @@ async fn page_vm_child_parser_cssom_reinserted_stylesheet_import_refetches_no_st
                 })
                 .await
                 .expect("the first import response must finish while slow.css is held");
-                page_vm.vm_mut().eval(
+                page_vm.vm_mut().eval(&format!(
                     r#"
 globalThis.styleEvents = [];
-{
+{{
   const held = testFrame.contentDocument.getElementById('held');
   held.addEventListener('load', () => styleEvents.push('load'));
   held.addEventListener('error', () => styleEvents.push('error'));
-  held.sheet.deleteRule(0);
-  held.sheet.insertRule('@import url("/held.css");', 0);
-}
+  {mutation}
+}}
 "#,
-                )?;
+                ))?;
                 assert_eq!(
-                    page_vm.run_next_child_frame_task_source_for_semantic_test().await,
+                    page_vm
+                        .run_next_child_frame_task_source_for_semantic_test()
+                        .await,
                     None
                 );
                 assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "0");
                 assert_eq!(page_vm.vm_mut().eval("styleEvents.length")?, "0");
 
                 slow.release.send(true)?;
-                // The original, deletion, and insertion graphs can finish in
-                // any order. Only the current graph may settle the owner.
-                for _ in 0..3 {
+                // Stale and current graphs can finish in either order.
+                while !page_vm.has_ready_child_frame_semantic_turn_for_test(
+                    ChildFrameSemanticTurnKind::DocumentScriptReady,
+                ) {
                     apply_stylesheet_networking_task(&mut page_vm).await?;
                 }
                 run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
@@ -614,15 +678,25 @@ globalThis.styleEvents = [];
                 .await;
                 assert_eq!(page_vm.vm_mut().eval("childScriptRuns")?, "1");
                 assert_eq!(
-                    page_vm.vm_mut().eval(
+                    page_vm.vm_mut().eval(if nested {
+                        r#"
+(() => {
+  const entry = testFrame.contentDocument.getElementById('held').sheet.cssRules[0].styleSheet;
+  const leaf = entry.cssRules[0].styleSheet;
+  return [entry.cssRules[2], leaf.cssRules[0]].map(rule =>
+    rule.style.getPropertyValue('--held-import-request').trim()
+  ).join('|');
+})()
+"#
+                    } else {
                         r#"
 Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule =>
   rule.styleSheet?.cssRules[0]?.style.getPropertyValue('--held-import-request').trim()
 ).join('|')
 "#
-                    )?,
-                    "2|1",
-                    "the reinserted import needs a new response while the surviving import retains its transfer"
+                    })?,
+                    expected_versions,
+                    "each import rule must receive the response for its own admission"
                 );
                 dispatch_stylesheet_event(&mut page_vm, &loader, true).await?;
                 assert!(
@@ -639,8 +713,18 @@ Array.from(testFrame.contentDocument.getElementById('held').sheet.cssRules, rule
             .await
             .unwrap();
         let mut requested_paths = server.finish().await;
+        if nested {
+            // Both branches enter Fetch. Transport coalescing for the held
+            // child is independent of the completed no-store responses.
+            requested_paths.retain(|path| path != "/slow.css");
+        }
         requested_paths.sort();
-        assert_eq!(requested_paths, ["/held.css", "/held.css", "/slow.css"]);
+        let expected_paths: &[_] = if nested {
+            &["/held.css", "/held.css", "/nested.css", "/nested.css"]
+        } else {
+            &["/held.css", "/held.css", "/slow.css"]
+        };
+        assert_eq!(requested_paths, expected_paths);
     })
     .await;
 }

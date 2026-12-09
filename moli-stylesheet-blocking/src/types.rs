@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
+    ops::Range,
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -115,15 +116,20 @@ pub(crate) enum StylesheetBlockingResource {
     Link(StylesheetFetch),
     StyleImports {
         fetch: Arc<StylesheetImportFetch>,
+        requests: Option<StylesheetImportFetchRequests>,
         status: StylesheetFetchStatus,
         completed_graph: Option<Arc<StylesheetImportGraphFetchResult>>,
     },
 }
 
 impl StylesheetBlockingResource {
-    pub(crate) fn pending_style_imports(fetch: Arc<StylesheetImportFetch>) -> Self {
+    pub(crate) fn pending_style_imports(
+        fetch: Arc<StylesheetImportFetch>,
+        requests: StylesheetImportFetchRequests,
+    ) -> Self {
         Self::StyleImports {
             fetch,
+            requests: Some(requests),
             status: StylesheetBlockingStatus::Pending,
             completed_graph: None,
         }
@@ -157,38 +163,54 @@ impl StylesheetImportKey {
 pub(crate) struct StylesheetImportFetch {
     pub(crate) key: Arc<StylesheetImportKey>,
     pub(crate) finished: AtomicBool,
-    pub(crate) requests: Mutex<Option<StylesheetImportRequests>>,
+}
+
+/// Identity of a live import rule, including the sheet that allocated it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct StylesheetImportRuleId {
+    stylesheet: u64,
+    edge: u64,
+}
+
+impl StylesheetImportRuleId {
+    pub fn new(stylesheet: u64, edge: u64) -> Self {
+        Self { stylesheet, edge }
+    }
+}
+
+pub struct StylesheetImportRule {
+    pub id: StylesheetImportRuleId,
+    pub url: Url,
+}
+
+pub struct StylesheetImportRequestGroup {
+    pub rule: Option<StylesheetImportRuleId>,
+    pub urls: Vec<Url>,
+    pub requests: Option<StylesheetImportRequests>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct StylesheetImportFetchRequests {
+    pub(crate) original: Option<StylesheetImportRequests>,
+    pub(crate) inserted: HashMap<StylesheetImportRuleId, StylesheetImportRequests>,
 }
 
 type SharedImportRequest = Shared<BoxFuture<'static, StylesheetImportNetworkResult>>;
 
-/// Share transfers between revisions of one pending inline import graph.
-/// Each revision waits for the requests reachable from its own roots.
+/// Share transfers while the same import rules are still being processed.
+/// A new CSSOM rule and its descendants use a separate request set.
 #[derive(Clone, Default)]
-pub struct StylesheetImportRequests {
-    shared: Arc<Mutex<HashMap<Url, SharedImportRequest>>>,
-    readmitted_roots: Arc<HashMap<Url, Arc<OnceLock<SharedImportRequest>>>>,
-}
+pub struct StylesheetImportRequests(Arc<Mutex<HashMap<Url, SharedImportRequest>>>);
 
 impl StylesheetImportRequests {
-    /// Give a newly added root its own Fetch admission. Older revisions and
-    /// their subscribers keep the transfer they already admitted.
-    pub(crate) fn readmit_root(&mut self, identity: Url) {
-        Arc::make_mut(&mut self.readmitted_roots).insert(identity, Arc::default());
-    }
-
     pub fn get_or_start(
         &self,
         url: Url,
         start: impl FnOnce(Url) -> BoxFuture<'static, StylesheetImportNetworkResult>,
     ) -> SharedImportRequest {
-        let identity = moli_css_parse::stylesheet_import_url_identity(&url);
-        if let Some(request) = self.readmitted_roots.get(&identity) {
-            return request.get_or_init(|| start(url).shared()).clone();
-        }
-        self.shared
+        self.0
             .lock()
-            .entry(identity)
+            .entry(moli_css_parse::stylesheet_import_url_identity(&url))
             .or_insert_with(|| start(url).shared())
             .clone()
     }
@@ -197,7 +219,8 @@ impl StylesheetImportRequests {
 #[derive(Debug, Clone)]
 pub struct StylesheetImportGraphFetchResult {
     pub(crate) successful: bool,
-    pub(crate) network_results: Vec<StylesheetImportNetworkResult>,
+    network_results: Vec<StylesheetImportNetworkResult>,
+    response_groups: Vec<(Option<StylesheetImportRuleId>, Range<usize>)>,
 }
 
 impl StylesheetImportGraphFetchResult {
@@ -205,11 +228,54 @@ impl StylesheetImportGraphFetchResult {
         Self {
             successful,
             network_results,
+            response_groups: Vec::new(),
         }
+    }
+
+    pub fn from_response_groups(
+        successful: bool,
+        mut groups: Vec<(
+            Option<StylesheetImportRuleId>,
+            Vec<StylesheetImportNetworkResult>,
+        )>,
+    ) -> Self {
+        if groups.len() == 1 && groups[0].0.is_none() {
+            return Self::new(successful, groups.pop().expect("unscoped import group").1);
+        }
+        let mut result = Self::new(successful, Vec::new());
+        for (rule, responses) in groups {
+            let start = result.network_results.len();
+            result.network_results.extend(responses);
+            result
+                .response_groups
+                .push((rule, start..result.network_results.len()));
+        }
+        result
     }
 
     pub fn successful(&self) -> bool {
         self.successful
+    }
+
+    /// An inserted rule owns the results for its entire import subtree.
+    /// The original parser graph has no rule-specific response group.
+    pub fn response_groups(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            Option<StylesheetImportRuleId>,
+            &[StylesheetImportNetworkResult],
+        ),
+    > {
+        self.response_groups
+            .is_empty()
+            .then_some((None, self.network_results.as_slice()))
+            .into_iter()
+            .chain(
+                self.response_groups
+                    .iter()
+                    .map(|(rule, range)| (*rule, &self.network_results[range.clone()])),
+            )
     }
 
     pub fn network_results(&self) -> &[StylesheetImportNetworkResult] {
@@ -220,7 +286,7 @@ impl StylesheetImportGraphFetchResult {
     /// The terminal responses can still be replayed for later owners.
     pub fn discard_parsed_responses(&self) {
         for parsed in self
-            .network_results
+            .network_results()
             .iter()
             .filter_map(StylesheetImportNetworkResult::parsed_stylesheet)
         {

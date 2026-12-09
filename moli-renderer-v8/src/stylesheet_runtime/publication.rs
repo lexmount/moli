@@ -236,7 +236,10 @@ impl DocumentRuntime {
             }
         }
         for (root, responses) in import_graph_results {
-            let _ = host.install_and_refresh_live_stylesheet_import_graph(root, &responses);
+            let _ = host.install_and_refresh_live_stylesheet_import_graph(
+                root,
+                [(None, responses.as_slice())],
+            );
         }
         // Roots filtered by revision or generation still leave a completed
         // network record. Only this installation batch needs its native parse.
@@ -265,13 +268,13 @@ impl DocumentRuntime {
                 })
                 .collect::<Vec<_>>();
             successful &= !roots.is_empty() && roots.len() == expected_root_count;
-            let responses =
+            let response_groups =
                 crate::document_runtime::live_stylesheet_import_responses(graph.as_ref());
             if let Some(document) = roots
                 .first()
                 .and_then(|root| host.dom_host().owner_document_handle(root.owner))
             {
-                for response in &responses {
+                for response in response_groups.iter().flat_map(|(_, responses)| responses) {
                     if !response.successful {
                         continue;
                     }
@@ -297,7 +300,12 @@ impl DocumentRuntime {
                 // The fetch graph decides load/error. CSSOM can drop cyclic
                 // edges even when every admitted import loaded successfully.
                 successful &= host
-                    .install_and_refresh_live_stylesheet_import_graph(root, &responses)
+                    .install_and_refresh_live_stylesheet_import_graph(
+                        root,
+                        response_groups
+                            .iter()
+                            .map(|(rule, responses)| (*rule, responses.as_slice())),
+                    )
                     .is_some();
             }
             self.complete_ready_style_import_graph(source, successful, graph);

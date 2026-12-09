@@ -328,31 +328,43 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
     fn fetch_stylesheet_import_graph(
         &self,
         document_url: Url,
-        urls: Vec<Url>,
-        requests: crate::StylesheetImportRequests,
+        groups: Vec<crate::StylesheetImportRequestGroup>,
     ) -> Pin<Box<dyn Future<Output = StylesheetImportGraphFetchResult> + Send + 'static>> {
-        let pending = urls
+        let pending = groups
             .into_iter()
-            .map(|url| {
-                requests.get_or_start(url, |url| {
-                    let start_unix_millis = moli_time::unix_epoch_millis();
-                    let request = self.fetch_stylesheet_resource(
-                        document_url.clone(),
-                        url.clone(),
-                        StylesheetFetchOptions::default(),
-                    );
-                    Box::pin(async move {
-                        StylesheetImportNetworkResult::new(url, start_unix_millis, request.await)
+            .map(|group| {
+                let requests = group.requests.unwrap_or_default();
+                let pending = group
+                    .urls
+                    .into_iter()
+                    .map(|url| {
+                        requests.get_or_start(url, |url| {
+                            let start_unix_millis = moli_time::unix_epoch_millis();
+                            let request = self.fetch_stylesheet_resource(
+                                document_url.clone(),
+                                url.clone(),
+                                StylesheetFetchOptions::default(),
+                            );
+                            Box::pin(async move {
+                                StylesheetImportNetworkResult::new(
+                                    url,
+                                    start_unix_millis,
+                                    request.await,
+                                )
+                            })
+                        })
                     })
-                })
+                    .collect::<Vec<_>>();
+                async move { (group.rule, futures_util::future::join_all(pending).await) }
             })
             .collect::<Vec<_>>();
         Box::pin(async move {
-            let network_results = futures_util::future::join_all(pending).await;
-            let successful = network_results
+            let response_groups = futures_util::future::join_all(pending).await;
+            let successful = response_groups
                 .iter()
+                .flat_map(|(_, results)| results)
                 .all(|result| result.terminal().is_ready());
-            StylesheetImportGraphFetchResult::new(successful, network_results)
+            StylesheetImportGraphFetchResult::from_response_groups(successful, response_groups)
         })
     }
 }

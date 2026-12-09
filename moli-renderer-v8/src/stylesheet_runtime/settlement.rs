@@ -274,9 +274,13 @@ impl DocumentRuntime {
                 LinkedStylesheetImportGraphAdmission::InFlight => continue,
                 LinkedStylesheetImportGraphAdmission::Completed(graph) => {
                     if let Some(root) = import_root {
-                        let responses = live_stylesheet_import_responses(&graph);
-                        let _ =
-                            host.install_and_refresh_live_stylesheet_import_graph(root, &responses);
+                        let response_groups = live_stylesheet_import_responses(&graph);
+                        let _ = host.install_and_refresh_live_stylesheet_import_graph(
+                            root,
+                            response_groups
+                                .iter()
+                                .map(|(rule, responses)| (*rule, responses.as_slice())),
+                        );
                     }
                     continue;
                 }

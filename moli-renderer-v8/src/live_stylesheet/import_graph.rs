@@ -24,27 +24,32 @@ impl LiveStylesheet {
             .collect()
     }
 
-    pub(crate) fn pending_import_requests_in_graph(&self) -> Vec<LiveStylesheetImportRequest> {
-        let mut requests = self.pending_import_requests();
-        let mut visited = HashSet::from([self.id]);
-        let mut pending = self
-            .loaded_import_children()
-            .into_iter()
-            .rev()
-            .map(|(_, child, _)| child)
-            .collect::<Vec<_>>();
+    pub(crate) fn pending_import_requests_in_graph(
+        self: &LiveStylesheetRef,
+    ) -> Vec<crate::stylesheet_blocking::StylesheetImportRule> {
+        let mut requests = Vec::new();
+        let mut visited = HashSet::new();
+        let mut pending = vec![Rc::clone(self)];
 
         while let Some(stylesheet) = pending.pop() {
             if !visited.insert(stylesheet.id) {
                 continue;
             }
-            requests.extend(stylesheet.pending_import_requests());
+            requests.extend(
+                stylesheet
+                    .pending_import_requests()
+                    .into_iter()
+                    .map(|request| crate::stylesheet_blocking::StylesheetImportRule {
+                        id: request.edge_id.in_stylesheet(stylesheet.id),
+                        url: request.url,
+                    }),
+            );
             pending.extend(
                 stylesheet
                     .loaded_import_children()
                     .into_iter()
                     .rev()
-                    .map(|(_, child, _)| child),
+                    .map(|(_, child, _, _)| child),
             );
         }
         requests
@@ -75,7 +80,12 @@ impl LiveStylesheet {
 
     pub(super) fn loaded_import_children(
         &self,
-    ) -> Vec<(url::Url, LiveStylesheetRef, LiveStylesheetImportState)> {
+    ) -> Vec<(
+        url::Url,
+        LiveStylesheetRef,
+        LiveStylesheetImportState,
+        StylesheetImportEdgeId,
+    )> {
         let guard = self.stylesheet.shared_lock.read();
         self.import_edges
             .borrow()
@@ -85,6 +95,7 @@ impl LiveStylesheet {
                     edge.rule.read_with(&guard).url.url()?.as_ref().clone(),
                     edge.child.clone()?,
                     edge.state,
+                    edge.id,
                 ))
             })
             .collect()

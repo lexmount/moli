@@ -625,7 +625,7 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
             root.id(),
             root.contents_revision(),
             root.import_generation(),
-            &responses,
+            [(None, responses.as_slice())],
             Some(root.base_url()),
         ),
         Some(true),

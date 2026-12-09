@@ -1,4 +1,5 @@
 use super::*;
+use crate::stylesheet_blocking::StylesheetImportRuleId;
 use moli_css_parse::stylesheet_import_url_identity as import_url_identity;
 
 #[derive(Debug, Default)]
@@ -327,12 +328,17 @@ impl LiveStylesheetRegistry {
         Some(child)
     }
 
-    pub(crate) fn install_import_graph(
+    pub(crate) fn install_import_graph<'response>(
         &self,
         root_id: StylesheetId,
         expected_contents_revision: u64,
         expected_import_generation: u64,
-        responses: &[LiveStylesheetImportResponse],
+        response_groups: impl IntoIterator<
+            Item = (
+                Option<StylesheetImportRuleId>,
+                &'response [LiveStylesheetImportResponse],
+            ),
+        >,
         root_resource_url: Option<&url::Url>,
     ) -> Option<bool> {
         let root = self.get(root_id)?;
@@ -348,16 +354,19 @@ impl LiveStylesheetRegistry {
             ancestors.insert(import_url_identity(url));
             ancestors.insert(import_url_identity(root.base_url()));
         }
-        let mut responses_by_request_identity = HashMap::new();
-        for response in responses {
-            responses_by_request_identity
-                .entry(import_url_identity(&response.request_url))
-                .or_insert(response);
+        let mut responses_by_rule = HashMap::<_, HashMap<_, _>>::new();
+        for (rule, responses) in response_groups {
+            let by_url = responses_by_rule.entry(rule).or_default();
+            for response in responses {
+                by_url
+                    .entry(import_url_identity(&response.request_url))
+                    .or_insert(response);
+            }
         }
         let mut data_expansions = 0;
         Some(self.install_import_graph_for_stylesheet(
             &root,
-            &responses_by_request_identity,
+            &responses_by_rule,
             &ancestors,
             &mut data_expansions,
         ))
@@ -366,7 +375,10 @@ impl LiveStylesheetRegistry {
     fn install_import_graph_for_stylesheet(
         &self,
         parent: &LiveStylesheetRef,
-        responses_by_request_identity: &HashMap<url::Url, &LiveStylesheetImportResponse>,
+        responses_by_rule: &HashMap<
+            Option<StylesheetImportRuleId>,
+            HashMap<url::Url, &LiveStylesheetImportResponse>,
+        >,
         ancestors: &HashSet<url::Url>,
         data_expansions: &mut usize,
     ) -> bool {
@@ -374,6 +386,7 @@ impl LiveStylesheetRegistry {
             Visit {
                 stylesheet: LiveStylesheetRef,
                 ancestor_identities: Option<(url::Url, url::Url)>,
+                response_rule: Option<StylesheetImportRuleId>,
             },
             Leave {
                 inserted_ancestor_identities: [Option<url::Url>; 2],
@@ -384,11 +397,12 @@ impl LiveStylesheetRegistry {
         let mut traversal = vec![ImportGraphTraversal::Visit {
             stylesheet: parent.clone(),
             ancestor_identities: None,
+            response_rule: None,
         }];
         let mut all_successful = true;
 
         while let Some(step) = traversal.pop() {
-            let (parent, inserted_ancestor_identities) = match step {
+            let (parent, inserted_ancestor_identities, response_rule) = match step {
                 ImportGraphTraversal::Leave {
                     inserted_ancestor_identities,
                 } => {
@@ -400,6 +414,7 @@ impl LiveStylesheetRegistry {
                 ImportGraphTraversal::Visit {
                     stylesheet,
                     ancestor_identities,
+                    response_rule,
                 } => {
                     let mut inserted_ancestor_identities = [None, None];
                     if let Some((request_identity, response_identity)) = ancestor_identities {
@@ -410,13 +425,24 @@ impl LiveStylesheetRegistry {
                             inserted_ancestor_identities[1] = Some(response_identity);
                         }
                     }
-                    (stylesheet, inserted_ancestor_identities)
+                    (stylesheet, inserted_ancestor_identities, response_rule)
                 }
             };
             traversal.push(ImportGraphTraversal::Leave {
                 inserted_ancestor_identities,
             });
 
+            // A CSSOM insertion owns its subtree's responses. Ordinary
+            // descendants inherit that selection until another live rule
+            // explicitly provides its own group.
+            let response_rule_for_edge = |edge_id: StylesheetImportEdgeId| {
+                let rule = edge_id.in_stylesheet(parent.id());
+                if responses_by_rule.contains_key(&Some(rule)) {
+                    Some(rule)
+                } else {
+                    response_rule
+                }
+            };
             for request in parent.pending_import_requests() {
                 let request_identity = import_url_identity(&request.url);
                 if active_ancestors.contains(&request_identity) {
@@ -437,44 +463,47 @@ impl LiveStylesheetRegistry {
                     continue;
                 }
 
-                let response =
-                    if let Some(response) = responses_by_request_identity.get(&request_identity) {
-                        // An explicitly refused data: import must not be decoded
-                        // again after the fetch graph has applied Document policy.
-                        Cow::Borrowed(*response)
-                    } else if request.url.scheme() == "data" {
-                        *data_expansions = data_expansions.saturating_add(1);
-                        let decoded = (*data_expansions <= MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS)
-                            .then(|| decode_data_stylesheet(&request.url))
-                            .flatten();
-                        Cow::Owned(match decoded {
-                            Some(css_text) => LiveStylesheetImportResponse {
-                                request_url: request.url.clone(),
-                                response_url: request.url.clone(),
-                                css_text,
-                                parsed_stylesheet: None,
-                                successful: true,
-                                origin_clean: true,
-                            },
-                            None => LiveStylesheetImportResponse {
-                                request_url: request.url.clone(),
-                                response_url: request.url.clone(),
-                                css_text: String::new(),
-                                parsed_stylesheet: None,
-                                successful: false,
-                                origin_clean: true,
-                            },
-                        })
-                    } else {
-                        Cow::Owned(LiveStylesheetImportResponse {
+                let group = response_rule_for_edge(request.edge_id);
+                let response = if let Some(response) = responses_by_rule
+                    .get(&group)
+                    .and_then(|by_url| by_url.get(&request_identity))
+                {
+                    // An explicitly refused data: import must not be decoded
+                    // again after the fetch graph has applied Document policy.
+                    Cow::Borrowed(*response)
+                } else if request.url.scheme() == "data" {
+                    *data_expansions = data_expansions.saturating_add(1);
+                    let decoded = (*data_expansions <= MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS)
+                        .then(|| decode_data_stylesheet(&request.url))
+                        .flatten();
+                    Cow::Owned(match decoded {
+                        Some(css_text) => LiveStylesheetImportResponse {
+                            request_url: request.url.clone(),
+                            response_url: request.url.clone(),
+                            css_text,
+                            parsed_stylesheet: None,
+                            successful: true,
+                            origin_clean: true,
+                        },
+                        None => LiveStylesheetImportResponse {
                             request_url: request.url.clone(),
                             response_url: request.url.clone(),
                             css_text: String::new(),
                             parsed_stylesheet: None,
                             successful: false,
-                            origin_clean: false,
-                        })
-                    };
+                            origin_clean: true,
+                        },
+                    })
+                } else {
+                    Cow::Owned(LiveStylesheetImportResponse {
+                        request_url: request.url.clone(),
+                        response_url: request.url.clone(),
+                        css_text: String::new(),
+                        parsed_stylesheet: None,
+                        successful: false,
+                        origin_clean: false,
+                    })
+                };
                 all_successful &= response.successful;
                 if self
                     .install_import_with_response(
@@ -490,21 +519,22 @@ impl LiveStylesheetRegistry {
             }
 
             let mut children = Vec::new();
-            for (request_url, child, state) in parent.loaded_import_children() {
+            for (request_url, child, state, edge_id) in parent.loaded_import_children() {
                 let successful = matches!(
                     state,
                     LiveStylesheetImportState::Loaded { successful: true }
                 );
                 all_successful &= successful;
                 if successful {
-                    children.push((request_url, child));
+                    children.push((request_url, child, edge_id));
                 }
             }
-            for (request_url, child) in children.into_iter().rev() {
+            for (request_url, child, edge_id) in children.into_iter().rev() {
                 let child_base_url = import_url_identity(child.base_url());
                 traversal.push(ImportGraphTraversal::Visit {
                     stylesheet: child,
                     ancestor_identities: Some((import_url_identity(&request_url), child_base_url)),
+                    response_rule: response_rule_for_edge(edge_id),
                 });
             }
         }
