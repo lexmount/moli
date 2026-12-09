@@ -810,32 +810,28 @@ pub(crate) fn bind_pending_network_body_capture(
     }
 }
 
-pub(crate) fn announce_pending_network_body_bytes(
-    scope: &mut v8::PinScope<'_, '_>,
-    id: NetworkBodySourceId,
-    bytes: usize,
-) {
+fn with_pending_body_maps<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    op: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
+        &mut HashMap<NetworkBodySourceId, Vec<NetworkBodySourceId>>,
+    ) -> T,
+) -> Option<T> {
     if let Some(host) = context_host_mut(scope) {
-        enqueue_pending_network_body_chunk_in_maps(
+        return Some(op(
             scope,
             &mut host.pending_network_body_sources,
-            &host.pending_network_body_clones,
-            id,
-            bytes,
-            None,
-        );
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        let mut worker_state = worker_state.borrow_mut();
-        let worker_state = &mut *worker_state;
-        enqueue_pending_network_body_chunk_in_maps(
-            scope,
-            &mut worker_state.pending_network_body_sources,
-            &worker_state.pending_network_body_clones,
-            id,
-            bytes,
-            None,
-        );
+            &mut host.pending_network_body_clones,
+        ));
     }
+    let worker_state = get_worker_state(scope)?;
+    let worker_state = &mut *worker_state.borrow_mut();
+    Some(op(
+        scope,
+        &mut worker_state.pending_network_body_sources,
+        &mut worker_state.pending_network_body_clones,
+    ))
 }
 
 fn with_pending_body_state<T>(
@@ -843,18 +839,20 @@ fn with_pending_body_state<T>(
     id: NetworkBodySourceId,
     op: impl FnOnce(&mut v8::PinScope<'_, '_>, &mut PendingNetworkBodySourceState) -> T,
 ) -> Option<T> {
-    if let Some(host) = context_host_mut(scope) {
-        return host
-            .pending_network_body_sources
-            .get_mut(&id)
-            .map(|state| op(scope, state));
-    }
-    let worker_state = get_worker_state(scope)?;
-    worker_state
-        .borrow_mut()
-        .pending_network_body_sources
-        .get_mut(&id)
-        .map(|state| op(scope, state))
+    with_pending_body_maps(scope, |scope, sources, _| {
+        sources.get_mut(&id).map(|state| op(scope, state))
+    })
+    .flatten()
+}
+
+pub(crate) fn announce_pending_network_body_bytes(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: NetworkBodySourceId,
+    bytes: usize,
+) {
+    with_pending_body_maps(scope, |scope, sources, clones| {
+        enqueue_pending_network_body_chunk_in_maps(scope, sources, clones, id, bytes, None);
+    });
 }
 
 pub(crate) fn enqueue_pending_network_body_chunk<'s>(
@@ -862,27 +860,16 @@ pub(crate) fn enqueue_pending_network_body_chunk<'s>(
     id: NetworkBodySourceId,
     bytes: Vec<u8>,
 ) {
-    if let Some(host) = context_host_mut(scope) {
+    with_pending_body_maps(scope, |scope, sources, clones| {
         enqueue_pending_network_body_chunk_in_maps(
             scope,
-            &mut host.pending_network_body_sources,
-            &host.pending_network_body_clones,
+            sources,
+            clones,
             id,
             bytes.len(),
             Some(&bytes),
         );
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        let mut worker_state = worker_state.borrow_mut();
-        let clone_ids = worker_state.pending_network_body_clones.clone();
-        enqueue_pending_network_body_chunk_in_maps(
-            scope,
-            &mut worker_state.pending_network_body_sources,
-            &clone_ids,
-            id,
-            bytes.len(),
-            Some(&bytes),
-        );
-    }
+    });
 }
 
 fn enqueue_pending_network_body_chunk_in_maps(
@@ -911,93 +898,38 @@ pub(crate) fn close_pending_network_body_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     id: NetworkBodySourceId,
 ) {
-    let materialization_batches = if let Some(host) = context_host_mut(scope) {
-        close_pending_network_body_stream_in_maps(
-            scope,
-            &mut host.pending_network_body_sources,
-            &mut host.pending_network_body_clones,
-            id,
-        )
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        let mut worker_state = worker_state.borrow_mut();
-        let clone_ids =
-            take_pending_body_clone_descendants(&mut worker_state.pending_network_body_clones, id);
-        close_pending_network_body_stream_with_clone_ids(
-            scope,
-            &mut worker_state.pending_network_body_sources,
-            id,
-            clone_ids,
-        )
-    } else {
-        Vec::new()
-    };
-    for batch in materialization_batches {
-        resolve_pending_body_materializations(scope, batch.id, batch.materializations);
-    }
-}
-
-fn close_pending_network_body_stream_in_maps(
-    scope: &mut v8::PinScope<'_, '_>,
-    sources: &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
-    clones: &mut HashMap<NetworkBodySourceId, Vec<NetworkBodySourceId>>,
-    id: NetworkBodySourceId,
-) -> Vec<PendingBodyMaterializationBatch> {
-    let clone_ids = take_pending_body_clone_descendants(clones, id);
-    close_pending_network_body_stream_with_clone_ids(scope, sources, id, clone_ids)
-}
-
-fn close_pending_network_body_stream_with_clone_ids(
-    scope: &mut v8::PinScope<'_, '_>,
-    sources: &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
-    id: NetworkBodySourceId,
-    clone_ids: Vec<NetworkBodySourceId>,
-) -> Vec<PendingBodyMaterializationBatch> {
-    let mut batches = Vec::new();
-    if let Some(state) = sources.get_mut(&id) {
-        state.closed = true;
-        let close_now = state.streaming || !state.materializations.is_empty();
-        if state.streaming {
-            emit_pending_body_state_chunk(scope, state);
-        }
-        if close_now
-            && pending_body_state_has_no_buffered_bytes(state)
-            && let Some(stream) = state.stream.to_local(scope)
-        {
-            close_stream(scope, stream);
-            state.finish_tee(scope);
-        }
-        let materializations = std::mem::take(&mut state.materializations);
-        if !materializations.is_empty() {
-            batches.push(PendingBodyMaterializationBatch {
-                id,
-                materializations,
-            });
-        }
-    }
-    for clone_id in clone_ids {
-        if let Some(clone) = sources.get_mut(&clone_id) {
-            clone.closed = true;
-            let close_now = clone.streaming || !clone.materializations.is_empty();
-            if clone.streaming {
-                emit_pending_body_state_chunk(scope, clone);
+    let batches = with_pending_body_maps(scope, |scope, sources, clones| {
+        let clone_ids = take_pending_body_clone_descendants(clones, id);
+        let mut batches = Vec::new();
+        for id in std::iter::once(id).chain(clone_ids) {
+            let Some(state) = sources.get_mut(&id) else {
+                continue;
+            };
+            state.closed = true;
+            let close_now = state.streaming || !state.materializations.is_empty();
+            if state.streaming {
+                emit_pending_body_state_chunk(scope, state);
             }
             if close_now
-                && pending_body_state_has_no_buffered_bytes(clone)
-                && let Some(stream) = clone.stream.to_local(scope)
+                && pending_body_state_has_no_buffered_bytes(state)
+                && let Some(stream) = state.stream.to_local(scope)
             {
                 close_stream(scope, stream);
-                clone.finish_tee(scope);
+                state.finish_tee(scope);
             }
-            let materializations = std::mem::take(&mut clone.materializations);
+            let materializations = std::mem::take(&mut state.materializations);
             if !materializations.is_empty() {
                 batches.push(PendingBodyMaterializationBatch {
-                    id: clone_id,
+                    id,
                     materializations,
                 });
             }
         }
+        batches
+    });
+    for batch in batches.into_iter().flatten() {
+        resolve_pending_body_materializations(scope, batch.id, batch.materializations);
     }
-    batches
 }
 
 pub(crate) fn error_pending_network_body_stream<'s>(
@@ -1017,45 +949,36 @@ pub(crate) fn error_pending_network_body_stream_with_reason<'s>(
     error_text: String,
     reason: v8::Local<'s, v8::Value>,
 ) {
-    let materializations = if let Some(host) = context_host_mut(scope) {
-        error_pending_network_body_stream_in_maps(
-            scope,
-            &mut host.pending_network_body_sources,
-            &mut host.pending_network_body_clones,
-            id,
-            &error_text,
-            reason,
-        )
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        let mut worker_state = worker_state.borrow_mut();
-        let clone_ids =
-            take_pending_body_clone_descendants(&mut worker_state.pending_network_body_clones, id);
-        error_pending_network_body_stream_with_clone_ids(
-            scope,
-            &mut worker_state.pending_network_body_sources,
-            id,
-            clone_ids,
-            &error_text,
-            reason,
-        )
-    } else {
-        Vec::new()
-    };
-    reject_pending_body_materializations_with_reason(scope, materializations, reason);
-}
-
-fn error_pending_network_body_stream_in_maps<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sources: &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
-    clones: &mut HashMap<NetworkBodySourceId, Vec<NetworkBodySourceId>>,
-    id: NetworkBodySourceId,
-    error_text: &str,
-    reason: v8::Local<'s, v8::Value>,
-) -> Vec<PendingBodyMaterialization> {
-    let clone_ids = take_pending_body_clone_descendants(clones, id);
-    error_pending_network_body_stream_with_clone_ids(
-        scope, sources, id, clone_ids, error_text, reason,
-    )
+    let materializations = with_pending_body_maps(scope, |scope, sources, clones| {
+        let clone_ids = take_pending_body_clone_descendants(clones, id);
+        let mut materializations = Vec::new();
+        for branch in std::iter::once(id).chain(clone_ids) {
+            let Some(state) = sources.get_mut(&branch) else {
+                continue;
+            };
+            if state.closed {
+                debug_assert!(
+                    state.error.is_some(),
+                    "pending network body branch must not be errored after a clean close"
+                );
+                if branch == id {
+                    break;
+                }
+                continue;
+            }
+            state.closed = true;
+            state.error = Some(error_text.clone());
+            if let Some(stream) = state.stream.to_local(scope) {
+                error_stream(scope, stream, reason);
+            }
+            state.finish_tee(scope);
+            materializations.extend(std::mem::take(&mut state.materializations));
+        }
+        materializations
+    });
+    if let Some(materializations) = materializations {
+        reject_pending_body_materializations_with_reason(scope, materializations, reason);
+    }
 }
 
 fn pending_body_clone_descendants(
@@ -1166,53 +1089,6 @@ fn cancel_pending_network_body_source_in_maps(
     } else {
         None
     }
-}
-
-fn error_pending_network_body_stream_with_clone_ids<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sources: &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
-    id: NetworkBodySourceId,
-    clone_ids: Vec<NetworkBodySourceId>,
-    error_text: &str,
-    reason: v8::Local<'s, v8::Value>,
-) -> Vec<PendingBodyMaterialization> {
-    let mut materializations = if let Some(state) = sources.get_mut(&id) {
-        if state.closed {
-            debug_assert!(
-                state.error.is_some(),
-                "pending network body source must not be errored after a clean close"
-            );
-            return Vec::new();
-        }
-        state.closed = true;
-        state.error = Some(error_text.to_owned());
-        if let Some(stream) = state.stream.to_local(scope) {
-            error_stream(scope, stream, reason);
-        }
-        state.finish_tee(scope);
-        std::mem::take(&mut state.materializations)
-    } else {
-        Vec::new()
-    };
-    for clone_id in clone_ids {
-        if let Some(clone) = sources.get_mut(&clone_id) {
-            if clone.closed {
-                debug_assert!(
-                    clone.error.is_some(),
-                    "pending network body clone must not be errored after a clean close"
-                );
-                continue;
-            }
-            clone.closed = true;
-            clone.error = Some(error_text.to_owned());
-            if let Some(stream) = clone.stream.to_local(scope) {
-                error_stream(scope, stream, reason);
-            }
-            clone.finish_tee(scope);
-            materializations.extend(std::mem::take(&mut clone.materializations));
-        }
-    }
-    materializations
 }
 
 fn network_body_source_slot_value<'s>(
@@ -1333,47 +1209,19 @@ fn clone_pending_network_body_source_and_stream<'s>(
     let original_id = registry_body_source_id(scope, source)?;
     let clone_id = new_network_body_source_id();
     let (clone_source, stream) = pending_network_body_source_and_stream(scope, owner, clone_id);
-    let mut close_now = false;
-    let mut error_now = None;
-    let mut error_reason_now = None;
-    let mut found_original = false;
-    let mut capture = None;
-    if let Some(host) = context_host_mut(scope) {
-        let outcome = clone_pending_network_body_source_in_maps(
-            scope,
-            &mut host.pending_network_body_sources,
-            original_id,
-            clone_id,
-        );
-        found_original = outcome.found_original;
-        close_now = outcome.close_now;
-        error_now = outcome.error_now;
-        error_reason_now = outcome.error_reason_now;
-        capture = outcome.capture;
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        let outcome = clone_pending_network_body_source_in_maps(
-            scope,
-            &mut worker_state.borrow_mut().pending_network_body_sources,
-            original_id,
-            clone_id,
-        );
-        found_original = outcome.found_original;
-        close_now = outcome.close_now;
-        error_now = outcome.error_now;
-        error_reason_now = outcome.error_reason_now;
-        capture = outcome.capture;
-    }
-    if !found_original {
-        if let Some(host) = context_host_mut(scope) {
-            host.pending_network_body_sources.remove(&clone_id);
-        } else if let Some(worker_state) = get_worker_state(scope) {
-            worker_state
-                .borrow_mut()
-                .pending_network_body_sources
-                .remove(&clone_id);
+    let ClonePendingBodySourceOutcome {
+        capture,
+        close_now,
+        error_now,
+        error_reason_now,
+    } = with_pending_body_maps(scope, |scope, sources, _| {
+        let outcome =
+            clone_pending_network_body_source_in_maps(scope, sources, original_id, clone_id);
+        if outcome.is_none() {
+            sources.remove(&clone_id);
         }
-        return None;
-    }
+        outcome
+    })??;
     if let Some(capture) = capture {
         bind_pending_network_body_capture(scope, clone_id, (*capture).clone());
     }
@@ -1386,18 +1234,10 @@ fn clone_pending_network_body_source_and_stream<'s>(
         }
     } else if close_now {
         close_pending_network_body_stream(scope, clone_id);
-    } else if let Some(host) = context_host_mut(scope) {
-        host.pending_network_body_clones
-            .entry(original_id)
-            .or_default()
-            .push(clone_id);
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        worker_state
-            .borrow_mut()
-            .pending_network_body_clones
-            .entry(original_id)
-            .or_default()
-            .push(clone_id);
+    } else {
+        with_pending_body_maps(scope, |_, _, clones| {
+            clones.entry(original_id).or_default().push(clone_id);
+        });
     }
     Some((clone_source, stream))
 }
@@ -1498,7 +1338,6 @@ pub(in crate::network_host) fn clone_filtered_response_internal_body_source<'s>(
 }
 
 struct ClonePendingBodySourceOutcome {
-    found_original: bool,
     capture: Option<Rc<ResourceInterceptionBody>>,
     close_now: bool,
     error_now: Option<String>,
@@ -1510,30 +1349,23 @@ fn clone_pending_network_body_source_in_maps(
     sources: &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
     original_id: NetworkBodySourceId,
     clone_id: NetworkBodySourceId,
-) -> ClonePendingBodySourceOutcome {
-    let mut outcome = ClonePendingBodySourceOutcome {
-        found_original: false,
-        capture: None,
-        close_now: false,
-        error_now: None,
-        error_reason_now: None,
-    };
-    if let Some(original) = sources.get(&original_id) {
-        outcome.found_original = true;
-        let bytes = original.bytes.clone();
-        outcome.capture = original.capture();
-        let captured_len = original.captured_len;
-        outcome.close_now = original.closed;
-        outcome.error_now = original.error.clone();
-        outcome.error_reason_now = original
+) -> Option<ClonePendingBodySourceOutcome> {
+    let original = sources.get(&original_id)?;
+    let bytes = original.bytes.clone();
+    let captured_len = original.captured_len;
+    let outcome = ClonePendingBodySourceOutcome {
+        capture: original.capture(),
+        close_now: original.closed,
+        error_now: original.error.clone(),
+        error_reason_now: original
             .error_reason(scope)
-            .map(|reason| v8::Global::new(scope, reason));
-        if let Some(clone) = sources.get_mut(&clone_id) {
-            clone.bytes = bytes;
-            clone.captured_len = captured_len;
-        }
+            .map(|reason| v8::Global::new(scope, reason)),
+    };
+    if let Some(clone) = sources.get_mut(&clone_id) {
+        clone.bytes = bytes;
+        clone.captured_len = captured_len;
     }
-    outcome
+    Some(outcome)
 }
 
 pub(in crate::network_host) fn consume_network_body_value_from_object<'s>(
@@ -2582,20 +2414,11 @@ fn pending_body_source_pull_microtask<'s>(
 }
 
 fn pull_pending_network_body_source(scope: &mut v8::PinScope<'_, '_>, id: NetworkBodySourceId) {
-    if let Some(host) = context_host_mut(scope) {
-        if let Some(state) = host.pending_network_body_sources.get_mut(&id) {
-            state.streaming = true;
-            state.pull_requested = true;
-            emit_pending_body_state_chunk(scope, state);
-        }
-    } else if let Some(worker_state) = get_worker_state(scope) {
-        let mut worker_state = worker_state.borrow_mut();
-        if let Some(state) = worker_state.pending_network_body_sources.get_mut(&id) {
-            state.streaming = true;
-            state.pull_requested = true;
-            emit_pending_body_state_chunk(scope, state);
-        }
-    }
+    with_pending_body_state(scope, id, |scope, state| {
+        state.streaming = true;
+        state.pull_requested = true;
+        emit_pending_body_state_chunk(scope, state);
+    });
 }
 
 fn pending_body_source_cancel_callback<'s>(
