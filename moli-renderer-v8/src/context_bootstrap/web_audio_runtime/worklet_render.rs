@@ -6,26 +6,50 @@ use crate::{
         audio_worklet::{ProcessorError, RenderTask},
     },
 };
-use graph::{AudioRenderGraph, AudioRenderTargets, AudioRenderedGraph};
 use moli_audio::dsp::{WorkletClock, WorkletOutput, WorkletQuantum, WorkletRenderer};
-use std::{sync::mpsc, time::Duration};
+use moli_webapi::web_audio::graph::{
+    self, AudioRenderGraph, AudioRenderSession, AudioRenderTargets, AudioRenderedGraph, RenderError,
+};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
-struct RenderCompletion {
-    session: AudioRenderSession,
-    graph: AudioRenderedGraph,
-    errors: Vec<(u64, ProcessorError)>,
+pub(super) struct WorkletRenderCompletion {
+    pub(super) session: AudioRenderSession,
+    pub(super) graph: AudioRenderedGraph,
+    pub(super) errors: Vec<(u64, ProcessorError)>,
 }
 
-pub(crate) struct OfflineWorkletRenderTask {
+pub(super) enum WorkletRenderMode {
+    Offline { resumed: bool },
+    Realtime,
+}
+
+pub(super) struct PendingWorkletRender(Arc<AtomicBool>);
+
+impl Drop for PendingWorkletRender {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+pub(crate) struct WorkletRenderTask {
     identity: WindowExecutionContextIdentity,
     context: v8::Global<v8::Object>,
     targets: AudioRenderTargets<v8::Global<v8::Object>>,
-    result: oneshot::Receiver<Result<RenderCompletion, RenderError>>,
-    resumed: bool,
+    result: oneshot::Receiver<Result<WorkletRenderCompletion, RenderError>>,
+    mode: WorkletRenderMode,
+    _cancel: PendingWorkletRender,
 }
 
-impl OfflineWorkletRenderTask {
+impl WorkletRenderTask {
     pub(crate) fn identity(&self) -> WindowExecutionContextIdentity {
         self.identity
     }
@@ -36,43 +60,42 @@ impl OfflineWorkletRenderTask {
 
     pub(crate) fn dispatch(mut self, scope: &mut v8::PinScope<'_, '_>) -> bool {
         let context = v8::Local::new(scope, &self.context);
-        if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
-            return false;
-        }
-        let (store, id) = context_record(scope, context).expect("OfflineAudioContext registry");
-        if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
-            record.cancel_render = None;
-        }
-        let completion = match self
+        let result = self
             .result
             .try_recv()
-            .unwrap_or(Err(RenderError::Unsupported))
-        {
-            Ok(completion) => completion,
-            Err(error) => {
-                let _ = reject_render(scope, context, error);
-                return true;
-            }
-        };
+            .unwrap_or(Err(RenderError::Unsupported));
         let targets = self.targets.map(|target| v8::Local::new(scope, target));
-        for (id, error) in completion.errors {
-            if let Some(&node) = targets
-                .nodes
-                .iter()
-                .find(|&&node| graph::worklet_id(scope, node) == Some(id))
-            {
-                worklet_node::dispatch_processor_error(scope, node, error);
-                if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
-                    return true;
-                }
+        match self.mode {
+            WorkletRenderMode::Offline { resumed } => {
+                offline_context::complete_worklet_render(scope, context, result, targets, resumed)
+            }
+            WorkletRenderMode::Realtime => {
+                realtime_context::complete_worklet_render(scope, context, result, targets)
             }
         }
-        let mut session = completion.session;
-        let rendered =
-            graph::publish_rendered_graph(completion.graph, scope, context, &mut session, targets);
-        queue_result(scope, context, session, rendered, self.resumed);
-        true
     }
+}
+
+pub(super) fn report_errors<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    nodes: &[v8::Local<'s, v8::Object>],
+    errors: Vec<(u64, ProcessorError)>,
+) -> bool {
+    for (id, error) in errors {
+        if let Some(&node) = nodes
+            .iter()
+            .find(|&&node| graph::worklet_id(scope, node) == Some(id))
+        {
+            worklet_node::dispatch_processor_error(scope, node, error);
+            if get_private_value(scope, context, AUDIO_CONTEXT_STATE_SLOT)
+                .is_some_and(|state| state.strict_equals(v8str(scope, "closed").into()))
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(super) fn queue<'s>(
@@ -81,8 +104,8 @@ pub(super) fn queue<'s>(
     session: AudioRenderSession,
     graph: AudioRenderGraph,
     targets: AudioRenderTargets<v8::Local<'s, v8::Object>>,
-    resumed: bool,
-) -> Result<(), RenderError> {
+    mode: WorkletRenderMode,
+) -> Result<PendingWorkletRender, RenderError> {
     let realm = active_audio_context_realm(scope, context).ok_or(RenderError::Unsupported)?;
     let host =
         crate::util::context_host_ptr_from_context_slot(realm).ok_or(RenderError::Unsupported)?;
@@ -99,25 +122,17 @@ pub(super) fn queue<'s>(
         })
         .collect();
     let cancel = Arc::new(AtomicBool::new(false));
-    let (store, id) = context_record(scope, context).expect("OfflineAudioContext registry");
-    store
-        .borrow_mut()
-        .contexts
-        .get_mut(&id)
-        .expect("OfflineAudioContext record")
-        .cancel_render = Some(cancel.clone());
-
-    set_web_audio_number_slot(scope, context, RENDER_HEAD, graph.end() as f64);
-    begin_segment(scope, context, resumed);
+    let pending = PendingWorkletRender(cancel.clone());
     let (send, receive) = oneshot::channel();
-    let task = OfflineWorkletRenderTask {
+    let task = WorkletRenderTask {
         identity,
         context: v8::Global::new(scope, context),
         targets: targets.map(|target| v8::Global::new(scope, target)),
         result: receive,
-        resumed,
+        mode,
+        _cancel: PendingWorkletRender(cancel.clone()),
     };
-    unsafe { &mut *host }.queue_offline_worklet_render(task, move || {
+    unsafe { &mut *host }.queue_worklet_render(task, move || {
         let mut session = session;
         let mut renderer = WorkerRenderer {
             workers,
@@ -127,14 +142,14 @@ pub(super) fn queue<'s>(
         };
         let result = graph
             .render(&mut session, Some(&mut renderer))
-            .map(|graph| RenderCompletion {
+            .map(|graph| WorkletRenderCompletion {
                 session,
                 graph,
                 errors: renderer.errors,
             });
         send.send(result).is_ok()
     });
-    Ok(())
+    Ok(pending)
 }
 
 struct WorkerRenderer {

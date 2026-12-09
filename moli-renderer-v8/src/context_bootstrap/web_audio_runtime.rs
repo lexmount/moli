@@ -24,14 +24,15 @@ use moli_webapi::web_audio::listener;
 pub(crate) mod decode;
 mod media_element_source;
 mod offline_context;
-pub(crate) use offline_context::OfflineWorkletRenderTask;
 pub(crate) mod realtime_context;
 mod worklet_node;
+mod worklet_render;
 use moli_webapi::web_audio::oscillator;
 use moli_webapi::web_audio::param_nodes;
 use moli_webapi::web_audio::periodic_wave;
 use moli_webapi::web_audio::source;
 use moli_webapi::web_audio::wave_shaper;
+pub(crate) use worklet_render::WorkletRenderTask;
 
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
 pub(in crate::context_bootstrap) use oscillator::constructor as oscillator_constructor;

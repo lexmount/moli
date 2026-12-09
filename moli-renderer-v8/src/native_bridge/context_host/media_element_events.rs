@@ -8,7 +8,7 @@ use super::{
 use crate::{
     context_bootstrap::web_audio_realtime::AudioContextTask,
     context_bootstrap::{
-        OfflineWorkletRenderTask,
+        WorkletRenderTask,
         web_audio_decode::{AudioDecodeJob, AudioDecodeTask},
     },
     document_runtime::DomHandle,
@@ -20,7 +20,7 @@ use crate::{
 pub(super) enum PendingMediaElementEventPayload {
     AudioContext(AudioContextTask),
     AudioDecode(Box<AudioDecodeTask>),
-    OfflineWorkletRender(Box<OfflineWorkletRenderTask>),
+    WorkletRender(Box<WorkletRenderTask>),
     Playback(super::media_playback::MediaPlaybackTask),
     VideoDecode(super::media_playback::MediaVideoDecodeTask),
     Seeking {
@@ -177,18 +177,18 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn queue_offline_worklet_render(
+    pub(crate) fn queue_worklet_render(
         &mut self,
-        task: OfflineWorkletRenderTask,
+        task: WorkletRenderTask,
         render: impl FnOnce() -> bool + Send + 'static,
     ) {
         let identity = task.identity();
         let target = WindowTaskTarget::new(identity.dispatch_scope(), identity.owner());
-        let kind = RendererPageMediaElementEventTaskKind::OfflineWorkletRender;
+        let kind = RendererPageMediaElementEventTaskKind::WorkletRender;
         let task_id = self.prepare_media_element_event_for_target(
             target,
             kind,
-            PendingMediaElementEventPayload::OfflineWorkletRender(Box::new(task)),
+            PendingMediaElementEventPayload::WorkletRender(Box::new(task)),
         );
         let sender = self.page_media_element_event_sender().clone();
         let job = move || {
@@ -225,7 +225,7 @@ impl PageScriptHost {
                 {
                     Some(id)
                 }
-                PendingMediaElementEventPayload::OfflineWorkletRender(task)
+                PendingMediaElementEventPayload::WorkletRender(task)
                     if task.identity().realm_token() == *token =>
                 {
                     Some(id)
@@ -482,7 +482,7 @@ impl PageScriptHost {
         {
             return None;
         }
-        if let PendingMediaElementEventPayload::OfflineWorkletRender(task) = pending.payload()
+        if let PendingMediaElementEventPayload::WorkletRender(task) = pending.payload()
             && (!task.is_ready()
                 || !self.window_execution_context_identity_is_current(task.identity()))
         {
@@ -565,7 +565,7 @@ impl PageScriptHost {
         let dispatched = match payload {
             PendingMediaElementEventPayload::AudioContext(task) => task.dispatch(scope),
             PendingMediaElementEventPayload::AudioDecode(task) => task.dispatch(scope, host_ptr),
-            PendingMediaElementEventPayload::OfflineWorkletRender(task) => task.dispatch(scope),
+            PendingMediaElementEventPayload::WorkletRender(task) => task.dispatch(scope),
             PendingMediaElementEventPayload::Playback(task) => task.dispatch(scope, host_ptr),
             PendingMediaElementEventPayload::VideoDecode(task) => task.dispatch(scope, host_ptr),
             PendingMediaElementEventPayload::RemotePlaybackAvailability(callback) => {
@@ -652,7 +652,7 @@ impl PageScriptHost {
             return false;
         }
         if let Some(pending) = self.media_element_events.pending(task_id)
-            && let PendingMediaElementEventPayload::OfflineWorkletRender(task) = pending.payload()
+            && let PendingMediaElementEventPayload::WorkletRender(task) = pending.payload()
             && !task.is_ready()
             && self.window_execution_context_identity_is_current(task.identity())
         {
@@ -706,7 +706,7 @@ impl PageScriptHost {
             PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::AudioContext(_)
             | PendingMediaElementEventPayload::AudioDecode(_)
-            | PendingMediaElementEventPayload::OfflineWorkletRender(_)
+            | PendingMediaElementEventPayload::WorkletRender(_)
             | PendingMediaElementEventPayload::Playback(_)
             | PendingMediaElementEventPayload::VideoDecode(_)
             | PendingMediaElementEventPayload::RemotePlaybackAvailability(_)
