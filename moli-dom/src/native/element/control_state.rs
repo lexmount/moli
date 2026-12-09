@@ -5,6 +5,7 @@ use crate::forms::{
 };
 use crate::native::NativeNodeId;
 use indexmap::IndexSet;
+use moli_css_parse::ColorWellSpace;
 use moli_html_input_type::InputType;
 use std::collections::HashMap;
 
@@ -308,11 +309,21 @@ impl ElementControlState {
 
         if local_name == "input" {
             let input_type = InputType::from_attribute_value(attribute("type"));
+            let color_attribute = |name| {
+                attributes
+                    .iter()
+                    .find(|attribute| {
+                        attribute.namespace().is_empty() && attribute.local_name() == name
+                    })
+                    .map(Attribute::value)
+            };
             state.input_value = Some(sanitize_input_value_for_type_with_context(
                 input_type,
                 attribute("value").unwrap_or_default(),
                 InputValueSanitizationContext {
                     multiple: attribute("multiple").is_some(),
+                    color_alpha: color_attribute("alpha").is_some(),
+                    color_space: ColorWellSpace::from_attribute(color_attribute("colorspace")),
                     min: attribute("min"),
                     max: attribute("max"),
                     step: attribute("step"),
@@ -1027,6 +1038,18 @@ impl ElementControlState {
                     input_context,
                 ));
                 self.input_bad_input = false;
+            }
+            ("input", "alpha" | "colorspace") if input_type == InputType::Color => {
+                let source = if self.input_value_dirty {
+                    self.input_value.as_deref().unwrap_or_default()
+                } else {
+                    input_context.value_attribute.unwrap_or_default()
+                };
+                self.input_value = Some(sanitize_input_value_for_type_with_context(
+                    input_type,
+                    source,
+                    input_context,
+                ));
             }
             ("input", "min" | "max" | "step") if input_type == InputType::Range => {
                 let source = self.input_value.as_deref().unwrap_or_default();

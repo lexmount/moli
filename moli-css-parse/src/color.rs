@@ -9,7 +9,7 @@ use style::{
     stylesheets::{CssRuleType, Origin, UrlExtraData},
     values::specified::color::{Color, ColorScheme, ColorSchemeFlags, SystemColor},
 };
-use style_traits::ParsingMode;
+use style_traits::{ParsingMode, ToCss};
 
 /// Parse a CSS color and serialize its opaque sRGB channels as lowercase
 /// `#rrggbb`.
@@ -23,22 +23,101 @@ pub fn parse_css_color_to_opaque_srgb_hex(value: &str) -> Option<String> {
     Some(format!("#{red:02x}{green:02x}{blue:02x}"))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorWellSpace {
+    #[default]
+    LimitedSrgb,
+    DisplayP3,
+}
+
+impl ColorWellSpace {
+    pub fn from_attribute(value: Option<&str>) -> Self {
+        if value.is_some_and(|value| value.eq_ignore_ascii_case("display-p3")) {
+            Self::DisplayP3
+        } else {
+            Self::LimitedSrgb
+        }
+    }
+
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::LimitedSrgb => "limited-srgb",
+            Self::DisplayP3 => "display-p3",
+        }
+    }
+}
+
+pub fn serialize_color_well_value(value: &str, space: ColorWellSpace, alpha: bool) -> String {
+    if space == ColorWellSpace::LimitedSrgb && !alpha {
+        return parse_css_color_to_opaque_srgb_hex(value).unwrap_or_else(|| "#000000".to_owned());
+    }
+
+    let color = parse_control_color_to_absolute(value).unwrap_or(AbsoluteColor::BLACK);
+    let mut serialized_color = match space {
+        ColorWellSpace::LimitedSrgb => {
+            let [red, green, blue, alpha] =
+                absolute_srgb_bytes(color).map(|component| f32::from(component) / 255.0);
+            AbsoluteColor::new(ColorSpace::Srgb, red, green, blue, alpha)
+        }
+        ColorWellSpace::DisplayP3 => {
+            let mut opacity = if alpha {
+                color.alpha().unwrap_or(0.0)
+            } else {
+                1.0
+            };
+            if color.is_legacy_syntax() {
+                // Legacy colors have an 8-bit alpha channel before conversion.
+                opacity = (opacity * 255.0).round() / 255.0;
+            }
+            let converted = color.to_color_space(ColorSpace::DisplayP3);
+            AbsoluteColor::new(
+                ColorSpace::DisplayP3,
+                converted.c0().unwrap_or(0.0),
+                converted.c1().unwrap_or(0.0),
+                converted.c2().unwrap_or(0.0),
+                opacity,
+            )
+        }
+    };
+    let opacity = serialized_color.alpha();
+    serialized_color.alpha = 1.0;
+    with_modern_color_alpha(serialized_color.to_css_string(), opacity)
+}
+
+fn with_modern_color_alpha(mut css: String, alpha: Option<f32>) -> String {
+    if alpha != Some(1.0) {
+        css.pop();
+        css.push_str(" / ");
+        if let Some(alpha) = alpha {
+            let rounded = (f64::from(alpha) * 1_000_000.0).round() / 1_000_000.0;
+            css.push_str(&rounded.to_string());
+        } else {
+            css.push_str("none");
+        }
+        css.push(')');
+    }
+    css
+}
+
 /// Parse a CSS color and return clipped, unpremultiplied sRGB bytes.
 ///
 /// This is the shared lower-level form used by protocol surfaces that must
 /// preserve alpha instead of applying HTML `<input type=color>`'s opaque
 /// serialization.
 pub fn parse_css_color_to_srgb_bytes(value: &str) -> Option<[u8; 4]> {
+    parse_control_color_to_absolute(value).map(absolute_srgb_bytes)
+}
+
+fn parse_control_color_to_absolute(value: &str) -> Option<AbsoluteColor> {
     let color = parse_specified_color(value)?;
-    let absolute = match color {
+    Some(match color {
         Color::CurrentColor => AbsoluteColor::BLACK,
         Color::System(system) => system_color_absolute(system),
         color => color
             .to_computed_color(None)
             .ok()?
             .resolve_to_absolute(&AbsoluteColor::BLACK),
-    };
-    Some(absolute_srgb_bytes(absolute))
+    })
 }
 
 /// Parse a context-independent CSS color and retain its color space and alpha.
