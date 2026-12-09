@@ -86,7 +86,7 @@ async fn related_popup_shares_memory_with_its_cross_origin_isolated_opener() {
             vec![("content-type".to_owned(), b"text/html".to_vec())],
             &loader,
             crate::RendererWebStorageHandles::new(
-                crate::new_shared_web_storage_store(),
+                crate::WebStorageStore::in_memory(),
                 session_storage.unwrap(),
             ),
             "<!doctype html><body>popup</body>".to_owned(),
@@ -700,7 +700,7 @@ async fn auxiliary_blank_pages_use_the_inherited_security_origin_for_document_do
                 vec![("content-type".to_owned(), b"text/html".to_vec())],
                 &loader,
                 crate::RendererWebStorageHandles::new(
-                    crate::new_shared_web_storage_store(),
+                    crate::WebStorageStore::in_memory(),
                     session_storage.unwrap(),
                 ),
                 "<!doctype html><body></body>".to_owned(),
@@ -854,7 +854,7 @@ async fn adopted_same_origin_popup_wakes_opener_pending_await_promise_without_ti
             vec![("content-type".to_owned(), b"text/html".to_vec())],
             &loader,
             crate::RendererWebStorageHandles::new(
-                crate::new_shared_web_storage_store(),
+                crate::WebStorageStore::in_memory(),
                 session_storage.unwrap(),
             ),
             "<!doctype html><body>popup</body>".to_owned(),

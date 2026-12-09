@@ -1036,7 +1036,7 @@ mod tests {
                 .enabled()
         );
 
-        let mut background = PageTargetHost::empty("TID-page-owner-test".to_owned());
+        let mut background = PageTargetHost::empty_for_test("TID-page-owner-test".to_owned());
         background_session_state_mut(&mut background).set_console_enabled(true);
         background_session_state_mut(&mut background).set_log_enabled(true);
         background_session_state_mut(&mut background)

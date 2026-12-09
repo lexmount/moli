@@ -7,7 +7,7 @@ use moli_cookie_jar::{
     BrowserCookieStore, CookieSource, NetworkCookieRequestContext, SharedBrowserCookieStore,
     StoredCookie, StoredCookieQueryReport, new_shared_browser_cookie_store,
 };
-use moli_core::network::{SharedWebStorageStore, new_shared_web_storage_store};
+use moli_core::network::{SharedWebStorageStore, WebStorageStore};
 use moli_core::runtime::{
     NavigationEngine, NavigationPageStorageHandles, NavigationResourceStorageHandles,
     NavigationRuntimeConfig, RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwner,
@@ -115,11 +115,13 @@ struct BrowserContextStoragePartition {
 
 #[derive(Clone)]
 pub(crate) struct BrowserContextStoragePartitionHandles {
+    pub(crate) session_storage_seed: SharedWebStorageStore,
     cookie_store: SharedBrowserCookieStore,
     web_storage_store: SharedWebStorageStore,
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
-    owner: Option<std::sync::Arc<StoragePartitionState>>,
+    // Keep an owned partition alive for as long as a context uses these stores.
+    _partition_owner: Option<std::sync::Arc<StoragePartitionState>>,
 }
 
 #[derive(Clone)]
@@ -216,33 +218,21 @@ impl BrowserContextStoragePartitionIdentity {
 }
 
 impl BrowserContextStoragePartitionHandles {
-    fn from_stores(
-        cookie_store: SharedBrowserCookieStore,
-        web_storage_store: SharedWebStorageStore,
-        indexed_db_manager: SharedIndexedDbManager,
-        storage_bucket_store: SharedStorageBucketStore,
-    ) -> Self {
-        Self {
-            cookie_store,
-            web_storage_store,
-            indexed_db_manager,
-            storage_bucket_store,
-            owner: None,
-        }
-    }
-
     pub(crate) fn memory() -> Self {
         let cookie_store = new_shared_browser_cookie_store();
         let indexed_db_manager = moli_core::storage::new_indexed_db_manager(None)
             .expect("in-memory IndexedDB manager should initialize");
         let storage_bucket_store =
             new_shared_storage_bucket_store_with_indexed_db_manager(&indexed_db_manager);
-        Self::from_stores(
+        let web_storage_store = WebStorageStore::in_memory();
+        Self {
+            session_storage_seed: web_storage_store.create_session_namespace(),
             cookie_store,
-            new_shared_web_storage_store(),
+            web_storage_store,
             indexed_db_manager,
             storage_bucket_store,
-        )
+            _partition_owner: None,
+        }
     }
 
     pub(crate) fn temporary() -> anyhow::Result<Self> {
@@ -258,42 +248,22 @@ impl BrowserContextStoragePartitionHandles {
         handles
     }
 
-    fn from_initial_storage_partition(
-        cookie_store: SharedBrowserCookieStore,
-        local_storage_store: SharedWebStorageStore,
-        indexed_db_manager: SharedIndexedDbManager,
-        storage_bucket_store: SharedStorageBucketStore,
-    ) -> Self {
-        Self::from_stores(
-            cookie_store,
-            local_storage_store,
-            indexed_db_manager,
-            storage_bucket_store,
-        )
-    }
-
     pub(crate) fn from_storage_partition(
         storage_partition: &std::sync::Arc<StoragePartitionState>,
     ) -> Self {
         let shared = storage_partition.shared_storage_handles();
-        let mut handles = Self::from_initial_storage_partition(
-            shared.cookie_store(),
-            shared.web_storage_store(),
-            shared.indexed_db_manager(),
-            shared.storage_bucket_store(),
-        );
-        // A context is a partition owner. Its data/service handles are not:
-        // retaining a stale SQL client after teardown must not retain files.
-        handles.owner = Some(storage_partition.clone());
-        handles
+        Self {
+            session_storage_seed: storage_partition.new_session_storage_namespace(),
+            cookie_store: shared.cookie_store(),
+            web_storage_store: shared.web_storage_store(),
+            indexed_db_manager: shared.indexed_db_manager(),
+            storage_bucket_store: shared.storage_bucket_store(),
+            _partition_owner: Some(storage_partition.clone()),
+        }
     }
 
     pub(crate) fn new_session_storage_namespace(&self) -> SharedWebStorageStore {
-        self.owner
-            .as_ref()
-            .map_or_else(new_shared_web_storage_store, |partition| {
-                partition.new_session_storage_namespace()
-            })
+        self.session_storage_seed.create_session_namespace()
     }
 
     pub(crate) fn resource_storage_handles(
@@ -676,7 +646,7 @@ impl BrowserContext {
         let session_storage_store = self
             .page_targets
             .active()
-            .map(|target| target.session_storage_namespace.store().clone())
+            .map(|target| target.session_storage_store().clone())
             .unwrap_or_else(|| self.new_session_storage_namespace());
         self.storage_partition
             .handles
@@ -687,7 +657,7 @@ impl BrowserContext {
         let session_storage_store = self
             .page_targets
             .active()
-            .map(|target| target.session_storage_namespace.store().clone())
+            .map(|target| target.session_storage_store().clone())
             .unwrap_or_else(|| self.new_session_storage_namespace());
         self.storage_partition
             .handles
@@ -1517,7 +1487,7 @@ impl BrowserContext {
 
     #[cfg(test)]
     pub(crate) fn session_storage_store_for_test(&self) -> &SharedWebStorageStore {
-        self.active_page_target().session_storage_namespace.store()
+        self.active_page_target().session_storage_store()
     }
 
     #[cfg(test)]
@@ -1757,7 +1727,9 @@ impl BrowserContext {
     pub(crate) fn set_active_target_id(&mut self, target_id: impl Into<String>) {
         let target_id = target_id.into();
         if self.page_targets.get(&target_id).is_none() {
-            let inserted = self.insert_page_target_host(PageTargetHost::empty(target_id.clone()));
+            let target =
+                PageTargetHost::empty(target_id.clone(), self.new_session_storage_namespace());
+            let inserted = self.insert_page_target_host(target);
             debug_assert!(inserted, "new page target id must be unique");
         }
         let selected = self.page_targets.select(&target_id);
@@ -1871,7 +1843,7 @@ mod temporary_storage_tests {
     #[test]
     fn temporary_storage_handles_keep_the_partition_until_the_last_clone_drops() {
         let handles = BrowserContextStoragePartitionHandles::temporary().unwrap();
-        let owner = std::sync::Arc::downgrade(handles.owner.as_ref().unwrap());
+        let owner = std::sync::Arc::downgrade(handles._partition_owner.as_ref().unwrap());
         let sql = handles.indexed_db_manager.lock().sqlite_service();
         let retained = handles.clone();
 

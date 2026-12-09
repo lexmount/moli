@@ -17,14 +17,26 @@ pub(super) struct WindowStorageAreas {
 }
 
 impl PageScriptHost {
-    pub(crate) fn retain_initial_session_storage_area(
+    fn web_storage_area_slot(
         &mut self,
         owner: WindowExecutionContextOwner,
+        kind: WebStorageAreaKind,
+    ) -> &mut Option<WindowStorageArea> {
+        let areas = self.web_storage_areas.entry(owner).or_default();
+        match kind {
+            WebStorageAreaKind::Local => &mut areas.local,
+            WebStorageAreaKind::Session => &mut areas.session,
+        }
+    }
+
+    pub(crate) fn retain_web_storage_area(
+        &mut self,
+        owner: WindowExecutionContextOwner,
+        kind: WebStorageAreaKind,
         key: String,
         lease: WebStorageAreaLease,
     ) {
-        self.web_storage_areas.entry(owner).or_default().session =
-            Some(WindowStorageArea { key, _lease: lease });
+        *self.web_storage_area_slot(owner, kind) = Some(WindowStorageArea { key, _lease: lease });
     }
 
     pub(crate) fn ensure_web_storage_area(
@@ -34,15 +46,11 @@ impl PageScriptHost {
         store: &WebStorageStore,
         key: &str,
     ) -> Result<(), WebStorageMutationError> {
-        let areas = self.web_storage_areas.entry(owner).or_default();
-        let slot = match kind {
-            WebStorageAreaKind::Local => &mut areas.local,
-            WebStorageAreaKind::Session => &mut areas.session,
-        };
+        let slot = self.web_storage_area_slot(owner, kind);
         if !slot.as_ref().is_some_and(|area| area.key == key) {
-            *slot = store.lease_area(key)?.map(|lease| WindowStorageArea {
+            *slot = Some(WindowStorageArea {
                 key: key.to_owned(),
-                _lease: lease,
+                _lease: store.lease_area(key)?,
             });
         }
         Ok(())

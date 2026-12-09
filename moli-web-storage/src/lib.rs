@@ -28,10 +28,6 @@ pub use sqlite::{
     new_lazy_sqlite_web_storage_store, new_sqlite_web_storage_store,
 };
 pub use sqlite_namespaces::SqliteWebStorageNamespaces;
-pub use store::{
-    clone_session_storage_namespace, deep_clone_shared_web_storage_store,
-    new_session_storage_namespace, new_shared_web_storage_store,
-};
 
 const WEB_STORAGE_QUOTA_BYTES: usize = 5 * 1024 * 1024;
 
@@ -58,18 +54,8 @@ struct MemoryWebStorageArea {
     size: usize,
 }
 
-#[derive(Debug, Default, Clone)]
-struct MemoryWebStorageBackend {
-    origins: HashMap<String, MemoryWebStorageArea>,
-}
-
-enum WebStorageBackend {
-    Memory(Mutex<MemoryWebStorageBackend>),
-    Sqlite(sqlite::SqliteBackend),
-}
-
 pub struct WebStorageStore {
-    backend: WebStorageBackend,
+    backend: sqlite::SqliteBackend,
     mutation_subscribers: Mutex<Vec<WebStorageMutationSubscriber>>,
 }
 
@@ -210,10 +196,6 @@ impl MemoryWebStorageArea {
         keys.get(index).map(|key| key.as_units().to_vec())
     }
 
-    fn len(&self) -> usize {
-        self.values.len()
-    }
-
     fn contains_key_utf16(&self, key: &[u16]) -> bool {
         self.values.contains_key(key)
     }
@@ -248,29 +230,11 @@ fn storage_area_size(values: &HashMap<WebStorageString, WebStorageString>) -> us
     })
 }
 
-impl MemoryWebStorageBackend {
-    fn len(&self, origin: &str) -> usize {
-        self.origins
-            .get(origin)
-            .map_or(0, MemoryWebStorageArea::len)
-    }
-
-    fn area_keys_for_origin(&self, origin: &str) -> Vec<String> {
-        let area_prefix = web_storage_area_key_prefix_for_origin(origin);
-        self.origins
-            .keys()
-            .filter(|area_key| area_key.starts_with(&area_prefix))
-            .cloned()
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        MemoryWebStorageArea, WEB_STORAGE_QUOTA_BYTES, WebStorageAreaKind, WebStorageBackend,
-        WebStorageMutation, WebStorageMutationError, WebStorageMutationRecord, WebStorageStore,
-        WebStorageString, deep_clone_shared_web_storage_store, new_shared_web_storage_store,
+        WEB_STORAGE_QUOTA_BYTES, WebStorageAreaKind, WebStorageMutation, WebStorageMutationError,
+        WebStorageMutationRecord, WebStorageStore, WebStorageString,
         web_storage_partitioned_area_key,
     };
 
@@ -459,26 +423,11 @@ mod tests {
         assert!(subscription.is_empty());
 
         let empty_area_key = first_party_area_key("https://empty.test");
-        match &store.backend {
-            WebStorageBackend::Memory(memory) => {
-                memory
-                    .lock()
-                    .origins
-                    .insert(empty_area_key.clone(), MemoryWebStorageArea::default());
-            }
-            _ => panic!("default store should use the memory backend"),
-        }
+        let _lease = store.lease_area(&empty_area_key).unwrap();
         assert!(
-            store
+            !store
                 .try_clear(&empty_area_key)
-                .expect("empty existing area should clear")
-        );
-        let WebStorageBackend::Memory(memory) = &store.backend else {
-            panic!("default store should use the memory backend");
-        };
-        assert!(
-            !memory.lock().origins.contains_key(&empty_area_key),
-            "clear must preserve the existing area cleanup semantics"
+                .expect("empty clear should work")
         );
         assert!(
             subscription.is_empty(),
@@ -519,8 +468,8 @@ mod tests {
     }
 
     #[test]
-    fn deep_clone_copies_all_areas_without_sharing_subsequent_mutations() {
-        let source = new_shared_web_storage_store();
+    fn snapshot_keeps_all_areas_and_isolates_subsequent_mutations() {
+        let source = WebStorageStore::in_memory();
         let a_area_key = first_party_area_key("https://a.test");
         let b_area_key = first_party_area_key("https://b.test");
         {
@@ -532,7 +481,7 @@ mod tests {
             .as_ref()
             .subscribe_mutations(WebStorageAreaKind::Session);
 
-        let cloned = deep_clone_shared_web_storage_store(&source);
+        let cloned = source.snapshot_session_namespace(None);
         {
             let cloned = cloned.as_ref();
             assert_eq!(
@@ -548,7 +497,7 @@ mod tests {
         }
         assert!(
             subscription.is_empty(),
-            "a deep-cloned sessionStorage namespace must not retain opener mutation subscribers"
+            "a sessionStorage snapshot must not retain opener mutation subscribers"
         );
         {
             let source = source.as_ref();
@@ -560,6 +509,16 @@ mod tests {
             assert!(source.set_item(&b_area_key, "source-only", "yes"));
         }
         assert_eq!(cloned.as_ref().get_item(&b_area_key, "source-only"), None);
+
+        let last_snapshot = source.snapshot_session_namespace(None);
+        drop(source);
+        drop(cloned);
+        assert_eq!(
+            last_snapshot
+                .get_item(&b_area_key, "source-only")
+                .as_deref(),
+            Some("yes")
+        );
     }
 
     #[test]

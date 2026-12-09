@@ -1,10 +1,10 @@
 use super::{
-    Result, SharedWebStorageStore,
-    sqlite::{Batch, ENTRIES_SCHEMA, create_sqlite_owner, encode, read_entries, sqlite_store},
-    store::merge_area,
+    MemoryWebStorageArea, Result, SharedWebStorageStore, WEB_STORAGE_QUOTA_BYTES, WebStorageStore,
+    sqlite::{Batch, ENTRIES_SCHEMA, encode, read_entries, sqlite_store},
+    updated_storage_size,
 };
 use moli_sqlite::{
-    OpenMode, RuntimeHandle,
+    OpenMode, Runtime, RuntimeHandle,
     writeback::{WritebackClient, WritebackError, WritebackOwner, WritebackPolicy},
 };
 use parking_lot::Mutex;
@@ -19,6 +19,23 @@ use std::{
     time::Duration,
 };
 
+const SESSION_WRITEBACK: WritebackPolicy = WritebackPolicy {
+    delay: Duration::from_millis(100),
+    early_commit_operations: Some(16),
+};
+
+impl Default for WebStorageStore {
+    fn default() -> Self {
+        static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+        let runtime = RUNTIME
+            .get_or_init(|| Runtime::new().expect("Web Storage SQLite runtime"))
+            .handle();
+        let client = WritebackClient::deferred_in_memory(runtime, SESSION_WRITEBACK, initialize)
+            .expect("in-memory Web Storage owner");
+        Self::new(client, Some(SessionNamespace::new(Arc::default())))
+    }
+}
+
 /// A partition owns one ephemeral database for its top-level namespaces.
 pub struct SqliteWebStorageNamespaces {
     owner: WritebackOwner<Batch>,
@@ -27,14 +44,11 @@ pub struct SqliteWebStorageNamespaces {
 
 impl SqliteWebStorageNamespaces {
     pub fn new(path: PathBuf, runtime: RuntimeHandle) -> Result<Self> {
-        let owner = create_sqlite_owner(
+        let owner = WritebackOwner::deferred(
             path,
             OpenMode::Create,
             runtime,
-            WritebackPolicy {
-                delay: Duration::from_millis(100),
-                early_commit_operations: Some(16),
-            },
+            SESSION_WRITEBACK,
             initialize,
         )?;
         Ok(Self {
@@ -278,6 +292,20 @@ pub(super) fn session_area_for_write(
     Ok(area)
 }
 
+fn merge_area(target: &mut MemoryWebStorageArea, source: MemoryWebStorageArea) {
+    // Match the native per-key quota rule. Sorting keeps the behavior of the
+    // old framed-opener copy if conflicting new-key entries already exist.
+    let mut values: Vec<_> = source.values.into_iter().collect();
+    values.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    for (key, value) in values {
+        let size = updated_storage_size(target.size, &key, target.values.get(&key), &value);
+        if size <= WEB_STORAGE_QUOTA_BYTES || size <= target.size {
+            target.values.insert(key, value);
+            target.size = size;
+        }
+    }
+}
+
 fn clone_rows(
     connection: &mut Connection,
     source: i64,
@@ -326,7 +354,6 @@ fn clone_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{clone_session_storage_namespace, deep_clone_shared_web_storage_store};
     use moli_sqlite::Runtime;
 
     #[test]
@@ -341,7 +368,7 @@ mod tests {
         assert!(!path.exists());
         assert!(opener.try_set_item("a", "key", "at open")?);
         assert!(opener.try_set_item("b", "key", "another origin")?);
-        let popup = deep_clone_shared_web_storage_store(&opener);
+        let popup = opener.snapshot_session_namespace(None);
         assert!(opener.try_set_item("a", "key", "opener later")?);
         assert!(opener.try_set_item("c", "key", "written afterwards")?);
         drop(opener);
@@ -353,7 +380,7 @@ mod tests {
         );
         assert_eq!(popup.get_item("c", "key"), None);
         assert_eq!(empty.get_item("a", "key"), None);
-        let child = deep_clone_shared_web_storage_store(&popup);
+        let child = popup.snapshot_session_namespace(None);
         assert!(popup.try_set_item("a", "key", "popup later")?);
         assert_eq!(child.get_item("a", "key").as_deref(), Some("at open"));
         drop(popup);
@@ -405,7 +432,7 @@ mod tests {
         assert!(unrelated.try_set_item("b", "next", "committed")?);
         database.flush()?;
 
-        let popup = deep_clone_shared_web_storage_store(&opener);
+        let popup = opener.snapshot_session_namespace(None);
         assert!(opener.try_set_item("a", "lost", "after snapshot")?);
         assert_eq!(
             popup.get_item("a", "lost").as_deref(),
@@ -479,7 +506,7 @@ mod tests {
         )?;
         let opener = database.create_store();
         assert!(opener.try_set_item("a", "key", "original")?);
-        let popup = deep_clone_shared_web_storage_store(&opener);
+        let popup = opener.snapshot_session_namespace(None);
         let counts = || {
             database.owner.client().query(|connection| {
                 let aliases =
@@ -518,7 +545,7 @@ mod tests {
         let opener = database.create_store();
         assert!(opener.try_set_item("child", "key", "partitioned")?);
         assert!(opener.try_set_item("top", "already", "top-level value")?);
-        let popup = clone_session_storage_namespace(&opener, Some(("child", "top")));
+        let popup = opener.snapshot_session_namespace(Some(("child", "top")));
         assert_eq!(popup.get_item("top", "key").as_deref(), Some("partitioned"));
         assert_eq!(
             popup.get_item("top", "already").as_deref(),

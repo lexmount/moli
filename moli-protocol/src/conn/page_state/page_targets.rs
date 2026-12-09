@@ -2,9 +2,7 @@
 
 use anyhow::Result;
 
-use super::super::state::{
-    EffectiveTargetPolicy, TargetPageAbsenceReason, TargetSessionStorageNamespace,
-};
+use super::super::state::{EffectiveTargetPolicy, TargetPageAbsenceReason};
 use super::super::{
     BrowserContext, DedicatedWorkerTargetState, PageTargetHost, ServiceWorkerTargetState,
     SharedWorkerTargetState, TargetDocumentSecurityContext, TargetInitialEmptyDocumentCreator,
@@ -92,16 +90,15 @@ impl BrowserContext {
         creator: Option<TargetInitialEmptyDocumentCreator>,
         window_id: u32,
     ) {
-        let session_storage_namespace =
-            self.deep_cloned_session_storage_namespace_for_creator(creator.as_ref());
-        self.stage_background_target_with_session_storage_namespace(
+        let session_storage_store = self.snapshot_session_storage_for_creator(creator.as_ref());
+        self.stage_background_target_with_storage(
             target_id,
             session_id,
             url,
             initial_empty_document_url,
             creator,
             None,
-            session_storage_namespace,
+            session_storage_store,
             None,
             window_id,
             Default::default(),
@@ -121,17 +118,16 @@ impl BrowserContext {
         window_id: u32,
         window_identity: moli_core::page::RendererPageWindowIdentity,
     ) {
-        let session_storage_namespace = session_storage_store
-            .map(TargetSessionStorageNamespace::from_store)
-            .or_else(|| self.deep_cloned_session_storage_namespace_for_creator(creator.as_ref()));
-        self.stage_background_target_with_session_storage_namespace(
+        let session_storage_store = session_storage_store
+            .or_else(|| self.snapshot_session_storage_for_creator(creator.as_ref()));
+        self.stage_background_target_with_storage(
             target_id.clone(),
             session_id,
             url,
             initial_empty_document_url,
             creator,
             initial_empty_document_storage_key,
-            session_storage_namespace,
+            session_storage_store,
             pending_auxiliary_page,
             window_id,
             window_identity,
@@ -139,17 +135,20 @@ impl BrowserContext {
         self.named_auxiliary_targets.insert(target_id);
     }
 
-    fn deep_cloned_session_storage_namespace_for_creator(
+    fn snapshot_session_storage_for_creator(
         &self,
         creator: Option<&TargetInitialEmptyDocumentCreator>,
-    ) -> Option<TargetSessionStorageNamespace> {
+    ) -> Option<SharedWebStorageStore> {
         creator.and_then(|creator| {
-            self.page_target(creator.target_id())
-                .map(PageTargetHost::deep_clone_session_storage_namespace)
+            self.page_target(creator.target_id()).map(|target| {
+                target
+                    .session_storage_store()
+                    .snapshot_session_namespace(None)
+            })
         })
     }
 
-    fn stage_background_target_with_session_storage_namespace(
+    fn stage_background_target_with_storage(
         &mut self,
         target_id: String,
         session_id: Option<String>,
@@ -157,7 +156,7 @@ impl BrowserContext {
         initial_empty_document_url: Option<String>,
         creator: Option<TargetInitialEmptyDocumentCreator>,
         initial_empty_document_storage_key: Option<moli_storage_key::MoliStorageKey>,
-        session_storage_namespace: Option<TargetSessionStorageNamespace>,
+        session_storage_store: Option<SharedWebStorageStore>,
         pending_auxiliary_page: Option<moli_core::page::RendererPendingAuxiliaryPage>,
         window_id: u32,
         window_identity: moli_core::page::RendererPageWindowIdentity,
@@ -174,6 +173,7 @@ impl BrowserContext {
             session_id,
             target_identity,
             window_identity,
+            session_storage_store.unwrap_or_else(|| self.new_session_storage_namespace()),
         );
         target.begin_initial_empty_document(
             initial_url,
@@ -191,9 +191,6 @@ impl BrowserContext {
                 url,
                 auxiliary: None,
             }));
-        }
-        if let Some(namespace) = session_storage_namespace {
-            target.replace_session_storage_namespace(namespace);
         }
         if let Some(page) = pending_auxiliary_page {
             target.runtime_slot.stage_auxiliary_page(page);

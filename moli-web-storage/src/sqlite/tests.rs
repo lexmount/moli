@@ -47,10 +47,7 @@ fn open(root: &Path, runtime: &Runtime) -> (SharedWebStorageStore, SqliteWebStor
     .unwrap()
 }
 fn backend(store: &WebStorageStore) -> &SqliteBackend {
-    let WebStorageBackend::Sqlite(backend) = &store.backend else {
-        panic!("SQLite fixture");
-    };
-    backend
+    &store.backend
 }
 fn resident(store: &WebStorageStore) -> usize {
     backend(store)
@@ -102,7 +99,7 @@ fn imported_keys_and_values_survive_reopen_and_edits() -> Result<()> {
         assert_eq!(persisted, (2, 22));
     }
     let (store, owner) = open(root.path(), &runtime);
-    let _view = store.lease_area(area)?.unwrap();
+    let _view = store.lease_area(area)?;
     assert_eq!(store.try_usage_bytes(area)?, 22);
     assert_eq!(store.try_len(area)?, 2);
     store.try_set_item(area, "ascii", "x")?;
@@ -134,7 +131,7 @@ fn restored_overquota_import_allows_shrinking_but_rejects_growth() -> Result<()>
         BTreeMap::from([(area.to_owned(), vec![(utf16_units("key"), value.clone())])]),
     )?;
     let (store, owner) = open(root.path(), &runtime);
-    let _view = store.lease_area(area)?.unwrap();
+    let _view = store.lease_area(area)?;
     assert_eq!(store.try_usage_bytes(area)?, WEB_STORAGE_QUOTA_BYTES + 22);
     let key = utf16_units("key");
     store.try_set_item_utf16(area, &key, &value[..value.len() - 1])?;
@@ -640,7 +637,7 @@ fn origin_clear_deletes_cold_entries_without_loading_and_preserves_later_puts() 
     }
     owner.flush().unwrap();
     assert_eq!(resident(&store), 0);
-    let cold = store.lease_area(&first).unwrap().unwrap();
+    let cold = store.lease_area(&first).unwrap();
     assert!(cold._area.state.lock().is_none());
     let key = first.clone();
     backend(&store).client.query(move |connection| {

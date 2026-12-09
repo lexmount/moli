@@ -2065,6 +2065,7 @@ impl ScriptVmPageRealmBootstrap {
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
         initial_environment: Option<ScriptVmInitialDocumentEnvironment>,
+        web_storage: &crate::RendererWebStorageHandles,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         let initial_environment = initial_environment.or_else(|| {
             renderer_document_isolate_bootstrap
@@ -2210,6 +2211,7 @@ impl ScriptVmPageRealmBootstrap {
             top_level_storage_key,
             reserved_service_worker_client_id,
             initial_document_loader_bootstrap.page_network_policy(),
+            web_storage,
         )));
         if let Some(domain) = inherited_document_domain {
             context_host
@@ -2417,6 +2419,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             None,
             None,
+            &crate::RendererWebStorageHandles::ephemeral(),
         )
     }
 
@@ -2443,6 +2446,7 @@ impl ScriptVmDefaultWorldBootstrap {
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
+        web_storage: &crate::RendererWebStorageHandles,
     ) -> std::result::Result<Self, ScriptVmBootstrapError> {
         ScriptVmPageRealmBootstrap::new_from_dom_host(
             bootstrap_dom_host,
@@ -2462,6 +2466,7 @@ impl ScriptVmDefaultWorldBootstrap {
             top_level_storage_key,
             reserved_service_worker_client_id,
             None,
+            web_storage,
         )?
         .bootstrap_default_world()
     }

@@ -222,11 +222,6 @@ pub use context_bootstrap::{
     new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager,
     storage_bucket_indexed_db_storage_key,
 };
-pub use context_bootstrap::{
-    SharedWebStorageStore, WebStorageAreaKind, WebStorageMutation, WebStorageMutationRecord,
-    WebStorageMutationSubscription, WebStorageString, deep_clone_shared_web_storage_store,
-    new_shared_web_storage_store, web_storage_partitioned_area_key,
-};
 pub(crate) use context_bootstrap::{
     construct_form_data_entries_for_form, form_data_entries_multipart_body,
     form_data_entries_to_string_pairs, form_data_object_from_entries_for_window,
@@ -246,6 +241,11 @@ pub use document_cookie_owner::{
     DocumentCookieSetReadinessStatus, DocumentCookieWriteCapabilitySnapshot,
 };
 pub use local_executor::is_on_js_local_executor;
+pub use moli_web_storage::{
+    SharedWebStorageStore, WebStorageAreaKind, WebStorageMutation, WebStorageMutationRecord,
+    WebStorageMutationSubscription, WebStorageStore, WebStorageString,
+    web_storage_partitioned_area_key,
+};
 pub use native_bridge::element::ClientRect as RendererClientRect;
 #[cfg(feature = "molio")]
 #[doc(hidden)]

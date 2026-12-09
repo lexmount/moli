@@ -4408,6 +4408,7 @@ impl PageVm {
             env.main_document_commit.clone().map(|commit| (document_lifecycle_identity, commit)),
             env.top_level_storage_key.clone(),
             env.reserved_service_worker_client_id,
+            &env.web_storage,
         )?;
             vm_bootstrap.finish()?
         };
@@ -4593,7 +4594,7 @@ impl PageVm {
             parser_session,
             started,
         )?;
-        page_vm.vm_mut().prepare_main_session_storage().await;
+        page_vm.vm_mut().prepare_main_web_storage().await;
         page_vm.install_stored_runtime_isolated_worlds_on_named_owner_lane()?;
         page_vm.install_stored_runtime_bindings_on_named_owner_lane()?;
         let null_custom_element_registry_elements =

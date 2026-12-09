@@ -49,6 +49,7 @@ impl ScriptVmDefaultWorldBootstrap {
                 origin: inherited_origin.clone(),
                 policy_container: env.document_policy_container.clone(),
             }),
+            &env.web_storage,
         )?;
         // Noopener blank pages commit a navigation; only pages exposing an
         // opener retain a provisional initial Document and empty history.
