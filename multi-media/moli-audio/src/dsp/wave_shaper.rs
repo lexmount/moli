@@ -269,7 +269,7 @@ mod tests {
     fn silent_wave_shaper_preserves_a_tail_then_returns_to_its_dc_response() {
         for factor in [Oversampling::Twice, Oversampling::FourTimes] {
             let mut shaper = WaveShaper::new(Some(Box::new([-0.5, 0.25, 1.0])), factor);
-            let mut channels = [[0.0; 128]; 2];
+            let mut channels = vec![vec![0.0; 128]; 2];
             channels[0][64] = 42.0;
             shaper.render(64, 1, &mut channels);
             assert_eq!(&channels[0][..64], &[0.25; 64]);

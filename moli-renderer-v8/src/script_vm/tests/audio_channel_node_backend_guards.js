@@ -102,9 +102,8 @@
   await check('active channel routing still rejects unsupported downstream nodes', async () => {
     const context = new OfflineAudioContext(1, 32, 8000);
     const source = bufferSource(context, [1]), merger = context.createChannelMerger(1);
-    const delay = context.createDelay(), analyser = context.createAnalyser();
-    delay.delayTime.value = 1 / context.sampleRate;
-    source.connect(merger).connect(delay).connect(analyser).connect(context.destination);
+    const filter = context.createIIRFilter([0.5], [1]), analyser = context.createAnalyser();
+    source.connect(merger).connect(filter).connect(analyser).connect(context.destination);
     source.start();
     let error; try { await context.startRendering(); } catch (value) { error = value; }
     assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported node rejects active input');

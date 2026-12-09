@@ -209,7 +209,7 @@ mod silence_tests {
     #[test]
     fn silent_iir_blocks_preserve_pending_taps_and_feedback() {
         let mut filter = IirFilter::new(&[0.0, 0.0, 1.0], &[1.0, -0.5]);
-        let mut data = [[0.0; 128]; 2];
+        let mut data = [vec![0.0; 128], vec![0.0; 128]];
         data[0][0] = 1.0;
         data[1][3] = 7.0;
         for expected in [0.0, 0.0, 1.0, 0.5, 0.25] {
