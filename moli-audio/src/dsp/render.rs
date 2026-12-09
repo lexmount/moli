@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub(super) mod worklet;
-use worklet::{Worklet, WorkletClock, WorkletRenderer};
+use worklet::{Worklet, WorkletClock, WorkletRenderer, WorkletState};
 
 const BLOCK: usize = 128;
 
@@ -160,7 +160,10 @@ pub enum Observation {
         reduction: f64,
         parameters: [f32; 5],
     },
-    WorkletParameters(Vec<f32>),
+    Worklet {
+        parameters: Vec<f32>,
+        state: WorkletState,
+    },
 }
 
 pub enum RenderError {
@@ -348,10 +351,7 @@ enum NodeState {
         end: usize,
         samples: Vec<f32>,
     },
-    Worklet {
-        active_source: bool,
-        failed: bool,
-    },
+    Worklet(WorkletState),
 }
 
 impl NodeState {
@@ -521,15 +521,8 @@ impl RenderSession {
                 (Processor::Analyser, NodeState::Analyser { end, samples }) => {
                     prior_history.insert(index, (end, samples));
                 }
-                (
-                    Processor::Worklet(worklet),
-                    NodeState::Worklet {
-                        active_source,
-                        failed,
-                    },
-                ) => {
-                    worklet.active_source = active_source;
-                    worklet.failed = failed;
+                (Processor::Worklet(worklet), NodeState::Worklet(state)) => {
+                    worklet.state = state;
                 }
                 _ => {}
             }
@@ -744,8 +737,9 @@ impl RenderSession {
                     for channel in &mut *output {
                         channel.fill(0.0);
                     }
-                    if !worklet.failed
-                        && (worklet.active_source || inputs.iter().any(|port| !port.is_empty()))
+                    if worklet.state != WorkletState::Failed
+                        && (worklet.state == WorkletState::ActiveSource
+                            || inputs.iter().any(|port| !port.is_empty()))
                         && worklet.process(
                             worklets.as_deref_mut().expect("Worklet render backend"),
                             WorkletClock {
@@ -1041,13 +1035,14 @@ impl RenderSession {
                             param.begin_quantum(last_quantum);
                         }
                     }
-                    Some(Observation::WorkletParameters(
-                        worklet
+                    Some(Observation::Worklet {
+                        parameters: worklet
                             .parameters
                             .iter()
                             .map(Param::current_value)
                             .collect(),
-                    ))
+                        state: worklet.state,
+                    })
                 }
                 _ => None,
             };
@@ -1107,10 +1102,7 @@ impl RenderSession {
                 Processor::Analyser if !samples.is_empty() => {
                     Some(NodeState::Analyser { end, samples })
                 }
-                Processor::Worklet(worklet) => Some(NodeState::Worklet {
-                    active_source: worklet.active_source,
-                    failed: worklet.failed,
-                }),
+                Processor::Worklet(worklet) => Some(NodeState::Worklet(worklet.state)),
                 _ => None,
             };
             if let Some(state) = state {

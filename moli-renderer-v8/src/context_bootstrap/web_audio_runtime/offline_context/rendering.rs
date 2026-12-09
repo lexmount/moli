@@ -1,12 +1,7 @@
 use super::*;
-use graph::{AudioRender, AudioRenderSession, RenderError};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use graph::{AudioRender, AudioRenderSession, AudioRenderTargets, RenderError};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-mod worklets;
-pub(crate) use worklets::OfflineWorkletRenderTask;
+use worklet_render::{PendingWorkletRender, WorkletRenderCompletion, WorkletRenderMode};
 
 const RENDER_HEAD: &str = "__moliAudioRenderHead";
 const COMMITTED: &str = "__moliOfflineCommittedFrames";
@@ -56,15 +51,7 @@ struct OfflineAudioContexts {
 struct OfflineAudioContextState {
     wrapper: v8::Weak<v8::Object>,
     session: Option<AudioRenderSession>,
-    cancel_render: Option<Arc<AtomicBool>>,
-}
-
-impl OfflineAudioContextState {
-    fn cancel(&self) {
-        if let Some(cancel) = &self.cancel_render {
-            cancel.store(true, Ordering::Release);
-        }
-    }
+    worklet_render: Option<PendingWorkletRender>,
 }
 
 type ContextStore = RefCell<OfflineAudioContexts>;
@@ -104,7 +91,7 @@ pub(super) fn register_context<'s>(
         OfflineAudioContextState {
             wrapper,
             session: None,
-            cancel_render: None,
+            worklet_render: None,
         },
     );
     let id = v8::BigInt::new_from_u64(scope, id);
@@ -432,14 +419,68 @@ fn render_segment<'s>(
     } else {
         let (graph, targets) = graph::snapshot_offline_graph(scope, context, &mut session, end)?;
         if graph.has_worklets() {
-            return worklets::queue(scope, context, session, graph, targets, resumed);
+            let pending = worklet_render::queue(
+                scope,
+                context,
+                session,
+                graph,
+                targets,
+                WorkletRenderMode::Offline { resumed },
+            )?;
+            let (store, id) = context_record(scope, context).expect("OfflineAudioContext registry");
+            store
+                .borrow_mut()
+                .contexts
+                .get_mut(&id)
+                .expect("OfflineAudioContext record")
+                .worklet_render = Some(pending);
+            set_web_audio_number_slot(scope, context, RENDER_HEAD, end as f64);
+            begin_segment(scope, context, resumed);
+            return Ok(());
         }
         let rendered = graph.render(&mut session, None)?;
-        graph::publish_rendered_graph(rendered, scope, context, &mut session, targets)
+        graph::publish_rendered_graph(rendered, scope, context, &mut session, &targets)
     };
     begin_segment(scope, context, resumed);
     queue_result(scope, context, session, rendered, resumed);
     Ok(())
+}
+
+pub(in super::super) fn complete_worklet_render<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    result: Result<WorkletRenderCompletion, RenderError>,
+    targets: AudioRenderTargets<v8::Local<'s, v8::Object>>,
+    resumed: bool,
+) -> bool {
+    let Some((store, id)) = context_record(scope, context) else {
+        return false;
+    };
+    let pending = store
+        .borrow_mut()
+        .contexts
+        .get_mut(&id)
+        .and_then(|record| record.worklet_render.take());
+    if pending.is_none() {
+        return false;
+    }
+    let WorkletRenderCompletion {
+        mut session,
+        graph: rendered,
+        errors,
+    } = match result {
+        Ok(completion) => completion,
+        Err(error) => {
+            let _ = reject_render(scope, context, error);
+            return true;
+        }
+    };
+    if worklet_render::report_errors(scope, context, &targets.nodes, errors) {
+        let rendered =
+            graph::publish_rendered_graph(rendered, scope, context, &mut session, &targets);
+        queue_result(scope, context, session, rendered, resumed);
+    }
+    true
 }
 
 fn reject_render<'s>(
@@ -692,7 +733,7 @@ pub(crate) fn retire_offline_audio_contexts_in_current_realm(scope: &mut v8::Pin
     let contexts = std::mem::take(&mut store.borrow_mut().contexts);
     // Drop native render state before settling promises belonging to the departing realm.
     for mut record in contexts.into_values() {
-        record.cancel();
+        drop(record.worklet_render.take());
         drop(record.session.take());
         if let Some(context) = record.wrapper.to_local(scope) {
             close_for_document_unload(scope, context);
@@ -714,10 +755,8 @@ fn close_context<'s>(
     );
     set_private_value(scope, context, BUSY, v8::undefined(scope).into());
     set_private_value(scope, context, PAUSED, v8::undefined(scope).into());
-    if let Some((store, id)) = context_record(scope, context)
-        && let Some(record) = store.borrow_mut().contexts.remove(&id)
-    {
-        record.cancel();
+    if let Some((store, id)) = context_record(scope, context) {
+        store.borrow_mut().contexts.remove(&id);
     }
     graph::clear_worklets(scope, context);
     set_audio_context_state(scope, context, "closed");
