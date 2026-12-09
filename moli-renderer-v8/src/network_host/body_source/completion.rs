@@ -72,6 +72,46 @@ pub(super) fn queue_body_completion<'s>(
             .into(),
         Err(error) => error,
     };
+    queue_completion(
+        scope,
+        resolver,
+        result,
+        kind,
+        headers,
+        realm,
+        succeeded,
+        destination,
+    );
+}
+
+pub(super) fn queue_body_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    value: v8::Local<'s, v8::Value>,
+    destination: BodyTaskDestination,
+) {
+    queue_completion(
+        scope,
+        resolver,
+        value,
+        "value",
+        None,
+        None,
+        true,
+        destination,
+    );
+}
+
+fn queue_completion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    result: v8::Local<'s, v8::Value>,
+    kind: &'static str,
+    headers: Option<v8::Local<'s, v8::Object>>,
+    realm: Option<v8::Local<'s, v8::Object>>,
+    succeeded: bool,
+    destination: BodyTaskDestination,
+) {
     let context = destination.context(scope);
     let scope = &mut v8::ContextScope::new(scope, context);
     let data =
@@ -126,6 +166,10 @@ fn complete<'s>(
     }
     if !succeeded {
         let _ = resolver.reject(scope, result);
+        return;
+    }
+    if kind == "value" {
+        let _ = resolver.resolve(scope, result);
         return;
     }
     let kind = match kind.as_str() {

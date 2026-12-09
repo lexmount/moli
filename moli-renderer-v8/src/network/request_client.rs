@@ -1027,11 +1027,16 @@ impl ResourceRequestClient {
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> StreamingRawResponse {
         let head = response.head();
-        let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (body_tx, body_rx) = tokio::sync::mpsc::channel(8);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let resource_runtime = self.resource_runtime.clone();
         tokio::spawn(async move {
-            let mut body = Vec::new();
+            let limit = resource_runtime
+                .memory_cache()
+                .lock()
+                .raw_body_bytes_limit();
+            let mut body =
+                raw_subresource_memory_cache_expiry(&request, &response.head()).map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
                     let chunk = tokio::select! {
@@ -1047,8 +1052,14 @@ impl ResourceRequestClient {
                         }
                         break;
                     };
-                    body.extend_from_slice(&chunk);
-                    if body_tx.send(chunk).is_err() {
+                    if let Some(buffer) = body.as_mut() {
+                        if buffer.len().saturating_add(chunk.len()) <= limit {
+                            buffer.extend_from_slice(&chunk);
+                        } else {
+                            body = None;
+                        }
+                    }
+                    if body_tx.send(chunk).await.is_err() {
                         break 'forwarding None;
                     }
                 }
@@ -1063,15 +1074,16 @@ impl ResourceRequestClient {
                 Some(terminal)
             };
 
-            if completion.as_ref().is_some_and(Result::is_ok) {
-                let materialized = RawResponse::from_head_and_body(response.head(), body);
-                if let Some(expires_at_unix_ms) =
-                    raw_subresource_memory_cache_expiry(&request, &materialized)
-                {
+            if completion.as_ref().is_some_and(Result::is_ok)
+                && let Some(bytes) = body
+            {
+                let head = response.head();
+                if let Some(expires_at) = raw_subresource_memory_cache_expiry(&request, &head) {
+                    let materialized = RawResponse::from_head_and_body(head, bytes);
                     resource_runtime
                         .memory_cache()
                         .lock()
-                        .insert_raw_subresource(cache_key, materialized, expires_at_unix_ms);
+                        .insert_raw_subresource(cache_key, materialized, expires_at);
                 }
             }
 
@@ -1087,7 +1099,12 @@ impl ResourceRequestClient {
                 let _ = completion_tx.send(completion);
             }
         });
-        StreamingRawResponse::new_with_head(head, body_rx, FetchCancelHandle::new(), completion_rx)
+        StreamingRawResponse::new_with_bounded_body(
+            head,
+            body_rx,
+            FetchCancelHandle::new(),
+            completion_rx,
+        )
     }
 
     pub(crate) fn fetch_text_callback<F>(&self, request: Request, callback: F) -> Result<()>

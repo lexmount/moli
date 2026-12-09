@@ -547,6 +547,11 @@ impl SharedMemoryResourceCache {
         Some(hit)
     }
 
+    pub(in crate::network) fn raw_body_bytes_limit(&self) -> usize {
+        self.resource_body_bytes_limit
+            .min(self.retained_bytes_limit)
+    }
+
     pub(in crate::network) fn insert_raw_subresource(
         &mut self,
         key: RawSubresourceCacheKey,
@@ -827,7 +832,7 @@ fn browser_cache_ignored_request_header(name: &str) -> bool {
 
 pub(in crate::network) fn raw_subresource_memory_cache_expiry(
     request: &Request,
-    response: &RawResponse,
+    response: &moli_fetch::ResponseHead,
 ) -> Option<u64> {
     let policy = cacheable_response_parts_policy(
         &request.url,

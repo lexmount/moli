@@ -34,6 +34,8 @@ pub struct CurlOriginKey {
 /// A configured curl transfer plus scheduler metadata.
 pub struct CurlMultiJob<H: Handler, C> {
     pub easy: Easy2<H>,
+    /// Returns true if this transfer paused a write and can now retry it.
+    pub resume_write: Option<fn(&mut H) -> bool>,
     pub context: C,
     pub origin: Option<CurlOriginKey>,
     /// Absolute deadline for the whole scheduler-owned transfer attempt.
@@ -87,7 +89,7 @@ impl<H: Handler, C> fmt::Debug for CurlMultiCompletion<H, C> {
 
 /// Error returned when a job cannot be submitted and is returned to the caller.
 pub struct CurlSubmitError<H: Handler, C> {
-    pub job: CurlMultiJob<H, C>,
+    pub job: Box<CurlMultiJob<H, C>>,
     pub error: anyhow::Error,
 }
 
@@ -125,13 +127,18 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlHttpSender<H, C> {
     ) -> std::result::Result<CurlTransferId, CurlSubmitError<H, C>> {
         if self.shutdown_requested.load(Ordering::SeqCst) {
             return Err(CurlSubmitError {
-                job,
+                job: Box::new(job),
                 error: anyhow!("curl multi runtime is shutting down"),
             });
         }
         let transfer_id = match next_transfer_id() {
             Ok(transfer_id) => transfer_id,
-            Err(error) => return Err(CurlSubmitError { job, error }),
+            Err(error) => {
+                return Err(CurlSubmitError {
+                    job: Box::new(job),
+                    error,
+                });
+            }
         };
         match self
             .command_tx
@@ -146,7 +153,7 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlHttpSender<H, C> {
                     unreachable!("submit only sends request commands");
                 };
                 Err(CurlSubmitError {
-                    job,
+                    job: Box::new(job),
                     error: anyhow!("curl multi runtime is shutting down"),
                 })
             }

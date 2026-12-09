@@ -95,6 +95,10 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlMultiRuntime<H, C> {
         Ok((runtime, completion_rx))
     }
 
+    pub fn waker(&self) -> curl::multi::MultiWaker {
+        self.http.owner_waker.clone()
+    }
+
     pub fn http_sender(&self) -> CurlHttpSender<H, C> {
         self.http.clone()
     }

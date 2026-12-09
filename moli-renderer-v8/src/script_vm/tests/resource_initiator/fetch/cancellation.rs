@@ -32,6 +32,7 @@ fn fetch_resource_timing_records_abort_once_and_ignores_late_completion() {
             );
             vm.start_streaming_async_subresource_fetch(
                 crate::types::AsyncSubresourceStreamingStarted {
+                    capture: None,
                     internal_id: request.internal_id,
                     request_url: request.url.clone(),
                     request_method: request.method.clone(),

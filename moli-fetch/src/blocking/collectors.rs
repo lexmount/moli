@@ -282,7 +282,8 @@ pub struct RawStreamingResponseCollector {
     headers_finalized: bool,
     header_terminated: bool,
     start_tx: Option<oneshot::Sender<Result<StreamingHtmlResponseStart>>>,
-    body_tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    body_tx: Option<mpsc::Sender<Vec<u8>>>,
+    write_paused: bool,
     request_cookie_report: Option<StoredCookieQueryReport>,
     redirect_chain: Vec<RedirectInfo>,
     cookie_set_reports: Vec<StoredCookieSetReport>,
@@ -704,7 +705,7 @@ impl RawStreamingResponseCollector {
     pub fn new(
         cookie_store: SharedBrowserCookieStore,
         start_tx: oneshot::Sender<Result<StreamingHtmlResponseStart>>,
-        body_tx: mpsc::UnboundedSender<Vec<u8>>,
+        body_tx: mpsc::Sender<Vec<u8>>,
         cancel_handle: FetchCancelHandle,
     ) -> Self {
         let response_progress = cancel_handle.response_progress();
@@ -727,6 +728,7 @@ impl RawStreamingResponseCollector {
             header_terminated: false,
             start_tx: Some(start_tx),
             body_tx: Some(body_tx),
+            write_paused: false,
             request_cookie_report: None,
             redirect_chain: Vec::new(),
             cookie_set_reports: Vec::new(),
@@ -1012,7 +1014,7 @@ impl RawStreamingResponseCollector {
             );
         }
         if let Some(body_tx) = &self.body_tx {
-            let send_failed = body_tx.send(chunk.to_vec()).is_err();
+            let send_failed = body_tx.try_send(chunk.to_vec()).is_err();
             if send_failed {
                 self.cancel_handle.cancel();
                 self.body_tx.take();
@@ -1032,6 +1034,19 @@ impl RawStreamingResponseCollector {
         }
     }
 
+    pub(crate) fn resume_write_if_ready(&mut self) -> bool {
+        if self.write_paused
+            && self
+                .body_tx
+                .as_ref()
+                .is_none_or(|sender| sender.capacity() != 0 || sender.is_closed())
+        {
+            self.write_paused = false;
+            return true;
+        }
+        false
+    }
+
     pub fn finish_streaming_body(&mut self) {
         self.body_tx.take();
     }
@@ -1040,7 +1055,7 @@ impl RawStreamingResponseCollector {
         &mut self,
     ) -> (
         Option<oneshot::Sender<Result<StreamingHtmlResponseStart>>>,
-        Option<mpsc::UnboundedSender<Vec<u8>>>,
+        Option<mpsc::Sender<Vec<u8>>>,
     ) {
         (self.start_tx.take(), self.body_tx.take())
     }
@@ -1229,6 +1244,23 @@ impl Handler for RawStreamingResponseCollector {
             return Ok(0);
         }
 
+        // libcurl replays data after unpause. Check capacity before
+        // counting bytes or writing the cache so that a paused chunk is
+        // accepted exactly once.
+        if self.started
+            && !data.is_empty()
+            && let Some(sender) = &self.body_tx
+        {
+            if sender.is_closed() {
+                self.cancel_handle.cancel();
+                return Ok(0);
+            }
+            if sender.capacity() == 0 {
+                self.write_paused = true;
+                return Err(WriteError::Pause);
+            }
+        }
+
         self.response_bytes_received += data.len();
         if self
             .declared_identity_body_length
@@ -1381,12 +1413,9 @@ mod tests {
     fn raw_streaming_collector_with_headers(
         cancel_handle: FetchCancelHandle,
         headers: &[&str],
-    ) -> (
-        RawStreamingResponseCollector,
-        mpsc::UnboundedReceiver<Vec<u8>>,
-    ) {
+    ) -> (RawStreamingResponseCollector, mpsc::Receiver<Vec<u8>>) {
         let (start_tx, _start_rx) = oneshot::channel();
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(32);
         let response_progress = cancel_handle.begin_response_progress();
         let mut collector = RawStreamingResponseCollector::new(
             new_shared_browser_cookie_store(),

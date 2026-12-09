@@ -29,7 +29,11 @@ use std::{
     sync::Arc,
 };
 
-use moli_disk_pool::{DiskData, DiskPool};
+use moli_disk_pool::DiskPool;
+use moli_file_api::{
+    BlobData,
+    body_data::{BodyData, BodyDataWriter},
+};
 use moli_parkable_image::ParkableImage;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1576,86 +1580,8 @@ pub struct SubresourceResponseBody {
 
 #[derive(Debug)]
 enum SubresourceResponseBodyInner {
-    Memory {
-        bytes: bytes::Bytes,
-        retained: usize,
-    },
-    Disk {
-        storage: PooledSubresourceResponseBody,
-    },
+    Bytes(BodyData),
     ParkableImage(ParkableImage),
-}
-
-#[derive(Debug)]
-struct PooledSubresourceResponseBody {
-    chunks: Vec<DiskData>,
-    trailing_bytes: Box<[u8]>,
-    len: usize,
-}
-
-impl PooledSubresourceResponseBody {
-    fn read_range(&self, offset: usize, max_len: usize) -> io::Result<Vec<u8>> {
-        if offset >= self.len || max_len == 0 {
-            return Ok(Vec::new());
-        }
-        let len = max_len.min(self.len - offset);
-        let mut bytes = vec![0; len];
-        self.read_exact_at(offset, &mut bytes)?;
-        Ok(bytes)
-    }
-
-    fn read_exact_at(&self, offset: usize, buffer: &mut [u8]) -> io::Result<()> {
-        Self::read_chunks_at(&self.chunks, &self.trailing_bytes, offset, buffer)
-    }
-
-    fn read_chunks_at(
-        chunks: &[DiskData],
-        trailing_bytes: &[u8],
-        mut offset: usize,
-        mut buffer: &mut [u8],
-    ) -> io::Result<()> {
-        for chunk in chunks {
-            if buffer.is_empty() {
-                break;
-            }
-            if offset >= chunk.len() {
-                offset -= chunk.len();
-                continue;
-            }
-            let len = buffer.len().min(chunk.len() - offset);
-            chunk.read_exact_at(offset, &mut buffer[..len])?;
-            buffer = &mut buffer[len..];
-            offset = 0;
-        }
-
-        if !buffer.is_empty() {
-            let trailing = trailing_bytes.get(offset..).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "pooled resource body ended before its recorded length",
-                )
-            })?;
-            let len = buffer.len().min(trailing.len());
-            buffer[..len].copy_from_slice(&trailing[..len]);
-            buffer = &mut buffer[len..];
-        }
-
-        if buffer.is_empty() {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "pooled resource body ended before its recorded length",
-            ))
-        }
-    }
-
-    fn write_to<W: Write>(&self, writer: &mut W) -> io::Result<()> {
-        for chunk in &self.chunks {
-            chunk.write_to(writer)?;
-        }
-        writer.write_all(&self.trailing_bytes)
-    }
 }
 
 impl PartialEq for SubresourceResponseBody {
@@ -1668,9 +1594,15 @@ impl PartialEq for SubresourceResponseBody {
         }
         match (self.inner.as_ref(), other.inner.as_ref()) {
             (
-                SubresourceResponseBodyInner::Memory { bytes: left, .. },
-                SubresourceResponseBodyInner::Memory { bytes: right, .. },
-            ) => left[..self.len()] == right[..other.len()],
+                SubresourceResponseBodyInner::Bytes(left),
+                SubresourceResponseBodyInner::Bytes(right),
+            ) => {
+                left.same_storage(right)
+                    || left
+                        .bytes()
+                        .zip(right.bytes())
+                        .is_some_and(|(left, right)| left[..self.len()] == right[..other.len()])
+            }
             (
                 SubresourceResponseBodyInner::ParkableImage(left),
                 SubresourceResponseBodyInner::ParkableImage(right),
@@ -1683,14 +1615,7 @@ impl PartialEq for SubresourceResponseBody {
 impl Eq for SubresourceResponseBody {}
 
 #[derive(Debug)]
-pub struct SubresourceResponseBodyWriter {
-    memory_limit: usize,
-    len: usize,
-    memory: Vec<u8>,
-    disk_pool: Option<DiskPool>,
-    disk_chunks: Vec<DiskData>,
-    disk_write_failed: bool,
-}
+pub struct SubresourceResponseBodyWriter(BodyDataWriter);
 
 impl Default for SubresourceResponseBodyWriter {
     fn default() -> Self {
@@ -1700,33 +1625,21 @@ impl Default for SubresourceResponseBodyWriter {
 
 impl SubresourceResponseBodyWriter {
     pub fn len(&self) -> usize {
-        self.len
+        self.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.0.is_empty()
     }
 
-    /// Read bytes already captured without finishing or duplicating the body.
-    /// Pending Fetch response streams use the same disk backing as final bodies.
     pub fn read_chunk(&self, offset: usize, max_len: usize) -> io::Result<Vec<u8>> {
-        let len = max_len.min(self.len.saturating_sub(offset));
-        let mut bytes = vec![0; len];
-        PooledSubresourceResponseBody::read_chunks_at(
-            &self.disk_chunks,
-            &self.memory,
-            offset,
-            &mut bytes,
-        )?;
-        Ok(bytes)
+        self.0.read_range(offset, max_len)
     }
 
     pub fn new(memory_limit: usize) -> Self {
         Self::with_memory_limit_and_disk_pool(memory_limit, None)
     }
 
-    /// Creates a writer using the default in-memory threshold and a shared
-    /// browser resource disk pool when one is available.
     pub fn with_disk_pool(disk_pool: Option<DiskPool>) -> Self {
         Self::with_memory_limit_and_disk_pool(SUBRESOURCE_RESPONSE_BODY_MEMORY_LIMIT, disk_pool)
     }
@@ -1735,112 +1648,46 @@ impl SubresourceResponseBodyWriter {
         memory_limit: usize,
         disk_pool: Option<DiskPool>,
     ) -> Self {
-        Self {
-            memory_limit,
-            len: 0,
-            memory: Vec::new(),
-            disk_pool,
-            disk_chunks: Vec::new(),
-            disk_write_failed: false,
-        }
+        Self(BodyDataWriter::new(memory_limit, disk_pool))
     }
 
-    pub fn append(&mut self, mut bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.len = self.len.saturating_add(bytes.len());
-        if self.disk_write_failed || self.disk_pool.is_none() {
-            self.memory.extend_from_slice(bytes);
-            return;
-        }
-
-        if self.disk_chunks.is_empty()
-            && self.memory.len().saturating_add(bytes.len()) <= self.memory_limit
-        {
-            self.memory.extend_from_slice(bytes);
-            return;
-        }
-
-        let chunk_size = self.memory_limit.max(1);
-        while !bytes.is_empty() {
-            if self.memory.len() == chunk_size && !self.flush_memory_to_disk() {
-                self.disk_write_failed = true;
-                self.memory.extend_from_slice(bytes);
-                return;
-            }
-            let available = chunk_size - self.memory.len();
-            let consumed = available.min(bytes.len());
-            self.memory.extend_from_slice(&bytes[..consumed]);
-            bytes = &bytes[consumed..];
-            if self.memory.len() == chunk_size && !self.flush_memory_to_disk() {
-                self.disk_write_failed = true;
-                self.memory.extend_from_slice(bytes);
-                return;
-            }
-        }
+    pub fn may_write_to_disk(&self, bytes: usize) -> bool {
+        self.0.will_flush_chunk(bytes)
     }
 
-    pub fn finish(mut self) -> SubresourceResponseBody {
-        if !self.disk_chunks.is_empty() {
-            if !self.memory.is_empty() && !self.disk_write_failed {
-                let _ = self.flush_memory_to_disk();
-            }
-            let stored_len = self
-                .disk_chunks
-                .iter()
-                .map(DiskData::len)
-                .sum::<usize>()
-                .saturating_add(self.memory.len());
-            debug_assert_eq!(stored_len, self.len);
-            return SubresourceResponseBody {
-                prefix_len: None,
-                inner: Arc::new(SubresourceResponseBodyInner::Disk {
-                    storage: PooledSubresourceResponseBody {
-                        chunks: std::mem::take(&mut self.disk_chunks),
-                        trailing_bytes: std::mem::take(&mut self.memory).into_boxed_slice(),
-                        len: self.len,
-                    },
-                }),
-            };
-        }
-        SubresourceResponseBody::from_bytes(std::mem::take(&mut self.memory))
+    pub fn append(&mut self, bytes: &[u8]) {
+        self.0.append_or_buffer(bytes);
     }
 
-    fn flush_memory_to_disk(&mut self) -> bool {
-        if self.memory.is_empty() {
-            return true;
-        }
-        let Some(pool) = self.disk_pool.as_ref() else {
-            return false;
-        };
-        let Ok(Some(chunk)) = pool.store(&self.memory) else {
-            return false;
-        };
-        self.disk_chunks.push(chunk);
-        self.memory.clear();
-        true
+    pub fn finish(self) -> SubresourceResponseBody {
+        SubresourceResponseBody::from_body_data(self.0.finish())
+    }
+
+    pub fn finish_with_buffered_tail(self) -> SubresourceResponseBody {
+        SubresourceResponseBody::from_body_data(self.0.finish_with_buffered_tail())
     }
 }
 
 impl SubresourceResponseBody {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self::from_body_data(bytes.into())
+    }
+
+    pub fn from_shared_bytes(bytes: bytes::Bytes) -> Self {
+        Self::from_body_data(bytes.into())
+    }
+
+    pub fn from_body_data(body: BodyData) -> Self {
         Self {
-            inner: Arc::new(SubresourceResponseBodyInner::Memory {
-                retained: bytes.capacity(),
-                bytes: bytes.into(),
-            }),
+            inner: Arc::new(SubresourceResponseBodyInner::Bytes(body)),
             prefix_len: None,
         }
     }
 
-    pub fn from_shared_bytes(bytes: bytes::Bytes) -> Self {
-        Self {
-            inner: Arc::new(SubresourceResponseBodyInner::Memory {
-                retained: bytes.len(),
-                bytes,
-            }),
-            prefix_len: None,
+    pub fn blob_data(&self) -> Option<BlobData> {
+        match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Bytes(body) => Some(body.blob().slice(0..self.len())),
+            SubresourceResponseBodyInner::ParkableImage(_) => None,
         }
     }
 
@@ -1887,10 +1734,10 @@ impl SubresourceResponseBody {
 
     pub fn try_bytes(&self) -> io::Result<Cow<'_, [u8]>> {
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory { bytes, .. } => {
-                Ok(Cow::Borrowed(&bytes[..self.len()]))
-            }
-            SubresourceResponseBodyInner::Disk { .. } => self.materialize_bytes().map(Cow::Owned),
+            SubresourceResponseBodyInner::Bytes(body) => match body.bytes() {
+                Some(bytes) => Ok(Cow::Borrowed(&bytes[..self.len()])),
+                None => self.materialize_bytes().map(Cow::Owned),
+            },
             SubresourceResponseBodyInner::ParkableImage(image) => image
                 .snapshot()
                 .map(|snapshot| Cow::Owned(snapshot[..self.len()].to_vec())),
@@ -1947,16 +1794,7 @@ impl SubresourceResponseBody {
             return Ok(Vec::new());
         }
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory { bytes, .. } => {
-                let Some(remaining) = bytes.get(offset..) else {
-                    return Ok(Vec::new());
-                };
-                let len = remaining.len().min(max_len);
-                Ok(remaining[..len].to_vec())
-            }
-            SubresourceResponseBodyInner::Disk { storage, .. } => {
-                storage.read_range(offset, max_len)
-            }
+            SubresourceResponseBodyInner::Bytes(body) => body.read_range(offset, max_len),
             SubresourceResponseBodyInner::ParkableImage(image) => image.read_range(offset, max_len),
         }
     }
@@ -1972,8 +1810,7 @@ impl SubresourceResponseBody {
             return Ok(());
         }
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory { bytes, .. } => writer.write_all(bytes),
-            SubresourceResponseBodyInner::Disk { storage, .. } => storage.write_to(writer),
+            SubresourceResponseBodyInner::Bytes(body) => body.write_to(writer),
             SubresourceResponseBodyInner::ParkableImage(image) => {
                 writer.write_all(&image.snapshot()?)
             }
@@ -1982,8 +1819,7 @@ impl SubresourceResponseBody {
 
     pub fn len(&self) -> usize {
         let len = match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory { bytes, .. } => bytes.len(),
-            SubresourceResponseBodyInner::Disk { storage, .. } => storage.len,
+            SubresourceResponseBodyInner::Bytes(body) => body.len(),
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         };
         self.prefix_len.map_or(len, |prefix| prefix.min(len))
@@ -1994,8 +1830,7 @@ impl SubresourceResponseBody {
     /// This does not read or materialize the body, and excludes object metadata.
     pub fn retained_size_bytes(&self) -> usize {
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory { retained, .. } => *retained,
-            SubresourceResponseBodyInner::Disk { storage } => storage.len,
+            SubresourceResponseBodyInner::Bytes(body) => body.retained_size_bytes(),
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         }
     }
@@ -4680,11 +4515,11 @@ mod tests {
             b"hello".to_vec(),
         );
         let body = SubresourceResponseBody::from_fetch_response(&response);
-        let SubresourceResponseBodyInner::Memory { bytes, .. } = body.inner.as_ref() else {
+        let SubresourceResponseBodyInner::Bytes(data) = body.inner.as_ref() else {
             panic!("fetch response should use in-memory byte storage");
         };
 
-        assert_eq!(bytes.as_ref(), b"hello");
+        assert_eq!(data.bytes().unwrap().as_ref(), b"hello");
         assert_eq!(body.try_bytes().unwrap().as_ref(), b"hello");
     }
 

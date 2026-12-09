@@ -108,6 +108,7 @@ __jsonStream.send();
     let pending = &pending[0];
     let body_source_id = crate::network_host::new_network_body_source_id();
     vm.start_streaming_async_subresource_fetch(crate::types::AsyncSubresourceStreamingStarted {
+        capture: None,
         skip_fetch_security_validation: false,
         response_filter: None,
         internal_id: pending.internal_id,

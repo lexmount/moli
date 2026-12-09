@@ -147,6 +147,7 @@ impl ControlledFetchStream {
                 body_source_id,
                 head: observable_head,
                 metadata: Arc::clone(&metadata),
+                capture: body.clone(),
             },
         ));
         self.response = Some(Box::new(StreamedFetchResponse {
@@ -174,7 +175,7 @@ impl ControlledFetchStream {
         let _ = self.completion.send(WorkerFetchEvent::StreamingChunk(
             WorkerFetchStreamingChunk {
                 body_source_id: self.body_source_id.unwrap(),
-                bytes,
+                len: bytes.len(),
             },
         ));
         Ok(())

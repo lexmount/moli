@@ -67,6 +67,7 @@ fn submitted_identity_reaches_the_matching_runtime_completion() {
     let transfer_id = runtime
         .http_sender()
         .submit(CurlMultiJob {
+            resume_write: None,
             easy,
             context: "matching-context".to_owned(),
             origin: None,
@@ -112,6 +113,7 @@ fn shared_proxy_dns_failure_never_starts_the_http_transfer() {
     runtime
         .http_sender()
         .submit(CurlMultiJob {
+            resume_write: None,
             easy,
             context: (),
             origin: None,
@@ -151,6 +153,7 @@ fn http_sender_does_not_keep_owner_alive_and_returns_rejected_job() {
         easy.url("http://127.0.0.1:1/must-not-connect").unwrap();
         let error = sender
             .submit(CurlMultiJob {
+                resume_write: None,
                 easy,
                 context: vec![7; 1024],
                 origin: None,

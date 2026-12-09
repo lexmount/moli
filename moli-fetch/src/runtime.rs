@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     ffi::c_long,
     fmt,
-    io::Read,
+    io::{Cursor, Read, Seek, SeekFrom},
     marker::PhantomData,
     num::{NonZeroU32, NonZeroUsize},
     rc::Rc,
@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
-use curl::easy::{Easy2, Handler, InfoType, WriteError};
+use curl::easy::{Easy2, Handler, InfoType, ReadError, SeekResult, WriteError};
 use moli_cookie_jar::{
     NetworkCookieRequestContext, SharedBrowserCookieStore, StoredCookieQueryReport,
     advance_cookie_request_context,
@@ -88,6 +88,7 @@ pub(crate) struct FetchRuntimeHandle {
 
 #[derive(Debug)]
 struct FetchRuntimeInner {
+    curl_waker: curl::multi::MultiWaker,
     websocket_connector: crate::CurlWebSocketConnector,
     request_tx: Sender<RuntimeCommand>,
     shutdown_requested: Arc<AtomicBool>,
@@ -229,7 +230,8 @@ impl PendingStreamingHtmlResponse {
 
 pub struct PendingStreamingRawResponse {
     started_rx: oneshot::Receiver<Result<StreamingHtmlResponseStart>>,
-    body_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    body_rx: mpsc::Receiver<Vec<u8>>,
+    body_waker: curl::multi::MultiWaker,
     cancel_handle: FetchCancelHandle,
     completion_rx: oneshot::Receiver<Result<()>>,
 }
@@ -241,12 +243,13 @@ impl PendingStreamingRawResponse {
             .await
             .map_err(|_| anyhow!("streaming raw start channel closed"))??;
         let network_request_extra_info = started.network_request_extra_info.clone();
-        Ok(StreamingRawResponse::new_with_head(
+        Ok(StreamingRawResponse::new_with_bounded_body(
             started.into_head(),
             self.body_rx,
             self.cancel_handle,
             self.completion_rx,
         )
+        .with_body_waker(self.body_waker)
         .with_network_request_extra_info(network_request_extra_info))
     }
 }
@@ -281,6 +284,7 @@ impl FetchRuntimeOwner {
             .websocket_connector()
             .with_network_address_policy(config.network_address_policy());
         let curl_http = curl_runtime.http_sender();
+        let curl_waker = curl_runtime.waker();
         let owner = RuntimeOwner {
             config: config.clone(),
             cookie_store,
@@ -310,6 +314,7 @@ impl FetchRuntimeOwner {
         let handle = FetchRuntimeHandle {
             inner: Arc::new(FetchRuntimeInner {
                 websocket_connector,
+                curl_waker,
                 request_tx,
                 shutdown_requested,
                 #[cfg(test)]
@@ -473,7 +478,7 @@ impl FetchRuntimeHandle {
         cancel_handle: FetchCancelHandle,
     ) -> Result<PendingStreamingRawResponse> {
         let (started_tx, started_rx) = oneshot::channel();
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(32);
         let (completion_tx, completion_rx) = oneshot::channel();
         let job = StreamingRawRuntimeJob::new(
             request,
@@ -486,6 +491,7 @@ impl FetchRuntimeHandle {
         Ok(PendingStreamingRawResponse {
             started_rx,
             body_rx,
+            body_waker: self.inner.curl_waker.clone(),
             cancel_handle,
             completion_rx,
         })
@@ -838,6 +844,7 @@ impl RuntimeOwner {
             response_policy: prepared_request.response_policy,
         };
         let curl_job = CurlMultiJob {
+            resume_write: None,
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
@@ -1056,6 +1063,7 @@ impl RuntimeOwner {
             effective_request: prepared_request.request,
         };
         let curl_job = CurlMultiJob {
+            resume_write: None,
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
@@ -1288,6 +1296,11 @@ impl RuntimeOwner {
             effective_request: prepared_request.request,
         };
         let curl_job = CurlMultiJob {
+            resume_write: Some(|handler: &mut FetchTransferHandler| {
+                handler
+                    .raw_streaming_mut()
+                    .is_some_and(RawStreamingResponseCollector::resume_write_if_ready)
+            }),
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
@@ -2471,7 +2484,7 @@ struct StreamingRawRuntimeJob {
     redirect_count: usize,
     origin_key: Option<CurlOriginKey>,
     started_tx: Option<oneshot::Sender<Result<StreamingHtmlResponseStart>>>,
-    body_tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    body_tx: Option<mpsc::Sender<Vec<u8>>>,
     completion_tx: RuntimeStreamingCompletionTx,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
@@ -2484,7 +2497,7 @@ impl StreamingRawRuntimeJob {
     fn new(
         request: Request,
         started_tx: oneshot::Sender<Result<StreamingHtmlResponseStart>>,
-        body_tx: mpsc::UnboundedSender<Vec<u8>>,
+        body_tx: mpsc::Sender<Vec<u8>>,
         completion_tx: RuntimeStreamingCompletionTx,
         cancel_handle: FetchCancelHandle,
     ) -> Self {
@@ -2563,6 +2576,7 @@ struct ActiveRawStreamingTransferContext {
 }
 
 pub(crate) struct FetchTransferHandler {
+    upload: Cursor<bytes::Bytes>,
     response: FetchResponseCollector,
     response_body_observed: bool,
     network_observation_recorder: Option<NetworkObservationRecorder>,
@@ -2576,6 +2590,10 @@ enum FetchResponseCollector {
 }
 
 impl FetchTransferHandler {
+    pub(crate) fn set_upload_body(&mut self, body: Option<bytes::Bytes>) {
+        self.upload = Cursor::new(body.unwrap_or_default());
+    }
+
     fn mark_response_body_received(&mut self) {
         if !self.response_body_observed
             && let Some(timing) = self.response_progress()
@@ -2607,6 +2625,7 @@ impl FetchTransferHandler {
 
     fn new(response: FetchResponseCollector) -> Self {
         Self {
+            upload: Cursor::default(),
             response,
             response_body_observed: false,
             network_observation_recorder: None,
@@ -2684,6 +2703,17 @@ impl FetchTransferHandler {
 }
 
 impl Handler for FetchTransferHandler {
+    fn read(&mut self, output: &mut [u8]) -> std::result::Result<usize, ReadError> {
+        self.upload.read(output).map_err(|_| ReadError::Abort)
+    }
+
+    fn seek(&mut self, offset: SeekFrom) -> SeekResult {
+        match self.upload.seek(offset) {
+            Ok(_) => SeekResult::Ok,
+            Err(_) => SeekResult::Fail,
+        }
+    }
+
     fn prereq(
         &mut self,
         _primary_ip: &str,
@@ -3069,7 +3099,7 @@ fn complete_cached_streaming_raw_job(
 
 fn send_cached_raw_body_chunks(
     body: &mut impl Read,
-    body_tx: &mpsc::UnboundedSender<Vec<u8>>,
+    body_tx: &mpsc::Sender<Vec<u8>>,
 ) -> Result<()> {
     let mut buffer = [0u8; 16 * 1024];
     loop {
@@ -3079,7 +3109,7 @@ fn send_cached_raw_body_chunks(
         if read == 0 {
             break;
         }
-        if body_tx.send(buffer[..read].to_vec()).is_err() {
+        if body_tx.blocking_send(buffer[..read].to_vec()).is_err() {
             return Ok(());
         }
     }

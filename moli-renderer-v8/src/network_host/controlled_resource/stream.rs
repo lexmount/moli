@@ -40,6 +40,7 @@ impl DocumentResourceStream {
     ) -> Result<(), String> {
         let body_source_id = crate::network_host::new_network_body_source_id();
         let started = AsyncSubresourceStreamingStarted {
+            capture: None,
             skip_fetch_security_validation: false,
             response_filter: None,
             internal_id: info.internal_id,
@@ -67,6 +68,7 @@ impl DocumentResourceStream {
         self.completion
             .send_async_subresource_event(AsyncSubresourceFetchEvent::StreamingChunk(
                 AsyncSubresourceStreamingChunk {
+                    capacity: None,
                     body_source_id: self
                         .body_source_id
                         .expect("stream must start before chunks"),

@@ -352,7 +352,7 @@ fn switching_protocols_timing_is_final_in_every_collector() {
                 }
                 "raw" => {
                     let (start_tx, _start_rx) = oneshot::channel();
-                    let (body_tx, _body_rx) = mpsc::unbounded_channel();
+                    let (body_tx, _body_rx) = mpsc::channel(32);
                     FetchTransferHandler::new_raw_streaming(RawStreamingResponseCollector::new(
                         new_shared_browser_cookie_store(),
                         start_tx,

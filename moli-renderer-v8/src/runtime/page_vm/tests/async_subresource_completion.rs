@@ -227,6 +227,7 @@ fetch({:?})
                 root_document,
                 AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                     AsyncSubresourceStreamingStarted {
+                        capture: None,
                         skip_fetch_security_validation: false,
                         response_filter: None,
                         internal_id,
@@ -277,6 +278,7 @@ fetch({:?})
             .enqueue_local_for_test(RendererPageResourceCompletion::async_subresource(
                 root_document,
                 AsyncSubresourceFetchEvent::StreamingChunk(AsyncSubresourceStreamingChunk {
+                    capacity: None,
                     body_source_id,
                     bytes: b"chunk-arrived".to_vec(),
                 }),
@@ -443,6 +445,7 @@ async fn streaming_finish_requires_matching_request_and_body_source_identity() {
 
         let started = AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
             AsyncSubresourceStreamingStarted {
+                capture: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
                 internal_id,

@@ -32,6 +32,7 @@ fn request(
     easy.url(&format!("http://{address}{path}")).unwrap();
     easy.proxy("").unwrap();
     CurlMultiJob {
+        resume_write: None,
         easy,
         context: path,
         origin: Some(CurlOriginKey {

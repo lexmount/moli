@@ -19,7 +19,10 @@ pub(crate) struct BlobReadTask {
     pub(crate) result: Arc<Mutex<Option<io::Result<Vec<u8>>>>>,
 }
 
+type NativeReadCallback = Box<dyn FnOnce(&mut v8::PinScope<'_, '_>, io::Result<Vec<u8>>)>;
+
 enum BlobReadTarget {
+    Native(NativeReadCallback),
     Promise {
         resolver: v8::Global<v8::PromiseResolver>,
         format: BlobReadFormat,
@@ -46,6 +49,7 @@ impl BlobReadTask {
         let context = v8::Local::new(scope, &self.context);
         let scope = &mut v8::ContextScope::new(scope, context);
         match self.target {
+            BlobReadTarget::Native(callback) => callback(scope, result),
             BlobReadTarget::Promise { resolver, format } => {
                 let resolver = v8::Local::new(scope, resolver);
                 settle(scope, resolver, format, result);
@@ -249,6 +253,16 @@ fn submit<'s>(
         );
         let _ = resolver.reject(scope, error);
     }
+}
+
+/// Submit a backing read through the current Window or Worker's existing
+/// file-reading queue. Only the matching live owner runs the callback.
+pub(crate) fn read_with_callback(
+    scope: &mut v8::PinScope<'_, '_>,
+    data: moli_file_api::BlobData,
+    callback: impl FnOnce(&mut v8::PinScope<'_, '_>, io::Result<Vec<u8>>) + 'static,
+) -> bool {
+    submit_task(scope, data, BlobReadTarget::Native(Box::new(callback)))
 }
 
 fn submit_task(

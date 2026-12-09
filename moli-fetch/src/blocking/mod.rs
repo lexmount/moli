@@ -618,28 +618,34 @@ pub(crate) fn configure_easy<H: Handler>(
     easy.url(request_url.as_str())
         .with_context(|| anyhow!("failed to set curl request url to {}", request_url))?;
 
-    match request.method.as_str() {
-        "GET" => easy.get(true).context("failed to configure GET request")?,
-        "HEAD" => easy
-            .nobody(true)
-            .context("failed to configure HEAD request")?,
-        "POST" => {
-            easy.post(true)
-                .context("failed to configure POST request")?;
-            let body_bytes = request.body.as_deref().unwrap_or(&[]);
-            easy.post_fields_copy(body_bytes)
-                .context("failed to set POST body")?;
+    let sends_body = match request.method.as_str() {
+        "GET" => {
+            easy.get(true).context("failed to configure GET request")?;
+            false
         }
+        "HEAD" => {
+            easy.nobody(true)
+                .context("failed to configure HEAD request")?;
+            false
+        }
+        "POST" => true,
         method => {
             easy.custom_request(method)
                 .with_context(|| anyhow!("failed to configure {method} request"))?;
             // Fetch requires Content-Length: 0 for a bodyless PUT, just as for POST.
-            if request.body.is_some() || method == "PUT" {
-                easy.post_fields_copy(request.body.as_deref().unwrap_or(&[]))
-                    .context("failed to set custom request body")?;
-            }
+            request.body.is_some() || method == "PUT"
         }
+    };
+    if sends_body {
+        // With a size and no curl-owned POSTFIELDS buffer, libcurl reads
+        // directly from the shared request snapshot and can rewind it on retry.
+        easy.post(true)
+            .context("failed to configure request upload")?;
+        easy.post_field_size(request.body.as_ref().map_or(0, |body| body.len() as u64))
+            .context("failed to set request body length")?;
     }
+    easy.get_mut()
+        .set_upload_body(request.body.clone().filter(|_| sends_body));
 
     match proxy_route {
         HttpProxyRoute::Direct => easy

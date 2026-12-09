@@ -874,6 +874,7 @@ pub(super) struct AsyncSubresourceNetworkContext {
 
 #[derive(Debug)]
 pub(super) struct AsyncSubresourceStreamingStarted {
+    pub(super) capture: Option<crate::network::ResourceInterceptionBody>,
     pub(super) skip_fetch_security_validation: bool,
     pub(super) response_filter: Option<AsyncSubresourceFetchResponseFilter>,
     pub(super) internal_id: u64,
@@ -888,6 +889,7 @@ pub(super) struct AsyncSubresourceStreamingStarted {
 
 #[derive(Debug)]
 pub(super) struct AsyncSubresourceStreamingChunk {
+    pub(super) capacity: Option<tokio::sync::OwnedSemaphorePermit>,
     pub(super) body_source_id: NetworkBodySourceId,
     pub(super) bytes: Vec<u8>,
 }

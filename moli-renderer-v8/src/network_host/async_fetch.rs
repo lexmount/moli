@@ -833,10 +833,14 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
         )
         .await?
     };
-    let (mut response, request_observation) = observed.into_parts();
+    let (response, request_observation) = observed.into_parts();
     let head = response.head();
-    let _ = completion_tx.send_async_subresource_event(
+    let body = crate::network::ResourceInterceptionBody::new(response, loader.disk_pool());
+    let cancel = body.cancellation_handle();
+    let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let started = completion_tx.send_async_subresource_event(
         AsyncSubresourceFetchEvent::StreamingStarted(Box::new(AsyncSubresourceStreamingStarted {
+            capture: Some(body.clone()),
             skip_fetch_security_validation: false,
             response_filter: None,
             internal_id,
@@ -850,15 +854,38 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
                 .map(|observation| observation.into_headers()),
         })),
     );
-    while let Some(bytes) = response.next_chunk().await {
-        let _ = completion_tx.send_async_subresource_event(
-            AsyncSubresourceFetchEvent::StreamingChunk(AsyncSubresourceStreamingChunk {
-                body_source_id,
-                bytes,
-            }),
-        );
+    if started.is_err() {
+        body.cancel();
+        return Ok(());
     }
-    let result = response.finish().await.map_err(format_network_error);
+
+    let mut delivered = 0;
+    let result = loop {
+        let permit = tokio::select! {
+            () = cancel.cancelled() => break Err(ABORTED_ERROR_TEXT.to_owned()),
+            permit = capacity.clone().acquire_owned() => permit.expect("stream capacity stays open"),
+        };
+        match body.read_chunk(delivered, usize::MAX).await {
+            Ok((bytes, true)) if bytes.is_empty() => break Ok(()),
+            Ok((bytes, _)) => {
+                delivered += bytes.len();
+                if completion_tx
+                    .send_async_subresource_event(AsyncSubresourceFetchEvent::StreamingChunk(
+                        AsyncSubresourceStreamingChunk {
+                            capacity: Some(permit),
+                            body_source_id,
+                            bytes,
+                        },
+                    ))
+                    .is_err()
+                {
+                    body.cancel();
+                    return Ok(());
+                }
+            }
+            Err(error) => break Err(format_network_error(error)),
+        }
+    };
     let _ = completion_tx.send_async_subresource_event(
         AsyncSubresourceFetchEvent::StreamingFinished(AsyncSubresourceStreamingFinished {
             internal_id,

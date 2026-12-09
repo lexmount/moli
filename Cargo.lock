@@ -5194,10 +5194,13 @@ name = "moli-file-api"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "encoding_rs",
  "getrandom 0.3.4",
+ "moli-disk-pool",
  "moli-web-mime",
  "parking_lot",
+ "tokio",
  "uuid",
 ]
 
@@ -5435,6 +5438,7 @@ dependencies = [
  "moli-disk-pool",
  "moli-dom",
  "moli-fetch",
+ "moli-file-api",
  "moli-history",
  "moli-parkable-image",
  "moli-session-history",
@@ -5519,6 +5523,7 @@ dependencies = [
  "moli-core",
  "moli-crypto",
  "moli-css-parse",
+ "moli-disk-pool",
  "moli-encoding",
  "moli-fetch",
  "moli-file-api",

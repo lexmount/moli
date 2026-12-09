@@ -14,22 +14,22 @@ use crate::types::NetworkBodySourceId;
 use crate::util::{PendingPromiseResolver, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::worker::get_worker_state;
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io;
 use std::sync::{
     OnceLock,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
+use crate::network::ResourceInterceptionBody;
+use moli_file_api::BlobData;
 use moli_web_mime::{is_form_urlencoded_mime, multipart_form_data_boundary};
 use moli_webapi_declare::WebApiObject;
 use parking_lot::Mutex;
-
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 const BODY_SOURCE_KIND_BYTES: &str = "bytes";
 const BODY_SOURCE_KIND_BLOB: &str = "blob";
@@ -109,138 +109,48 @@ struct PendingNetworkBodySourceDeclaration<'scope> {
 }
 
 #[derive(Debug)]
-enum NetworkBodySourceState {
-    Memory {
-        bytes: Vec<u8>,
-        offset: usize,
-    },
-    File {
-        path: PathBuf,
-        file: Option<File>,
-        offset: usize,
-        len: usize,
-    },
+struct NetworkBodySourceState {
+    body: moli_file_api::body_data::BodyData,
+    offset: usize,
 }
 
 impl NetworkBodySourceState {
-    fn new(id: NetworkBodySourceId, bytes: Vec<u8>) -> Self {
-        if bytes.len() > NETWORK_BODY_SOURCE_MEMORY_LIMIT
-            && let Ok(spooled) = Self::new_spooled(id, &bytes)
-        {
-            return spooled;
-        }
-        Self::Memory { bytes, offset: 0 }
-    }
-
-    fn new_spooled(id: NetworkBodySourceId, bytes: &[u8]) -> std::io::Result<Self> {
-        let path = unique_network_body_spool_path(id)?;
-        let mut options = OpenOptions::new();
-        options.create_new(true).read(true).write(true);
-        configure_secure_network_body_spool_file_options(&mut options);
-        let mut file = options.open(&path)?;
-        if let Err(error) = file
-            .write_all(bytes)
-            .and_then(|_| file.flush())
-            .and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ()))
-        {
-            // The temp file exists after open(). If initialization fails before
-            // the path enters NetworkBodySourceState, remove it explicitly.
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-        Ok(Self::File {
-            path,
-            file: Some(file),
-            offset: 0,
-            len: bytes.len(),
-        })
+    fn new(bytes: Vec<u8>) -> Self {
+        use moli_file_api::body_data::{BodyDataWriter, shared_body_disk_pool};
+        let body = if bytes.len() <= NETWORK_BODY_SOURCE_MEMORY_LIMIT {
+            bytes.into()
+        } else {
+            let mut writer =
+                BodyDataWriter::new(NETWORK_BODY_SOURCE_MEMORY_LIMIT, shared_body_disk_pool());
+            // The input is already materialized. Keep it as-is if the shared
+            // pool cannot accept the complete body.
+            match writer.try_append(&bytes) {
+                Ok(()) => writer.finish(),
+                Err(_) => bytes.into(),
+            }
+        };
+        Self { body, offset: 0 }
     }
 
     fn clone_remaining(&self) -> io::Result<Vec<u8>> {
-        match self {
-            Self::Memory { bytes, offset } => {
-                Ok(bytes.get(*offset..).map(<[u8]>::to_vec).unwrap_or_default())
-            }
-            Self::File { path, offset, .. } => read_network_body_spool_remaining(path, *offset),
-        }
+        self.body.read_range(self.offset, usize::MAX)
     }
 
-    fn into_remaining(mut self) -> io::Result<Vec<u8>> {
-        match &mut self {
-            Self::Memory { bytes, offset } => {
-                if *offset == 0 {
-                    Ok(std::mem::take(bytes))
-                } else {
-                    Ok(bytes.get(*offset..).map(<[u8]>::to_vec).unwrap_or_default())
-                }
-            }
-            Self::File { file, offset, .. } => {
-                let mut bytes = Vec::new();
-                let file = file.as_mut().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "response body spool file is closed",
-                    )
-                })?;
-                file.seek(SeekFrom::Start(*offset as u64))?;
-                file.read_to_end(&mut bytes)?;
-                Ok(bytes)
-            }
-        }
+    fn into_remaining(self) -> io::Result<Vec<u8>> {
+        self.body.into_range(self.offset)
     }
 
     fn take_next_chunk(&mut self, chunk_size: usize) -> io::Result<Option<Vec<u8>>> {
-        match self {
-            Self::Memory { bytes, offset } => {
-                if *offset >= bytes.len() {
-                    return Ok(None);
-                }
-                let next_offset = offset.saturating_add(chunk_size).min(bytes.len());
-                let chunk = bytes[*offset..next_offset].to_vec();
-                *offset = next_offset;
-                Ok(Some(chunk))
-            }
-            Self::File {
-                file, offset, len, ..
-            } => {
-                if *offset >= *len {
-                    return Ok(None);
-                }
-                let file = file.as_mut().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "response body spool file is closed",
-                    )
-                })?;
-                file.seek(SeekFrom::Start(*offset as u64))?;
-                let mut chunk = vec![0; chunk_size.min(len.saturating_sub(*offset))];
-                let read = file.read(&mut chunk)?;
-                if read == 0 {
-                    *offset = *len;
-                    return Ok(None);
-                }
-                chunk.truncate(read);
-                *offset = offset.saturating_add(read);
-                Ok(Some(chunk))
-            }
+        if self.is_done() {
+            return Ok(None);
         }
+        let chunk = self.body.read_range(self.offset, chunk_size)?;
+        self.offset += chunk.len();
+        Ok(Some(chunk))
     }
 
     fn is_done(&self) -> bool {
-        match self {
-            Self::Memory { bytes, offset } => *offset >= bytes.len(),
-            Self::File { offset, len, .. } => *offset >= *len,
-        }
-    }
-}
-
-impl Drop for NetworkBodySourceState {
-    fn drop(&mut self) {
-        if let Self::File { path, file, .. } = self {
-            let _ = file.take();
-            let _ = fs::remove_file(path);
-        }
+        self.offset >= self.body.len()
     }
 }
 
@@ -379,7 +289,73 @@ struct PendingBodyMaterializationBatch {
     materializations: Vec<PendingBodyMaterialization>,
 }
 
+#[derive(Clone, Default)]
+enum PendingBodyBytes {
+    #[default]
+    Empty,
+    Memory(Vec<u8>),
+    Captured(BlobData),
+}
+
+/// A native response clone uses two cursors over one capture. A cancellation
+/// waits for both branches to cancel or for either branch to reach the end.
+struct CaptureTee {
+    parent: Option<Rc<RefCell<CaptureTee>>>,
+    active: u8,
+    settled: bool,
+    waiting: Vec<PendingPromiseResolver>,
+}
+
+impl CaptureTee {
+    fn cancel(
+        tee: &Rc<RefCell<Self>>,
+        scope: &mut v8::PinScope<'_, '_>,
+        waiters: Vec<PendingPromiseResolver>,
+    ) {
+        let mut state = tee.borrow_mut();
+        if state.settled {
+            Self::resolve(scope, waiters);
+            return;
+        }
+        state.waiting.extend(waiters);
+        state.active -= 1;
+        if state.active != 0 {
+            return;
+        }
+        state.settled = true;
+        let waiting = std::mem::take(&mut state.waiting);
+        if let Some(parent) = state.parent.take() {
+            Self::cancel(&parent, scope, waiting);
+        } else {
+            Self::resolve(scope, waiting);
+        }
+    }
+
+    fn finish(tee: &Rc<RefCell<Self>>, scope: &mut v8::PinScope<'_, '_>) {
+        let mut state = tee.borrow_mut();
+        state.settled = true;
+        Self::resolve(scope, std::mem::take(&mut state.waiting));
+        if let Some(parent) = state.parent.take() {
+            Self::finish(&parent, scope);
+        }
+    }
+
+    fn resolve(scope: &mut v8::PinScope<'_, '_>, waiting: Vec<PendingPromiseResolver>) {
+        for resolver in waiting {
+            if let Some(resolver) = resolver.into_local(scope) {
+                let value = v8::undefined(scope);
+                let _ = resolver.resolve(scope, value.into());
+            }
+        }
+    }
+}
+
 pub(crate) struct PendingNetworkBodySourceState {
+    id: NetworkBodySourceId,
+    capture: Option<ResourceInterceptionBody>,
+    captured_len: usize,
+    tee: Option<Rc<RefCell<CaptureTee>>>,
+    read_in_progress: bool,
     stream: v8::Weak<v8::Object>,
     bytes: Vec<u8>,
     stream_offset: usize,
@@ -391,6 +367,28 @@ pub(crate) struct PendingNetworkBodySourceState {
 }
 
 impl PendingNetworkBodySourceState {
+    fn buffered_len(&self) -> usize {
+        let available = self
+            .capture
+            .as_ref()
+            .map_or(self.bytes.len(), |_| self.captured_len);
+        available.saturating_sub(self.stream_offset)
+    }
+
+    fn finish_tee(&mut self, scope: &mut v8::PinScope<'_, '_>) {
+        if let Some(tee) = self.tee.take() {
+            CaptureTee::finish(&tee, scope);
+        }
+    }
+
+    fn take_body(&mut self, scope: &mut v8::PinScope<'_, '_>) -> PendingBodyBytes {
+        self.finish_tee(scope);
+        match self.capture.take() {
+            Some(capture) => PendingBodyBytes::Captured(capture.captured_blob(self.captured_len)),
+            None => PendingBodyBytes::Memory(std::mem::take(&mut self.bytes)),
+        }
+    }
+
     fn error_reason<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -740,7 +738,7 @@ pub(in crate::network_host) fn set_filtered_response_internal_body_from_pending_
     set_filtered_response_internal_body_source_and_stream_object(scope, object, source, stream);
 }
 
-fn pending_network_body_source_and_stream<'s>(
+fn new_pending_network_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     id: NetworkBodySourceId,
@@ -752,41 +750,95 @@ fn pending_network_body_source_and_stream<'s>(
     )
     .bind(scope)
     .expect("pending network body source declaration should bind");
-
     let stream = new_readable_stream_from_source(scope, source);
+    (source, stream)
+}
+
+fn pending_network_body_source_and_stream<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    id: NetworkBodySourceId,
+) -> (v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>) {
+    let (source, stream) = new_pending_network_stream(scope, object, id);
+    let state = PendingNetworkBodySourceState {
+        id,
+        capture: None,
+        captured_len: 0,
+        tee: None,
+        read_in_progress: false,
+        stream: v8::Weak::new(scope, stream),
+        bytes: Vec::new(),
+        stream_offset: 0,
+        streaming: false,
+        pull_requested: false,
+        closed: false,
+        error: None,
+        materializations: Vec::new(),
+    };
     if let Some(host) = context_host_mut(scope) {
-        host.pending_network_body_sources.insert(
-            id,
-            PendingNetworkBodySourceState {
-                stream: v8::Weak::new(scope, stream),
-                bytes: Vec::new(),
-                stream_offset: 0,
-                streaming: false,
-                pull_requested: false,
-                closed: false,
-                error: None,
-                materializations: Vec::new(),
-            },
-        );
+        host.pending_network_body_sources.insert(id, state);
     } else if let Some(worker_state) = get_worker_state(scope) {
         worker_state
             .borrow_mut()
             .pending_network_body_sources
-            .insert(
-                id,
-                PendingNetworkBodySourceState {
-                    stream: v8::Weak::new(scope, stream),
-                    bytes: Vec::new(),
-                    stream_offset: 0,
-                    streaming: false,
-                    pull_requested: false,
-                    closed: false,
-                    error: None,
-                    materializations: Vec::new(),
-                },
-            );
+            .insert(id, state);
     }
     (source, stream)
+}
+
+pub(crate) fn bind_pending_network_body_capture(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: NetworkBodySourceId,
+    capture: ResourceInterceptionBody,
+) {
+    with_pending_body_state(scope, id, |_, state| state.capture = Some(capture));
+}
+
+pub(crate) fn announce_pending_network_body_bytes(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: NetworkBodySourceId,
+    bytes: usize,
+) {
+    if let Some(host) = context_host_mut(scope) {
+        enqueue_pending_network_body_chunk_in_maps(
+            scope,
+            &mut host.pending_network_body_sources,
+            &host.pending_network_body_clones,
+            id,
+            bytes,
+            None,
+        );
+    } else if let Some(worker_state) = get_worker_state(scope) {
+        let mut worker_state = worker_state.borrow_mut();
+        let worker_state = &mut *worker_state;
+        enqueue_pending_network_body_chunk_in_maps(
+            scope,
+            &mut worker_state.pending_network_body_sources,
+            &worker_state.pending_network_body_clones,
+            id,
+            bytes,
+            None,
+        );
+    }
+}
+
+fn with_pending_body_state<T>(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: NetworkBodySourceId,
+    op: impl FnOnce(&mut v8::PinScope<'_, '_>, &mut PendingNetworkBodySourceState) -> T,
+) -> Option<T> {
+    if let Some(host) = context_host_mut(scope) {
+        return host
+            .pending_network_body_sources
+            .get_mut(&id)
+            .map(|state| op(scope, state));
+    }
+    let worker_state = get_worker_state(scope)?;
+    worker_state
+        .borrow_mut()
+        .pending_network_body_sources
+        .get_mut(&id)
+        .map(|state| op(scope, state))
 }
 
 pub(crate) fn enqueue_pending_network_body_chunk<'s>(
@@ -800,7 +852,8 @@ pub(crate) fn enqueue_pending_network_body_chunk<'s>(
             &mut host.pending_network_body_sources,
             &host.pending_network_body_clones,
             id,
-            bytes,
+            bytes.len(),
+            Some(&bytes),
         );
     } else if let Some(worker_state) = get_worker_state(scope) {
         let mut worker_state = worker_state.borrow_mut();
@@ -810,7 +863,8 @@ pub(crate) fn enqueue_pending_network_body_chunk<'s>(
             &mut worker_state.pending_network_body_sources,
             &clone_ids,
             id,
-            bytes,
+            bytes.len(),
+            Some(&bytes),
         );
     }
 }
@@ -820,18 +874,19 @@ fn enqueue_pending_network_body_chunk_in_maps(
     sources: &mut HashMap<NetworkBodySourceId, PendingNetworkBodySourceState>,
     clones: &HashMap<NetworkBodySourceId, Vec<NetworkBodySourceId>>,
     id: NetworkBodySourceId,
-    bytes: Vec<u8>,
+    len: usize,
+    bytes: Option<&[u8]>,
 ) {
     let clone_ids = pending_body_clone_descendants(clones, id);
     if let Some(state) = sources.get_mut(&id)
         && !state.closed
         && state.error.is_none()
     {
-        append_pending_body_state_bytes(scope, state, &bytes);
+        append_pending_body_state_bytes(scope, state, len, bytes);
     }
     for clone_id in clone_ids {
         if let Some(clone) = sources.get_mut(&clone_id) {
-            append_pending_body_state_bytes(scope, clone, &bytes);
+            append_pending_body_state_bytes(scope, clone, len, bytes);
         }
     }
 }
@@ -893,6 +948,7 @@ fn close_pending_network_body_stream_with_clone_ids(
             && let Some(stream) = state.stream.to_local(scope)
         {
             close_stream(scope, stream);
+            state.finish_tee(scope);
         }
         let materializations = std::mem::take(&mut state.materializations);
         if !materializations.is_empty() {
@@ -914,6 +970,7 @@ fn close_pending_network_body_stream_with_clone_ids(
                 && let Some(stream) = clone.stream.to_local(scope)
             {
                 close_stream(scope, stream);
+                clone.finish_tee(scope);
             }
             let materializations = std::mem::take(&mut clone.materializations);
             if !materializations.is_empty() {
@@ -1116,6 +1173,7 @@ fn error_pending_network_body_stream_with_clone_ids<'s>(
         if let Some(stream) = state.stream.to_local(scope) {
             error_stream(scope, stream, reason);
         }
+        state.finish_tee(scope);
         std::mem::take(&mut state.materializations)
     } else {
         Vec::new()
@@ -1134,6 +1192,7 @@ fn error_pending_network_body_stream_with_clone_ids<'s>(
             if let Some(stream) = clone.stream.to_local(scope) {
                 error_stream(scope, stream, reason);
             }
+            clone.finish_tee(scope);
             materializations.extend(std::mem::take(&mut clone.materializations));
         }
     }
@@ -1321,6 +1380,67 @@ fn clone_pending_network_body_source_and_stream<'s>(
     Some((clone_source, stream))
 }
 
+pub(in crate::network_host) fn clone_captured_response_body<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    original: v8::Local<'s, v8::Object>,
+    clone: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(source) = network_body_source_from_object(scope, original) else {
+        return false;
+    };
+    if network_body_source_kind(scope, source).as_deref() != Some(BODY_SOURCE_KIND_PENDING_STREAM) {
+        return false;
+    }
+    let Some(id) = registry_body_source_id(scope, source) else {
+        return false;
+    };
+    let Some(old_stream) = body_stream_object(scope, original) else {
+        return false;
+    };
+    if with_pending_body_state(scope, id, |scope, state| {
+        state.capture.is_some()
+            && state.error.is_none()
+            && !state.streaming
+            && state.stream.to_local(scope) == Some(old_stream)
+    }) != Some(true)
+    {
+        return false;
+    }
+    let Some((clone_source, clone_stream)) =
+        clone_pending_network_body_source_and_stream(scope, source, clone)
+    else {
+        return false;
+    };
+    let clone_id =
+        registry_body_source_id(scope, clone_source).expect("native clone has a body id");
+    let (replacement_source, replacement_stream) = new_pending_network_stream(scope, original, id);
+    // Keep references to the original stream locked as Fetch's tee requires.
+    assert!(crate::context_bootstrap::begin_readable_stream_body_consumption(scope, old_stream));
+    let tee = with_pending_body_state(scope, id, |scope, state| {
+        let tee = Rc::new(RefCell::new(CaptureTee {
+            parent: state.tee.take(),
+            active: 2,
+            settled: false,
+            waiting: Vec::new(),
+        }));
+        state.stream = v8::Weak::new(scope, replacement_stream);
+        state.tee = Some(tee.clone());
+        tee
+    })
+    .expect("original capture stays registered during clone");
+    with_pending_body_state(scope, clone_id, |_, state| state.tee = Some(tee));
+    set_network_body_source_object(scope, original, replacement_source);
+    set_network_body_source_object(scope, clone, clone_source);
+    set_response_slot_value(
+        scope,
+        original,
+        RESPONSE_BODY_SLOT,
+        replacement_stream.into(),
+    );
+    set_response_slot_value(scope, clone, RESPONSE_BODY_SLOT, clone_stream.into());
+    true
+}
+
 pub(in crate::network_host) fn clone_filtered_response_internal_body_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     from: v8::Local<'s, v8::Object>,
@@ -1370,14 +1490,18 @@ fn clone_pending_network_body_source_in_maps(
     };
     if let Some(original) = sources.get(&original_id) {
         outcome.found_original = true;
-        let snapshot = original.bytes.clone();
+        let bytes = original.bytes.clone();
+        let capture = original.capture.clone();
+        let captured_len = original.captured_len;
         outcome.close_now = original.closed;
         outcome.error_now = original.error.clone();
         outcome.error_reason_now = original
             .error_reason(scope)
             .map(|reason| v8::Global::new(scope, reason));
         if let Some(clone) = sources.get_mut(&clone_id) {
-            append_pending_body_state_bytes(scope, clone, &snapshot);
+            clone.bytes = bytes;
+            clone.capture = capture;
+            clone.captured_len = captured_len;
         }
     }
     outcome
@@ -1604,7 +1728,7 @@ fn consume_network_body_value_from_source_inner<'s>(
             return (NetworkBodyConsumption::Pending(promise), None);
         }
         if let Some(bytes) = ready {
-            resolve_body_materialization(
+            resolve_pending_body_bytes(
                 scope,
                 resolver,
                 bytes,
@@ -1649,7 +1773,7 @@ fn consume_network_body_value_from_source_inner<'s>(
     let Some(bytes) = bytes else {
         return (NetworkBodyConsumption::Failed, None);
     };
-    match body_materialization_value(scope, &bytes, kind) {
+    match body_materialization_value(scope, bytes, kind) {
         Ok(value) => (NetworkBodyConsumption::Ready(value), None),
         Err(error) => (NetworkBodyConsumption::Rejected(error), None),
     }
@@ -1711,7 +1835,7 @@ fn inspect_pending_body_source_for_materialization<'s>(
     resolver: v8::Local<'s, v8::PromiseResolver>,
     kind: PendingBodyMaterializationKind,
     task_destination: Option<BodyTaskDestination>,
-    ready: &mut Option<Vec<u8>>,
+    ready: &mut Option<PendingBodyBytes>,
     rejected: &mut Option<PendingBodyRejection>,
 ) {
     if let Some(state) = sources.get_mut(&id) {
@@ -1724,7 +1848,7 @@ fn inspect_pending_body_source_for_materialization<'s>(
             );
             sources.remove(&id);
         } else if state.closed {
-            *ready = Some(state.bytes.clone());
+            *ready = Some(state.take_body(scope));
             sources.remove(&id);
         } else {
             store_pending_body_metadata(scope, resolver, kind, task_destination);
@@ -1744,49 +1868,9 @@ fn register_network_body_bytes(bytes: Vec<u8>) -> NetworkBodySourceId {
     NETWORK_BODY_SOURCES
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .insert(id, NetworkBodySourceState::new(id, bytes));
+        .insert(id, NetworkBodySourceState::new(bytes));
     id
 }
-
-fn read_network_body_spool_remaining(path: &Path, offset: usize) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(offset as u64))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn unique_network_body_spool_path(id: NetworkBodySourceId) -> std::io::Result<PathBuf> {
-    let root = std::env::temp_dir().join("moli-renderer-body-source");
-    create_secure_network_body_spool_root(&root)?;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    Ok(root.join(format!("body-{}-{id}-{nanos}.bin", std::process::id())))
-}
-
-#[cfg(unix)]
-fn create_secure_network_body_spool_root(root: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(root)?;
-    fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn create_secure_network_body_spool_root(root: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(root)
-}
-
-#[cfg(unix)]
-fn configure_secure_network_body_spool_file_options(options: &mut OpenOptions) {
-    options.mode(0o600);
-}
-
-#[cfg(not(unix))]
-fn configure_secure_network_body_spool_file_options(_options: &mut OpenOptions) {}
 
 fn try_clone_remaining_network_body_bytes(
     id: NetworkBodySourceId,
@@ -1840,12 +1924,18 @@ fn try_take_next_network_body_chunk(id: NetworkBodySourceId) -> Result<Option<Ve
 fn append_pending_body_state_bytes(
     scope: &mut v8::PinScope<'_, '_>,
     state: &mut PendingNetworkBodySourceState,
-    bytes: &[u8],
+    len: usize,
+    bytes: Option<&[u8]>,
 ) {
     if state.closed || state.error.is_some() {
         return;
     }
-    state.bytes.extend_from_slice(bytes);
+    let immediately_available = state.buffered_len() == 0;
+    if state.capture.is_some() {
+        state.captured_len += len;
+    } else if let Some(bytes) = bytes {
+        state.bytes.extend_from_slice(bytes);
+    }
     if !state.pull_requested
         && state.streaming
         && let Some(stream) = state.stream.to_local(scope)
@@ -1853,7 +1943,17 @@ fn append_pending_body_state_bytes(
     {
         state.pull_requested = true;
     }
-    if state.pull_requested {
+    if state.pull_requested
+        && !state.read_in_progress
+        && state.capture.is_some()
+        && immediately_available
+        && let Some(bytes) =
+            bytes.filter(|bytes| !bytes.is_empty() && bytes.len() <= NETWORK_BODY_SOURCE_CHUNK_SIZE)
+    {
+        state.stream_offset += bytes.len();
+        state.pull_requested = false;
+        enqueue_pending_body_chunk(scope, state, bytes.to_vec());
+    } else if state.pull_requested {
         emit_pending_body_state_chunk(scope, state);
     }
 }
@@ -1862,50 +1962,132 @@ fn emit_pending_body_state_chunk(
     scope: &mut v8::PinScope<'_, '_>,
     state: &mut PendingNetworkBodySourceState,
 ) {
-    let Some(stream) = state.stream.to_local(scope) else {
+    if state.read_in_progress || state.error.is_some() {
         return;
-    };
-    let remaining = state.bytes.len().saturating_sub(state.stream_offset);
+    }
+    let remaining = state.buffered_len();
     if remaining == 0 {
-        if state.closed {
+        if state.closed
+            && let Some(stream) = state.stream.to_local(scope)
+        {
             close_stream(scope, stream);
+            state.finish_tee(scope);
         }
         return;
     }
     if !state.pull_requested {
         return;
     }
-    let chunk_len = remaining.min(NETWORK_BODY_SOURCE_CHUNK_SIZE);
-    let start = state.stream_offset;
-    let end = start + chunk_len;
-    let chunk = state.bytes[start..end].to_vec();
+    if state.capture.is_some() {
+        state.read_in_progress = true;
+        let id = v8::BigInt::new_from_u64(scope, state.id);
+        // File-reading admission needs the Window or Worker state. Defer it
+        // until the current body-source table borrow has ended.
+        let callback = v8::Function::builder(read_captured_body_chunk)
+            .data(id.into())
+            .build(scope)
+            .expect("captured body read callback must allocate");
+        scope.enqueue_microtask(callback);
+        return;
+    }
+    let end = state.stream_offset + remaining.min(NETWORK_BODY_SOURCE_CHUNK_SIZE);
+    let chunk = state.bytes[state.stream_offset..end].to_vec();
     state.stream_offset = end;
     state.pull_requested = false;
+    if state.streaming && state.materializations.is_empty() {
+        state.bytes.drain(..end);
+        state.stream_offset = 0;
+    }
+    enqueue_pending_body_chunk(scope, state, chunk);
+}
+
+fn enqueue_pending_body_chunk(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &mut PendingNetworkBodySourceState,
+    chunk: Vec<u8>,
+) {
+    let Some(stream) = state.stream.to_local(scope) else {
+        return;
+    };
     if let Some(buffer) = blob::array_buffer_from_bytes(scope, chunk) {
         let byte_length = buffer.byte_length();
         if let Some(array) = v8::Uint8Array::new(scope, buffer, 0, byte_length) {
             let _ = enqueue_byte_chunk(scope, stream, array.into());
         }
     }
-    compact_pending_body_state_after_stream_emit(state);
     if state.closed && pending_body_state_has_no_buffered_bytes(state) {
         close_stream(scope, stream);
+        state.finish_tee(scope);
     }
 }
 
-fn compact_pending_body_state_after_stream_emit(state: &mut PendingNetworkBodySourceState) {
-    if !state.streaming || !state.materializations.is_empty() || state.stream_offset == 0 {
-        return;
+fn read_captured_body_chunk<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let id = v8::Local::<v8::BigInt>::try_from(args.data())
+        .expect("captured body source id")
+        .u64_value()
+        .0;
+    let data = with_pending_body_state(scope, id, |_, state| {
+        let capture = state.capture.as_ref()?;
+        if state.error.is_some() {
+            return None;
+        }
+        let start = state.stream_offset;
+        let end = state
+            .captured_len
+            .min(start + NETWORK_BODY_SOURCE_CHUNK_SIZE);
+        Some(capture.captured_blob(end).slice(start..end))
+    })
+    .flatten();
+    let Some(data) = data else { return };
+    let admitted = crate::blob::read::read_with_callback(scope, data, move |scope, result| {
+        finish_captured_body_chunk(scope, id, result);
+    });
+    if !admitted {
+        finish_captured_body_chunk(
+            scope,
+            id,
+            Err(io::Error::other("body read owner is closed")),
+        );
     }
-    // Once a Response body is consumed as a stream, Web body methods and clone()
-    // are no longer allowed. Drop bytes that have already crossed into the JS
-    // stream queue so the Rust pending source does not retain the full body.
-    state.bytes.drain(..state.stream_offset);
-    state.stream_offset = 0;
+}
+
+fn finish_captured_body_chunk(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: NetworkBodySourceId,
+    result: io::Result<Vec<u8>>,
+) {
+    with_pending_body_state(scope, id, |scope, state| {
+        state.read_in_progress = false;
+        state.pull_requested = false;
+        if state.error.is_some() {
+            return;
+        }
+        match result {
+            Ok(bytes) => {
+                state.stream_offset += bytes.len();
+                enqueue_pending_body_chunk(scope, state, bytes);
+            }
+            Err(error) => {
+                if let Some(stream) = state.stream.to_local(scope) {
+                    let reason = v8_string(scope, &error.to_string())
+                        .map(|message| v8::Exception::type_error(scope, message))
+                        .unwrap_or_else(|| v8::undefined(scope).into());
+                    error_stream(scope, stream, reason);
+                }
+                state.error = Some(error.to_string());
+                state.capture = None;
+                state.finish_tee(scope);
+            }
+        }
+    });
 }
 
 fn pending_body_state_has_no_buffered_bytes(state: &PendingNetworkBodySourceState) -> bool {
-    state.stream_offset >= state.bytes.len()
+    !state.read_in_progress && state.buffered_len() == 0
 }
 
 #[cfg(test)]
@@ -1917,14 +2099,14 @@ pub(crate) fn pending_network_body_source_buffered_len_for_test(
         return host
             .pending_network_body_sources
             .get(&id)
-            .map(|state| state.bytes.len().saturating_sub(state.stream_offset));
+            .map(PendingNetworkBodySourceState::buffered_len);
     }
     if let Some(worker_state) = get_worker_state(scope) {
         return worker_state
             .borrow()
             .pending_network_body_sources
             .get(&id)
-            .map(|state| state.bytes.len().saturating_sub(state.stream_offset));
+            .map(PendingNetworkBodySourceState::buffered_len);
     }
     None
 }
@@ -1960,7 +2142,8 @@ fn resolve_pending_body_materializations(
     if materializations.is_empty() {
         return;
     }
-    let mut bytes: Vec<u8> = take_pending_network_body_source_bytes(scope, id).unwrap_or_default();
+    let mut bytes: PendingBodyBytes =
+        take_pending_network_body_source_bytes(scope, id).unwrap_or_default();
     let materialization_count = materializations.len();
     for (index, materialization) in materializations.into_iter().enumerate() {
         let Some(resolver) = materialization.resolver.into_local(scope) else {
@@ -1975,27 +2158,92 @@ fn resolve_pending_body_materializations(
             bytes.clone()
         };
         let (kind, task_destination) = take_pending_body_metadata(scope, resolver);
-        resolve_body_materialization(scope, resolver, bytes, kind, task_destination);
+        resolve_pending_body_bytes(scope, resolver, bytes, kind, task_destination);
     }
 }
 
 fn take_pending_network_body_source_bytes(
     scope: &mut v8::PinScope<'_, '_>,
     id: NetworkBodySourceId,
-) -> Option<Vec<u8>> {
+) -> Option<PendingBodyBytes> {
     if let Some(host) = context_host_mut(scope) {
         return host
             .pending_network_body_sources
             .remove(&id)
-            .map(|state| state.bytes);
+            .map(|mut state| state.take_body(scope));
     }
     get_worker_state(scope).and_then(|worker_state| {
         worker_state
             .borrow_mut()
             .pending_network_body_sources
             .remove(&id)
-            .map(|state| state.bytes)
+            .map(|mut state| state.take_body(scope))
     })
+}
+
+fn resolve_pending_body_bytes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    body: PendingBodyBytes,
+    kind: PendingBodyMaterializationKind,
+    destination: Option<BodyTaskDestination>,
+) {
+    let data = match body {
+        PendingBodyBytes::Empty => {
+            resolve_body_materialization(scope, resolver, Vec::new(), kind, destination);
+            return;
+        }
+        PendingBodyBytes::Memory(bytes) => {
+            resolve_body_materialization(scope, resolver, bytes, kind, destination);
+            return;
+        }
+        PendingBodyBytes::Captured(data) => data,
+    };
+    if let PendingBodyMaterializationKind::Blob { headers } = &kind {
+        let mime = body_blob_type(scope, headers.clone());
+        if let Some(blob) = blob::build_blob_object_from_data(scope, data, mime) {
+            if let Some(destination) = destination {
+                completion::queue_body_value(scope, resolver, blob.into(), destination);
+            } else {
+                let _ = resolver.resolve(scope, blob.into());
+            }
+        } else {
+            reject_body_materialization(
+                scope,
+                resolver,
+                "Failed to create Blob body",
+                kind,
+                destination,
+            );
+        }
+        return;
+    }
+    // A small native body already in memory follows the existing Networking
+    // completion path without waiting for an unrelated FileReading task.
+    if let Some(bytes) = data.as_bytes() {
+        resolve_body_materialization(scope, resolver, bytes.to_vec(), kind, destination);
+        return;
+    }
+    let pending = v8::Global::new(scope, resolver);
+    let failure_kind = kind.clone_for_ready();
+    let failure_destination = destination.clone();
+    if !crate::blob::read::read_with_callback(scope, data, move |scope, result| {
+        let resolver = v8::Local::new(scope, pending);
+        match result {
+            Ok(bytes) => resolve_body_materialization(scope, resolver, bytes, kind, destination),
+            Err(error) => {
+                reject_body_materialization(scope, resolver, &error.to_string(), kind, destination)
+            }
+        }
+    }) {
+        reject_body_materialization(
+            scope,
+            resolver,
+            "Body read owner is closed",
+            failure_kind,
+            failure_destination,
+        );
+    }
 }
 
 fn reject_pending_body_materializations_with_reason<'s>(
@@ -2047,10 +2295,23 @@ fn resolve_body_materialization<'s>(
     task_destination: Option<BodyTaskDestination>,
 ) {
     if let Some(destination) = task_destination {
-        completion::queue_body_completion(scope, resolver, Ok(bytes), kind, destination);
+        if matches!(
+            kind,
+            PendingBodyMaterializationKind::ArrayBuffer(_)
+                | PendingBodyMaterializationKind::Bytes(_)
+        ) {
+            match body_materialization_value(scope, bytes, kind) {
+                Ok(value) => completion::queue_body_value(scope, resolver, value, destination),
+                Err(error) => {
+                    let _ = resolver.reject(scope, error);
+                }
+            }
+        } else {
+            completion::queue_body_completion(scope, resolver, Ok(bytes), kind, destination);
+        }
         return;
     }
-    match body_materialization_value(scope, &bytes, kind) {
+    match body_materialization_value(scope, bytes, kind) {
         Ok(value) => {
             let _ = resolver.resolve(scope, value);
         }
@@ -2062,20 +2323,20 @@ fn resolve_body_materialization<'s>(
 
 fn body_materialization_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     kind: PendingBodyMaterializationKind,
 ) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
     match kind {
         PendingBodyMaterializationKind::Text => {
             // Fetch decodes as UTF-8 while removing exactly one initial BOM,
             // independent of the body's MIME type or any UTF-16 byte marker.
-            let text = encoding_rs::UTF_8.decode_with_bom_removal(bytes).0;
+            let text = encoding_rs::UTF_8.decode_with_bom_removal(&bytes).0;
             v8_string(scope, &text)
                 .map(Into::into)
                 .ok_or_else(|| v8::undefined(scope).into())
         }
         PendingBodyMaterializationKind::Json => {
-            let text = encoding_rs::UTF_8.decode_with_bom_removal(bytes).0;
+            let text = encoding_rs::UTF_8.decode_with_bom_removal(&bytes).0;
             let Some(text) = v8_string(scope, &text) else {
                 return Err(v8::undefined(scope).into());
             };
@@ -2095,7 +2356,7 @@ fn body_materialization_value<'s>(
         }
         PendingBodyMaterializationKind::Blob { headers } => {
             let mime_type = body_blob_type(scope, headers);
-            blob::build_blob_object(scope, bytes.to_vec(), mime_type)
+            blob::build_blob_object(scope, bytes, mime_type)
                 .map(Into::into)
                 .ok_or_else(|| v8::undefined(scope).into())
         }
@@ -2104,7 +2365,7 @@ fn body_materialization_value<'s>(
             let multipart_boundary = multipart_form_data_boundary(&content_type);
             if let Some(boundary) = multipart_boundary.as_deref() {
                 crate::context_bootstrap::form_data_object_from_multipart_bytes(
-                    scope, bytes, boundary,
+                    scope, &bytes, boundary,
                 )
                 .ok_or_else(|| {
                     v8_string(scope, "Failed to materialize response body")
@@ -2112,7 +2373,7 @@ fn body_materialization_value<'s>(
                         .unwrap_or_else(|| v8::undefined(scope).into())
                 })
             } else if is_form_urlencoded_mime(&content_type) {
-                crate::context_bootstrap::form_data_object_from_urlencoded_bytes(scope, bytes)
+                crate::context_bootstrap::form_data_object_from_urlencoded_bytes(scope, &bytes)
                     .ok_or_else(|| {
                         v8_string(scope, "Failed to materialize response body")
                             .map(|message| v8::Exception::type_error(scope, message))
@@ -2169,17 +2430,18 @@ fn body_mime_type(
 
 fn binary_body_materialization_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     realm: v8::Global<v8::Context>,
     as_uint8_array: bool,
 ) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
     let realm = v8::Local::new(scope, realm);
     let value = {
         let scope = &mut v8::ContextScope::new(scope, realm);
-        blob::array_buffer_from_bytes(scope, bytes.to_vec())
+        let len = bytes.len();
+        blob::array_buffer_from_bytes(scope, bytes)
             .and_then(|buffer| {
                 if as_uint8_array {
-                    v8::Uint8Array::new(scope, buffer, 0, bytes.len()).map(Into::into)
+                    v8::Uint8Array::new(scope, buffer, 0, len).map(Into::into)
                 } else {
                     Some(v8::Local::<v8::Value>::from(buffer))
                 }
@@ -2308,7 +2570,15 @@ fn pending_body_source_cancel_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let mut cancel_promise = None;
     if let Some(id) = registry_body_source_id(scope, args.this()) {
+        if let Some(Some(tee)) = with_pending_body_state(scope, id, |_, state| state.tee.take())
+            && let Some(resolver) = v8::PromiseResolver::new(scope)
+        {
+            cancel_promise = Some(resolver.get_promise(scope));
+            let resolver = PendingPromiseResolver::new(scope, resolver);
+            CaptureTee::cancel(&tee, scope, vec![resolver]);
+        }
         if let Some(host) = context_host_mut(scope) {
             if let Some(root_id) = cancel_pending_network_body_source_in_maps(
                 scope,
@@ -2330,7 +2600,11 @@ fn pending_body_source_cancel_callback<'s>(
         }
     }
     mark_registry_body_source_used(scope, args.this());
-    rv.set_undefined();
+    if let Some(promise) = cancel_promise {
+        rv.set(promise.into());
+    } else {
+        rv.set_undefined();
+    }
 }
 
 fn mark_registry_body_source_used<'s>(
@@ -2370,48 +2644,31 @@ mod tests {
 
     #[test]
     fn network_body_source_file_read_errors_are_not_silent_empty_bodies() {
-        let id = new_network_body_source_id();
-        let missing_path = std::env::temp_dir().join(format!(
-            "moli-missing-network-body-source-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&missing_path);
-        NETWORK_BODY_SOURCES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .insert(
-                id,
-                NetworkBodySourceState::File {
-                    path: missing_path,
-                    file: None,
-                    offset: 0,
-                    len: 5,
-                },
-            );
-
+        let pool = moli_disk_pool::DiskPool::new(None).unwrap();
+        let mut writer = moli_file_api::body_data::BodyDataWriter::new(1, Some(pool.clone()));
+        writer.try_append(b"corrupt").unwrap();
+        let body = writer.finish();
+        pool.truncate_file_for_test(0).unwrap();
+        let register = || {
+            let id = new_network_body_source_id();
+            NETWORK_BODY_SOURCES
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .insert(
+                    id,
+                    NetworkBodySourceState {
+                        body: body.clone(),
+                        offset: 0,
+                    },
+                );
+            id
+        };
+        let id = register();
         assert!(try_clone_remaining_network_body_bytes(id).is_err());
         assert!(try_take_next_network_body_chunk(id).is_err());
         assert!(!network_body_source_has_remaining(id));
 
-        let id = new_network_body_source_id();
-        let missing_path = std::env::temp_dir().join(format!(
-            "moli-missing-network-body-source-take-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&missing_path);
-        NETWORK_BODY_SOURCES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .insert(
-                id,
-                NetworkBodySourceState::File {
-                    path: missing_path,
-                    file: None,
-                    offset: 0,
-                    len: 5,
-                },
-            );
-
+        let id = register();
         assert!(try_take_remaining_network_body_bytes(id).is_err());
         assert!(!network_body_source_has_remaining(id));
     }

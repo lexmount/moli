@@ -746,7 +746,7 @@ fn response_clone_callback<'s>(
     let clone = clone_response_surface(scope, response);
     if response_slot_number(scope, response, RESPONSE_STATUS_SLOT) == Some(0.0) {
         clone_filtered_response_internal_body_source(scope, response, clone);
-    } else {
+    } else if !body_source::clone_captured_response_body(scope, response, clone) {
         match clone_response_readable_stream_body(scope, response) {
             Ok(Some(body)) => set_response_slot_value(scope, clone, RESPONSE_BODY_SLOT, body),
             Ok(None) => {}
