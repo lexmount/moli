@@ -40,7 +40,7 @@ fn failed_bucket_creation_rolls_back_identity_and_allocator() -> Result<()> {
     assert!(registry.open_bucket("owner", "new").is_err());
     assert!(registry.bucket_id("owner", "new").is_none());
     assert!(registry.keys("owner").is_empty());
-    assert!(registry.active.is_empty());
+    assert!(registry.storage_service.active_buckets.lock().is_empty());
 
     registry
         .database
@@ -51,7 +51,12 @@ fn failed_bucket_creation_rolls_back_identity_and_allocator() -> Result<()> {
     drop(store);
     let reopened = root.open();
     assert!(
-        reopened.lock().active.is_empty(),
+        reopened
+            .lock()
+            .storage_service
+            .active_buckets
+            .lock()
+            .is_empty(),
         "cold metadata must stay in SQLite"
     );
     assert_eq!(reopened.lock().bucket_identity("owner", "new"), Some(first));
@@ -120,61 +125,57 @@ fn failed_updates_and_cleanup_keep_the_committed_bucket_state() -> Result<()> {
 }
 
 #[test]
-fn metadata_updates_preserve_cache_payloads_and_handle_identity() {
+fn metadata_updates_preserve_cache_payloads_and_handle_identity() -> Result<()> {
     let root = Root::new("cache");
     let store = root.open();
-    let identity = store.lock().open_bucket("owner", "kept").unwrap();
-    let cache_id = store
-        .lock()
-        .open_cache_handle_for_identity(&identity, "assets")
-        .unwrap()
-        .unwrap();
     let mut registry = store.lock();
-    let metadata = registry.metadata_for_identity_mut(&identity).unwrap();
-    metadata.cache_storage.get_mut("assets").unwrap().insert(
-        "resource".into(),
-        StorageBucketCacheEntry {
-            usage_bytes: 1_048_576,
-            request: StorageBucketCachedRequest::default(),
-            response: StorageBucketCachedResponse {
-                head: moli_fetch_types::FetchResponseHead {
-                    metadata: moli_fetch_types::FetchResponseMetadata {
-                        response_type: moli_fetch_types::FetchResponseType::Default,
-                        timing_allow_passed: true,
-                        url_list: vec![
-                            "https://a.test/resource"
-                                .parse()
-                                .expect("valid response URL"),
-                        ],
-                        redirected: false,
-                    },
-                    status: 200,
-                    status_text: "OK".into(),
-                    headers: vec![],
-                },
-                body: vec![17; 1_048_576],
-            },
-            insertion_order: 0,
+    let identity = registry.open_bucket("owner", "kept")?;
+    let request_url = "https://a.test/resource";
+    let response = StorageBucketCachedResponse {
+        head: moli_fetch_types::FetchResponseHead {
+            metadata: moli_fetch_types::FetchResponseMetadata::default(),
+            status: 200,
+            status_text: "OK".to_owned(),
+            headers: Vec::new(),
         },
-    );
-    let pointer = metadata.cache_storage["assets"]["resource"]
-        .response
-        .body
-        .as_ptr();
-    registry
-        .set_bucket_expires_for_identity(&identity, Some(123.0))
+        body: vec![17; 1_048_576],
+    };
+    registry.put_cache_entry_for_identity(
+        &identity,
+        "assets",
+        request_url,
+        response.clone(),
+        1_048_576,
+        0,
+    )?;
+    let cache_id = registry
+        .database
+        .cache_named(identity.bucket_id(), "assets")?
         .unwrap();
-    let metadata = registry.metadata_for_identity(&identity).unwrap();
-    assert_eq!(metadata.cache_instance_ids["assets"], cache_id);
+    let read_identity = |registry: &StorageBucketRegistry| -> Result<_> {
+        let entries = cache::select_entries(registry, cache_id, None, 1)?;
+        Ok(entries.first().map(|entry| entry.body))
+    };
+    let body_before = read_identity(&registry)?;
+    assert!(body_before.is_some());
+    registry.set_bucket_expires_for_identity(
+        &identity,
+        Some(storage_bucket_current_unix_ms() + 60_000.0),
+    )?;
     assert_eq!(
-        metadata.cache_storage["assets"]["resource"]
-            .response
-            .body
-            .as_ptr(),
-        pointer
+        registry
+            .database
+            .cache_named(identity.bucket_id(), "assets")?,
+        Some(cache_id)
+    );
+    assert_eq!(read_identity(&registry)?, body_before);
+    assert_eq!(
+        registry.match_cache_entry_for_identity(&identity, "assets", request_url),
+        Some(Some(response))
     );
     assert_eq!(
         registry.cache_usage_for_identity(&identity),
         Some(1_048_576)
     );
+    Ok(())
 }

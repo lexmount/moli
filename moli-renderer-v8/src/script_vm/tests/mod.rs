@@ -1218,7 +1218,10 @@ impl StoragePageTaskExecutorTestWaitExt for crate::runtime::PageVmTaskExecutorTe
                 {
                     continue;
                 }
-                if self.has_pending_opfs_tasks() || self.has_in_flight_indexed_db_tasks_for_test()? {
+                if self.has_pending_opfs_tasks()
+                    || self._context_host.borrow().has_pending_file_reading_tasks()
+                    || self.has_in_flight_indexed_db_tasks_for_test()?
+                {
                     let arrived = tokio::time::timeout(
                         std::time::Duration::from_secs(5),
                         self.wait_for_task_executor_work_arrival(),

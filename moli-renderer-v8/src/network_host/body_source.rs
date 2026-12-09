@@ -671,6 +671,18 @@ fn set_filtered_response_internal_body_source_and_stream_object<'s>(
     set_filtered_response_internal_body_stream_object(scope, object, stream);
 }
 
+pub(in crate::network_host) fn set_filtered_response_internal_body_from_blob<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    response: v8::Local<'s, v8::Object>,
+    blob: v8::Local<'s, v8::Object>,
+    stream: v8::Local<'s, v8::Object>,
+) {
+    let source = BlobNetworkBodySourceDeclaration::new(BODY_SOURCE_KIND_BLOB, blob)
+        .bind(scope)
+        .expect("Blob body source declaration should bind");
+    set_filtered_response_internal_body_source_and_stream_object(scope, response, source, stream);
+}
+
 pub(in crate::network_host) fn set_filtered_response_internal_body_from_response_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -679,15 +691,6 @@ pub(in crate::network_host) fn set_filtered_response_internal_body_from_response
     let bytes = body
         .try_into_materialized_bytes()
         .expect("fetch Response body should remain materialized at the V8 boundary");
-    let source = network_body_source_object_from_bytes(scope, Some(object), bytes);
-    set_filtered_response_internal_body_source_object(scope, object, source);
-}
-
-pub(in crate::network_host) fn set_filtered_response_internal_body_from_bytes<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    bytes: Vec<u8>,
-) {
     let source = network_body_source_object_from_bytes(scope, Some(object), bytes);
     set_filtered_response_internal_body_source_object(scope, object, source);
 }
@@ -1648,6 +1651,28 @@ fn readable_body_stream_from_object<'s>(
     }
     let value = object.get(scope, v8str(scope, REQUEST_BODY_SLOT).into())?;
     readable_body_stream_from_value(scope, value)
+}
+
+pub(in crate::network_host) fn forward_response_body_chunks<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    response: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
+    admission: v8::Local<'s, v8::Promise>,
+) -> NetworkBodyConsumption<'s> {
+    set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
+    let stream = readable_body_stream_from_object(scope, response)
+        .or_else(|| filtered_response_internal_body_stream_from_object(scope, response))
+        .or_else(|| {
+            let source = filtered_response_internal_body_source_from_object(scope, response)?;
+            registry_body_source_id(scope, source)?;
+            Some(new_readable_stream_from_source(scope, source))
+        });
+    if let Some(stream) = stream {
+        return stream_consumer::forward_readable_body_chunks(
+            scope, response, stream, owner, admission,
+        );
+    }
+    NetworkBodyConsumption::Ready(v8::undefined(scope).into())
 }
 
 fn readable_body_stream_from_value<'s>(

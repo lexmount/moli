@@ -636,7 +636,7 @@ fn console_does_not_invoke_error_prepare_stack_trace() {
 }
 #[test]
 fn navigator_plain_object_promises_preserve_expected_shapes() {
-    let mut vm = new_storage_test_vm("https://example.com/");
+    let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
 
     vm.eval(
         r#"
@@ -684,7 +684,7 @@ fn navigator_plain_object_promises_preserve_expected_shapes() {
     .expect("navigator plain object promise probes should evaluate");
 
     let result = vm
-        .eval("JSON.stringify(globalThis.__navigatorPlainObjectProbe)")
+        .eval_after_selected_page_tasks("JSON.stringify(globalThis.__navigatorPlainObjectProbe)")
         .expect("navigator plain object promises should settle");
 
     assert_eq!(

@@ -12,6 +12,7 @@ use moli_storage_service::{
 
 #[derive(Debug)]
 pub(crate) enum OpfsTaskResult {
+    CacheStorage(Result<moli_storage_service::CacheStorageResult, String>),
     StorageBucket(moli_storage_service::SqlBucketOperationResult),
     CreateSyncAccessHandle {
         mode: String,

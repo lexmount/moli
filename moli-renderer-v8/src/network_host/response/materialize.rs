@@ -287,11 +287,11 @@ fn finish_fetch_response_object_with_body_stream<'s>(
 
 pub(crate) fn build_filtered_cached_response_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    metadata: FetchResponseMetadata,
-    body: Vec<u8>,
+    head: MaterializedResponseHead,
+    body: moli_file_api::BlobData,
 ) -> Option<v8::Local<'s, v8::Object>> {
     if !matches!(
-        metadata.response_type,
+        head.metadata.response_type,
         FetchResponseFilter::Opaque | FetchResponseFilter::OpaqueRedirect
     ) {
         return None;
@@ -299,17 +299,62 @@ pub(crate) fn build_filtered_cached_response_object<'s>(
     let obj = FetchResponseHeadDeclaration::new(0.0, false)
         .bind(scope)
         .ok()?;
-    set_response_metadata(scope, obj, &metadata);
+    set_response_metadata(scope, obj, &head.metadata);
     mark_response_object(scope, obj);
     let headers = filter_headers_for_guard(&[], HeadersGuard::Response);
     let headers_obj =
         build_headers_object_with_state(scope, &headers, HeadersGuard::Response, true);
     set_response_slot_value(scope, obj, RESPONSE_HEADERS_SLOT, headers_obj.into());
-    set_filtered_response_internal_body_from_bytes(scope, obj, body);
+    set_response_slot_value(
+        scope,
+        obj,
+        RESPONSE_INTERNAL_STATUS_SLOT,
+        v8::Number::new(scope, head.status as f64).into(),
+    );
+    set_response_slot_string(
+        scope,
+        obj,
+        RESPONSE_INTERNAL_STATUS_TEXT_SLOT,
+        &head.status_text,
+    );
+    let internal_headers = filter_headers_for_guard(
+        &moli_fetch::headers_to_byte_strings(&head.headers),
+        HeadersGuard::Response,
+    );
+    let internal_headers =
+        build_headers_object_with_state(scope, &internal_headers, HeadersGuard::Response, true);
+    set_response_slot_value(
+        scope,
+        obj,
+        RESPONSE_INTERNAL_HEADERS_SLOT,
+        internal_headers.into(),
+    );
+    let blob = crate::blob::build_blob_object_from_data(scope, body, String::new())?;
+    let stream = crate::blob::stream_blob(scope, blob)?;
+    set_filtered_response_internal_body_from_blob(scope, obj, blob, stream);
     FetchResponseBodyDeclaration::new(String::new(), v8::null(scope).into())
         .initialize(scope, obj)
         .ok()?;
     Some(obj)
+}
+
+pub(crate) fn stream_response_into_cache<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    response: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
+    admission: v8::Local<'s, v8::Promise>,
+) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
+    match crate::network_host::body_source::forward_response_body_chunks(
+        scope, response, owner, admission,
+    ) {
+        NetworkBodyConsumption::Pending(promise) => Ok(Some(promise)),
+        NetworkBodyConsumption::Ready(_) => Ok(None),
+        NetworkBodyConsumption::Rejected(reason) => Err(reason),
+        NetworkBodyConsumption::Failed => Err(v8::Exception::type_error(
+            scope,
+            v8str(scope, "Could not read the cache response body"),
+        )),
+    }
 }
 
 #[cfg(test)]

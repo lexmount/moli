@@ -2,10 +2,6 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CrashPoint {
-    CacheNextDurable,
-    CachePreviousDurable,
-    CacheCurrentDurable,
-    CachePreviousRemovedBeforeSync,
     BucketTombstoneDurable,
     BucketCleanupComplete,
     BucketTombstoneRemovedDurable,

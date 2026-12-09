@@ -666,7 +666,7 @@ fn navigator_permissions_query_reparses_permission_specific_descriptors() {
 }
 #[test]
 fn navigator_declared_objects_keep_brand_and_enumerable_members() {
-    let mut vm = new_storage_test_vm("https://navigator-declared-objects.test/");
+    let mut vm = new_storage_page_task_executor_test_vm("https://navigator-declared-objects.test/");
 
     vm.eval(
         r#"
@@ -732,7 +732,7 @@ fn navigator_declared_objects_keep_brand_and_enumerable_members() {
     .expect("navigator declared object probe should evaluate");
 
     let result = vm
-        .eval("JSON.stringify(globalThis.__navigatorDeclaredObjectProbe)")
+        .eval_after_selected_page_tasks("JSON.stringify(globalThis.__navigatorDeclaredObjectProbe)")
         .expect("navigator declared object promises should settle");
 
     assert_eq!(
@@ -945,7 +945,9 @@ fn navigator_runtime_subobjects_keep_declared_brand_and_methods() {
 }
 #[test]
 fn navigator_runtime_subobject_prototype_methods_are_declared_operations() {
-    let mut vm = new_storage_test_vm("https://navigator-subobject-prototype-methods.test/");
+    let mut vm = new_storage_page_task_executor_test_vm(
+        "https://navigator-subobject-prototype-methods.test/",
+    );
 
     vm.eval(
         r#"
@@ -1049,7 +1051,9 @@ fn navigator_runtime_subobject_prototype_methods_are_declared_operations() {
     .expect("navigator runtime subobject prototype method probe should evaluate");
 
     let result = vm
-        .eval("JSON.stringify(globalThis.__navigatorRuntimePrototypeProbe)")
+        .eval_after_selected_page_tasks(
+            "JSON.stringify(globalThis.__navigatorRuntimePrototypeProbe)",
+        )
         .expect("navigator runtime subobject prototype method promises should settle");
 
     assert_eq!(
