@@ -186,6 +186,28 @@ pub(crate) fn build_screen_document_layout<'host>(
     )
 }
 
+pub(crate) fn measure_positioned_text_offset_size(
+    runtime: &PageScriptHost,
+    root: DomHandle,
+    viewport: LayoutViewport,
+    retained: &RetainedLayoutWorld<DomHandle>,
+    services: &mut DocumentLayoutServices,
+) -> Option<moli_layout::LayoutSize> {
+    let document = runtime.document_handle();
+    let source = source_view::NativeLayoutSourceView::with_paint_resources(
+        runtime,
+        root,
+        style_resolver::layout_style_read_scope(runtime, document, viewport, None),
+        false,
+        None,
+    );
+    style_resolver::with_layout_styles(runtime, document, viewport, None, None, |styles| {
+        retained.measure_positioned_text_offset_size(&source, styles, services)
+    })
+    .ok()
+    .flatten()
+}
+
 fn build_document_layout_pass<'host>(
     runtime: &'host PageScriptHost,
     root: DomHandle,

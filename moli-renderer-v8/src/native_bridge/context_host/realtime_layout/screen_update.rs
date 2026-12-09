@@ -174,6 +174,55 @@ impl PageScriptHost {
         self.update_screen_layout(reason, None)
     }
 
+    pub(crate) fn measure_positioned_text_offset_size(
+        &self,
+        element: DomHandle,
+    ) -> Option<moli_layout::LayoutSize> {
+        let state = self.realtime_layout_state.as_ref()?;
+        let host = self.dom_host();
+        let document = self.document_handle();
+        if host.owner_document_handle(element) != Some(document)
+            || host.containing_shadow_root(element).is_some()
+            || !host.tracked_layout_changes_are_inline_style_only(document)
+            || !matches!(host.tracked_layout_targets(document)?.as_slice(), [(target, _)] if *target == element)
+        {
+            return None;
+        }
+        let _active = ActiveLayoutPass::enter(&self.layout_pass_active).ok()?;
+        let context = self.screen_layout_context(state).ok()?;
+        let inputs = self.screen_document_inputs(document, None, context.environment);
+        self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
+        if self
+            .style_engine
+            .screen_layout_style_targets(host, document)?
+            .iter()
+            .any(|&(target, _)| target != element)
+        {
+            return None;
+        }
+        let layout = self.document_layout_state.borrow();
+        let member = layout.latest_layout.member(document)?;
+        let old = member.revisions?;
+        if !inputs.revisions.permits_reuse()
+            || !inputs.matches_member(member, context.viewport, false)
+            || old.environment != inputs.revisions.environment
+            || old.stylesheets != inputs.revisions.stylesheets
+            || old.resources != inputs.revisions.resources
+        {
+            return None;
+        }
+        let retained = member.work.as_deref()?;
+        self.with_font_services(document, |services| {
+            crate::layout_renderer::measure_positioned_text_offset_size(
+                self,
+                element,
+                context.viewport,
+                retained,
+                services,
+            )
+        })
+    }
+
     pub(super) fn ensure_document_screen_layout(
         &self,
         document: DomHandle,

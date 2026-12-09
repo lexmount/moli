@@ -667,7 +667,10 @@ where
             .is_some_and(|table| is_table_root(world.boxes[table].kind)))
 }
 
-fn original_parent_uses_block_layout<N>(world: &LayoutWorld<N>, parent: LayoutBoxId) -> bool
+pub(crate) fn original_parent_uses_block_layout<N>(
+    world: &LayoutWorld<N>,
+    parent: LayoutBoxId,
+) -> bool
 where
     N: Copy + Debug + Eq + Hash,
 {

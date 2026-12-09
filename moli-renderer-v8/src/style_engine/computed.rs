@@ -857,7 +857,12 @@ fn record_screen_restyle<E: TElement>(
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
-            if child_hint.will_recascade_subtree()
+            // Text uses the parent's refreshed style during layout. Only
+            // styled descendants need their own recascade and validation.
+            if (child_hint.will_recascade_subtree()
+                && element
+                    .traversal_children()
+                    .any(|child| child.as_element().is_some()))
                 || old_primary.zip(new_primary).is_some_and(|(old, new)| {
                     old.flags.maybe_inherited() != new.flags.maybe_inherited()
                 })

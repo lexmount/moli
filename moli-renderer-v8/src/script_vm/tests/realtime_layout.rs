@@ -122,6 +122,74 @@ fn realtime_layout_writes_and_reads_in_one_call_share_only_current_inputs() {
 }
 
 #[test]
+fn realtime_positioned_text_offset_size_does_not_publish_document_layout() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin: 0 }
+            #spacer { height: 23.375px }
+            #sample { position: absolute; left: -5000.25px; font-size: 32px }
+            </style>
+            <div id=spacer></div>
+            <div><span id=sample>A label with several words</span></div>
+            <div id=following>Normal flow</div>"#,
+    );
+    let read = "JSON.stringify([sample.offsetWidth, sample.offsetHeight])";
+    let initial = vm.eval(read).unwrap();
+    let builds = vm.layout_pass_observability_for_test().1;
+    let sequence = r#"
+        function measureLabels(forceLayout) {
+            return JSON.stringify([
+                ['monospace', '72.25px'],
+                ['serif', '53.493px'],
+                ['sans-serif', '44.497px'],
+            ].map(([family, lineHeight]) => {
+                sample.style.fontFamily = family;
+                sample.style.lineHeight = lineHeight;
+                if (forceLayout) following.getBoundingClientRect();
+                return [sample.offsetWidth, sample.offsetHeight];
+            }));
+        }
+    "#;
+    vm.eval(sequence).unwrap();
+    let sizes = vm.eval("measureLabels(false)").unwrap();
+    let sizes: Vec<[i32; 2]> = serde_json::from_str(&sizes).unwrap();
+    let initial: [i32; 2] = serde_json::from_str(&initial).unwrap();
+    assert_ne!(sizes[0], initial);
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+
+    vm.eval("following.getBoundingClientRect()").unwrap();
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
+    assert_eq!(
+        serde_json::from_str::<[i32; 2]>(&vm.eval(read).unwrap()).unwrap(),
+        sizes[2]
+    );
+    let fresh_sizes = vm.eval("measureLabels(true)").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<[i32; 2]>>(&fresh_sizes).unwrap(),
+        sizes
+    );
+}
+
+#[test]
+fn realtime_positioned_text_offset_size_observes_ancestor_selector_changes() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #wrapper:has(#sample[style]) { display: none }
+            #sample { position: absolute; left: -5000px }
+            </style>
+            <div id=wrapper><span id=sample>Text</span></div>"#,
+    );
+    assert_ne!(vm.eval("sample.offsetWidth").unwrap(), "0");
+    let builds = vm.layout_pass_observability_for_test().1;
+    assert_eq!(
+        vm.eval("sample.style.fontFamily='monospace';sample.offsetWidth")
+            .unwrap(),
+        "0"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
+}
+
+#[test]
 fn realtime_html_attribute_changes_reuse_native_inputs_and_respect_css_selectors() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>

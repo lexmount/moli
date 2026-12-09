@@ -17,9 +17,128 @@ use taffy::{
 };
 
 use crate::{
-    LayoutBoxId, LayoutDisplay, LayoutWorld, style::resolve_stylo_calc_value,
-    taffy_tree::MeasuredSizes,
+    DocumentLayoutServices, LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutDisplay,
+    LayoutElementCategory, LayoutError, LayoutNamespace, LayoutSize, LayoutSource,
+    LayoutStyleResolver, LayoutWorld, RetainedLayoutWorld, build_layout_world,
+    style::resolve_stylo_calc_value, taffy_tree::MeasuredSizes,
 };
+
+impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
+    /// Obtain the border-box size of a plain text box whose insets leave enough
+    /// room for its max-content width even in a zero-width containing block.
+    ///
+    /// The caller has verified that only this box's inline styles are dirty.
+    /// Its static position comes from the published layout. The normal
+    /// document pass will publish geometry for the rest of the page.
+    pub fn measure_positioned_text_offset_size(
+        &self,
+        source: &impl LayoutSource<NodeId = N>,
+        styles: &mut impl LayoutStyleResolver<N>,
+        services: &mut DocumentLayoutServices,
+    ) -> Result<Option<LayoutSize>, LayoutError> {
+        let Some(id) = self.world.source_box(source.root()) else {
+            return Ok(None);
+        };
+        let old = &self.world.boxes[id];
+        let Some(left) = positioned_text_left(&self.world, old) else {
+            return Ok(None);
+        };
+        if old.layout_parent.is_some()
+            || self.world.is_viewport_defining_body(id)
+            || !self.world.viewport_layout.children.contains(&id)
+            || old.inline_context_owner.is_some()
+            || self.world.boxes[self.world.root].style.direction()
+                != crate::style::InlineDirection::Ltr
+            || !old.parent.is_some_and(|parent| {
+                super::taffy_tree::original_parent_uses_block_layout(&self.world, parent)
+                    && self.world.boxes[parent]
+                        .style
+                        .uses_horizontal_writing_mode()
+            })
+            || old.unrounded_layout.size.width >= -left
+        {
+            return Ok(None);
+        }
+
+        let mut world = build_layout_world(source, styles)?;
+        let root = world.root;
+        if positioned_text_left(&world, &world.boxes[root]) != Some(left) {
+            return Ok(None);
+        }
+        world.environment = self.world.environment;
+        world.boxes[root].prepare_element_overflow();
+        crate::inline::prepare_inline_contexts(&mut world, services);
+        let prepared = crate::taffy_tree::prepare_world_layout(&mut world, self.viewport, false)?;
+        crate::taffy_tree::compute_full_numeric_layout(&mut world, self.viewport, &prepared);
+
+        let layout = &mut world.boxes[root].unrounded_layout;
+        if !layout.size.width.is_finite()
+            || !layout.size.height.is_finite()
+            || layout.size.width >= -left
+        {
+            return Ok(None);
+        }
+        // The text stays left of the initial containing block and therefore
+        // does not change the outside layout. Keep the published static
+        // position for the same cumulative edge rounding as a document pass.
+        layout.location = old.unrounded_layout.location;
+        taffy::round_layout_with_origin(
+            &mut world,
+            root.to_taffy(),
+            self.world.viewport_layout.unrounded_layout.location,
+            crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL,
+        );
+        let size = world.boxes[root].final_layout.size;
+        Ok(Some(LayoutSize::new(size.width, size.height)))
+    }
+}
+
+fn positioned_text_left<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    item: &LayoutBox<N>,
+) -> Option<f32> {
+    use taffy::{ExpandedLengthPercentageAuto, OofItemStyle};
+
+    let style = &item.style;
+    let numeric = style.numeric();
+    let inset = numeric.inset();
+    let ExpandedLengthPercentageAuto::Length(left) = inset.left.expand() else {
+        return None;
+    };
+    (left.is_finite()
+        && left < 0.0
+        && item.kind == LayoutBoxKind::PrincipalBlock
+        && item.element_semantics().is_some_and(|element| {
+            element.namespace == LayoutNamespace::Html
+                && element.category == LayoutElementCategory::Generic
+                && element.replaced.is_none()
+        })
+        && style.is_absolute_positioned()
+        && style.uses_horizontal_writing_mode()
+        && style.effective_zoom() == 1.0
+        && style.overflow_is_visible_along_both_axes()
+        && !style.has_deferred_intrinsic_sizing()
+        && numeric.aspect_ratio().is_none()
+        && item.size_query_axes().is_none()
+        && numeric.contain() == taffy::Contain::NONE
+        && numeric.align_self().is_none()
+        && numeric.justify_self().is_none()
+        && inset.right.is_auto()
+        && inset.top.is_auto()
+        && inset.bottom.is_auto()
+        && numeric.size() == Size::auto()
+        && numeric.min_size() == Size::auto()
+        && numeric.max_size() == Size::auto()
+        && numeric.padding() == taffy::Rect::zero()
+        && numeric.border() == taffy::Rect::zero()
+        && numeric.margin() == taffy::Rect::zero()
+        && !item.children.is_empty()
+        && item
+            .children
+            .iter()
+            .all(|&child| world.boxes[child].kind == LayoutBoxKind::Text))
+    .then_some(left)
+}
 
 impl<N> LayoutWorld<N>
 where
