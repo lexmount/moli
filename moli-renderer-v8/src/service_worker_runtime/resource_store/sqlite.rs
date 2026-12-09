@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fmt, fs,
     io::BufReader,
     sync::{
         Arc,
@@ -72,14 +72,30 @@ struct StoredVersion {
 }
 
 #[derive(Clone)]
-pub(in super::super) struct SqlResourceStore {
-    connection: Arc<Mutex<Option<Connection>>>,
-    next_version_id: Arc<AtomicU64>,
+pub struct ServiceWorkerResourceStore {
+    database: Arc<ResourceDatabase>,
     runtime: RuntimeHandle,
-    path: Option<PathBuf>,
 }
 
-impl SqlResourceStore {
+struct ResourceDatabase {
+    connection: parking_lot::Mutex<Option<Connection>>,
+    next_version_id: AtomicU64,
+    path: Option<PathBuf>,
+    #[cfg(test)]
+    revision: AtomicU64,
+    #[cfg(test)]
+    fail_next_persist: std::sync::atomic::AtomicBool,
+}
+
+impl fmt::Debug for ServiceWorkerResourceStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServiceWorkerResourceStore")
+            .field("path", &self.database.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServiceWorkerResourceStore {
     pub(super) fn open(
         path: Option<PathBuf>,
         legacy: Option<PathBuf>,
@@ -113,19 +129,24 @@ impl SqlResourceStore {
                 .await
         })???;
         Ok(Self {
-            connection: Arc::new(Mutex::new(Some(connection))),
-            next_version_id: Arc::new(AtomicU64::new(next_version_id)),
+            database: Arc::new(ResourceDatabase {
+                connection: parking_lot::Mutex::new(Some(connection)),
+                next_version_id: AtomicU64::new(next_version_id),
+                path,
+                #[cfg(test)]
+                revision: AtomicU64::new(0),
+                #[cfg(test)]
+                fail_next_persist: Default::default(),
+            }),
             runtime,
-            path,
         })
     }
 
-    pub(super) fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
-    }
-
     pub(in super::super) fn next_version_id(&self) -> ServiceWorkerVersionId {
-        let id = self.next_version_id.fetch_add(1, Ordering::Relaxed);
+        let id = self
+            .database
+            .next_version_id
+            .fetch_add(1, Ordering::Relaxed);
         assert!(
             id <= i64::MAX as u64,
             "Service Worker version IDs exhausted"
@@ -144,7 +165,7 @@ impl SqlResourceStore {
     }
 
     fn with_connection<T>(&self, query: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        let mut connection = self.connection.lock();
+        let mut connection = self.database.connection.lock();
         query(
             connection
                 .as_mut()
@@ -152,13 +173,13 @@ impl SqlResourceStore {
         )
     }
 
-    pub(super) fn close(&self) -> Result<()> {
-        let connection = self.connection.clone();
+    pub fn close(&self) -> Result<()> {
+        let database = self.database.clone();
         let runtime = self.runtime.clone();
         self.runtime.wait(async move {
             runtime
                 .blocking(move || -> Result<()> {
-                    if let Some(connection) = connection.lock().take() {
+                    if let Some(connection) = database.connection.lock().take() {
                         connection.close().map_err(|(_, error)| error)?;
                     }
                     Ok(())
@@ -167,24 +188,69 @@ impl SqlResourceStore {
         })??
     }
 
-    pub(super) fn store_registration(
+    fn mutate(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        #[cfg(test)]
+        let database = self.database.clone();
+        self.query(move |connection| {
+            #[cfg(test)]
+            ensure!(
+                !database.fail_next_persist.swap(false, Ordering::Relaxed),
+                "injected Service Worker persistence failure"
+            );
+            operation(connection)?;
+            #[cfg(test)]
+            database.revision.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    pub(in super::super) fn store_registration(
         &self,
         registration: ServiceWorkerStoredRegistration,
     ) -> Result<()> {
-        let version_id = registration.version_id.as_u64();
-        self.query(move |connection| {
+        let database = self.database.clone();
+        self.mutate(move |connection| {
             let tx = connection.transaction()?;
             write_registration(&tx, &registration)?;
             tx.commit()?;
+            database
+                .next_version_id
+                .fetch_max(registration.version_id.as_u64() + 1, Ordering::Relaxed);
+            registration.main_script_resource.release_staged_body();
+            for resource in registration.imported_script_resources.values() {
+                resource.release_staged_body();
+            }
             Ok(())
-        })?;
-        self.next_version_id
-            .fetch_max(version_id + 1, Ordering::Relaxed);
-        Ok(())
+        })
     }
 
-    pub(super) fn delete_registration(&self, key: ServiceWorkerRegistrationKey) -> Result<()> {
-        self.query(move |connection| {
+    pub(in super::super) fn update_registration_options(
+        &self,
+        key: ServiceWorkerRegistrationKey,
+        update_via_cache: ServiceWorkerUpdateViaCache,
+        preload: &ServiceWorkerNavigationPreloadState,
+        last_update_check_time_ms: Option<u64>,
+    ) -> Result<()> {
+        let options =
+            encode_registration_options(update_via_cache, preload, last_update_check_time_ms)?;
+        self.mutate(move |connection| {
+            connection.execute(
+                "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2",
+                params![key.storage_key, key.scope_url.as_str(), options],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(in super::super) fn delete_registration(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+    ) -> Result<()> {
+        let key = key.clone();
+        self.mutate(move |connection| {
             connection.execute(
                 "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2",
                 params![key.storage_key, key.scope_url.as_str()],
@@ -193,8 +259,11 @@ impl SqlResourceStore {
         })
     }
 
-    pub(super) fn retire_version(&self, version_id: ServiceWorkerVersionId) -> Result<()> {
-        self.query(move |connection| {
+    pub(in super::super) fn retire_version(
+        &self,
+        version_id: ServiceWorkerVersionId,
+    ) -> Result<()> {
+        self.mutate(move |connection| {
             connection.execute(
                 "DELETE FROM versions WHERE version_id=?1 AND slot IS NULL",
                 [i64::try_from(version_id.as_u64())?],
@@ -203,7 +272,74 @@ impl SqlResourceStore {
         })
     }
 
-    pub(super) fn registrations_for(
+    #[cfg(test)]
+    pub(in super::super) fn fail_next_persist_for_test(&self) {
+        self.database
+            .fail_next_persist
+            .store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn revision(&self) -> u64 {
+        self.database.revision.load(Ordering::Relaxed)
+    }
+
+    pub(in super::super) fn versions_for_key(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+    ) -> Vec<ServiceWorkerStoredRegistration> {
+        self.registrations_for(
+            Some(key.storage_key.clone()),
+            Some(key.scope_url.clone()),
+            true,
+        )
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not restore Service Worker registration");
+            Vec::new()
+        })
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn registration_for_key(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+    ) -> Option<ServiceWorkerStoredRegistration> {
+        self.versions_for_key(key).into_iter().next()
+    }
+
+    pub(in super::super) fn registrations_for_context(
+        &self,
+        storage_key: &str,
+        matching: Option<&Url>,
+    ) -> Vec<ServiceWorkerStoredRegistration> {
+        self.registrations_for(Some(storage_key.to_owned()), matching.cloned(), false)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not restore Service Worker registrations");
+                Vec::new()
+            })
+    }
+
+    pub(in super::super) fn registrations_for_scope(
+        &self,
+        scope_url: &Url,
+    ) -> Vec<ServiceWorkerStoredRegistration> {
+        self.registrations_for(None, Some(scope_url.clone()), true)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not restore Service Worker scope");
+                Vec::new()
+            })
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn registrations(&self) -> Vec<ServiceWorkerStoredRegistration> {
+        self.registrations_for(None, None, false).unwrap()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.is_empty_query().unwrap_or(false)
+    }
+
+    fn registrations_for(
         &self,
         storage_key: Option<String>,
         scope: Option<Url>,
@@ -243,7 +379,7 @@ impl SqlResourceStore {
         })
     }
 
-    pub(super) fn is_empty(&self) -> Result<bool> {
+    fn is_empty_query(&self) -> Result<bool> {
         self.query(|connection| {
             Ok(connection.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM registrations)",
@@ -254,12 +390,13 @@ impl SqlResourceStore {
     }
 
     #[cfg(test)]
-    pub(super) fn count(&self) -> Result<usize> {
+    pub(in super::super) fn registration_count(&self) -> usize {
         self.query(|connection| {
             let count: i64 =
                 connection.query_row("SELECT count(*) FROM registrations", [], |row| row.get(0))?;
             Ok(usize::try_from(count)?)
         })
+        .unwrap()
     }
 
     pub(in super::super) fn read_installed_source(
@@ -393,6 +530,18 @@ fn next_version_id(connection: &Connection) -> Result<u64> {
     Ok(u64::try_from(largest)? + 1)
 }
 
+fn encode_registration_options(
+    update_via_cache: ServiceWorkerUpdateViaCache,
+    preload: &ServiceWorkerNavigationPreloadState,
+    last_update_check_time_ms: Option<u64>,
+) -> Result<String> {
+    Ok(serde_json::to_string(&RegistrationOptions {
+        update_via_cache: update_via_cache.as_str().to_owned(),
+        navigation_preload_state: Some(JsonNavigationPreloadState::from(preload)),
+        last_update_check_time_ms,
+    })?)
+}
+
 fn write_registration(
     connection: &Connection,
     registration: &ServiceWorkerStoredRegistration,
@@ -405,13 +554,11 @@ fn write_registration(
         ServiceWorkerVersionLifecycleState::Activated => "active",
         _ => anyhow::bail!("only installed Service Worker versions can be persisted"),
     };
-    let options = serde_json::to_string(&RegistrationOptions {
-        update_via_cache: registration.update_via_cache.as_str().to_owned(),
-        navigation_preload_state: Some(JsonNavigationPreloadState::from(
-            &registration.navigation_preload_state,
-        )),
-        last_update_check_time_ms: registration.last_update_check_time_ms,
-    })?;
+    let options = encode_registration_options(
+        registration.update_via_cache,
+        &registration.navigation_preload_state,
+        registration.last_update_check_time_ms,
+    )?;
     let version = serde_json::to_string(&StoredVersion {
         script_url: registration.script_url.to_string(),
         script_kind: worker_script_kind_to_store_str(registration.script_kind).to_owned(),

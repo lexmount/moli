@@ -391,7 +391,7 @@ impl StoragePartitionState {
         let local = self.local_storage_database.close();
         let buckets = self.storage_bucket_store.lock().close();
         let session = self.session_storage.close();
-        let workers = self.service_worker_resource_store.lock().close();
+        let workers = self.service_worker_resource_store.close();
         let runtime = self
             .sqlite_runtime
             .lock()

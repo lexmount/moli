@@ -39,7 +39,6 @@ impl ServiceWorkerRuntimeService {
         let stored = self
             .inner
             .resource_store
-            .lock()
             .versions_for_key(&registration_key);
         let launch_config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job);
         self.restore_stored_registration_locked(state, stored, launch_config)
@@ -54,7 +53,6 @@ impl ServiceWorkerRuntimeService {
         let stored = self
             .inner
             .resource_store
-            .lock()
             .registrations_for_context(storage_key, Some(document_url));
         self.restore_loaded_registrations(state, document_url, stored)
     }
@@ -68,7 +66,6 @@ impl ServiceWorkerRuntimeService {
         let stored = self
             .inner
             .resource_store
-            .lock()
             .registrations_for_context(storage_key, None);
         self.restore_loaded_registrations(state, document_url, stored);
     }
@@ -78,11 +75,7 @@ impl ServiceWorkerRuntimeService {
         state: &mut ServiceWorkerRuntimeState,
         scope_url: &Url,
     ) {
-        let stored = self
-            .inner
-            .resource_store
-            .lock()
-            .registrations_for_scope(scope_url);
+        let stored = self.inner.resource_store.registrations_for_scope(scope_url);
         self.restore_loaded_registrations(state, scope_url, stored);
     }
 
@@ -148,7 +141,7 @@ impl ServiceWorkerRuntimeService {
             return Ok(None);
         };
         self.inner
-            .installed_script_store
+            .resource_store
             .read_installed_source(lookup)
             .map_err(|error| error.to_string())
     }
@@ -161,7 +154,7 @@ impl ServiceWorkerRuntimeService {
     ) -> Result<(), String> {
         let service = self.clone();
         self.inner
-            .installed_script_store
+            .resource_store
             .enqueue_installed_source(
                 move || service.installed_script_lookup(version_id, &request_url),
                 move |result| complete(result.map_err(|error| error.to_string())),
@@ -290,7 +283,7 @@ impl ServiceWorkerRuntimeService {
         state: &ServiceWorkerRuntimeState,
     ) -> ServiceWorkerVersionId {
         loop {
-            let version_id = self.inner.installed_script_store.next_version_id();
+            let version_id = self.inner.resource_store.next_version_id();
             if !state.versions.contains_key(&version_id) {
                 return version_id;
             }
@@ -310,7 +303,6 @@ impl ServiceWorkerRuntimeService {
         };
         self.inner
             .resource_store
-            .lock()
             .store_registration(record)
             .map(|()| true)
             .map_err(registration_error_for_resource_store_failure)
@@ -320,14 +312,14 @@ impl ServiceWorkerRuntimeService {
         &self,
         key: &ServiceWorkerRegistrationKey,
     ) {
-        let _ = self.inner.resource_store.lock().delete_registration(key);
+        let _ = self.inner.resource_store.delete_registration(key);
     }
 
     pub(super) fn retire_waiting_version_resources_locked(
         &self,
         version_id: ServiceWorkerVersionId,
     ) {
-        if let Err(error) = self.inner.resource_store.lock().retire_version(version_id) {
+        if let Err(error) = self.inner.resource_store.retire_version(version_id) {
             tracing::warn!(%error, "could not reap retired Service Worker scripts");
         }
     }

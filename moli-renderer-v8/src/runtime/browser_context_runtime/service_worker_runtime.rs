@@ -172,7 +172,7 @@ impl LazyServiceWorkerRuntime {
         if let Some(service) = self.get() {
             return Some(service);
         }
-        if self.resource_store.lock().is_empty() {
+        if self.resource_store.is_empty() {
             return None;
         }
         Some(self.get_or_init())

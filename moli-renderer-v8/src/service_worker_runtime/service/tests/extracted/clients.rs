@@ -2578,7 +2578,6 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
     let script_url = url("https://example.test/app/worker.js");
     let wrong_script_url = url("https://example.test/app/wrong-worker.js");
     resource_store
-        .lock()
         .store_registration(ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(1),
             storage_key: "https://other-top-level.example".to_string(),
@@ -2596,7 +2595,6 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
         })
         .expect("wrong-key registration should store");
     resource_store
-        .lock()
         .store_registration(ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(2),
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&document_url),
@@ -2674,7 +2672,6 @@ fn client_observation_uses_explicit_partitioned_storage_key() {
         (second_storage_key.clone(), second_script_url.clone(), 12),
     ] {
         resource_store
-            .lock()
             .store_registration(ServiceWorkerStoredRegistration {
                 version_id: ServiceWorkerVersionId(check_time),
                 storage_key,
