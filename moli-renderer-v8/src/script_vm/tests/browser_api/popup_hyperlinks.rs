@@ -232,6 +232,42 @@ fn synthetic_clicks_match_pointer_identity_across_realms_and_adoption() {
     );
 }
 
+#[test]
+fn element_click_prevents_reentry_after_adoption() {
+    let mut vm = new_storage_html_test_vm("https://click-reentry.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement("iframe")).contentWindow;
+  const target = document.body.appendChild(document.createElement("div"));
+  const events = [];
+  let adopted = false;
+  target.addEventListener("click", () => {
+    events.push("target");
+    if (adopted) return;
+    adopted = true;
+
+    const clone = target.cloneNode();
+    clone.addEventListener("click", () => events.push("clone"));
+    clone.click();
+
+    child.document.adoptNode(target);
+    child.document.body.appendChild(target);
+    child.HTMLElement.prototype.click.call(target);
+    target.dispatchEvent(new Event("click"));
+  });
+  target.click();
+  target.click();
+  return events.join(",");
+})()
+"#,
+        )
+        .expect("click reentry probe should evaluate");
+
+    assert_eq!(result, "target,clone,target,target");
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn accesskey_clicks_use_the_focused_document_and_synthetic_pointer_identity() {

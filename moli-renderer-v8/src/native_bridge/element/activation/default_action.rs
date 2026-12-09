@@ -1027,27 +1027,40 @@ pub(crate) fn activate_handle_after_touch_release(
     )
 }
 
-pub(crate) fn activate_handle_via_synthetic_click(
-    scope: &mut v8::PinScope<'_, '_>,
+pub(crate) fn activate_handle_via_synthetic_click<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    x: f64,
-    y: f64,
-    button: i32,
-    buttons: i32,
+    target: v8::Local<'s, v8::Object>,
 ) -> RendererInputDispatchOutcome {
-    click_handle_internal(
+    if is_disabled_form_control(unsafe { &*runtime_ptr }, handle) {
+        return RendererInputDispatchOutcome::default();
+    }
+    // Main preserves the element's wrapper when adoption updates native handles.
+    // The marker follows that wrapper, including calls from its new realm.
+    let key = v8::Private::for_api(scope, Some(v8str(scope, "ElementClickInProgress")));
+    if target
+        .get_private(scope, key)
+        .is_some_and(|value| value.is_true())
+    {
+        return RendererInputDispatchOutcome::default();
+    }
+    let in_progress = v8::Boolean::new(scope, true);
+    let _ = target.set_private(scope, key, in_progress.into());
+    let outcome = click_handle_internal(
         scope,
         runtime_ptr,
         handle,
-        InputEventCoordinates::from_root(x, y),
-        button,
-        buttons,
+        InputEventCoordinates::from_root(0.0, 0.0),
+        0,
+        0,
         0,
         0,
         ClickEventSource::Script,
         ClickFocusBehavior::Preserve,
-    )
+    );
+    let _ = target.delete_private(scope, key);
+    outcome
 }
 
 pub(crate) fn perform_click_default_action_for_dispatched_event(
