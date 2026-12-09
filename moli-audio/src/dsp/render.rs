@@ -1,8 +1,11 @@
 use super::{
     Biquad, BufferSource, Compressor, ConstantSource, Delay, IirFilter, MAX_FFT_SIZE, Oscillator,
-    Param, Waveform, oscillator::WaveTables,
+    Param, WaveShaper, Waveform, oscillator::WaveTables,
 };
-use super::{biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState};
+use super::{
+    biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState,
+    wave_shaper::WaveShaperState,
+};
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
@@ -37,13 +40,13 @@ pub enum Processor {
     ChannelSplitter,
     Biquad(Box<Biquad>),
     Iir(Box<IirFilter>),
+    WaveShaper(Box<WaveShaper>),
     Compressor(Box<Compressor>),
     Delay(Box<Delay>),
     Gain(Box<Param>),
     StereoPanner(Box<Param>),
     Analyser,
     Destination,
-    WaveShaper(Box<super::WaveShaper>),
     Unsupported { generates_signal: bool },
 }
 
@@ -51,7 +54,11 @@ impl Processor {
     fn outputs_mono_when_inactive(&self) -> bool {
         matches!(
             self,
-            Self::Biquad(_) | Self::Iir(_) | Self::ChannelMerger(_) | Self::Gain(_)
+            Self::Biquad(_)
+                | Self::Iir(_)
+                | Self::WaveShaper(_)
+                | Self::ChannelMerger(_)
+                | Self::Gain(_)
         )
     }
 
@@ -59,9 +66,9 @@ impl Processor {
         match self {
             Self::Oscillator(_) | Self::ConstantSource(_) => true,
             Self::BufferSource(source) => source.generates_signal(),
-            Self::WaveShaper(shaper) => shaper.generates_signal(),
             Self::Biquad(filter) => filter.state.channels.has_tail(),
             Self::Iir(filter) => filter.state.has_tail(),
+            Self::WaveShaper(shaper) => shaper.generates_signal(),
             Self::Compressor(_) => active_until > frame,
             Self::Delay(delay) => delay.has_tail(frame),
             _ => false,
@@ -216,6 +223,7 @@ impl Node {
             Processor::Compressor(_) | Processor::StereoPanner(_) => Outputs::Bus(2),
             Processor::Biquad(filter) => Outputs::Bus(input.max(filter.state.channels.width())),
             Processor::Iir(filter) => Outputs::Bus(input.max(filter.state.width())),
+            Processor::WaveShaper(shaper) => Outputs::Bus(input.max(shaper.tail_width())),
             Processor::Delay(delay) => Outputs::Bus(input.max(delay.history_width())),
             _ => Outputs::Bus(input),
         };
@@ -277,6 +285,10 @@ enum NodeState {
         state: IirState,
         end: usize,
     },
+    WaveShaper {
+        state: WaveShaperState,
+        end: usize,
+    },
     Compressor {
         processor: Box<Compressor>,
         end: usize,
@@ -294,6 +306,7 @@ impl NodeState {
         match self {
             Self::Biquad { state, .. } => state.channels.retained_samples(),
             Self::Iir { state, .. } => state.retained_samples(),
+            Self::WaveShaper { state, .. } => state.storage_samples(0),
             Self::Compressor { .. } => 2 * Compressor::delay_frames(rate),
             Self::Delay(delay) => delay.retained_samples(),
             Self::Analyser { samples, .. } => samples.len(),
@@ -366,6 +379,11 @@ impl RenderSession {
                 }
                 (Processor::Iir(filter), NodeState::Iir { state, end }) if end == start => {
                     filter.state = state;
+                }
+                (Processor::WaveShaper(shaper), NodeState::WaveShaper { state, end })
+                    if end == start =>
+                {
+                    shaper.restore(state);
                 }
                 (
                     Processor::Compressor(compressor),
@@ -574,6 +592,7 @@ impl RenderSession {
                             input_active || filter.state.channels.has_tail()
                         }
                         Processor::Iir(filter) => input_active || filter.state.has_tail(),
+                        Processor::WaveShaper(shaper) => input_active || shaper.generates_signal(),
                         Processor::Compressor(compressor) => {
                             compressor.begin_quantum(start);
                             if input_active {
@@ -585,7 +604,6 @@ impl RenderSession {
                             param.begin_quantum(start);
                             input_active
                         }
-                        Processor::WaveShaper(shaper) => shaper.generates_signal() || input_active,
                         _ => input_active,
                     };
                     if track_activity && processing {
@@ -666,14 +684,14 @@ impl RenderSession {
                     Processor::Iir(filter) => {
                         filter.render(block_length, node.channels.speakers, buffer);
                     }
+                    Processor::WaveShaper(shaper) => {
+                        shaper.render(block_length, input_width, buffer)
+                    }
                     Processor::Compressor(compressor) => {
                         if let (1, [left, right]) = (input_width, &mut *buffer) {
                             right[..block_length].copy_from_slice(&left[..block_length]);
                         }
                         compressor.render(block_length, buffer, rate);
-                    }
-                    Processor::WaveShaper(shaper) => {
-                        shaper.render(block_length, input_width, buffer);
                     }
                     Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
                     Processor::StereoPanner(pan) => {
@@ -810,6 +828,12 @@ impl RenderSession {
                     state: filter.state,
                     end,
                 }),
+                Processor::WaveShaper(shaper) if shaper.tail_width() != 0 => {
+                    Some(NodeState::WaveShaper {
+                        state: shaper.state,
+                        end,
+                    })
+                }
                 Processor::Compressor(compressor) if active[index] => Some(NodeState::Compressor {
                     processor: compressor,
                     end,
@@ -885,6 +909,7 @@ fn prepare(
                 Processor::Delay(delay) => delay.retained_samples(),
                 Processor::Biquad(filter) => filter.state.channels.retained_samples(),
                 Processor::Iir(filter) => filter.state.retained_samples(),
+                Processor::WaveShaper(shaper) => shaper.storage_samples(0),
                 _ => 0,
             };
             storage_samples = storage_samples.saturating_add(retained);
@@ -897,13 +922,10 @@ fn prepare(
                 analysing = true;
                 progress.range.end.min(MAX_FFT_SIZE)
             }
-            Processor::WaveShaper(shaper) => {
-                work_per_frame = work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
-                shaper.storage_samples(output)
-            }
             Processor::Compressor(_) => output * Compressor::delay_frames(rate),
             Processor::Biquad(filter) => filter.state.channels.storage_samples(output),
             Processor::Iir(filter) => filter.state.storage_samples(output),
+            Processor::WaveShaper(shaper) => shaper.storage_samples(output),
             Processor::Delay(delay) => {
                 if plan.feedback[id] {
                     feedback_channels = feedback_channels.max(input);
@@ -936,6 +958,7 @@ fn prepare(
         let filter_work = match &node.processor {
             Processor::Biquad(_) => 4 + 10 * output,
             Processor::Iir(filter) => filter.work_per_channel().saturating_mul(output),
+            Processor::WaveShaper(shaper) => shaper.work_per_channel().saturating_mul(output),
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);

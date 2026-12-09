@@ -15,13 +15,13 @@ fn wave_shapers_use_native_curves_and_webidl_bindings() {
 }
 
 #[test]
-fn wave_shaper_renders_curve_processing_and_dc_output() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://wave-shaper-backend.test/");
-    vm.eval(&format!("({}).then(value => globalThis.__waveShaperBackendDone = value, error => globalThis.__waveShaperBackendDone = String(error));", include_str!("wave_shaper_backend_guards.js"))).unwrap();
+fn wave_shapers_render_dc_curves_and_oversampling_history() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://wave-shaper-rendering.test/");
+    vm.eval(&format!("({}).then(value => globalThis.__waveShaperRenderDone = value, error => globalThis.__waveShaperRenderDone = String(error));", include_str!("wave_shaper_rendering.js"))).unwrap();
     assert_eq!(
         vm.eval_after_selected_page_tasks("JSON.stringify(__nodeReplacementResults.failures)")
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__waveShaperBackendDone").unwrap(), "true");
+    assert_eq!(vm.eval("__waveShaperRenderDone").unwrap(), "true");
 }
