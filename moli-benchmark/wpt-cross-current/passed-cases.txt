@@ -5212,6 +5212,7 @@ editing/run/createlink-with-selecting-img.html
 editing/run/delete-list-items-in-table-cell.html
 editing/run/formatblock.html?5001-last
 editing/run/inserttext.html?1-1000
+editing/run/undo-redo-after-mutation.html
 editing/whitespaces/inserttext-at-end-of-block-when-br-always-block.html
 encoding-detection/es-maria-windows-1252.html
 encoding-detection/es-ordinal-windows-1252.html

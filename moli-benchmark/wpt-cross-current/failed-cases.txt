@@ -2268,7 +2268,6 @@ editing/run/superscript.html
 editing/run/underline.html?1-1000
 editing/run/underline.html?1001-2000
 editing/run/underline.html?2001-last
-editing/run/undo-redo-after-mutation.html
 editing/run/unlink.html
 encrypted-media/missing-sinf.html
 eventsource/dedicated-worker/eventsource-close.htm
