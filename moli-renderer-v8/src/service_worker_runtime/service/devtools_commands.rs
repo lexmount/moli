@@ -255,6 +255,7 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(crate) fn devtools_unregister_scope(&self, scope_url: &Url) -> Result<bool, String> {
+        self.restore_stored_registration_scope(&mut self.inner.state.lock(), scope_url);
         let start = self.start_unregistration_job(
             scope_url,
             ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
@@ -269,6 +270,7 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn devtools_start_worker_for_scope(&self, scope_url: &Url) -> Result<bool, String> {
         let launch = {
             let mut state = self.inner.state.lock();
+            self.restore_stored_registration_scope(&mut state, scope_url);
             let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
                 scope_url,
                 ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
@@ -366,6 +368,7 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn devtools_skip_waiting_for_scope(&self, scope_url: &Url) -> Result<bool, String> {
         let progress = {
             let mut state = self.inner.state.lock();
+            self.restore_stored_registration_scope(&mut state, scope_url);
             let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
                 scope_url,
                 ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
@@ -426,6 +429,7 @@ impl ServiceWorkerRuntimeService {
     ) -> Result<bool, String> {
         let progress = {
             let mut state = self.inner.state.lock();
+            self.restore_stored_registration_scope(&mut state, scope_url);
             let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
                 scope_url,
                 ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),

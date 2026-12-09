@@ -146,40 +146,65 @@ impl ServiceWorkerRuntimeService {
     ) {
         let current_url =
             service_worker_current_url_for_creation_url(client_url.unwrap_or(document_url));
-        let mut state = self.inner.state.lock();
-        self.restore_stored_registrations_for_document_url_locked(
-            &mut state,
-            &current_url,
-            storage_key,
-        );
-        let result = if client_url.is_some() {
-            let snapshot = matching_registration_snapshot_locked(&state, &current_url, storage_key);
-            ServiceWorkerRegistrationResult::Matching(
-                snapshot
-                    .map(|snapshot| state.export_registration(Arc::new(snapshot), Some(observer))),
-            )
-        } else {
-            let snapshots = registration_snapshots_for_storage_key_locked(&state, storage_key);
-            ServiceWorkerRegistrationResult::All(
-                snapshots
-                    .into_iter()
-                    .map(|snapshot| state.export_registration(Arc::new(snapshot), Some(observer)))
-                    .collect(),
-            )
+        let matching = client_url.is_some();
+        let storage_key = storage_key.to_owned();
+        let observer = observer.clone();
+        let service = self.clone();
+        let lookup = move || {
+            let mut state = service.inner.state.lock();
+            if matching {
+                service.restore_stored_registrations_for_document_url_locked(
+                    &mut state,
+                    &current_url,
+                    &storage_key,
+                );
+            } else {
+                service.restore_stored_registrations_in_context(
+                    &mut state,
+                    &current_url,
+                    &storage_key,
+                );
+            }
+            let result = if matching {
+                let snapshot =
+                    matching_registration_snapshot_locked(&state, &current_url, &storage_key);
+                ServiceWorkerRegistrationResult::Matching(
+                    snapshot.map(|snapshot| {
+                        state.export_registration(Arc::new(snapshot), Some(&observer))
+                    }),
+                )
+            } else {
+                let snapshots = registration_snapshots_for_storage_key_locked(&state, &storage_key);
+                ServiceWorkerRegistrationResult::All(
+                    snapshots
+                        .into_iter()
+                        .map(|snapshot| {
+                            state.export_registration(Arc::new(snapshot), Some(&observer))
+                        })
+                        .collect(),
+                )
+            };
+            let _ = completion_tx.send_service_worker_registration(
+                ServiceWorkerRegistrationCompletion {
+                    request_id,
+                    document_owner,
+                    result,
+                },
+            );
         };
-        let _ =
-            completion_tx.send_service_worker_registration(ServiceWorkerRegistrationCompletion {
-                request_id,
-                document_owner,
-                result,
-            });
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(lookup));
+        } else {
+            lookup();
+        }
     }
 
     pub(crate) fn navigation_preload_state_for_scope(
         &self,
         scope_url: &Url,
     ) -> Option<ServiceWorkerNavigationPreloadState> {
-        let state = self.inner.state.lock();
+        let mut state = self.inner.state.lock();
+        self.restore_stored_registration_scope(&mut state, scope_url);
         state
             .registrations
             .values()
@@ -215,6 +240,7 @@ impl ServiceWorkerRuntimeService {
         update: impl FnOnce(&mut ServiceWorkerNavigationPreloadState),
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         let mut state = self.inner.state.lock();
+        self.restore_stored_registration_scope(&mut state, scope_url);
         let Some(registration_id) = state
             .registrations
             .values()
@@ -307,7 +333,7 @@ impl ServiceWorkerRuntimeService {
     ) -> Vec<ServiceWorkerRegistrationSnapshot> {
         let current_document_url = service_worker_current_url_for_creation_url(document_url);
         let mut state = self.inner.state.lock();
-        self.restore_stored_registrations_for_document_url_locked(
+        self.restore_stored_registrations_in_context(
             &mut state,
             &current_document_url,
             storage_key,

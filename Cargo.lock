@@ -5774,6 +5774,7 @@ dependencies = [
  "png",
  "precomputed-hash",
  "read-fonts",
+ "rusqlite",
  "selectors",
  "serde",
  "serde_json",

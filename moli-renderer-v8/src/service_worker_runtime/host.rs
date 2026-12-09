@@ -30,6 +30,7 @@ use super::{
     run_owner::ServiceWorkerRunOwner,
     script_loading::{
         LoadedServiceWorkerScript, ServiceWorkerScriptResource, load_service_worker_script_source,
+        loaded_installed_script,
     },
     service::ServiceWorkerRuntimeService,
     version::{ServiceWorkerFetchHandlerType, ServiceWorkerVersionStartFailure},
@@ -103,7 +104,18 @@ impl RendererServiceWorkerHost {
             .spawn(move || {
                 let result = match preloaded_script {
                     Some(script) => Ok(script),
-                    None => load_service_worker_script_source(&params),
+                    None => service_for_task
+                        .load_installed_script_for_run(
+                            params.run_owner.version_id(),
+                            &params.script_url,
+                        )
+                        .and_then(|installed| {
+                            if let Some((resource, bytes)) = installed {
+                                Ok(loaded_installed_script(resource, bytes))
+                            } else {
+                                load_service_worker_script_source(&params)
+                            }
+                        }),
                 };
                 host_for_task.finish_loading(service_for_task, params, result);
             })

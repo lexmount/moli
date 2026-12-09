@@ -394,6 +394,7 @@ pub(crate) struct WorkerScriptResource {
     pub(crate) body_sha256: String,
     pub(crate) response_time_ms: u64,
     pub(crate) mime_type: Option<String>,
+    pub(crate) install_body: Option<bytes::Bytes>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -436,6 +437,7 @@ impl WorkerScriptResource {
             body_sha256,
             response_time_ms,
             mime_type,
+            install_body: None,
         }
     }
 

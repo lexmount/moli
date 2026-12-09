@@ -105,16 +105,44 @@ fn materialize_worker_import_source(
             })
         }
         "http" | "https" => {
-            let (loader, initiator_url, request_origin, referrer_policy, network_partition_key) = {
+            let (
+                loader,
+                initiator_url,
+                request_origin,
+                referrer_policy,
+                network_partition_key,
+                installed,
+            ) = {
                 let state = state.borrow();
+                let installed = match state.global_kind {
+                    WorkerGlobalKind::Service { version_id, .. } => state
+                        .service_worker_runtime
+                        .clone()
+                        .map(|runtime| (runtime, version_id)),
+                    _ => None,
+                };
                 (
                     state.loader.clone(),
                     state.current_script_url.clone(),
                     state.request_origin(),
                     state.referrer_policy.clone(),
                     state.network_partition_key.clone(),
+                    installed,
                 )
             };
+            if let Some((runtime, version)) = &installed
+                && let Some((resource, bytes)) = runtime
+                    .load_installed_script_for_run(*version, script_url)
+                    .map_err(WorkerImportScriptError::network)?
+            {
+                let (head, source) = resource.into_installed_response(bytes).into_text_parts();
+                return Ok(WorkerImportScriptSource {
+                    final_url: head.final_url,
+                    source,
+                    muted_errors: false,
+                    resource: None,
+                });
+            }
             fetch_worker_import_source_blocking(
                 loader,
                 script_url.clone(),
@@ -122,6 +150,7 @@ fn materialize_worker_import_source(
                 request_origin,
                 referrer_policy,
                 network_partition_key,
+                installed.is_some(),
             )
             .inspect(|source| {
                 if let Some(resource) = source.resource.clone() {
@@ -157,6 +186,7 @@ pub(super) fn fetch_worker_import_source_blocking(
     request_origin: moli_url::WebOrigin,
     referrer_policy: Option<String>,
     network_partition_key: Option<String>,
+    retain_install_source: bool,
 ) -> Result<WorkerImportScriptSource, String> {
     let request_url = script_url.clone();
     let mut request = moli_fetch::Request::new("GET", script_url.as_str(), None, vec![])
@@ -213,12 +243,15 @@ pub(super) fn fetch_worker_import_source_blocking(
         ));
     }
     let (head, body, body_bytes) = response.into_parts();
-    let resource = crate::worker::WorkerScriptResource::from_response_parts(
+    let mut resource = crate::worker::WorkerScriptResource::from_response_parts(
         request_url,
         &head,
         &body_bytes,
         response_time_ms,
     );
+    if retain_install_source {
+        resource.install_body = Some(body_bytes.into());
+    }
     Ok(WorkerImportScriptSource {
         final_url: head.final_url,
         source: body,

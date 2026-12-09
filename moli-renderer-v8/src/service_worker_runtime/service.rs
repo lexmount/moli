@@ -343,7 +343,7 @@ pub(crate) fn new_service_worker_runtime_service_with_resource_store_and_browser
     browser_context_runtime_id: crate::runtime::RendererBrowserContextRuntimeId,
     output_transport: crate::runtime::RendererOutputTransportSenderSlot,
 ) -> ServiceWorkerRuntimeService {
-    let service = ServiceWorkerRuntimeService {
+    ServiceWorkerRuntimeService {
         inner: Arc::new(ServiceWorkerRuntimeInner::new(
             SERVICE_WORKER_DEFAULT_IDLE_DELAY_MS,
             resource_store,
@@ -353,9 +353,7 @@ pub(crate) fn new_service_worker_runtime_service_with_resource_store_and_browser
             browser_context_runtime_id,
             output_transport,
         )),
-    };
-    service.restore_all_stored_registrations();
-    service
+    }
 }
 
 impl std::fmt::Debug for ServiceWorkerRuntimeService {
@@ -1208,34 +1206,10 @@ mod tests {
         )
     }
 
-    struct FailingJsonStorePath {
-        parent_file: std::path::PathBuf,
-    }
-
-    impl FailingJsonStorePath {
-        fn new(name: &str) -> Self {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock should be after epoch")
-                .as_nanos();
-            let parent_file = std::env::temp_dir().join(format!(
-                "moli-service-worker-failing-store-{name}-{}-{nonce}",
-                std::process::id()
-            ));
-            std::fs::write(&parent_file, b"not a directory")
-                .expect("failing store parent file should be written");
-            Self { parent_file }
-        }
-
-        fn store_path(&self) -> std::path::PathBuf {
-            self.parent_file.join("service-worker-resources.json")
-        }
-    }
-
-    impl Drop for FailingJsonStorePath {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.parent_file);
-        }
+    fn failing_resource_store() -> SharedServiceWorkerResourceStore {
+        let store = new_shared_service_worker_resource_store();
+        store.lock().fail_next_persist_attempts_for_test(2);
+        store
     }
 
     struct TempJsonStorePath {
@@ -1263,6 +1237,7 @@ mod tests {
     impl Drop for TempJsonStorePath {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(self.path.with_extension("sqlite"));
         }
     }
 
@@ -1278,6 +1253,7 @@ mod tests {
                 .to_owned(),
             response_time_ms: 7,
             mime_type: Some("text/javascript".to_owned()),
+            install_body: None,
         }
     }
 
@@ -1293,6 +1269,7 @@ mod tests {
                 .to_owned(),
             response_time_ms: 7,
             mime_type: Some("text/javascript".to_owned()),
+            install_body: None,
         }
     }
 
