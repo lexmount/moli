@@ -192,6 +192,13 @@ fn session<'s>(
     Some(session)
 }
 
+pub fn has_device_session<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> bool {
+    session(scope, context).is_some()
+}
+
 pub(in crate::web_audio) fn current_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
