@@ -1,4 +1,4 @@
-use super::{Param, render::Block};
+use super::{Param, RenderError, hrtf::Hrtf, render::Block};
 use std::f64::consts::FRAC_PI_2;
 
 #[derive(Clone, Copy)]
@@ -8,7 +8,13 @@ pub enum DistanceModel {
     Exponential,
 }
 
+pub enum PanningModel {
+    EqualPower,
+    Hrtf,
+}
+
 pub struct PannerSettings {
+    pub panning_model: PanningModel,
     pub distance_model: DistanceModel,
     pub ref_distance: f64,
     pub max_distance: f64,
@@ -22,20 +28,47 @@ pub struct Panner {
     // Source position and orientation, then listener position, forward, and up.
     pub(super) parameters: [Param; 15],
     settings: PannerSettings,
+    pub(super) hrtf: Option<Box<Hrtf>>,
 }
 
 impl Panner {
-    pub fn new(parameters: [Param; 15], settings: PannerSettings) -> Self {
+    pub fn new(mut parameters: [Param; 15], settings: PannerSettings, rate: f64) -> Self {
+        let hrtf = if matches!(settings.panning_model, PanningModel::Hrtf) {
+            for parameter in &mut parameters {
+                parameter.use_quantum_rate();
+            }
+            Some(Box::new(Hrtf::new(rate)))
+        } else {
+            None
+        };
         Self {
             parameters,
             settings,
+            hrtf,
         }
     }
 
-    pub(super) fn begin_quantum(&mut self, frame: usize) {
+    pub(super) fn has_tail(&self, frame: usize) -> bool {
+        self.hrtf.as_ref().is_some_and(|hrtf| hrtf.has_tail(frame))
+    }
+
+    pub(super) fn begin_quantum(&mut self, start: usize, end: usize, input_active: bool) -> bool {
         for parameter in &mut self.parameters {
-            parameter.begin_quantum(frame);
+            parameter.begin_quantum(start);
         }
+        if input_active && let Some(hrtf) = &mut self.hrtf {
+            let (direction, gain) = scene(
+                self.parameters.each_ref().map(Param::computed_value),
+                &self.settings,
+            );
+            let azimuth = direction.0.atan2(direction.2).to_degrees();
+            let elevation = direction
+                .1
+                .atan2(direction.0.hypot(direction.2))
+                .to_degrees();
+            hrtf.begin_quantum(start, end, azimuth, elevation, gain);
+        }
+        input_active || self.has_tail(start)
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 15] {
@@ -48,23 +81,24 @@ impl Panner {
         end: usize,
         input_width: usize,
         output: &mut [Block],
-    ) {
+        work: &mut usize,
+    ) -> Result<(), RenderError> {
+        if let Some(hrtf) = &mut self.hrtf {
+            return hrtf.render(start, end, input_width, output, work);
+        }
         let [left, right] = output else {
             unreachable!("PannerNode has two output channels while processing");
         };
         let mut frame = start;
         while frame < end {
-            let [x, y, z, ox, oy, oz, lx, ly, lz, fx, fy, fz, ux, uy, uz] = self
+            let values = self
                 .parameters
                 .each_mut()
-                .map(|parameter| f64::from(parameter.at(frame)));
-            let source = Vector(x - lx, y - ly, z - lz);
-            let distance = source.dot(source).sqrt();
-            let direction = source.normalized();
-            let pan = equal_power_pan(direction, Vector(fx, fy, fz), Vector(ux, uy, uz));
-            let gain = (self.settings.distance_gain(distance)
-                * self.settings.cone_gain(direction, Vector(ox, oy, oz)))
-                as f32;
+                .map(|parameter| parameter.at(frame));
+            let (direction, gain) = scene(values, &self.settings);
+            // Fold the directions behind the listener into the equal-power stereo range.
+            let pan = direction.0.atan2(direction.2.abs()) / FRAC_PI_2;
+            let gain = gain as f32;
             let span_end = self
                 .parameters
                 .iter_mut()
@@ -82,6 +116,7 @@ impl Panner {
             }
             frame = span_end;
         }
+        Ok(())
     }
 }
 
@@ -161,17 +196,28 @@ impl Vector {
     }
 }
 
-fn equal_power_pan(direction: Vector, forward: Vector, up: Vector) -> f64 {
+fn scene(values: [f32; 15], settings: &PannerSettings) -> (Vector, f64) {
+    let [x, y, z, ox, oy, oz, lx, ly, lz, fx, fy, fz, ux, uy, uz] = values.map(f64::from);
+    let source = Vector(x - lx, y - ly, z - lz);
+    let distance = source.dot(source).sqrt();
+    let direction = source.normalized();
+    let gain = settings.distance_gain(distance) * settings.cone_gain(direction, Vector(ox, oy, oz));
+    let forward = Vector(fx, fy, fz);
+    let up = Vector(ux, uy, uz);
     let right = forward.cross(up).normalized();
     if right == Vector::ZERO || direction == Vector::ZERO {
-        return 0.0;
+        return (Vector::ZERO, gain);
     }
-    // The azimuth ignores elevation. Folding the back half of the listener's
-    // plane forward gives the same stereo pan for corresponding directions.
-    direction
-        .dot(right)
-        .atan2(direction.dot(forward.normalized()).abs())
-        / FRAC_PI_2
+    let forward = forward.normalized();
+    let up = right.cross(forward);
+    (
+        Vector(
+            direction.dot(right),
+            direction.dot(up),
+            direction.dot(forward),
+        ),
+        gain,
+    )
 }
 
 pub(super) fn pan_channels(

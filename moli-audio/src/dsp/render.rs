@@ -1,6 +1,7 @@
 use super::{
     Biquad, BufferSource, Compressor, ConstantSource, Convolver, Delay, IirFilter, MAX_FFT_SIZE,
     Oscillator, Panner, Param, WaveShaper,
+    hrtf::Hrtf,
     oscillator::WaveTables,
     panner::{equal_power_gains, pan_channels},
 };
@@ -76,6 +77,7 @@ impl Processor {
             Self::Iir(filter) => filter.state.has_tail(),
             Self::WaveShaper(shaper) => shaper.generates_signal(),
             Self::Convolver(convolver) => convolver.has_tail(frame),
+            Self::Panner(panner) => panner.has_tail(frame),
             Self::Compressor(_) => active_until > frame,
             Self::Delay(delay) => delay.has_tail(frame),
             _ => false,
@@ -306,6 +308,7 @@ enum NodeState {
         processor: Box<Convolver>,
         end: usize,
     },
+    Hrtf(Box<Hrtf>),
     Compressor {
         processor: Box<Compressor>,
         end: usize,
@@ -325,6 +328,7 @@ impl NodeState {
             Self::Iir { state, .. } => state.retained_samples(),
             Self::WaveShaper { state, .. } => state.storage_samples(0),
             Self::Convolver { processor, .. } => processor.retained_samples(),
+            Self::Hrtf(hrtf) => hrtf.retained_samples(),
             Self::Compressor { .. } => 2 * Compressor::delay_frames(rate),
             Self::Delay(delay) => delay.retained_samples(),
             Self::Analyser { samples, .. } => samples.len(),
@@ -427,6 +431,11 @@ impl RenderSession {
                 {
                     *convolver = processor;
                 }
+                (Processor::Panner(panner), NodeState::Hrtf(hrtf))
+                    if panner.hrtf.is_some() && hrtf.has_tail(start) =>
+                {
+                    panner.hrtf = Some(hrtf);
+                }
                 (
                     Processor::Compressor(compressor),
                     NodeState::Compressor {
@@ -503,8 +512,19 @@ impl RenderSession {
         )?;
         let mut remaining_work = self.remaining_work - work;
         for (node, &active) in nodes.iter_mut().zip(&active) {
-            if active && let Processor::Convolver(convolver) = &mut node.processor {
-                convolver.prepare(self.processing_limit, rate, &mut remaining_work)?;
+            if !active {
+                continue;
+            }
+            match &mut node.processor {
+                Processor::Convolver(convolver) => {
+                    convolver.prepare(self.processing_limit, rate, &mut remaining_work)?;
+                }
+                Processor::Panner(panner) => {
+                    if let Some(hrtf) = &mut panner.hrtf {
+                        hrtf.prepare(frames.quantum);
+                    }
+                }
+                _ => {}
             }
         }
         if self.channels.is_empty() {
@@ -664,8 +684,7 @@ impl RenderSession {
                             input_active
                         }
                         Processor::Panner(panner) => {
-                            panner.begin_quantum(start);
-                            input_active
+                            panner.begin_quantum(start, quantum_end, input_active)
                         }
                         _ => input_active,
                     };
@@ -779,7 +798,13 @@ impl RenderSession {
                     Processor::StereoPanner(pan) => {
                         apply_stereo_pan(pan, start, end, input_width, buffer)
                     }
-                    Processor::Panner(panner) => panner.render(start, end, input_width, buffer),
+                    Processor::Panner(panner) => panner.render(
+                        start,
+                        end,
+                        if input_active { input_width } else { 0 },
+                        buffer,
+                        &mut remaining_work,
+                    )?,
                     Processor::Analyser if end > history_start => {
                         mono.fill(0.0);
                         mix(buffer, std::slice::from_mut(&mut mono), block_length, true);
@@ -870,7 +895,7 @@ impl RenderSession {
                 }
                 Processor::Panner(panner) => {
                     if !active[id] && end != self.frame {
-                        panner.begin_quantum(last_quantum);
+                        panner.begin_quantum(last_quantum, end, false);
                     }
                     Some(Observation::PannerParameters(panner.parameter_values()))
                 }
@@ -927,6 +952,10 @@ impl RenderSession {
                         end,
                     })
                 }
+                Processor::Panner(panner) => panner
+                    .hrtf
+                    .filter(|hrtf| hrtf.has_tail(end))
+                    .map(NodeState::Hrtf),
                 Processor::Compressor(compressor) if active[index] => Some(NodeState::Compressor {
                     processor: compressor,
                     end,
@@ -967,11 +996,11 @@ fn prepare(
     let (active, widths) = prepare_channels(nodes, plan, progress.signals);
     // Delays negotiate their output width across all samples of a quantum.
     // Other graphs can keep using bounded blocks for large render-size hints.
-    let block_size = if nodes
-        .iter()
-        .zip(&active)
-        .any(|(node, &active)| active && matches!(node.processor, Processor::Delay(_)))
-    {
+    let block_size = if nodes.iter().zip(&active).any(|(node, &active)| {
+        active
+            && (matches!(node.processor, Processor::Delay(_))
+                || matches!(&node.processor, Processor::Panner(panner) if panner.hrtf.is_some()))
+    }) {
         frames.quantum
     } else {
         BLOCK.min(frames.quantum)
@@ -1004,6 +1033,10 @@ fn prepare(
                 Processor::Iir(filter) => filter.state.retained_samples(),
                 Processor::WaveShaper(shaper) => shaper.storage_samples(0),
                 Processor::Convolver(convolver) => convolver.storage_samples(0),
+                Processor::Panner(panner) => panner
+                    .hrtf
+                    .as_ref()
+                    .map_or(0, |hrtf| hrtf.retained_samples()),
                 _ => 0,
             };
             storage_samples = storage_samples.saturating_add(retained);
@@ -1021,6 +1054,10 @@ fn prepare(
             Processor::Iir(filter) => filter.state.storage_samples(output),
             Processor::WaveShaper(shaper) => shaper.storage_samples(output),
             Processor::Convolver(convolver) => convolver.storage_samples(processing_limit),
+            Processor::Panner(panner) => panner
+                .hrtf
+                .as_ref()
+                .map_or(0, |hrtf| hrtf.storage_samples(frames.quantum)),
             Processor::Delay(delay) => {
                 if plan.feedback[id] {
                     feedback_channels = feedback_channels.max(input);
@@ -1390,7 +1427,68 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::{Param, Waveform};
+    use crate::dsp::{DistanceModel, PannerSettings, PanningModel, Param, Waveform};
+
+    #[test]
+    fn hrtf_panner_retains_the_binaural_tail_when_rendering_resumes() {
+        let rate = 44_100.0;
+        let graph = || {
+            let node = |source: Option<usize>, processor| Node {
+                inputs: source
+                    .into_iter()
+                    .map(|source| InputConnection {
+                        source,
+                        input: 0,
+                        output: 0,
+                    })
+                    .collect(),
+                channels: Channels {
+                    count: 2,
+                    mode: ChannelMode::ClampedMax,
+                    speakers: true,
+                },
+                processor,
+            };
+            let source = ConstantSource::new(Param::constant(1.0, false), 127, 128);
+            let settings = PannerSettings {
+                panning_model: PanningModel::Hrtf,
+                distance_model: DistanceModel::Inverse,
+                ref_distance: 1.0,
+                max_distance: 10000.0,
+                rolloff_factor: 0.0,
+                cone_inner_angle: 360.0,
+                cone_outer_angle: 360.0,
+                cone_outer_gain: 0.0,
+            };
+            let parameters = [
+                1.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0,
+            ]
+            .map(|value| Param::constant(value, false));
+            let panner = Panner::new(parameters, settings, rate);
+            vec![
+                node(None, Processor::ConstantSource(Box::new(source))),
+                node(Some(0), Processor::Panner(Box::new(panner))),
+                node(Some(1), Processor::Destination),
+            ]
+        };
+        let continuous = render(graph(), 2, RenderFrames::new(512, 128).unwrap(), rate)
+            .ok()
+            .expect("HRTF should render");
+        let mut suspended = RenderSession::new(RenderFrames::new(512, 128).unwrap(), rate);
+        assert!(suspended.render_until(graph(), 2, 128, &[0, 1, 2]).is_ok());
+        assert!(suspended.render_until(graph(), 2, 512, &[0, 1, 2]).is_ok());
+        assert_eq!(suspended.take_channels(), continuous.channels);
+        let ears = [&continuous.channels[0], &continuous.channels[1]];
+        let [left_energy, right_energy] = ears.map(|channel| {
+            channel[128 * SAMPLE_BYTES..]
+                .as_chunks::<SAMPLE_BYTES>()
+                .0
+                .iter()
+                .map(|sample| f32::from_ne_bytes(*sample).powi(2))
+                .sum::<f32>()
+        });
+        assert!(left_energy > 0.0001 && right_energy > left_energy);
+    }
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {
