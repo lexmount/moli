@@ -49,7 +49,7 @@ pub enum Processor {
     Analyser,
     Panner(Box<super::Panner>),
     Destination,
-    Unsupported { generates_signal: bool },
+    Unsupported,
 }
 
 impl Processor {
@@ -381,8 +381,8 @@ impl RenderSession {
                 continue;
             };
             match (&mut nodes[index].processor, state) {
-                (Processor::Oscillator(oscillator), NodeState::Oscillator(position)) => {
-                    oscillator.phase = position;
+                (Processor::Oscillator(oscillator), NodeState::Oscillator(phase)) => {
+                    oscillator.phase = phase;
                 }
                 (Processor::BufferSource(source), NodeState::BufferSource(state)) => {
                     source.restore_state(state);
@@ -1027,6 +1027,7 @@ fn prepare(
             Processor::Iir(filter) => filter.work_per_channel().saturating_mul(output),
             Processor::WaveShaper(shaper) => shaper.work_per_channel().saturating_mul(output),
             Processor::Convolver(_) => 2,
+            Processor::Oscillator(oscillator) => oscillator.additional_work_per_frame(),
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);
@@ -1098,7 +1099,7 @@ fn prepare_channels(
             || plan.muted[id]
             || matches!(
                 nodes[id].processor,
-                Processor::Silent | Processor::Unsupported { .. }
+                Processor::Silent | Processor::Unsupported
             )
         {
             continue;
@@ -1203,23 +1204,13 @@ fn validate_processors(
     outputs: &[Vec<usize>],
     signals: &[bool],
 ) -> Result<(), RenderError> {
-    for node in nodes {
-        if matches!(
-            node.processor,
-            Processor::Unsupported {
-                generates_signal: true
-            }
-        ) {
-            return Err(RenderError::Unsupported);
-        }
-    }
     // Validate on the original edges so a cycle with an unsupported processor
     // cannot silently render a graph that requires a processing backend.
     let mut seen = vec![false; nodes.len()];
     let mut frontier: Vec<_> = (0..nodes.len()).filter(|&id| signals[id]).collect();
     while let Some(id) = frontier.pop() {
         if !std::mem::replace(&mut seen[id], true) {
-            if matches!(nodes[id].processor, Processor::Unsupported { .. }) {
+            if matches!(nodes[id].processor, Processor::Unsupported) {
                 return Err(RenderError::Unsupported);
             }
             frontier.extend_from_slice(&outputs[id]);

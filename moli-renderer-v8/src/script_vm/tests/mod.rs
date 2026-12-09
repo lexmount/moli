@@ -1520,6 +1520,29 @@ async fn advance_page_task_executor_until_eval_equals(
     }
 }
 
+async fn assert_audio_render_fixture(url: &str, script: &str) {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(url, &loader);
+    vm.eval(&format!(
+        "({script}).then(value => globalThis.__audioRenderDone = value ?? true, error => globalThis.__audioRenderDone = String(error));"
+    ))
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.__audioRenderDone !== undefined)",
+        "true",
+        url,
+    )
+    .await;
+    assert_eq!(
+        vm.eval("JSON.stringify(globalThis.__nodeReplacementResults?.failures ?? [])")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("globalThis.__audioRenderDone").unwrap(), "true");
+}
+
 fn indexed_db_test_root(label: &str) -> std::path::PathBuf {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
