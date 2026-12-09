@@ -80,5 +80,4 @@ setConstructor((id, name, options, port, time, frame) => {
   }
 });
 
-await import(workletModuleURL);
-send({ __moliAudioWorkletType: "module-loaded" });
+send({ __moliAudioWorkletType: "scope-ready" });

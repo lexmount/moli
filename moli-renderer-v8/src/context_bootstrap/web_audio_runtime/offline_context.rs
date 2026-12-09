@@ -52,15 +52,8 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     let context = args.this();
     let destination = audio_destination_node(scope, context);
     let modules = new_web_audio_map_object(scope);
-    let module_list = v8::Array::new(scope, 0);
     let processors = new_web_audio_map_object(scope);
     set_private_value(scope, context, AUDIO_CONTEXT_MODULES_SLOT, modules.into());
-    set_private_value(
-        scope,
-        context,
-        AUDIO_CONTEXT_MODULE_LIST_SLOT,
-        module_list.into(),
-    );
     set_private_value(
         scope,
         context,

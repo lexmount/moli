@@ -297,6 +297,17 @@ impl ScriptVm {
                             scope, worker, id, error,
                         ),
                         (
+                            Some(worker),
+                            RendererDedicatedWorkerClientEvent::Message(
+                                RendererDedicatedWorkerMessageEvent::AudioWorkletModuleLoaded {
+                                    url,
+                                    error,
+                                },
+                            ),
+                        ) => crate::context_bootstrap::receive_audio_worklet_module(
+                            scope, worker, url, error,
+                        ),
+                        (
                             worker,
                             RendererDedicatedWorkerClientEvent::Message(
                                 RendererDedicatedWorkerMessageEvent::Error(error),
@@ -320,6 +331,9 @@ impl ScriptVm {
                             | RendererDedicatedWorkerClientEvent::Message(
                                 RendererDedicatedWorkerMessageEvent::Message(_)
                                 | RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed {
+                                    ..
+                                }
+                                | RendererDedicatedWorkerMessageEvent::AudioWorkletModuleLoaded {
                                     ..
                                 },
                             ),

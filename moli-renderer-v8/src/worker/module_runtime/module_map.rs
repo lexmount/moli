@@ -67,10 +67,14 @@ impl WorkerModuleMap {
                     options.initiator_url.clone(),
                     options.referrer_url.clone(),
                     options.csp_source,
-                    self.credentials_mode,
+                    options
+                        .worklet
+                        .as_ref()
+                        .map_or(self.credentials_mode, |settings| settings.credentials),
                     options.referrer_policy.clone(),
                     options.browser_request_metadata,
                 );
+                request.worklet = options.worklet.clone();
                 if let Some(location) = source_location {
                     request = request.with_source_location(location);
                 }
@@ -159,6 +163,7 @@ mod tests {
         let url = url::Url::parse("https://example.test/module.mjs").unwrap();
         let key = WorkerModuleKey::javascript_or_wasm(url.clone());
         let options = WorkerModuleGraphFetchOptions {
+            worklet: None,
             root_source_location: None,
             referrer_url: url.clone(),
             initiator_url: url,
