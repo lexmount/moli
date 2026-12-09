@@ -192,8 +192,6 @@ pub fn new_offline_audio_completion_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rendered_buffer: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype =
-        moli_v8_util::global_constructor_prototype(scope, "OfflineAudioCompletionEvent")?;
     let state = new_event_state(scope);
     super::initialize_event_object(scope, state, "complete", false, false);
     OfflineAudioCompletionEventInit {
@@ -201,7 +199,34 @@ pub fn new_offline_audio_completion_event<'s>(
         rendered_buffer,
     }
     .initialize_snapshot(scope, state)?;
-    web_api_interfaces::initialize(scope, state, "OfflineAudioCompletionEvent").ok()?;
+    new_native_audio_event(scope, state, AudioEventKind::Completion)
+}
+
+pub fn new_audio_processing_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    input_buffer: v8::Local<'s, v8::Object>,
+    output_buffer: v8::Local<'s, v8::Object>,
+    playback_time: f64,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let state = new_event_state(scope);
+    super::initialize_event_object(scope, state, "audioprocess", false, false);
+    AudioProcessingEventInit {
+        base: EventInit::default(),
+        input_buffer,
+        output_buffer,
+        playback_time,
+    }
+    .initialize_snapshot(scope, state)?;
+    new_native_audio_event(scope, state, AudioEventKind::Processing)
+}
+
+fn new_native_audio_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+    kind: AudioEventKind,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let prototype = moli_v8_util::global_constructor_prototype(scope, kind.name())?;
+    web_api_interfaces::initialize(scope, state, kind.name()).ok()?;
     let event = v8::Object::new(scope);
     if event.set_prototype(scope, prototype.into()) != Some(true) {
         return None;

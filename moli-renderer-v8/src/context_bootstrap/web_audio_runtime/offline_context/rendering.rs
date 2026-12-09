@@ -18,6 +18,7 @@ const RESULT_CONTEXT: &str = "__moliAudioRenderResultContext";
 const RESULT_BUFFER: &str = "__moliAudioRenderResultBuffer";
 const RESULT_OBSERVATIONS: &str = "__moliAudioRenderResultObservations";
 const RESULT_ENDED: &str = "__moliAudioRenderResultEnded";
+const RESULT_SCRIPT_EVENTS: &str = "__moliAudioRenderResultScriptEvents";
 const MAX_EXACT_FRAME: u64 = (1 << 53) - 1;
 
 #[derive(WebApiObject)]
@@ -40,6 +41,8 @@ struct RenderResult<'s> {
     observations: v8::Local<'s, v8::Array>,
     #[webapi(slot = RESULT_ENDED)]
     ended: v8::Local<'s, v8::Array>,
+    #[webapi(slot = RESULT_SCRIPT_EVENTS)]
+    script_events: v8::Local<'s, v8::Array>,
 }
 
 #[derive(Default)]
@@ -415,10 +418,12 @@ fn render_segment<'s>(
             buffer: None,
             observations: v8::Array::new(scope, 0),
             ended_sources: Vec::new(),
+            script_events: v8::Array::new(scope, 0),
         }
     } else {
         let (graph, targets) = graph::snapshot_offline_graph(scope, context, &mut session, end)?;
         if graph.has_worklets() {
+            let end = graph.end_frame();
             let pending = worklet_render::queue(
                 scope,
                 context,
@@ -553,9 +558,15 @@ fn queue_result<'s>(
         .map(Into::into)
         .collect::<Vec<_>>();
     let ended = v8::Array::new_with_elements(scope, &ended);
-    let payload = RenderResult::new(context, buffer, rendered.observations, ended)
-        .bind(scope)
-        .expect("OfflineAudioContext render result");
+    let payload = RenderResult::new(
+        context,
+        buffer,
+        rendered.observations,
+        ended,
+        rendered.script_events,
+    )
+    .bind(scope)
+    .expect("OfflineAudioContext render result");
     if let Some(task) = v8::Function::builder(deliver_result)
         .data(payload.into())
         .build(scope)
@@ -612,6 +623,19 @@ fn deliver_result<'s>(
     if let Some(observations) = web_audio_array_slot(scope, payload, RESULT_OBSERVATIONS) {
         graph::publish_observations(scope, observations);
     }
+    if let Some(events) = web_audio_array_slot(scope, payload, RESULT_SCRIPT_EVENTS)
+        && events.length() != 0
+    {
+        let mut session =
+            take_session(scope, context).expect("Offline ScriptProcessor render session");
+        if !script_processor::dispatch_events(scope, context, &mut session, events) {
+            if active_audio_context_realm(scope, context).is_none() {
+                close_for_document_unload(scope, context);
+            }
+            return;
+        }
+        store_session(scope, context, session);
+    }
     if let Some(ended) = web_audio_array_slot(scope, payload, RESULT_ENDED) {
         for index in 0..ended.length() {
             if let Some(source) = ended
@@ -646,27 +670,25 @@ fn deliver_result<'s>(
                 let _ = dispatch_simple_event_target_event(scope, context, "complete", event);
             }
         }
-        set_private_value(scope, context, BUSY, v8::undefined(scope).into());
-        if current_request(scope, context).is_some()
-            && let Some(callback) = v8::Function::builder(continue_rendering)
-                .data(context.into())
-                .build(scope)
-        {
-            scope.enqueue_microtask(callback);
-        }
-    } else {
-        let scheduled = suspensions(scope, context).expect("OfflineAudioContext suspension map");
+    } else if let Some(scheduled) = suspensions(scope, context) {
         let key = v8::Number::new(scope, frame);
-        let resolver = scheduled
-            .get(scope, key.into())
-            .and_then(private_resolver)
-            .expect("OfflineAudioContext suspension promise");
-        let _ = scheduled.delete(scope, key.into());
-        set_private_value(scope, context, BUSY, v8::undefined(scope).into());
-        set_private_value(scope, context, PAUSED, v8::Boolean::new(scope, true).into());
-        set_audio_context_state(scope, context, "suspended");
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        dispatch_audio_context_statechange(scope, context);
+        if let Some(resolver) = scheduled.get(scope, key.into()).and_then(private_resolver) {
+            let _ = scheduled.delete(scope, key.into());
+            set_private_value(scope, context, BUSY, v8::undefined(scope).into());
+            set_private_value(scope, context, PAUSED, v8::Boolean::new(scope, true).into());
+            set_audio_context_state(scope, context, "suspended");
+            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            dispatch_audio_context_statechange(scope, context);
+            return;
+        }
+    }
+    set_private_value(scope, context, BUSY, v8::undefined(scope).into());
+    if current_request(scope, context).is_some()
+        && let Some(callback) = v8::Function::builder(continue_rendering)
+            .data(context.into())
+            .build(scope)
+    {
+        scope.enqueue_microtask(callback);
     }
 }
 
