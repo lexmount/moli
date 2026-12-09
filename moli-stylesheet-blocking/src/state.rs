@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Weak},
     task::{Context, Poll, Waker},
 };
 
@@ -26,7 +26,7 @@ use crate::types::{
     StylesheetFetchStatus, StylesheetImportCompletion, StylesheetImportFetch,
     StylesheetImportFetchRequests, StylesheetImportGraphFetchResult, StylesheetImportKey,
     StylesheetImportRequestGroup, StylesheetImportRequests, StylesheetImportRule,
-    StylesheetImportRuleId,
+    StylesheetImportRuleId, StylesheetImportTransfers,
 };
 
 #[derive(Default)]
@@ -34,8 +34,7 @@ pub struct StylesheetBlockingState {
     owner_fetches: HashMap<NodeId, StylesheetFetchEntry>,
     blocking_entries: HashMap<NodeId, StylesheetBlockingEntry>,
     url_fetches: HashMap<(u64, Url, StylesheetResourceKey), CachedStylesheetFetch>,
-    pending_import_fetches:
-        HashMap<Arc<StylesheetImportKey>, (Arc<StylesheetImportFetch>, StylesheetImportRequests)>,
+    pending_import_transfers: HashMap<Arc<StylesheetImportKey>, Weak<StylesheetImportTransfers>>,
     completion_source: OwnerTaskSource<StylesheetCompletion>,
     ready_network_results: VecDeque<StylesheetFetchNetworkResult>,
     // The stylesheet queue is local to document processing, not the renderer
@@ -172,7 +171,7 @@ impl StylesheetBlockingState {
                 ))
             }
             DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls } => {
-                let (fetch, requests) = self.ensure_style_import_fetch(fetcher, &operation, urls);
+                let (fetch, requests) = self.begin_style_import_fetch(fetcher, &operation, urls);
                 StylesheetBlockingResource::pending_style_imports(
                     fetch,
                     StylesheetImportFetchRequests {
@@ -193,32 +192,37 @@ impl StylesheetBlockingState {
         operation
     }
 
-    fn ensure_style_import_fetch<F: StylesheetFetcher>(
+    fn begin_style_import_fetch<F: StylesheetFetcher>(
         &mut self,
         fetcher: &F,
         operation: &StylesheetBlockingOperation,
         urls: &[Url],
     ) -> (Arc<StylesheetImportFetch>, StylesheetImportRequests) {
-        let key = StylesheetImportKey::new(fetcher.resource_cache_scope(), operation, urls);
-        if let Some((fetch, requests)) = self.pending_import_fetches.get(&key)
-            && !fetch.finished.load(Ordering::Acquire)
-        {
-            return (fetch.clone(), requests.clone());
-        }
-        let key = Arc::new(key);
-        let requests = StylesheetImportRequests::default();
+        let key = Arc::new(StylesheetImportKey::new(
+            fetcher.resource_cache_scope(),
+            operation,
+            urls,
+        ));
+        let pool = self
+            .pending_import_transfers
+            .entry(key.clone())
+            .or_default();
+        let transfers = pool.upgrade().unwrap_or_else(|| {
+            let transfers = Arc::default();
+            *pool = Arc::downgrade(&transfers);
+            transfers
+        });
+        let requests = StylesheetImportRequests::with_transfers(transfers);
         let fetch = self.start_style_import_fetch(
             fetcher,
             operation,
-            key.clone(),
+            key,
             vec![StylesheetImportRequestGroup {
                 rule: None,
                 urls: urls.to_vec(),
                 requests: Some(requests.clone()),
             }],
         );
-        self.pending_import_fetches
-            .insert(key, (fetch.clone(), requests.clone()));
         (fetch, requests)
     }
 
@@ -286,8 +290,8 @@ impl StylesheetBlockingState {
             });
             requests.original = Some(original);
         }
-        // Other owners may still be waiting for the original graph. This
-        // revision completes for this owner only.
+        // The previous revision can still finish its transfers and report
+        // Network activity. Only the current revision can settle this owner.
         let fetch = self.start_style_import_fetch(fetcher, operation, previous.key.clone(), groups);
         self.blocking_entries
             .get_mut(&node)
@@ -303,16 +307,12 @@ impl StylesheetBlockingState {
         key: Arc<StylesheetImportKey>,
         groups: Vec<StylesheetImportRequestGroup>,
     ) -> Arc<StylesheetImportFetch> {
-        let fetch = Arc::new(StylesheetImportFetch {
-            key,
-            finished: Default::default(),
-        });
+        let fetch = Arc::new(StylesheetImportFetch { key });
         let graph = fetcher.fetch_stylesheet_import_graph(operation.document_url().clone(), groups);
         let operation = operation.clone();
         let completed_fetch = fetch.clone();
         self.spawn_stylesheet_completion(fetcher, async move {
             let graph = graph.await;
-            completed_fetch.finished.store(true, Ordering::Release);
             StylesheetCompletion::style_imports(StylesheetImportCompletion {
                 operation,
                 fetch: completed_fetch,
@@ -778,7 +778,7 @@ impl StylesheetBlockingState {
     pub fn retire_resource_scope(&mut self, resource_cache_scope: u64) {
         self.url_fetches
             .retain(|(scope, _, _), _| *scope != resource_cache_scope);
-        self.pending_import_fetches
+        self.pending_import_transfers
             .retain(|key, _| key.resource_scope != resource_cache_scope);
     }
 
@@ -842,38 +842,34 @@ impl StylesheetBlockingState {
                 fetch,
                 graph,
             }) => {
-                if self
-                    .pending_import_fetches
-                    .get(&fetch.key)
-                    .is_some_and(|(current, _)| Arc::ptr_eq(current, &fetch))
-                {
-                    self.pending_import_fetches.remove(&fetch.key);
-                }
-                let retained_graph = Arc::new(graph.clone());
-                let (successful, network_results) = graph.into_parts();
                 let mut owner_node_ids = Vec::new();
-                for (owner, entry) in &mut self.blocking_entries {
-                    let StylesheetBlockingResource::StyleImports {
+                let owner = operation.node_id();
+                if let Some(entry) = self.blocking_entries.get_mut(&owner)
+                    && let StylesheetBlockingResource::StyleImports {
                         fetch: current,
                         requests,
-                        status,
+                        status: status @ StylesheetBlockingStatus::Pending,
                         completed_graph,
                     } = &mut entry.resource
-                    else {
-                        continue;
+                    && Arc::ptr_eq(current, &fetch)
+                {
+                    *status = if graph.successful() {
+                        StylesheetBlockingStatus::Ready
+                    } else {
+                        StylesheetBlockingStatus::Failed
                     };
-                    if Arc::ptr_eq(current, &fetch) && *status == StylesheetBlockingStatus::Pending
-                    {
-                        *status = if successful {
-                            StylesheetBlockingStatus::Ready
-                        } else {
-                            StylesheetBlockingStatus::Failed
-                        };
-                        *completed_graph = Some(retained_graph.clone());
-                        drop(requests.take());
-                        owner_node_ids.push(*owner);
-                    }
+                    *completed_graph = Some(Arc::new(graph.clone()));
+                    drop(requests.take());
+                    owner_node_ids.push(owner);
                 }
+                if self
+                    .pending_import_transfers
+                    .get(&fetch.key)
+                    .is_some_and(|pool| pool.strong_count() == 0)
+                {
+                    self.pending_import_transfers.remove(&fetch.key);
+                }
+                let (_, network_results) = graph.into_parts();
                 for network_result in network_results {
                     if !network_result.claim_physical_observation() {
                         continue;
@@ -1488,7 +1484,6 @@ mod tests {
             unreachable!()
         };
         let first_fetch = first_fetch.clone();
-        first_fetch.finished.store(true, Ordering::Release);
         state.discover_from_inputs(&PendingStylesheetFetcher, &document_url, [&middle_b_input]);
         state.discover_from_inputs(&PendingStylesheetFetcher, &document_url, [&first_a_input]);
         let current_a = state
@@ -1584,9 +1579,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_stylesheet_import_fetch_survives_revocation_and_serves_multiple_owners() {
+    async fn pending_stylesheet_import_transfer_survives_revocation_and_serves_multiple_owners() {
         let mut state = StylesheetBlockingState::default();
-        let fetcher = PendingStylesheetFetcher;
+        let fetcher = GatedStylesheetFetcher {
+            gate: Arc::default(),
+            started: Arc::default(),
+            fetch_count: Arc::default(),
+        };
         let document = Url::parse("https://example.test/").unwrap();
         let url = document.join("style.css").unwrap();
         let first = NodeId::new(1);
@@ -1594,14 +1593,26 @@ mod tests {
         let signature = DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
             urls: vec![url.clone()],
         };
+        let transfer_for = |state: &StylesheetBlockingState, node| {
+            let StylesheetBlockingResource::StyleImports {
+                requests: Some(requests),
+                ..
+            } = &state.blocking_entries[&node].resource
+            else {
+                panic!("owner must retain its admitted import request");
+            };
+            requests
+                .original
+                .as_ref()
+                .unwrap()
+                .get_or_start(url.clone(), |_| {
+                    panic!("the import should already have been admitted")
+                })
+        };
         state.discover_input(&fetcher, &document, first, signature.clone());
         let retired = state.blocking_operation(first, &signature).unwrap();
-        let StylesheetBlockingResource::StyleImports { fetch, .. } =
-            &state.blocking_entries[&first].resource
-        else {
-            unreachable!()
-        };
-        let fetch = fetch.clone();
+        fetcher.started.notified().await;
+        let transfer = transfer_for(&state, first);
 
         state.invalidate_node(first);
         let second =
@@ -1614,25 +1625,18 @@ mod tests {
         let current = state.blocking_operation(first, &signature).unwrap();
         assert!(!retired.ptr_eq(&current));
         assert!(state.has_any_pending_entries());
-        assert_eq!(state.pending_import_fetches.len(), 1);
-        fetch.finished.store(true, Ordering::Release);
+        assert!(transfer.ptr_eq(&transfer_for(&state, current.node_id())));
+        assert!(transfer.ptr_eq(&transfer_for(&state, second.node_id())));
+        assert_eq!(state.pending_import_transfers.len(), 1);
 
-        state.apply_completion(StylesheetCompletion::style_imports(
-            StylesheetImportCompletion {
-                operation: retired.clone(),
-                fetch,
-                graph: StylesheetImportGraphFetchResult::new(
-                    false,
-                    vec![crate::types::StylesheetImportNetworkResult::new(
-                        url,
-                        1.0,
-                        StylesheetFetchTerminal::network_error("fixture error"),
-                    )],
-                ),
-            },
-        ));
+        fetcher.gate.notify_one();
+        for _ in 0..3 {
+            assert!(state.wait_for_completion_arrival_without_timeout().await);
+            let completion = state.completion_source.pop_front().unwrap();
+            state.apply_completion(completion);
+        }
         assert!(!state.has_any_pending_entries());
-        assert!(state.pending_import_fetches.is_empty());
+        assert!(state.pending_import_transfers.is_empty());
         assert!(
             state
                 .take_completed_import_graph_for_blocking_operation(&retired)
@@ -1645,6 +1649,7 @@ mod tests {
                     .is_some()
             );
         }
+        assert_eq!(fetcher.fetch_count.load(Ordering::SeqCst), 1);
         assert_eq!(state.take_ready_network_results().len(), 1);
     }
 

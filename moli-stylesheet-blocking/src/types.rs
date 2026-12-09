@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     ops::Range,
     sync::{
         Arc,
@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use futures_util::future::{BoxFuture, FutureExt, Shared};
+use futures_util::future::{BoxFuture, FutureExt, Shared, WeakShared};
 use moli_dom::NodeId;
 use parking_lot::Mutex;
 use url::Url;
@@ -162,7 +162,6 @@ impl StylesheetImportKey {
 
 pub(crate) struct StylesheetImportFetch {
     pub(crate) key: Arc<StylesheetImportKey>,
-    pub(crate) finished: AtomicBool,
 }
 
 /// Identity of a live import rule, including the sheet that allocated it.
@@ -195,24 +194,77 @@ pub(crate) struct StylesheetImportFetchRequests {
     pub(crate) inserted: HashMap<StylesheetImportRuleId, StylesheetImportRequests>,
 }
 
-type SharedImportRequest = Shared<BoxFuture<'static, StylesheetImportNetworkResult>>;
+type ImportRequest = BoxFuture<'static, StylesheetImportNetworkResult>;
+type SharedImportRequest = Shared<ImportRequest>;
 
-/// Share transfers while the same import rules are still being processed.
-/// A new CSSOM rule and its descendants use a separate request set.
+/// A pending transfer can be joined by another stylesheet. Each participating
+/// owner keeps its own request handle through installation and CSSOM edits.
+#[derive(Default)]
+pub(crate) struct StylesheetImportTransfers(Mutex<HashMap<Url, WeakShared<ImportRequest>>>);
+
+impl StylesheetImportTransfers {
+    fn get_or_start(
+        self: &Arc<Self>,
+        identity: Url,
+        url: Url,
+        start: impl FnOnce(Url) -> ImportRequest,
+    ) -> SharedImportRequest {
+        let mut transfers = self.0.lock();
+        if let Some(transfer) = transfers.get(&identity).and_then(WeakShared::upgrade) {
+            return transfer;
+        }
+        let future = start(url);
+        // The pool only keeps weak request handles, so a transfer can keep it
+        // alive until completion even if its initiating stylesheet is removed.
+        let pool = Arc::clone(self);
+        let completed = identity.clone();
+        let transfer = async move {
+            let result = future.await;
+            // A live entry cannot be replaced while its transfer is pending.
+            pool.0.lock().remove(&completed);
+            result
+        }
+        .boxed()
+        .shared();
+        transfers.insert(identity, transfer.downgrade().expect("new import transfer"));
+        transfer
+    }
+}
+
+/// Requests admitted by one set of live rules. Retained rules can continue to
+/// use their completed results, including responses with Cache-Control: no-store.
 #[derive(Clone, Default)]
-pub struct StylesheetImportRequests(Arc<Mutex<HashMap<Url, SharedImportRequest>>>);
+pub struct StylesheetImportRequests {
+    owned: Arc<Mutex<HashMap<Url, SharedImportRequest>>>,
+    transfers: Option<Arc<StylesheetImportTransfers>>,
+}
 
 impl StylesheetImportRequests {
+    pub(crate) fn with_transfers(transfers: Arc<StylesheetImportTransfers>) -> Self {
+        Self {
+            transfers: Some(transfers),
+            ..Self::default()
+        }
+    }
+
     pub fn get_or_start(
         &self,
         url: Url,
-        start: impl FnOnce(Url) -> BoxFuture<'static, StylesheetImportNetworkResult>,
+        start: impl FnOnce(Url) -> ImportRequest,
     ) -> SharedImportRequest {
-        self.0
-            .lock()
-            .entry(moli_css_parse::stylesheet_import_url_identity(&url))
-            .or_insert_with(|| start(url).shared())
-            .clone()
+        let mut owned = self.owned.lock();
+        let slot = match owned.entry(moli_css_parse::stylesheet_import_url_identity(&url)) {
+            Entry::Occupied(entry) => return entry.get().clone(),
+            Entry::Vacant(slot) => slot,
+        };
+        let transfer = if let Some(transfers) = &self.transfers
+            && url.scheme() != "data"
+        {
+            transfers.get_or_start(slot.key().clone(), url, start)
+        } else {
+            start(url).shared()
+        };
+        slot.insert(transfer).clone()
     }
 }
 
