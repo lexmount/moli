@@ -1576,46 +1576,9 @@ async fn browser_profile_dir_initializes_profile_manifest() -> Result<()> {
         drop(browser);
     }
 
-    let manifest = load_profile_manifest(&profile_paths)?;
     assert_eq!(
-        manifest.version,
-        moli_browser_profile::PROFILE_MANIFEST_VERSION
-    );
-    assert_eq!(manifest.partitions.len(), 1);
-    let partition = &manifest.partitions[0];
-    assert_eq!(
-        partition.id,
-        moli_browser_profile::DEFAULT_PROFILE_PARTITION_ID
-    );
-    assert_eq!(partition.root, "partitions/default");
-    assert_eq!(
-        partition.cookies.path.as_deref(),
-        Some("partitions/default/cookies.sqlite")
-    );
-    assert_eq!(
-        partition.local_storage.path.as_deref(),
-        Some("partitions/default/localstorage.sqlite")
-    );
-    assert_eq!(partition.session_storage.path, None);
-    assert_eq!(
-        partition.storage_buckets.path.as_deref(),
-        Some("partitions/default/storage-buckets.sqlite")
-    );
-    assert_eq!(
-        partition.service_worker_resources.path.as_deref(),
-        Some("partitions/default/service-worker-resources.json")
-    );
-    assert_eq!(
-        partition.cache_storage.path.as_deref(),
-        Some("partitions/default/cache-storage")
-    );
-    assert_eq!(
-        partition.indexed_db.path.as_deref(),
-        Some("partitions/default/idb-lite")
-    );
-    assert_eq!(
-        partition.http_cache.path.as_deref(),
-        Some("partitions/default/http-cache")
+        load_profile_manifest(&profile_paths)?,
+        moli_browser_profile::BrowserProfileManifest::default_for_paths(&profile_paths)
     );
     Ok(())
 }

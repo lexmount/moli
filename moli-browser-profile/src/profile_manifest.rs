@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{BrowserProfilePaths, DEFAULT_PROFILE_PARTITION_ID, write_profile_file_durable};
 
-pub const PROFILE_MANIFEST_VERSION: u32 = 8;
+pub const PROFILE_MANIFEST_VERSION: u32 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,12 +105,6 @@ pub fn load_profile_manifest(paths: &BrowserProfilePaths) -> Result<BrowserProfi
         )
     })?;
     let version = manifest_version_from_value(paths, &value)?;
-    if version < PROFILE_MANIFEST_VERSION {
-        let manifest = migrate_profile_manifest(paths, version, value)?;
-        validate_profile_manifest(paths, &manifest)?;
-        save_profile_manifest(paths, &manifest)?;
-        return Ok(manifest);
-    }
     if version > PROFILE_MANIFEST_VERSION {
         bail!(
             "unsupported profile manifest version {} in `{}`; this Moli supports version {}",
@@ -119,13 +113,18 @@ pub fn load_profile_manifest(paths: &BrowserProfilePaths) -> Result<BrowserProfi
             PROFILE_MANIFEST_VERSION
         );
     }
-    let manifest: BrowserProfileManifest = serde_json::from_value(value).with_context(|| {
-        format!(
-            "failed to parse profile manifest `{}`",
-            paths.manifest_path.display()
-        )
-    })?;
+    let (manifest, changed) = if version <= 4 {
+        (BrowserProfileManifest::default_for_paths(paths), true)
+    } else {
+        let mut manifest: BrowserProfileManifest = serde_json::from_value(value)
+            .with_context(|| format!("failed to parse version {version} profile manifest"))?;
+        let changed = upgrade_profile_manifest(paths, &mut manifest);
+        (manifest, changed)
+    };
     validate_profile_manifest(paths, &manifest)?;
+    if changed {
+        save_profile_manifest(paths, &manifest)?;
+    }
     Ok(manifest)
 }
 
@@ -145,37 +144,71 @@ fn manifest_version_from_value(paths: &BrowserProfilePaths, value: &Value) -> Re
     })
 }
 
-fn migrate_profile_manifest(
+/// Upgrade known older descriptors to the backends compiled into this build.
+/// Open PRs can add these backends independently, so the same manifest version
+/// can describe a subset of the final layout. Validation rejects descriptors
+/// for backends this build cannot open before the manifest is saved.
+fn upgrade_profile_manifest(
     paths: &BrowserProfilePaths,
-    version: u32,
-    value: Value,
-) -> Result<BrowserProfileManifest> {
-    match version {
-        0..=4 => Ok(BrowserProfileManifest::default_for_paths(paths)),
-        5..=7 => {
-            let mut manifest: BrowserProfileManifest = serde_json::from_value(value)
-                .with_context(|| format!("failed to parse version {version} profile manifest"))?;
-            // Cookie, localStorage and IndexedDB keep their current SQLite
-            // namespaces. The bucket registry imports its legacy metadata.
-            let expected = BrowserProfileManifest::default_for_paths(paths);
-            manifest.version = PROFILE_MANIFEST_VERSION;
-            let partition = manifest
-                .partitions
-                .iter_mut()
-                .find(|partition| partition.id == DEFAULT_PROFILE_PARTITION_ID)
-                .with_context(|| format!("version {version} profile has no default partition"))?;
-            if version == 5 {
-                partition.indexed_db = expected.partitions[0].indexed_db.clone();
-            }
-            if version <= 6 {
-                partition.cookies = expected.partitions[0].cookies.clone();
-                partition.local_storage = expected.partitions[0].local_storage.clone();
-            }
-            partition.storage_buckets = expected.partitions[0].storage_buckets.clone();
-            Ok(manifest)
-        }
-        _ => bail!("unsupported profile manifest version {version}"),
+    manifest: &mut BrowserProfileManifest,
+) -> bool {
+    let Some(partition) = manifest
+        .partitions
+        .iter_mut()
+        .find(|partition| partition.id == DEFAULT_PROFILE_PARTITION_ID)
+    else {
+        return false;
+    };
+    let expected = BrowserProfileManifest::default_for_paths(paths);
+    let expected = &expected.partitions[0];
+    let version = manifest.version;
+    let mut changed = version != PROFILE_MANIFEST_VERSION;
+    manifest.version = PROFILE_MANIFEST_VERSION;
+    if version == 5 {
+        partition.indexed_db = expected.indexed_db.clone();
     }
+    if version <= 6 {
+        partition.cookies = expected.cookies.clone();
+        partition.local_storage = expected.local_storage.clone();
+    }
+
+    for (backend, legacy, current) in [
+        (
+            &mut partition.storage_buckets,
+            json_backend(
+                &paths.root,
+                &paths.storage_buckets_path.with_extension("json"),
+            ),
+            &expected.storage_buckets,
+        ),
+        (
+            &mut partition.cache_storage,
+            disk_backend(&paths.root, &paths.cache_storage_root),
+            &expected.cache_storage,
+        ),
+        (
+            &mut partition.session_storage,
+            ProfileBackendManifest {
+                backend: ProfileBackendKind::Memory,
+                path: None,
+            },
+            &expected.session_storage,
+        ),
+        (
+            &mut partition.service_worker_resources,
+            json_backend(
+                &paths.root,
+                &paths.service_worker_resources_path.with_extension("json"),
+            ),
+            &expected.service_worker_resources,
+        ),
+    ] {
+        if *backend == legacy && backend != current {
+            *backend = current.clone();
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(crate) fn save_profile_manifest(
@@ -440,22 +473,6 @@ mod tests {
             serde_json::json!(PROFILE_MANIFEST_VERSION)
         );
         assert_eq!(
-            persisted["partitions"][0]["sessionStorage"]["backend"],
-            serde_json::json!("memory")
-        );
-        assert_eq!(
-            persisted["partitions"][0]["storageBuckets"]["path"],
-            serde_json::json!("partitions/default/storage-buckets.sqlite")
-        );
-        assert_eq!(
-            persisted["partitions"][0]["serviceWorkerResources"]["path"],
-            serde_json::json!("partitions/default/service-worker-resources.json")
-        );
-        assert_eq!(
-            persisted["partitions"][0]["cacheStorage"]["path"],
-            serde_json::json!("partitions/default/cache-storage")
-        );
-        assert_eq!(
             persisted["partitions"][0]["opfs"]["path"],
             serde_json::json!("partitions/default/opfs")
         );
@@ -505,18 +522,6 @@ mod tests {
         assert_eq!(
             persisted["version"],
             serde_json::json!(PROFILE_MANIFEST_VERSION)
-        );
-        assert_eq!(
-            persisted["partitions"][0]["storageBuckets"]["path"],
-            serde_json::json!("partitions/default/storage-buckets.sqlite")
-        );
-        assert_eq!(
-            persisted["partitions"][0]["serviceWorkerResources"]["path"],
-            serde_json::json!("partitions/default/service-worker-resources.json")
-        );
-        assert_eq!(
-            persisted["partitions"][0]["cacheStorage"]["path"],
-            serde_json::json!("partitions/default/cache-storage")
         );
         Ok(())
     }
@@ -568,14 +573,6 @@ mod tests {
         assert_eq!(
             persisted["version"],
             serde_json::json!(PROFILE_MANIFEST_VERSION)
-        );
-        assert_eq!(
-            persisted["partitions"][0]["cacheStorage"]["path"],
-            serde_json::json!("partitions/default/cache-storage")
-        );
-        assert_eq!(
-            persisted["partitions"][0]["serviceWorkerResources"]["path"],
-            serde_json::json!("partitions/default/service-worker-resources.json")
         );
         Ok(())
     }
@@ -631,10 +628,6 @@ mod tests {
         assert_eq!(
             persisted["version"],
             serde_json::json!(PROFILE_MANIFEST_VERSION)
-        );
-        assert_eq!(
-            persisted["partitions"][0]["serviceWorkerResources"]["path"],
-            serde_json::json!("partitions/default/service-worker-resources.json")
         );
         Ok(())
     }
@@ -711,6 +704,84 @@ mod tests {
     }
 
     #[test]
+    fn published_and_preview_storage_layouts_upgrade_without_downgrading() -> Result<()> {
+        use super::{
+            ProfileBackendKind, ProfileBackendManifest, disk_backend, json_backend, sqlite_backend,
+        };
+
+        let profile = TempProfileDir::new("storage-layout-upgrade");
+        let paths = BrowserProfilePaths::new(&profile.path);
+        fs::create_dir_all(&paths.root)?;
+        let current = BrowserProfileManifest::default_for_paths(&paths);
+        let backends = &current.partitions[0];
+        let buckets = sqlite_backend(
+            &paths.root,
+            &paths.storage_buckets_path.with_extension("sqlite"),
+        );
+        let worker = sqlite_backend(
+            &paths.root,
+            &paths.service_worker_resources_path.with_extension("sqlite"),
+        );
+
+        for version in [7, 8, 9, 10, 11, PROFILE_MANIFEST_VERSION] {
+            let mut manifest = current.clone();
+            manifest.version = version;
+            let partition = &mut manifest.partitions[0];
+            partition.storage_buckets = json_backend(
+                &paths.root,
+                &paths.storage_buckets_path.with_extension("json"),
+            );
+            partition.cache_storage = disk_backend(&paths.root, &paths.cache_storage_root);
+            partition.session_storage = ProfileBackendManifest {
+                backend: ProfileBackendKind::Memory,
+                path: None,
+            };
+            partition.service_worker_resources = json_backend(
+                &paths.root,
+                &paths.service_worker_resources_path.with_extension("json"),
+            );
+
+            let compatible = match version {
+                8 => {
+                    partition.storage_buckets = buckets.clone();
+                    backends.storage_buckets == buckets
+                }
+                9 => {
+                    partition.storage_buckets = buckets.clone();
+                    partition.cache_storage = buckets.clone();
+                    backends.storage_buckets == buckets && backends.cache_storage == buckets
+                }
+                10 => {
+                    partition.session_storage.backend = ProfileBackendKind::Sqlite;
+                    backends.session_storage.backend == ProfileBackendKind::Sqlite
+                }
+                11 => {
+                    partition.service_worker_resources = worker.clone();
+                    backends.service_worker_resources == worker
+                }
+                _ => true,
+            };
+
+            let bytes = serde_json::to_vec(&manifest)?;
+            fs::write(&paths.manifest_path, &bytes)?;
+            let result = ensure_profile_manifest(&paths);
+            if compatible {
+                assert_eq!(result?, current, "converge version {version}");
+                let persisted = fs::read(&paths.manifest_path)?;
+                assert_eq!(ensure_profile_manifest(&paths)?, current);
+                assert_eq!(fs::read(&paths.manifest_path)?, persisted);
+            } else {
+                assert!(
+                    result.is_err(),
+                    "unsupported storage layout in version {version}"
+                );
+                assert_eq!(fs::read(&paths.manifest_path)?, bytes);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn version_six_does_not_accept_a_legacy_indexeddb_backend() -> Result<()> {
         let profile = TempProfileDir::new("v6-legacy-rejected");
         let paths = BrowserProfilePaths::new(&profile.path);
@@ -725,7 +796,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn sqlite_manifest_requires_both_backends_and_keeps_session_storage_in_memory() {
+    fn current_manifest_requires_sqlite_cookie_and_local_storage() {
         let paths = crate::BrowserProfilePaths::new("profile-v7-layout");
         let mut manifest = BrowserProfileManifest::default_for_paths(&paths);
         assert_eq!(manifest.version, PROFILE_MANIFEST_VERSION);
@@ -736,10 +807,6 @@ mod tests {
         assert_eq!(
             manifest.partitions[0].local_storage.backend,
             super::ProfileBackendKind::Sqlite
-        );
-        assert_eq!(
-            manifest.partitions[0].session_storage.backend,
-            super::ProfileBackendKind::Memory
         );
         super::validate_profile_manifest(&paths, &manifest).unwrap();
         manifest.partitions[0].local_storage =
