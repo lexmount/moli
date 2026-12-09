@@ -9,7 +9,7 @@ use moli_v8_util::{
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
-mod analyser;
+pub mod analyser;
 pub mod audio_param;
 pub mod biquad;
 pub mod buffer;

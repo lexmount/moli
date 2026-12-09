@@ -70,13 +70,14 @@ use super::super::{
     url_search_params_runtime::build_url_search_params_constructor_template,
     video_color_space::video_color_space_constructor_callback,
     web_audio_runtime::{
-        audio_buffer_constructor, audio_buffer_source_constructor_callback, biquad_constructor,
-        build_audio_context_constructor_template, build_audio_worklet_node_constructor_template,
-        channel_merger_constructor, channel_splitter_constructor,
-        constant_source_constructor_callback, convolver_constructor, delay_constructor,
-        gain_node_constructor_callback, iir_constructor, media_element_source_constructor_callback,
-        offline_audio_context_constructor_callback, oscillator_constructor,
-        periodic_wave_constructor, stereo_panner_constructor, wave_shaper_constructor,
+        analyser_constructor, audio_buffer_constructor, audio_buffer_source_constructor_callback,
+        biquad_constructor, build_audio_context_constructor_template,
+        build_audio_worklet_node_constructor_template, channel_merger_constructor,
+        channel_splitter_constructor, constant_source_constructor_callback, convolver_constructor,
+        delay_constructor, gain_node_constructor_callback, iir_constructor,
+        media_element_source_constructor_callback, offline_audio_context_constructor_callback,
+        oscillator_constructor, periodic_wave_constructor, stereo_panner_constructor,
+        wave_shaper_constructor,
     },
     websocket::{
         websocket_constructor_callback, websocket_error_constructor_callback,
@@ -1397,6 +1398,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(1)
             .build(scope)
         }
+        ConstructorKind::AnalyserNode => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::AnalyserNode,
+                analyser_constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::IIRFilterNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::IIRFilterNode,
@@ -1487,7 +1496,6 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::BaseAudioContext
         | ConstructorKind::AudioDestinationNode
-        | ConstructorKind::AnalyserNode
         | ConstructorKind::AudioParam => {
             v8::FunctionTemplate::builder(illegal_constructor_callback)
                 .length(0)
