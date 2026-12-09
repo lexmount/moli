@@ -1,6 +1,7 @@
 //! Measures one top-level namespace with many previously accessed origins.
-//! Run on Linux with: cargo run -p moli-web-storage --example session_storage_probe
-//! -- sqlite 128 path/on/disk
+//! Run on Linux with `cargo run -p moli-web-storage --example session_storage_probe
+//! -- sqlite 128 path/on/disk`. Both modes use SQLite. `memory` opens an in-memory
+//! database, and `sqlite` opens a temporary database on disk.
 use std::{path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -19,11 +20,17 @@ fn linux_metric(file: &str, name: &str) -> Result<u64> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let backend = args.next().context("expected memory or sqlite")?;
-    ensure!(
-        matches!(backend.as_str(), "memory" | "sqlite"),
-        "unknown backend"
-    );
+    const USAGE: &str = "session_storage_probe <memory|sqlite> <area-count> [directory]
+\
+        memory  SQLite in-memory database
+\
+        sqlite  temporary SQLite database on disk";
+    let backend = args.next().context(USAGE)?;
+    if matches!(backend.as_str(), "-h" | "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    ensure!(matches!(backend.as_str(), "memory" | "sqlite"), "{USAGE}");
     let area_count: usize = args.next().context("expected an area count")?.parse()?;
     ensure!(
         area_count > 0,
