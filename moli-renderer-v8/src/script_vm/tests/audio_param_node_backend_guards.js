@@ -45,24 +45,52 @@
     assert(rendered.getChannelData(1).every((sample, frame) => sample ===
       (frame >= 128 && frame < 256 ? 0.5 : 0.25)), 'gain contributes two channels only while its input plays');
   });
-  for (const factory of ['createDelay', 'createStereoPanner']) {
-    for (const automaticPull of [false, true]) {
-      await check(factory + '/unsupported processing/' + automaticPull, async () => {
-        const context = new OfflineAudioContext(1, 32, 8000);
-        const source = context.createOscillator(), node = context[factory](), analyser = context.createAnalyser();
-        source.connect(node); node.connect(analyser);
-        if (!automaticPull) analyser.connect(context.destination);
-        node.__moliAudioNodeNeedsProcessingBackend = false;
-        source.start();
-        const rendering = context.startRendering();
-        assert(rendering instanceof Promise, 'failure is a rejected Promise');
-        let failure; try { await rendering; } catch (error) { failure = error; }
-        assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported processor cannot pass through the synthetic oscillator');
-        assert(context.state === 'suspended', 'failure preserves context state');
-        const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
-        assert(bins.every(value => value === -Infinity), 'failure does not commit a synthetic render snapshot');
+  const center = Math.fround(Math.SQRT1_2);
+  for (const {name, levels, options, expected} of [
+    {name: 'mono', levels: [0.5], options: {}, expected: [[0.5, 0.5 * center, 0], [0, 0.5 * center, 0.5]]},
+    {name: 'stereo', levels: [0.25, 0.5], options: {}, expected: [[0.75, 0.25, 0], [0, 0.5, 0.75]]},
+    {
+      name: 'stereo downmixed to mono', levels: [0.25, 0.5],
+      options: {channelCount: 1, channelCountMode: 'explicit'},
+      expected: [[0.375, 0.375 * center, 0], [0, 0.375 * center, 0.375]],
+    },
+  ]) {
+    await check('StereoPannerNode/automation/' + name, async () => {
+      const context = new OfflineAudioContext(2, 384, 8192);
+      const buffer = context.createBuffer(levels.length, context.length, context.sampleRate);
+      levels.forEach((value, channel) => buffer.getChannelData(channel).fill(value));
+      const source = new AudioBufferSourceNode(context, {buffer});
+      const node = new StereoPannerNode(context, {...options, pan: -1});
+      node.pan.setValueAtTime(0, 128 / context.sampleRate);
+      node.pan.setValueAtTime(1, 256 / context.sampleRate);
+      source.connect(node).connect(context.destination);
+      source.start();
+      const rendered = await context.startRendering();
+      expected.forEach((levels, channel) => {
+        assert(rendered.getChannelData(channel).every((sample, frame) =>
+          sample === Math.fround(levels[Math.floor(frame / 128)])), 'pan follows the timeline on channel ' + channel);
       });
-    }
+      assert(node.pan.value === 1, 'completion publishes the rendered pan');
+    });
+  }
+  for (const automaticPull of [false, true]) {
+    await check('createDelay/unsupported processing/' + automaticPull, async () => {
+      const context = new OfflineAudioContext(1, 32, 8000);
+      const source = context.createOscillator(), node = context.createDelay(), analyser = context.createAnalyser();
+      source.connect(node); node.connect(analyser);
+      if (!automaticPull) analyser.connect(context.destination);
+      node.__moliAudioNodeNeedsProcessingBackend = false;
+      source.start();
+      const rendering = context.startRendering();
+      assert(rendering instanceof Promise, 'failure is a rejected Promise');
+      let failure; try { await rendering; } catch (error) { failure = error; }
+      assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported processor cannot pass through the synthetic oscillator');
+      assert(context.state === 'suspended', 'failure preserves context state');
+      const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
+      assert(bins.every(value => value === -Infinity), 'failure does not commit a synthetic render snapshot');
+    });
+  }
+  for (const factory of ['createDelay', 'createStereoPanner']) {
     await check(factory + '/inactive input is silence', async () => {
       const context = new OfflineAudioContext(1, 32, 8000), node = context[factory](), source = context.createOscillator();
       source.start(1); source.connect(node); node.connect(context.destination);

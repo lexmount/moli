@@ -27,13 +27,14 @@ pub struct Channels {
 
 pub enum Processor {
     Silent,
-    Gain(Box<Param>),
     Oscillator(Box<Oscillator>),
     ConstantSource(Box<ConstantSource>),
     BufferSource(Box<BufferSource>),
     ChannelMerger(usize),
     ChannelSplitter,
     Compressor(Box<Compressor>),
+    Gain(Box<Param>),
+    StereoPanner(Box<Param>),
     Iir(Box<super::IirFilter>),
     Analyser,
     Destination,
@@ -52,7 +53,7 @@ impl Processor {
             Self::ConstantSource(node) => std::slice::from_ref(&node.offset),
             Self::BufferSource(node) => &node.parameters,
             Self::Compressor(node) => &node.parameters,
-            Self::Gain(gain) => std::slice::from_ref(gain.as_ref()),
+            Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_ref(param.as_ref()),
             _ => &[],
         }
     }
@@ -63,7 +64,7 @@ impl Processor {
             Self::ConstantSource(node) => std::slice::from_mut(&mut node.offset),
             Self::BufferSource(node) => &mut node.parameters,
             Self::Compressor(node) => &mut node.parameters,
-            Self::Gain(gain) => std::slice::from_mut(gain.as_mut()),
+            Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_mut(param.as_mut()),
             _ => &mut [],
         }
     }
@@ -91,6 +92,7 @@ pub enum Observation {
         ended_at: Option<usize>,
     },
     Gain(f32),
+    StereoPan(f32),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -183,7 +185,7 @@ impl Node {
             Processor::BufferSource(source) => Outputs::Bus(source.channel_count()),
             Processor::ChannelMerger(ports) => Outputs::Bus(*ports),
             Processor::ChannelSplitter => Outputs::MonoPorts(input),
-            Processor::Compressor(_) => Outputs::Bus(2),
+            Processor::Compressor(_) | Processor::StereoPanner(_) => Outputs::Bus(2),
             _ => Outputs::Bus(input),
         };
         ChannelWidths { input, output }
@@ -336,8 +338,8 @@ pub fn render(
                         }
                         active_until[id] > start
                     }
-                    Processor::Gain(gain) => {
-                        gain.begin_quantum(start);
+                    Processor::Gain(param) | Processor::StereoPanner(param) => {
+                        param.begin_quantum(start);
                         input_active
                     }
                     _ => input_active,
@@ -397,6 +399,9 @@ pub fn render(
                     shaper.render(block_length, input_width, buffer);
                 }
                 Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
+                Processor::StereoPanner(pan) => {
+                    apply_stereo_pan(pan, start, end, input_width, buffer)
+                }
                 Processor::Analyser if end > history_start => {
                     let mut mono = [[0.0; BLOCK]];
                     mix(buffer, &mut mono, block_length, true);
@@ -448,6 +453,12 @@ pub fn render(
                     gain.begin_quantum(frames.processing.saturating_sub(frames.quantum));
                 }
                 Some((id, Observation::Gain(gain.current_value())))
+            }
+            Processor::StereoPanner(mut pan) => {
+                if !active[id] {
+                    pan.begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                }
+                Some((id, Observation::StereoPan(pan.current_value())))
             }
             Processor::Compressor(compressor) if active[id] => Some((
                 id,
@@ -547,7 +558,10 @@ fn prepare(
         work_per_frame = work_per_frame
             .saturating_add(output)
             .saturating_add(input.saturating_mul(node.inputs.len()));
-        if matches!(node.processor, Processor::Gain(_)) {
+        if matches!(
+            node.processor,
+            Processor::Gain(_) | Processor::StereoPanner(_)
+        ) {
             work_per_frame = work_per_frame.saturating_add(output);
         }
         for param in node.processor.parameters_mut() {
@@ -672,6 +686,53 @@ fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) 
         }
         frame = span_end;
     }
+}
+
+fn apply_stereo_pan(
+    pan: &mut Param,
+    start: usize,
+    end: usize,
+    input_width: usize,
+    output: &mut [Block],
+) {
+    let [left, right] = output else {
+        unreachable!("StereoPanner has two output channels");
+    };
+    let mut frame = start;
+    while frame < end {
+        let value = f64::from(pan.at(frame));
+        let span_end = end.min(pan.next_change().unwrap_or(end));
+        let range = frame - start..span_end - start;
+        let samples = left[range.clone()].iter_mut().zip(&mut right[range]);
+        if input_width == 1 {
+            let (left_gain, right_gain) = pan_gains((value + 1.0) / 2.0);
+            for (left, right) in samples {
+                *right = *left * right_gain;
+                *left *= left_gain;
+            }
+        } else if value < 0.0 {
+            let (left_gain, right_gain) = pan_gains(value + 1.0);
+            for (left, right) in samples {
+                *left += *right * left_gain;
+                *right *= right_gain;
+            }
+        } else if value > 0.0 {
+            let (left_gain, right_gain) = pan_gains(value);
+            for (left, right) in samples {
+                *right += *left * right_gain;
+                *left *= left_gain;
+            }
+        }
+        frame = span_end;
+    }
+}
+
+fn pan_gains(position: f64) -> (f32, f32) {
+    if position == 1.0 {
+        return (0.0, 1.0);
+    }
+    let (right, left) = (position * std::f64::consts::FRAC_PI_2).sin_cos();
+    (left as f32, right as f32)
 }
 
 fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
