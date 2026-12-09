@@ -3679,6 +3679,7 @@ fn navigation_request(
     )
     .with_redirect_headers(load_inputs.redirect_headers.clone())
     .with_redirect_chain(load_inputs.redirect_chain.clone())
+    .with_request_mode(moli_fetch::RequestMode::Navigate)
     .with_top_level_navigation_cookie_context()
     .with_page_network_policy()
     .with_browser_navigation_kind(load_inputs.browser_navigation_kind);

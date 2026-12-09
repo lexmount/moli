@@ -1717,22 +1717,15 @@ impl Request {
     }
 
     pub fn with_top_level_navigation_cookie_context(mut self) -> Self {
-        // Initialize navigation defaults without a client URL. A subsequent
-        // with_initiator_url supplies the navigation's client; explicit Fetch
-        // referrer selections remain independent of these defaults.
-        self.client_referrer_url = None;
         let browser_context = self.cookie_context.browser_context;
         self.cookie_context = NetworkCookieRequestContext::top_level_navigation(&self.method);
         self.cookie_context.browser_context = browser_context;
-        self.request_mode = RequestMode::Navigate;
         self
     }
 
     pub fn with_subframe_navigation_cookie_context(mut self) -> Self {
         self.cookie_context.set_subresource_request_type();
         self.cookie_context.set_request_method(&self.method);
-        self.request_mode = RequestMode::Navigate;
-        self.priority_hints.subframe_context = true;
         self
     }
 
@@ -1745,7 +1738,7 @@ impl Request {
     }
 
     pub(crate) fn is_top_level_navigation_request(&self) -> bool {
-        self.cookie_context.is_top_level_navigation()
+        self.is_navigation_request() && !self.priority_hints.subframe_context
     }
 
     /// Initializes the client URL and the default cookie initiator and scope.

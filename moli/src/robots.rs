@@ -67,7 +67,7 @@ async fn fetch_robots_txt(fetch_config: &FetchConfig, robots_url: &Url) -> Resul
     // with an empty cookie jar and a client that is torn down immediately.
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let response = client
-        .fetch(Request::get(robots_url.as_str())?)
+        .fetch(Request::new("GET", robots_url.as_str(), None, Vec::new())?)
         .await
         .with_context(|| format!("failed to fetch `{robots_url}`"));
     let _ = client.shutdown();

@@ -155,7 +155,7 @@ async fn serve_request(
         )
     } else {
         let (mime, body) = match (secure, path) {
-            (true, "/legacy") | (false, "/repeat") => return stream.shutdown().await,
+            (true, "/legacy") | (false, "/repeat" | "/download") => return stream.shutdown().await,
             (true, "/controlled/sw.js") => ("text/javascript", WORKER),
             (false, "/legacy") => ("text/html", "<!doctype html><title>HTTP fallback</title>"),
             _ => ("text/html", "<!doctype html><title>origin response</title>"),
@@ -167,6 +167,28 @@ async fn serve_request(
     };
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
+}
+
+#[tokio::test]
+async fn refetched_download_uses_navigation_https_recovery() -> anyhow::Result<()> {
+    let proxy = UpgradeProxy::start().await;
+    let mut config = moli_fetch::FetchConfig::default();
+    config.set_http_proxy(Some(proxy.url.clone()));
+    config.set_tls_verify_host(false);
+    let client = moli_core::network::ResourceRequestClient::new(&config)?;
+    let request = moli_core::download::download_request(&format!("{HTTP}/download"), None)?;
+    let response = moli_core::network::NavigationInterception::fetch_download(
+        &client,
+        request,
+        moli_fetch::FetchCancelHandle::new(),
+    )
+    .await?
+    .into_materialized_raw_response()
+    .await?;
+    assert_eq!(response.final_url.as_str(), format!("{HTTPS}/download"));
+    assert_eq!(response.status, 200);
+    assert_eq!(proxy.secure_attempts("/download"), [false, true]);
+    Ok(())
 }
 
 async fn navigate(ctx: &mut TestContext, id: u64, url: &str) {

@@ -86,18 +86,6 @@ pub(super) fn service_worker_network_fallback_request_for_job(
             job.network_context.resource_type,
         ))
         .with_subframe_context(job.network_context.frame_id.is_some());
-    if service_worker_fetch_is_navigation_request(job) {
-        let initiator_url = request.cookie_context.initiator_url.clone();
-        request = request.with_redirect_mode(moli_fetch::RequestRedirectMode::Follow);
-        request = if job.network_context.frame_id.is_some() {
-            request.with_subframe_navigation_cookie_context()
-        } else {
-            request.with_top_level_navigation_cookie_context()
-        };
-        if let Some(initiator_url) = initiator_url {
-            request = request.with_initiator_url(&initiator_url);
-        }
-    }
     if job.network_context.resource_type == crate::types::SubresourceResourceType::EventSource {
         request = request
             .with_cache_mode(moli_fetch::RequestCacheMode::NoStore)
@@ -536,36 +524,8 @@ impl ServiceWorkerRuntimeService {
         response: ServiceWorkerFetchResponse,
     ) {
         job.cancel_pending_navigation_preload();
-        if is_redirect_status(response.head.status)
-            && response.head.metadata.response_type
-                == crate::types::FetchResponseType::OpaqueRedirect
-            && service_worker_fetch_is_navigation_request(&job)
-        {
-            match service_worker_redirect_target(&job, &response) {
-                Ok(Some(next_url)) => {
-                    if let Err(error) =
-                        apply_service_worker_synthetic_redirect(&mut job, response, next_url)
-                    {
-                        self.complete_fetch_with_failure(job, error);
-                        return;
-                    }
-                    let request = fetch_request_for_job(&job);
-                    if let Err(job) = self.dispatch_controlled_fetch_job(job, request) {
-                        self.dispatch_fetch_fallback(*job);
-                    }
-                    return;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.complete_fetch_with_network_failure(
-                        job,
-                        error,
-                        crate::network_host::FAILED_ERROR_TEXT.to_owned(),
-                    );
-                    return;
-                }
-            }
-        }
+        // Navigation FetchEvents use manual redirects. The navigation owner
+        // consumes the underlying response and admits the next request.
         if let Some(message) = service_worker_fetch_response_rejection(&job, &response) {
             self.complete_fetch_with_network_failure(
                 job,
@@ -794,13 +754,6 @@ pub(super) fn service_worker_fetch_browser_metadata(
         }
         _ => moli_fetch::BrowserRequestMetadata::Fetch,
     }
-}
-
-fn service_worker_fetch_is_navigation_request(job: &ServiceWorkerFetchJob) -> bool {
-    matches!(
-        job.destination,
-        ServiceWorkerRequestDestination::Document | ServiceWorkerRequestDestination::Iframe
-    )
 }
 
 fn service_worker_fetch_response_requires_body_security_policy(

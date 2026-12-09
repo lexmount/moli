@@ -1,12 +1,15 @@
 use anyhow::{Result, bail};
 use moli_fetch::{
-    NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
-    RedirectInfo, RedirectSource, Request, RequestRedirectHandling, Response, ResponseHead,
-    StreamingRawResponse,
+    FetchCancelHandle, NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal,
+    RawResponse, RedirectInfo, RedirectSource, Request, RequestRedirectHandling, Response,
+    ResponseHead, StreamingRawResponse,
 };
 use url::Url;
 
-use crate::runtime::{RendererBrowserContextRuntime, RendererReservedServiceWorkerClient};
+use crate::{
+    network::ResourceRequestClient,
+    runtime::{RendererBrowserContextRuntime, RendererReservedServiceWorkerClient},
+};
 
 use super::NavigationResourceLoader;
 
@@ -291,15 +294,45 @@ impl NavigationInterception {
     }
 
     /// Loads a top-level document when there is no protocol owner to admit each hop.
-    pub async fn fetch_main_resource(
-        mut self,
+    pub fn fetch_main_resource(
+        self,
         runtime: &RendererBrowserContextRuntime,
+    ) -> impl std::future::Future<Output = Result<NavigationMainResource>> + '_ {
+        self.fetch_main_resource_with_runtime(Some(runtime))
+    }
+
+    /// Downloads that need to re-fetch their body use the browser's network
+    /// navigation redirect policy. The download transfer owns each hop.
+    pub async fn fetch_download(
+        client: &ResourceRequestClient,
+        request: Request,
+        cancel: FetchCancelHandle,
+    ) -> Result<StreamingRawResponse> {
+        if !matches!(request.url.scheme(), "http" | "https") {
+            return client.fetch_raw_stream_with_cancel(request, cancel).await;
+        }
+        let loader = NavigationResourceLoader::new_with_cancel_handle(
+            client.clone(),
+            request.url.clone(),
+            client.resource_task_runner(),
+            cancel,
+        );
+        Ok(Self::new(loader, request)
+            .fetch_main_resource_with_runtime(None)
+            .await?
+            .fetch_result
+            .into_response())
+    }
+
+    async fn fetch_main_resource_with_runtime(
+        mut self,
+        runtime: Option<&RendererBrowserContextRuntime>,
     ) -> Result<NavigationMainResource> {
         self.set_caller_follows_redirects(matches!(self.request.url.scheme(), "http" | "https"));
         let mut observations = NetworkObservationJournal::default();
         loop {
             let buffered = self.request.auth_requires_buffered_transport();
-            let (result, source) = match self.execute_hop(Some(runtime), buffered).await {
+            let (result, source) = match self.execute_hop(runtime, buffered).await {
                 Ok(NavigationMainResourceHop::Response { result, source }) => (result, source),
                 Ok(NavigationMainResourceHop::InternalRedirect(journal)) => {
                     if let Some(journal) = journal {

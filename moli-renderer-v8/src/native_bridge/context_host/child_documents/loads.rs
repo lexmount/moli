@@ -430,9 +430,23 @@ impl PageScriptHost {
         }
         let (target, network_attribution, result) = completion.into_application_parts();
         let result = match result {
-            Ok(ChildDocumentLoadOutcome::Redirect(fetch)) => {
+            Ok(ChildDocumentLoadOutcome::Redirect(mut fetch)) => {
                 let handle = target.child_handle();
                 if let Some(loader) = self.document_resource_loader_for_owner(target.task_owner()) {
+                    let destination = fetch
+                        .request()
+                        .expect("redirect retains its next request")
+                        .url
+                        .clone();
+                    self.register_reserved_service_worker_child_client_for_navigation(
+                        handle,
+                        &destination,
+                    );
+                    fetch.service_worker_client_id = self
+                        .child_browsing_contexts
+                        .get(&handle)
+                        .and_then(|entry| entry.pending_service_worker_client_id());
+                    let client_id = fetch.service_worker_client_id;
                     let paused_fetch = self.start_child_document_fetch(
                         handle,
                         target.task_owner(),
@@ -443,6 +457,7 @@ impl PageScriptHost {
                         .pending_child_document_navigations
                         .get_mut(&target.load_id())
                     {
+                        pending.reserved_service_worker_client_id = client_id;
                         pending.paused_fetch = paused_fetch;
                     }
                 } else {
@@ -894,7 +909,8 @@ impl PageScriptHost {
         mut fetch: ChildDocumentFetch,
     ) -> Option<u64> {
         if let Some(request) = fetch.request.as_mut() {
-            request.set_caller_follows_redirects(false);
+            let is_http = matches!(request.request().url.scheme(), "http" | "https");
+            request.set_caller_follows_redirects(is_http);
         }
         let Some(request) = fetch.request.as_ref().filter(|request| {
             matches!(request.request().url.scheme(), "http" | "https")
@@ -1102,9 +1118,6 @@ impl ChildDocumentFetch {
 
     pub(crate) fn set_network_info(&mut self, info: PendingSubresourceFetchInfo) {
         self.network_info = Some(info);
-        if let Some(request) = self.request.as_mut() {
-            request.set_caller_follows_redirects(true);
-        }
     }
 
     pub(crate) fn take_request_metadata(

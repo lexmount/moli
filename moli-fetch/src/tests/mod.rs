@@ -6010,108 +6010,46 @@ fn fetch_runtime_does_not_replay_post_after_http2_protocol_error() -> Result<()>
 }
 
 #[tokio::test]
-async fn fetch_client_retries_streaming_html_empty_http_navigation_over_https() -> Result<()> {
+async fn standalone_fetch_reports_empty_http_response_on_each_transport() -> Result<()> {
     let server = EmptyHttpHttpsUpgradeServer::spawn();
     let mut config = FetchConfig::default();
     config.set_tls_verify_host(false);
     config.set_http_host_resolve(vec![server.resolve_entry()]);
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
-    let mut response = client
-        .fetch_html_stream(Request::get(&server.url())?)
-        .await?;
-    let mut body = String::new();
-    while let Some(chunk) = response.next_chunk().await {
-        body.push_str(&chunk);
-    }
-    response.finish().await?;
+    let request = Request::get(&server.url())?;
 
-    assert_eq!(body, "https upgrade fallback");
-    assert_eq!(response.final_url.scheme(), "https");
-    assert!(response.redirected);
-    assert_https_upgrade_redirect(&response.redirect_chain);
-    assert_eq!(server.http_hits(), 1);
-    assert_eq!(server.https_hits(), 1);
-
-    server.shutdown();
-    Ok(())
-}
-
-#[tokio::test]
-async fn fetch_client_retries_raw_streaming_empty_http_navigation_over_https() -> Result<()> {
-    let server = EmptyHttpHttpsUpgradeServer::spawn();
-    let mut config = FetchConfig::default();
-    config.set_tls_verify_host(false);
-    config.set_http_host_resolve(vec![server.resolve_entry()]);
-    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let html_error = client
+        .fetch_html_stream(request.clone())
+        .await
+        .expect_err("empty HTTP response should end a standalone HTML fetch");
     let cancel = FetchCancelHandle::new();
-    let mut response = client
-        .fetch_raw_stream_with_cancel(Request::get(&server.url())?, cancel.clone())
-        .await?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response.next_chunk().await {
-        body.extend_from_slice(&chunk);
-    }
-    response.finish().await?;
-
-    assert!(cancel.response_completion_is_committed());
-    assert!(cancel.response_timing().response_started_at().is_some());
-    assert_eq!(body, b"https upgrade fallback");
-    assert_eq!(response.final_url.scheme(), "https");
-    assert!(response.redirected);
-    assert_https_upgrade_redirect(&response.redirect_chain);
-    assert_eq!(server.http_hits(), 1);
-    assert_eq!(server.https_hits(), 1);
-
-    server.shutdown();
-    Ok(())
-}
-
-#[test]
-fn fetch_client_retries_buffered_empty_http_navigation_over_https() -> Result<()> {
-    let server = EmptyHttpHttpsUpgradeServer::spawn();
-    let mut config = FetchConfig::default();
-    config.set_tls_verify_host(false);
-    config.set_http_host_resolve(vec![server.resolve_entry()]);
-    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
-    let cancel = FetchCancelHandle::new();
-    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
-    client.fetch_with_cancel_callback(
-        Request::get(&server.url())?,
-        cancel.clone(),
-        move |result| {
-            let _ = result_tx.send(result);
-        },
-    )?;
-    let response = result_rx.recv_timeout(Duration::from_secs(5))??;
-
+    let raw_error = client
+        .fetch_raw_stream_with_cancel(request.clone(), cancel.clone())
+        .await
+        .expect_err("empty HTTP response should end a standalone raw fetch");
     assert!(cancel.response_completion_is_committed());
     assert!(!cancel.cancel_if_response_pending());
-    assert_eq!(response.body_text(), "https upgrade fallback");
-    assert_eq!(response.final_url.scheme(), "https");
-    assert!(response.redirected);
-    assert_https_upgrade_redirect(&response.redirect_chain);
-    assert_eq!(server.http_hits(), 1);
-    assert_eq!(server.https_hits(), 1);
 
+    let (result_tx, result_rx) = oneshot::channel();
+    client.fetch_with_cancel_callback(request, FetchCancelHandle::new(), move |result| {
+        let _ = result_tx.send(result);
+    })?;
+    let buffered_error = result_rx
+        .await?
+        .expect_err("empty HTTP response should end a standalone buffered fetch");
+
+    for error in [html_error, raw_error, buffered_error] {
+        assert!(
+            error
+                .downcast_ref::<curl::Error>()
+                .is_some_and(curl::Error::is_got_nothing),
+            "{error:#}"
+        );
+    }
+    assert_eq!(server.http_hits(), 3);
+    assert_eq!(server.https_hits(), 0);
     server.shutdown();
     Ok(())
-}
-
-fn assert_https_upgrade_redirect(redirect_chain: &[crate::RedirectInfo]) {
-    assert_eq!(redirect_chain.len(), 1);
-    let redirect = &redirect_chain[0];
-    assert_eq!(
-        redirect.source,
-        crate::RedirectSource::Internal(crate::InternalRedirectKind::HttpsUpgrade)
-    );
-    assert_eq!(redirect.status, 307);
-    assert_eq!(redirect.from_url.scheme(), "http");
-    assert_eq!(redirect.to_url.scheme(), "https");
-    assert!(
-        redirect.headers.iter().any(|(name, value)| {
-            name == "non-authoritative-reason" && value == b"HttpsUpgrades"
-        })
-    );
 }
 
 #[tokio::test]

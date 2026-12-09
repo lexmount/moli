@@ -287,10 +287,9 @@ impl Browser {
         } else {
             request
         };
+        let request = request.with_request_mode(moli_fetch::RequestMode::Navigate);
         if request.request_origin().is_none() {
-            request
-                .with_request_origin(moli_url::WebOrigin::Opaque)
-                .with_request_mode(moli_fetch::RequestMode::Navigate)
+            request.with_request_origin(moli_url::WebOrigin::Opaque)
         } else {
             request
         }

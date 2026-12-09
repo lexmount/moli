@@ -15,6 +15,7 @@ impl RequestKind {
             Self::Iframe => request
                 .with_initiator_url(&target.join("/creator")?)
                 .with_request_origin(moli_url::WebOrigin::from_url(target))
+                .with_subframe_context(true)
                 .with_subframe_navigation_cookie_context(),
             Self::Fetch => request
                 .with_initiator_url(&target.join("/creator")?)

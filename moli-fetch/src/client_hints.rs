@@ -425,6 +425,8 @@ mod tests {
         let config = FetchConfig::default();
         let request = Request::new("GET", "https://frame.test/", None, Vec::new())
             .unwrap()
+            .with_request_mode(crate::RequestMode::Navigate)
+            .with_subframe_context(true)
             .with_subframe_navigation_cookie_context();
         let preferences = shared_preferences();
         let restarts = shared_restarts();

@@ -616,6 +616,7 @@ fn build_followed_location_navigation_request(
 ) -> Result<Request> {
     Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
         let request = request
+            .with_request_mode(moli_fetch::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context()
             .with_browser_navigation_kind(browser_navigation_kind);
         if let Some(initiator) = initiator {

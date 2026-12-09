@@ -1232,6 +1232,7 @@ mod tests {
         let request = Request::new("POST", "https://resource.test/form", None, Vec::new())
             .unwrap()
             .with_request_origin(origin)
+            .with_request_mode(crate::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context();
         let headers = outgoing_request_headers_for_url(&config, &request, &request.url, None);
         assert_eq!(
@@ -1289,8 +1290,9 @@ mod tests {
                         let mut request = Request::new("POST", first.as_str(), None, Vec::new())
                             .unwrap()
                             .with_request_origin(moli_url::WebOrigin::from_url(&source))
-                            .with_initiator_url(&source)
+                            .with_request_mode(crate::RequestMode::Navigate)
                             .with_top_level_navigation_cookie_context()
+                            .with_initiator_url(&source)
                             .with_subresource_request_metadata(crate::SubresourceRequestMetadata {
                                 document_referrer_policy: Some(policy.to_owned()),
                                 ..Default::default()
@@ -1377,8 +1379,9 @@ mod tests {
                     let request = Request::new("POST", target, None, Vec::new())
                         .unwrap()
                         .with_request_origin(origin.clone())
-                        .with_initiator_url(&source)
+                        .with_request_mode(crate::RequestMode::Navigate)
                         .with_top_level_navigation_cookie_context()
+                        .with_initiator_url(&source)
                         .with_subresource_request_metadata(crate::SubresourceRequestMetadata {
                             document_referrer_policy: Some(policy.to_owned()),
                             ..Default::default()
@@ -1626,6 +1629,7 @@ mod tests {
         let request = Request::new("POST", request_url.as_str(), None, Vec::new())
             .unwrap()
             .with_request_origin(moli_url::WebOrigin::Opaque)
+            .with_request_mode(crate::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context();
 
         let headers = outgoing_request_headers_for_url(&config, &request, &request_url, None);
@@ -1916,6 +1920,8 @@ mod tests {
             .unwrap()
             .with_initiator_url(&url("https://page.test/"))
             .with_request_origin(moli_url::WebOrigin::from_url(&url("https://page.test/")))
+            .with_request_mode(crate::RequestMode::Navigate)
+            .with_subframe_context(true)
             .with_subframe_navigation_cookie_context();
 
         let headers = outgoing_request_headers_for_url(&config, &request, &request_url, None);
