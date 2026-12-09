@@ -31,6 +31,7 @@ use moli_webapi::web_audio::source;
 use moli_webapi::web_audio::wave_shaper;
 
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
+pub(crate) use offline_context::retire_offline_audio_contexts_in_current_realm;
 pub(in crate::context_bootstrap) use oscillator::constructor as oscillator_constructor;
 pub(in crate::context_bootstrap) use periodic_wave::constructor as periodic_wave_constructor;
 pub(in crate::context_bootstrap) use wave_shaper::constructor as wave_shaper_constructor;
@@ -246,9 +247,6 @@ struct BaseAudioContextPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
 struct OfflineAudioContextPrototypeDeclaration {
-    #[webapi(accessor_property, getter = offline_context::state_getter, enumerable)]
-    state: (),
-
     #[webapi(
         accessor_property = "oncomplete",
         getter = simple_event_target_handler_getter_callback,

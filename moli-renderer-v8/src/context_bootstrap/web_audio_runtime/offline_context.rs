@@ -1,16 +1,15 @@
 //! OfflineAudioContext construction and rendering.
 
 use super::*;
-use crate::{document_runtime::DomHandle, native_bridge::WindowEnvironmentSettings};
 use moli_webapi::web_audio::offline_context_options::{
     RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
 };
 mod rendering;
+pub(crate) use rendering::retire_offline_audio_contexts_in_current_realm;
 pub(super) use rendering::{close, resume, start_rendering, suspend};
 
 const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";
 const DEFAULT_QUANTUM: u32 = 128;
-const OWNER_DOCUMENT: &str = "__moliOfflineAudioOwnerDocument";
 
 pub(in crate::context_bootstrap) fn constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -81,18 +80,12 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
         length,
         sample_rate,
         f64::from(options.number_of_channels),
+        "suspended",
         destination,
     )
     .initialize(scope, context)
     .expect("OfflineAudioContext declaration should initialize object");
-    if let Some(document) = creation_document(scope, context) {
-        set_web_audio_number_slot(
-            scope,
-            context,
-            OWNER_DOCUMENT,
-            f64::from(document.index_u32()),
-        );
-    }
+    rendering::register_context(scope, context);
     rv.set(context.into());
 }
 
@@ -120,43 +113,4 @@ pub(super) fn render_quantum<'s>(
 ) -> usize {
     web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE).unwrap_or(f64::from(DEFAULT_QUANTUM))
         as usize
-}
-
-fn creation_document<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    let realm = context.get_creation_context(scope)?;
-    if let Some(settings) = realm.get_slot::<WindowEnvironmentSettings>() {
-        return Some(settings.document_handle());
-    }
-    let host = unsafe { &*crate::util::context_host_ptr_from_context_slot(realm)? };
-    let identity = host.window_execution_context_identity_for_access_check(realm)?;
-    host.window_document_handle_for_dispatch_scope(identity.dispatch_scope())
-}
-
-pub(super) fn owner_document_is_active<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(document) = web_audio_number_slot(scope, context, OWNER_DOCUMENT) else {
-        return true;
-    };
-    context
-        .get_creation_context(scope)
-        .and_then(crate::util::context_host_ptr_from_context_slot)
-        .is_some_and(|host| {
-            unsafe { &*host }.document_is_fully_active(DomHandle::new(document as usize))
-        })
-}
-
-pub(super) fn state_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let context = args.this();
-    let closed = !owner_document_is_active(scope, context)
-        || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some();
-    rv.set(v8str(scope, if closed { "closed" } else { "suspended" }).into());
 }
