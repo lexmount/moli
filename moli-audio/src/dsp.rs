@@ -15,6 +15,7 @@ mod oscillator;
 mod panner;
 mod param;
 mod render;
+mod script_processor;
 mod wave_shaper;
 
 pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
@@ -40,6 +41,7 @@ pub use render::{
 };
 
 pub use render::MAX_PCM_BYTES;
+pub use script_processor::{ScriptProcessor, ScriptProcessorBlock};
 pub use wave_shaper::{Oversampling, WaveShaper};
 
 pub const MAX_FFT_SIZE: usize = 32768;

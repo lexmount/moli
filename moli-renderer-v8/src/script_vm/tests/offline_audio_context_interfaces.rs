@@ -37,6 +37,46 @@ async fn offline_audio_chunks_preserve_filter_history_and_timeline() {
 }
 
 #[tokio::test]
+async fn script_processor_receives_input_without_an_output_connection() {
+    assert_audio_render_fixture(
+        "https://script-processor.test/",
+        r#"
+        (async () => {
+            const rate = 8192;
+            const context = new OfflineAudioContext(1, 768, rate);
+            const source = new ConstantSourceNode(context, { offset: 0.25 });
+            const processor = context.createScriptProcessor(256, 2, 0);
+            source.connect(processor);
+            source.start();
+            const calls = [];
+            processor.addEventListener('audioprocess', event => {
+                calls.push([
+                    event instanceof AudioProcessingEvent,
+                    event.isTrusted,
+                    event.inputBuffer.numberOfChannels,
+                    event.inputBuffer.length,
+                    event.inputBuffer.getChannelData(0).every(sample => sample === 0.25),
+                    event.inputBuffer.getChannelData(1).every(sample => sample === 0.25),
+                    event.outputBuffer.numberOfChannels,
+                    event.playbackTime,
+                ]);
+                source.disconnect(processor);
+            });
+            const rendered = await context.startRendering();
+            const expected = [[true, true, 2, 256, true, true, 0, 512 / rate]];
+            if (JSON.stringify(calls) !== JSON.stringify(expected)) {
+                throw Error(`Unexpected audioprocess events ${JSON.stringify(calls)}`);
+            }
+            if (!rendered.getChannelData(0).every(sample => sample === 0)) {
+                throw Error('Input-only processing reached the destination');
+            }
+        })()
+        "#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn offline_audio_document_unload_closes_contexts_and_rejects_pending_work() {
     assert_audio_render_fixture(
         "https://offline-unload.test/",

@@ -1,6 +1,6 @@
 use super::{
     Biquad, BufferSource, Compressor, ConstantSource, Convolver, Delay, IirFilter, MAX_FFT_SIZE,
-    Oscillator, Panner, Param, WaveShaper,
+    Oscillator, Panner, Param, ScriptProcessor, ScriptProcessorBlock, WaveShaper,
     hrtf::Hrtf,
     oscillator::WaveTables,
     panner::{equal_power_gains, pan_channels},
@@ -66,6 +66,7 @@ pub enum Processor {
     Panner(Box<Panner>),
     Analyser,
     Worklet(Box<Worklet>),
+    ScriptProcessor(Box<ScriptProcessor>),
     Destination,
     Unsupported,
 }
@@ -86,7 +87,10 @@ impl Processor {
 
     fn generates_signal(&self, frame: usize, active_until: usize) -> bool {
         match self {
-            Self::Oscillator(_) | Self::ConstantSource(_) | Self::Worklet(_) => true,
+            Self::Oscillator(_)
+            | Self::ConstantSource(_)
+            | Self::Worklet(_)
+            | Self::ScriptProcessor(_) => true,
             Self::BufferSource(source) => source.generates_signal(),
             Self::Biquad(filter) => filter.state.channels.has_tail(),
             Self::Iir(filter) => filter.state.has_tail(),
@@ -164,6 +168,7 @@ pub enum Observation {
         parameters: Vec<f32>,
         state: WorkletState,
     },
+    ScriptProcessor(ScriptProcessorBlock),
 }
 
 pub enum RenderError {
@@ -272,6 +277,7 @@ impl Node {
             Processor::Convolver(convolver) => Outputs::Bus(convolver.output_width(input)),
             Processor::Delay(delay) => Outputs::Bus(input.max(delay.history_width())),
             Processor::Worklet(worklet) => worklet.output_widths(input),
+            Processor::ScriptProcessor(processor) => Outputs::Bus(processor.output_channels),
             _ => Outputs::Bus(input),
         };
         ChannelWidths { input, output }
@@ -352,6 +358,10 @@ enum NodeState {
         samples: Vec<f32>,
     },
     Worklet(WorkletState),
+    ScriptProcessor {
+        processor: Box<ScriptProcessor>,
+        end: usize,
+    },
 }
 
 impl NodeState {
@@ -365,6 +375,7 @@ impl NodeState {
             Self::Compressor { .. } => 2 * Compressor::delay_frames(rate),
             Self::Delay(delay) => delay.retained_samples(),
             Self::Analyser { samples, .. } => samples.len(),
+            Self::ScriptProcessor { processor, .. } => processor.storage_samples(0),
             _ => 0,
         }
     }
@@ -413,6 +424,22 @@ impl RenderSession {
 
     pub fn frame(&self) -> usize {
         self.frame
+    }
+
+    pub fn script_processor_boundary(&self, id: u32, buffer_size: usize) -> usize {
+        let frames = match self.states.get(&id) {
+            Some(NodeState::ScriptProcessor { processor, end }) if *end == self.frame => {
+                processor.frames_until_callback()
+            }
+            _ => buffer_size,
+        };
+        self.frame.saturating_add(frames)
+    }
+
+    pub fn set_script_processor_output(&mut self, id: u32, channels: Arc<[Block]>) {
+        if let Some(NodeState::ScriptProcessor { processor, .. }) = self.states.get_mut(&id) {
+            processor.set_output(channels);
+        }
     }
 
     pub fn take_channels(&mut self) -> Vec<Vec<u8>> {
@@ -524,6 +551,15 @@ impl RenderSession {
                 (Processor::Worklet(worklet), NodeState::Worklet(state)) => {
                     worklet.state = state;
                 }
+                (
+                    Processor::ScriptProcessor(processor),
+                    NodeState::ScriptProcessor {
+                        processor: previous,
+                        end,
+                    },
+                ) if end == start => {
+                    *processor = previous;
+                }
                 _ => {}
             }
         }
@@ -623,7 +659,9 @@ impl RenderSession {
                 node.processor.outputs_mono_when_inactive()
                     || matches!(
                         node.processor,
-                        Processor::Delay(_) | Processor::Compressor(_)
+                        Processor::Delay(_)
+                            | Processor::Compressor(_)
+                            | Processor::ScriptProcessor(_)
                     )
             });
         let dynamic_channels = track_activity || nodes.iter().any(|node| {
@@ -754,6 +792,20 @@ impl RenderSession {
                     {
                         active_until[id] = end;
                     }
+                    continue;
+                }
+                if let Processor::ScriptProcessor(processor) = &mut node.processor {
+                    let inputs = worklet_inputs(
+                        1,
+                        &node.channels,
+                        &node.inputs,
+                        &widths,
+                        &buffers,
+                        &active_until,
+                        start..end,
+                    );
+                    processor.render(end, block_length, &inputs[0], &mut buffers[id]);
+                    active_until[id] = end;
                     continue;
                 }
                 let input_active = track_activity && node.input_is_active(&active_until, start);
@@ -1044,6 +1096,9 @@ impl RenderSession {
                         state: worklet.state,
                     })
                 }
+                Processor::ScriptProcessor(processor) => {
+                    processor.completed.take().map(Observation::ScriptProcessor)
+                }
                 _ => None,
             };
             if let Some(observation) = observation {
@@ -1103,6 +1158,9 @@ impl RenderSession {
                     Some(NodeState::Analyser { end, samples })
                 }
                 Processor::Worklet(worklet) => Some(NodeState::Worklet(worklet.state)),
+                Processor::ScriptProcessor(processor) if active[index] => {
+                    Some(NodeState::ScriptProcessor { processor, end })
+                }
                 _ => None,
             };
             if let Some(state) = state {
@@ -1211,6 +1269,7 @@ fn prepare(
             Processor::Worklet(worklet) => worklet
                 .storage_samples(node.inputs.len(), input, block_size)
                 .saturating_add(output.saturating_mul(block_size)),
+            Processor::ScriptProcessor(processor) => processor.storage_samples(block_size),
             Processor::Oscillator(oscillator) => {
                 wave_tables.reserve(oscillator.waveform());
                 0
@@ -1237,6 +1296,7 @@ fn prepare(
             Processor::Worklet(worklet) => worklet
                 .storage_samples(node.inputs.len(), input, block_size)
                 .div_ceil(block_size),
+            Processor::ScriptProcessor(_) => input.saturating_add(output),
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);

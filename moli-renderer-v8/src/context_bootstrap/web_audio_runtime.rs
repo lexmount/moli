@@ -25,6 +25,7 @@ pub(crate) mod decode;
 mod media_element_source;
 mod offline_context;
 pub(crate) mod realtime_context;
+mod script_processor;
 mod worklet_node;
 mod worklet_render;
 use moli_webapi::web_audio::oscillator;
@@ -217,6 +218,8 @@ struct BaseAudioContextPrototypeDeclaration {
     create_buffer_source: (),
     #[webapi(method, length = 0, callback = source::create_constant_source)]
     create_constant_source: (),
+    #[webapi(method = "createScriptProcessor", length = 0, callback = script_processor::create)]
+    create_script_processor: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -275,6 +278,7 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
         "AudioWorklet" => {
             AudioWorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
+        "ScriptProcessorNode" => script_processor::install(scope, prototype),
         "BaseAudioContext" => {
             BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
             moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
