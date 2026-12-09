@@ -22,7 +22,7 @@ use std::sync::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use crate::network::ResourceInterceptionBody;
@@ -169,6 +169,8 @@ enum PendingBodyMaterializationKind {
 
 pub(crate) struct PendingBodyMaterialization {
     resolver: PendingPromiseResolver,
+    /// An admitted body method can outlive its Response and stream wrapper.
+    _capture: Option<Rc<ResourceInterceptionBody>>,
 }
 
 const MATERIALIZATION_METADATA: &str = "__moliPendingBodyMetadata";
@@ -352,7 +354,7 @@ impl CaptureTee {
 
 pub(crate) struct PendingNetworkBodySourceState {
     id: NetworkBodySourceId,
-    capture: Option<ResourceInterceptionBody>,
+    capture: Option<Weak<ResourceInterceptionBody>>,
     captured_len: usize,
     tee: Option<Rc<RefCell<CaptureTee>>>,
     read_in_progress: bool,
@@ -367,6 +369,10 @@ pub(crate) struct PendingNetworkBodySourceState {
 }
 
 impl PendingNetworkBodySourceState {
+    fn capture(&self) -> Option<Rc<ResourceInterceptionBody>> {
+        self.capture.as_ref()?.upgrade()
+    }
+
     fn buffered_len(&self) -> usize {
         let available = self
             .capture
@@ -383,7 +389,7 @@ impl PendingNetworkBodySourceState {
 
     fn take_body(&mut self, scope: &mut v8::PinScope<'_, '_>) -> PendingBodyBytes {
         self.finish_tee(scope);
-        match self.capture.take() {
+        match self.capture() {
             Some(capture) => PendingBodyBytes::Captured(capture.captured_blob(self.captured_len)),
             None => PendingBodyBytes::Memory(std::mem::take(&mut self.bytes)),
         }
@@ -791,7 +797,17 @@ pub(crate) fn bind_pending_network_body_capture(
     id: NetworkBodySourceId,
     capture: ResourceInterceptionBody,
 ) {
-    with_pending_body_state(scope, id, |_, state| state.capture = Some(capture));
+    let capture = Rc::new(capture);
+    let stream = with_pending_body_state(scope, id, |scope, state| {
+        let stream = state.stream.to_local(scope)?;
+        state.capture = Some(Rc::downgrade(&capture));
+        Some(v8::Global::new(scope, stream))
+    })
+    .flatten();
+    if let Some(stream) = stream {
+        let stream = v8::Local::new(scope, stream);
+        crate::v8_finalizer::track_context_owned_v8_finalizer(scope, stream, move || drop(capture));
+    }
 }
 
 pub(crate) fn announce_pending_network_body_bytes(
@@ -1321,6 +1337,7 @@ fn clone_pending_network_body_source_and_stream<'s>(
     let mut error_now = None;
     let mut error_reason_now = None;
     let mut found_original = false;
+    let mut capture = None;
     if let Some(host) = context_host_mut(scope) {
         let outcome = clone_pending_network_body_source_in_maps(
             scope,
@@ -1332,6 +1349,7 @@ fn clone_pending_network_body_source_and_stream<'s>(
         close_now = outcome.close_now;
         error_now = outcome.error_now;
         error_reason_now = outcome.error_reason_now;
+        capture = outcome.capture;
     } else if let Some(worker_state) = get_worker_state(scope) {
         let outcome = clone_pending_network_body_source_in_maps(
             scope,
@@ -1343,6 +1361,7 @@ fn clone_pending_network_body_source_and_stream<'s>(
         close_now = outcome.close_now;
         error_now = outcome.error_now;
         error_reason_now = outcome.error_reason_now;
+        capture = outcome.capture;
     }
     if !found_original {
         if let Some(host) = context_host_mut(scope) {
@@ -1354,6 +1373,9 @@ fn clone_pending_network_body_source_and_stream<'s>(
                 .remove(&clone_id);
         }
         return None;
+    }
+    if let Some(capture) = capture {
+        bind_pending_network_body_capture(scope, clone_id, (*capture).clone());
     }
     if let Some(error_text) = error_now {
         if let Some(reason) = error_reason_now {
@@ -1397,15 +1419,20 @@ pub(in crate::network_host) fn clone_captured_response_body<'s>(
     let Some(old_stream) = body_stream_object(scope, original) else {
         return false;
     };
-    if with_pending_body_state(scope, id, |scope, state| {
-        state.capture.is_some()
-            && state.error.is_none()
+    let capture = with_pending_body_state(scope, id, |scope, state| {
+        if state.error.is_none()
             && !state.streaming
             && state.stream.to_local(scope) == Some(old_stream)
-    }) != Some(true)
-    {
+        {
+            state.capture()
+        } else {
+            None
+        }
+    })
+    .flatten();
+    let Some(capture) = capture else {
         return false;
-    }
+    };
     let Some((clone_source, clone_stream)) =
         clone_pending_network_body_source_and_stream(scope, source, clone)
     else {
@@ -1428,6 +1455,7 @@ pub(in crate::network_host) fn clone_captured_response_body<'s>(
         tee
     })
     .expect("original capture stays registered during clone");
+    bind_pending_network_body_capture(scope, id, (*capture).clone());
     with_pending_body_state(scope, clone_id, |_, state| state.tee = Some(tee));
     set_network_body_source_object(scope, original, replacement_source);
     set_network_body_source_object(scope, clone, clone_source);
@@ -1471,6 +1499,7 @@ pub(in crate::network_host) fn clone_filtered_response_internal_body_source<'s>(
 
 struct ClonePendingBodySourceOutcome {
     found_original: bool,
+    capture: Option<Rc<ResourceInterceptionBody>>,
     close_now: bool,
     error_now: Option<String>,
     error_reason_now: Option<v8::Global<v8::Value>>,
@@ -1484,6 +1513,7 @@ fn clone_pending_network_body_source_in_maps(
 ) -> ClonePendingBodySourceOutcome {
     let mut outcome = ClonePendingBodySourceOutcome {
         found_original: false,
+        capture: None,
         close_now: false,
         error_now: None,
         error_reason_now: None,
@@ -1491,7 +1521,7 @@ fn clone_pending_network_body_source_in_maps(
     if let Some(original) = sources.get(&original_id) {
         outcome.found_original = true;
         let bytes = original.bytes.clone();
-        let capture = original.capture.clone();
+        outcome.capture = original.capture();
         let captured_len = original.captured_len;
         outcome.close_now = original.closed;
         outcome.error_now = original.error.clone();
@@ -1500,7 +1530,6 @@ fn clone_pending_network_body_source_in_maps(
             .map(|reason| v8::Global::new(scope, reason));
         if let Some(clone) = sources.get_mut(&clone_id) {
             clone.bytes = bytes;
-            clone.capture = capture;
             clone.captured_len = captured_len;
         }
     }
@@ -1854,6 +1883,7 @@ fn inspect_pending_body_source_for_materialization<'s>(
             store_pending_body_metadata(scope, resolver, kind, task_destination);
             state.materializations.push(PendingBodyMaterialization {
                 resolver: PendingPromiseResolver::new(scope, resolver),
+                _capture: state.capture(),
             });
         }
     } else {
@@ -1932,6 +1962,9 @@ fn append_pending_body_state_bytes(
     }
     let immediately_available = state.buffered_len() == 0;
     if state.capture.is_some() {
+        if state.capture().is_none() {
+            return;
+        }
         state.captured_len += len;
     } else if let Some(bytes) = bytes {
         state.bytes.extend_from_slice(bytes);
@@ -2031,7 +2064,7 @@ fn read_captured_body_chunk<'s>(
         .u64_value()
         .0;
     let data = with_pending_body_state(scope, id, |_, state| {
-        let capture = state.capture.as_ref()?;
+        let capture = state.capture()?;
         if state.error.is_some() {
             return None;
         }
@@ -2576,7 +2609,8 @@ fn pending_body_source_cancel_callback<'s>(
             && let Some(resolver) = v8::PromiseResolver::new(scope)
         {
             cancel_promise = Some(resolver.get_promise(scope));
-            let resolver = PendingPromiseResolver::new(scope, resolver);
+            let mut resolver = PendingPromiseResolver::new(scope, resolver);
+            resolver.retain_in_realm(scope);
             CaptureTee::cancel(&tee, scope, vec![resolver]);
         }
         if let Some(host) = context_host_mut(scope) {

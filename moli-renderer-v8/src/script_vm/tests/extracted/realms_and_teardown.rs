@@ -501,6 +501,72 @@ fn error_response_with_foreign_reason_for_test(
 }
 
 #[test]
+fn streamed_capture_is_collectible_without_retiring_its_document() {
+    let mut vm = new_storage_test_vm("https://body-teardown.test/");
+    let isolate = vm.renderer_document_isolate.clone();
+    for _ in 0..3 {
+        let body_source_id = install_pending_response_for_teardown_test(&mut vm);
+        let bytes: std::sync::Arc<[u8]> = vec![b'x'; 4096].into();
+        let length = bytes.len();
+        let backing = std::sync::Arc::downgrade(&bytes);
+        vm.with_default_context_scope_and_checkpoint_for_test(move |scope, _| {
+            let body = crate::types::SubresourceResponseBody::from_shared_bytes(
+                bytes::Bytes::from_owner(bytes),
+            );
+            crate::network_host::bind_pending_network_body_capture(
+                scope,
+                body_source_id,
+                crate::network::ResourceInterceptionBody::from_complete(body),
+            );
+            Ok(())
+        })
+        .unwrap();
+        vm.eval(
+            r#"
+          globalThis.probe = null;
+          (async () => {
+            const reader = response.body.getReader();
+            let length = 0;
+            for (;;) {
+              const {value, done} = await reader.read();
+              if (done) break;
+              length += value.byteLength;
+            }
+            globalThis.probe = length;
+          })();
+        "#,
+        )
+        .unwrap();
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            crate::network_host::enqueue_pending_network_body_chunk(
+                scope,
+                body_source_id,
+                vec![b'x'; length],
+            );
+            crate::network_host::close_pending_network_body_stream(scope, body_source_id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            vm.eval("String(globalThis.probe)").unwrap(),
+            length.to_string()
+        );
+        assert!(
+            backing.upgrade().is_some(),
+            "the response still owns its capture"
+        );
+        vm.eval("globalThis.response = null").unwrap();
+        for _ in 0..2 {
+            isolate.with_renderer_document_isolate_mut(|isolate| isolate.low_memory_notification());
+        }
+        assert!(
+            backing.upgrade().is_none(),
+            "EOF capture survived its last JS owner"
+        );
+    }
+}
+
+#[test]
 fn unread_response_body_error_is_collectible_while_document_is_alive() {
     let (mut vm, body_source_id) = new_vm_with_pending_response_for_teardown_test();
     let (reason, foreign_context) =
