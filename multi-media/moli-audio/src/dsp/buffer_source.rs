@@ -138,12 +138,7 @@ impl BufferSource {
         true
     }
 
-    pub(super) fn render<const BLOCK: usize>(
-        &mut self,
-        start: usize,
-        length: usize,
-        output: &mut [[f32; BLOCK]],
-    ) {
+    pub(super) fn render(&mut self, start: usize, length: usize, output: &mut [impl AsMut<[f32]>]) {
         if !self.generates_signal() {
             return;
         }
@@ -158,7 +153,7 @@ impl BufferSource {
                 };
                 for (channel, samples) in output.iter_mut().zip(&self.samples) {
                     let value = samples[index];
-                    channel[frame - start] = if fraction == 0.0 {
+                    channel.as_mut()[frame - start] = if fraction == 0.0 {
                         value
                     } else {
                         interpolate(f64::from(value), sample_at(samples, next), fraction) as f32

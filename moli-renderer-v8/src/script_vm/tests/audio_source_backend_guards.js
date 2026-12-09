@@ -20,14 +20,13 @@
  });
  await check('unsupported node rejects active PCM and allows a retry',async()=>{
   const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
-  const delay=context.createDelay(),analyser=context.createAnalyser();
-  delay.delayTime.value=1/context.sampleRate;
+  const filter=context.createIIRFilter([0.5],[1]),analyser=context.createAnalyser();
   buffer.getChannelData(0).set(pcm);
-  node.buffer=buffer;node.connect(delay);delay.connect(analyser);analyser.connect(context.destination);node.start();
+  node.buffer=buffer;node.connect(filter);filter.connect(analyser);analyser.connect(context.destination);node.start();
   const rendering=context.startRendering();assert(rendering instanceof Promise,'native rejected Promise');let error;try{await rendering;}catch(e){error=e;}
   assert(error instanceof DOMException&&error.name==='NotSupportedError','unimplemented PCM backend');assert(context.state==='suspended','failed render preserves context');
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);assert(bins.every(x=>x===-Infinity),'failed render does not commit synthetic input');
-  node.disconnect(delay);node.connect(context.destination);
+  node.disconnect(filter);node.connect(context.destination);
   const rendered=await context.startRendering();
   assert(rendered.getChannelData(0).every((sample,frame)=>sample===(pcm[frame]??0)),'retry renders the original snapshot');
  });
