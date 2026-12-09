@@ -443,7 +443,7 @@ pub(super) fn current_time<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> f64 {
     web_audio_object_slot(scope, object, CONTEXT)
-        .and_then(|context| web_audio_number_slot(scope, context, OFFLINE_AUDIO_CURRENT_TIME_SLOT))
+        .map(|context| audio_context_current_time(scope, context))
         .unwrap_or(0.0)
 }
 
