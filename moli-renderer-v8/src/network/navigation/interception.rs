@@ -35,6 +35,18 @@ impl<R> NavigationMainResource<R> {
             reserved_service_worker_client: None,
         }
     }
+
+    pub async fn try_map_response<T>(
+        self,
+        map: impl std::ops::AsyncFnOnce(R) -> Result<T>,
+    ) -> Result<NavigationMainResource<T>> {
+        let (response, journal) = self.fetch_result.into_parts_with_observation_journal();
+        let response = map(response).await?;
+        Ok(NavigationMainResource {
+            fetch_result: NetworkFetchResult::with_observation_journal(response, journal),
+            reserved_service_worker_client: self.reserved_service_worker_client,
+        })
+    }
 }
 
 pub enum NavigationMainResourceHop {
@@ -300,15 +312,11 @@ impl NavigationInterception {
             let resource = match result.map(|response| *response) {
                 Ok(NavigationHopResponse::Streaming(resource)) => resource,
                 Ok(NavigationHopResponse::Buffered(resource)) => {
-                    let (response, journal) =
-                        resource.fetch_result.into_parts_with_observation_journal();
-                    let response = StreamingRawResponse::from_materialized_raw_response(response)?;
-                    NavigationMainResource {
-                        fetch_result: NetworkFetchResult::with_observation_journal(
-                            response, journal,
-                        ),
-                        reserved_service_worker_client: resource.reserved_service_worker_client,
-                    }
+                    resource
+                        .try_map_response(async |response| {
+                            StreamingRawResponse::from_materialized_raw_response(response)
+                        })
+                        .await?
                 }
                 Err(mut error) => {
                     if let Some(failure) = error.downcast_mut::<NetworkFetchFailureContext>() {

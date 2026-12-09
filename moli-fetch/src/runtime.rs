@@ -48,7 +48,7 @@ use crate::{
         response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
     },
-    cancellation::ResponseProgress,
+    cancellation::{DeferredResponseFailure, ResponseProgress},
     client_hints::{
         ClientHintResponseAction, ClientHintResponsePolicy, SharedClientHintPreferences,
         SharedNavigationClientHintRestarts, prepare_client_hint_request,
@@ -440,24 +440,26 @@ impl FetchRuntimeHandle {
         &self,
         request: Request,
     ) -> Result<PendingStreamingHtmlResponse> {
-        self.submit_html_stream_with_cancel(request, FetchCancelHandle::new())
+        self.submit_html_stream_with_cancel(request, FetchCancelHandle::new(), None)
     }
 
     pub(crate) fn submit_html_stream_with_cancel(
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
+        deferred_failure: Option<DeferredResponseFailure>,
     ) -> Result<PendingStreamingHtmlResponse> {
         let (started_tx, started_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::unbounded_channel();
         let (completion_tx, completion_rx) = oneshot::channel();
-        let job = StreamingRuntimeJob::new(
+        let mut job = StreamingRuntimeJob::new(
             request,
             started_tx,
             body_tx,
             completion_tx,
             cancel_handle.clone(),
         );
+        job.deferred_failure = deferred_failure;
         self.enqueue_streaming(job)?;
         Ok(PendingStreamingHtmlResponse {
             started_rx,
@@ -471,17 +473,19 @@ impl FetchRuntimeHandle {
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
+        deferred_failure: Option<DeferredResponseFailure>,
     ) -> Result<PendingStreamingRawResponse> {
         let (started_tx, started_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::unbounded_channel();
         let (completion_tx, completion_rx) = oneshot::channel();
-        let job = StreamingRawRuntimeJob::new(
+        let mut job = StreamingRawRuntimeJob::new(
             request,
             started_tx,
             body_tx,
             completion_tx,
             cancel_handle.clone(),
         );
+        job.deferred_failure = deferred_failure;
         self.enqueue_raw_streaming(job)?;
         Ok(PendingStreamingRawResponse {
             started_rx,
@@ -2448,6 +2452,7 @@ struct StreamingRuntimeJob {
     completion_tx: RuntimeStreamingCompletionTx,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
+    deferred_failure: Option<DeferredResponseFailure>,
     easy: Option<Easy2<FetchTransferHandler>>,
     http_version: RequestHttpVersion,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
@@ -2474,6 +2479,7 @@ impl StreamingRuntimeJob {
             completion_tx,
             cancel_handle,
             response_progress,
+            deferred_failure: None,
             easy: None,
             http_version: RequestHttpVersion::PreferHttp2,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
@@ -2492,6 +2498,7 @@ struct StreamingRawRuntimeJob {
     completion_tx: RuntimeStreamingCompletionTx,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
+    deferred_failure: Option<DeferredResponseFailure>,
     easy: Option<Easy2<FetchTransferHandler>>,
     http_version: RequestHttpVersion,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
@@ -2518,6 +2525,7 @@ impl StreamingRawRuntimeJob {
             completion_tx,
             cancel_handle,
             response_progress,
+            deferred_failure: None,
             easy: None,
             http_version: RequestHttpVersion::PreferHttp2,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
@@ -3590,7 +3598,7 @@ fn fail_streaming_job_with_easy(
         error
     };
     let error = network_fetch_failure_for_request(&job.request, &job.current_url, None, error);
-    job.response_progress.commit();
+    job.response_progress.finish_failure(job.deferred_failure);
     if let Some(easy) = easy.as_mut()
         && let Some(streaming) = easy.get_mut().streaming_mut()
     {
@@ -3632,7 +3640,7 @@ fn fail_raw_streaming_job_with_easy(
         error
     };
     let error = network_fetch_failure_for_request(&job.request, &job.current_url, None, error);
-    job.response_progress.commit();
+    job.response_progress.finish_failure(job.deferred_failure);
     if let Some(easy) = easy.as_mut()
         && let Some(streaming) = easy.get_mut().raw_streaming_mut()
     {

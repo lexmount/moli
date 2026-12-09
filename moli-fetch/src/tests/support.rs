@@ -616,7 +616,7 @@ fn run_empty_http_https_upgrade_server(
     });
 }
 
-async fn read_http_request_head<S>(stream: &mut S)
+pub(super) async fn read_http_request_head<S>(stream: &mut S)
 where
     S: tokio::io::AsyncRead + Unpin,
 {

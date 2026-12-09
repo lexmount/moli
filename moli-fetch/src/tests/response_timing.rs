@@ -257,8 +257,11 @@ async fn native_request_timing_is_transfer_scoped_on_multiplexed_http2() -> Resu
         Request::get(&server.url_path("/buffered"))?,
         buffered_cancel.clone(),
     )?;
-    let raw =
-        handle.submit_raw_stream(Request::get(&server.url_path("/raw"))?, raw_cancel.clone())?;
+    let raw = handle.submit_raw_stream(
+        Request::get(&server.url_path("/raw"))?,
+        raw_cancel.clone(),
+        None,
+    )?;
     let requests = async {
         let buffered = async {
             let response = buffered.await??;
