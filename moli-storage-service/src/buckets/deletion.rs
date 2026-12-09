@@ -58,26 +58,13 @@ impl SqlBucketDeletion {
         } = self;
         let worker_service = service.clone();
         service.maintenance_queue.dispatch(
-            move || -> std::result::Result<(), String> {
-                let _quota = worker_service.reserve_quota_commit(&identity.locator());
-                // Another queued delete may already have completed this exact
-                // tombstone. A replacement with the same name has another ID.
-                let pending = store
-                    .lock()
-                    .bucket_deletion_is_pending(&identity)
-                    .map_err(|error| error.to_string())?;
-                if !pending {
-                    return Ok(());
-                }
-                clear.execute().map_err(|error| error.to_string())?;
-                worker_service
-                    .clear_opfs_bucket(&identity.locator())
-                    .map_err(|error| error.to_string())?;
-                store
-                    .lock()
-                    .finish_bucket_deletion(&identity)
-                    .map_err(|error| error.to_string())?;
-                Ok(())
+            move || {
+                finish_pending_bucket_deletion(&store, &worker_service, &identity, || {
+                    clear.execute()?;
+                    Ok(())
+                })
+                .map(|_| ())
+                .map_err(|error| error.to_string())
             },
             move |result| {
                 completion(SqlBucketDeletionResult {

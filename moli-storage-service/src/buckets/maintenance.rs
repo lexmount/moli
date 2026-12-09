@@ -95,7 +95,7 @@ impl SqlBucketOperation {
                     storage_bucket_current_unix_ms(),
                 )?;
                 if let Some(identity) = expired {
-                    complete_storage_bucket_deletion_with_quota(store, &identity)?;
+                    complete_storage_bucket_deletion(store, &identity)?;
                 }
                 let identity = store.lock().open_bucket_with_options(
                     &storage_key,
@@ -112,7 +112,7 @@ impl SqlBucketOperation {
                     .lock()
                     .delete_expired_buckets(&storage_key, storage_bucket_current_unix_ms())?;
                 for identity in expired {
-                    complete_storage_bucket_deletion_with_quota(store, &identity)?;
+                    complete_storage_bucket_deletion(store, &identity)?;
                 }
                 let store = store.lock();
                 Ok(SqlBucketOperationValue::Keys {
@@ -122,7 +122,7 @@ impl SqlBucketOperation {
             Self::Delete { storage_key, name } => {
                 let identity = store.lock().delete_bucket(&storage_key, &name)?;
                 if let Some(identity) = identity {
-                    complete_storage_bucket_deletion_with_quota(store, &identity)?;
+                    complete_storage_bucket_deletion(store, &identity)?;
                 }
                 Ok(SqlBucketOperationValue::Complete)
             }
@@ -158,22 +158,12 @@ impl SqlBucketOperation {
                     )?
                 };
                 if let Some(identity) = expired {
-                    complete_storage_bucket_deletion_with_quota(store, &identity)?;
+                    complete_storage_bucket_deletion(store, &identity)?;
                 }
                 Ok(SqlBucketOperationValue::Complete)
             }
         }
     }
-}
-
-fn complete_storage_bucket_deletion_with_quota(
-    store: &SharedStorageBucketStore,
-    identity: &StorageBucketIdentity,
-) -> Result<()> {
-    let service = store.lock().storage_service();
-    let _quota = service.reserve_quota_commit(&identity.locator());
-    complete_storage_bucket_deletion(store, identity)?;
-    Ok(())
 }
 
 impl SqlBucketMaintenance {
