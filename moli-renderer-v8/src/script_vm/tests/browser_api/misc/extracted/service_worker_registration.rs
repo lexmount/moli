@@ -1147,16 +1147,18 @@ async fn service_worker_pending_lookups_survive_document_open_and_observe_clear(
             r#"
         const sw = navigator.serviceWorker;
         globalThis.lookupResults = [];
-        sw.getRegistration('/app/page.html').then(registration => {
+        Promise.all([
+          sw.getRegistration('/app/page.html'),
+          sw.getRegistrations(),
+          sw.getRegistration('/unmatched'),
+        ]).then(([registration, [allRegistration], missing]) => {
           globalThis.lookupRegistration = registration;
           globalThis.lookupWorker = registration.active;
-          lookupResults.push(`match:${lookupWorker.state}`);
-        });
-        sw.getRegistrations().then(([registration]) => {
-          lookupResults.push(`all:${registration === lookupRegistration}`);
-        });
-        sw.getRegistration('/unmatched').then(registration => {
-          lookupResults.push(`missing:${registration === undefined}`);
+          lookupResults.push(
+            `match:${lookupWorker.state}`,
+            `all:${allRegistration === registration}`,
+            `missing:${missing === undefined}`,
+          );
         });
         document.open();
         document.close();
@@ -1166,6 +1168,7 @@ async fn service_worker_pending_lookups_survive_document_open_and_observe_clear(
         )
         .unwrap();
     assert_ne!(reader.current_main_document_task_owner(), old_owner);
+    reader.wait_for_service_worker_registration_tasks(3).await;
     assert_eq!(reader.eval("lookupResults.join('|')").unwrap(), "");
 
     // Clear the registration before the reader constructs any wrapper from
