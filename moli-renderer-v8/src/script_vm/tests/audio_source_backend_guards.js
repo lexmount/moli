@@ -20,7 +20,9 @@
  });
  await check('unsupported node rejects active PCM and allows a retry',async()=>{
   const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
-  const filter=new WaveShaperNode(context,{curve:[-1,0,0.5]}),analyser=context.createAnalyser();
+  const impulse=context.createBuffer(1,2,context.sampleRate);
+  impulse.getChannelData(0).set([1,0.5]);
+  const filter=new ConvolverNode(context,{buffer:impulse}),analyser=context.createAnalyser();
   buffer.getChannelData(0).set(pcm);
   node.buffer=buffer;node.connect(filter);filter.connect(analyser);analyser.connect(context.destination);node.start();
   const rendering=context.startRendering();assert(rendering instanceof Promise,'native rejected Promise');let error;try{await rendering;}catch(e){error=e;}
