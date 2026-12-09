@@ -155,6 +155,7 @@ impl ParserScriptReadyOwner<PendingParsingBlockingClassicScriptContext>
         context: &PendingParsingBlockingClassicScriptContext,
         ready: ParserPendingClassicScriptReadyAction<'_>,
     ) -> Option<Self::ReadyAction> {
+        self.page_vm.vm().append_pending_native_network_output();
         let owner = context.parser_classic_document_task_owner();
         Some(MainParserBlockingNextAction::Ready(
             main_parser_blocking_ready_action(owner, ready),
@@ -172,6 +173,7 @@ impl ParserScriptSourceFailureOwner<PendingParsingBlockingClassicScriptContext>
         context: &PendingParsingBlockingClassicScriptContext,
         action: ParserPendingClassicScriptSourceFailureAction,
     ) -> Option<Self::SourceFailureAction> {
+        self.page_vm.vm().append_pending_native_network_output();
         let owner = context.parser_classic_document_task_owner();
         Some(MainParserBlockingNextAction::SourceFailed(
             main_parser_blocking_source_failure_action(owner, action),
