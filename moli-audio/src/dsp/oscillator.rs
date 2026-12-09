@@ -19,8 +19,7 @@ impl Waveform {
 
 pub struct Oscillator {
     waveform: Waveform,
-    frequency: Param,
-    detune: Param,
+    pub(super) parameters: [Param; 2],
     start_offset: f64,
     first: usize,
     end: usize,
@@ -39,8 +38,7 @@ impl Oscillator {
         let first = first_frame(start_time, rate);
         Self {
             waveform,
-            frequency,
-            detune,
+            parameters: [frequency, detune],
             start_offset: first as f64 - start_time * rate,
             first,
             end: first_frame(stop_time, rate),
@@ -53,8 +51,9 @@ impl Oscillator {
     }
 
     pub(super) fn begin_quantum(&mut self, frame: usize) {
-        self.frequency.begin_quantum(frame);
-        self.detune.begin_quantum(frame);
+        for param in &mut self.parameters {
+            param.begin_quantum(frame);
+        }
     }
 
     pub(super) fn is_playing(&self, start: usize, end: usize) -> bool {
@@ -62,7 +61,7 @@ impl Oscillator {
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 2] {
-        [self.frequency.current_value(), self.detune.current_value()]
+        self.parameters.each_ref().map(Param::current_value)
     }
 
     pub(super) fn render(&mut self, start: usize, output: &mut [f32], tables: &mut WaveTables) {
@@ -70,9 +69,10 @@ impl Oscillator {
         let end = self.end.min(start + output.len());
         let size = tables.size as f64;
         let inverse_size = size.recip();
+        let [frequency_param, detune] = &mut self.parameters;
         while frame < end {
-            let detune_scale = (self.detune.at(frame) / 1200.0).exp2();
-            let frequency = self.frequency.at(frame) * detune_scale;
+            let detune_scale = (detune.at(frame) / 1200.0).exp2();
+            let frequency = frequency_param.at(frame) * detune_scale;
             let nyquist = tables.nyquist;
             let frequency = if frequency.is_nan() {
                 nyquist
@@ -89,8 +89,8 @@ impl Oscillator {
 
             // These controls are constant until the next automation event.
             let span_end = end
-                .min(self.frequency.next_change().unwrap_or(end))
-                .min(self.detune.next_change().unwrap_or(end));
+                .min(frequency_param.next_change().unwrap_or(end))
+                .min(detune.next_change().unwrap_or(end));
             let pair = tables.select(self.waveform, frequency);
             for sample in &mut output[frame - start..span_end - start] {
                 *sample = pair.sample(self.position, increment.abs());

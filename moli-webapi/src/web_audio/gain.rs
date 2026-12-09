@@ -89,7 +89,7 @@ fn initialize<'s>(
     context: v8::Local<'s, v8::Object>,
     value: f32,
 ) -> bool {
-    let gain = audio_param(scope, 1.0, f32::MIN as f64, f32::MAX as f64);
+    let gain = audio_param(scope, context, 1.0, f32::MIN as f64, f32::MAX as f64);
     audio_param::set_value(scope, gain, value);
     if GainNodeObjectDeclaration::new(gain)
         .initialize(scope, node)

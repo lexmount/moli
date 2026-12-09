@@ -6,7 +6,7 @@ use super::Param;
 const ENVELOPE_FRAMES: usize = 32;
 
 pub struct Compressor {
-    parameters: [Param; 5],
+    pub(super) parameters: [Param; 5],
     curve: Option<CompressionCurve>,
     detector: f32,
     gain: f32,
@@ -45,7 +45,7 @@ impl Compressor {
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 5] {
-        std::array::from_fn(|index| self.parameters[index].current_value())
+        self.parameters.each_ref().map(Param::current_value)
     }
 
     pub(super) fn render<const BLOCK: usize>(
@@ -58,7 +58,8 @@ impl Compressor {
         if self.delay.is_empty() {
             self.delay = (0..buffer.len()).map(|_| vec![0.0; delay_frames]).collect();
         }
-        let [threshold, knee, ratio, attack, release] = self.parameter_values();
+        let [threshold, knee, ratio, attack, release] =
+            self.parameters.each_ref().map(Param::computed_value);
         let settings = [threshold, knee, ratio];
         if self.curve.is_none_or(|curve| curve.settings != settings) {
             self.curve = Some(CompressionCurve::new(settings));

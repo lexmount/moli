@@ -143,8 +143,8 @@ fn initialize<'s>(
     }
     source::initialize_scheduling(scope, oscillator);
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
-    let frequency = audio_param(scope, 440.0, -nyquist, nyquist);
-    let detune = detune_param(scope);
+    let frequency = audio_param(scope, context, 440.0, -nyquist, nyquist);
+    let detune = detune_param(scope, context);
     // Keep the AudioParam's default metadata independent of its initial value.
     audio_param::set_value(scope, frequency, controls.frequency as f32);
     audio_param::set_value(scope, detune, controls.detune as f32);
@@ -324,6 +324,7 @@ pub(super) fn render_oscillator<'s>(
     start: f64,
     stop: f64,
     rate: f64,
+    [frequency, detune]: [dsp::Param; 2],
 ) -> dsp::Oscillator {
     let kind = get_private_value(scope, node, TYPE)
         .expect("Oscillator type")
@@ -334,8 +335,6 @@ pub(super) fn render_oscillator<'s>(
         "triangle" => dsp::Waveform::Triangle,
         _ => dsp::Waveform::Sine,
     };
-    let [frequency, detune] =
-        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate));
     dsp::Oscillator::new(waveform, frequency, detune, start, stop, rate)
 }
 

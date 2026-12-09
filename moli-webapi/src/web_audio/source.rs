@@ -253,12 +253,19 @@ pub fn constant_source_constructor_callback<'s>(
 
 fn source_param<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     default: f64,
     value: f64,
     rate: &'static str,
     fixed: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let param = audio_param(scope, default, -f64::from(f32::MAX), f64::from(f32::MAX));
+    let param = audio_param(
+        scope,
+        context,
+        default,
+        -f64::from(f32::MAX),
+        f64::from(f32::MAX),
+    );
     audio_param::set_value(scope, param, value as f32);
     audio_param::initialize_rate(scope, param, rate, fixed);
     param
@@ -286,8 +293,8 @@ fn initialize_buffer_source<'s>(
     );
     set_web_audio_number_slot(scope, node, LOOP_START, options.loop_start);
     set_web_audio_number_slot(scope, node, LOOP_END, options.loop_end);
-    let playback_rate = source_param(scope, 1.0, options.playback_rate, "k-rate", true);
-    let detune = source_param(scope, 0.0, options.detune, "k-rate", true);
+    let playback_rate = source_param(scope, context, 1.0, options.playback_rate, "k-rate", true);
+    let detune = source_param(scope, context, 0.0, options.detune, "k-rate", true);
     set_private_value(scope, node, PLAYBACK_RATE, playback_rate.into());
     set_private_value(scope, node, DETUNE, detune.into());
 }
@@ -300,7 +307,7 @@ fn initialize_constant_source<'s>(
 ) {
     graph::initialize_node(scope, node, context);
     initialize_scheduling(scope, node);
-    let param = source_param(scope, 1.0, offset, "a-rate", false);
+    let param = source_param(scope, context, 1.0, offset, "a-rate", false);
     set_private_value(scope, node, OFFSET, param.into());
 }
 
@@ -553,6 +560,7 @@ pub(super) fn render_buffer_source<'s>(
     frames: usize,
     context_rate: f64,
     remaining_samples: &mut usize,
+    parameters: [dsp::Param; 2],
 ) -> Result<dsp::BufferSource, dsp::RenderError> {
     let sample_rate =
         web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE).unwrap_or(context_rate);
@@ -594,8 +602,6 @@ pub(super) fn render_buffer_source<'s>(
             samples.push(channel);
         }
     }
-    let parameters = buffer_source_parameters(scope, node)
-        .map(|parameter| audio_param::render_value(scope, parameter, context_rate));
     Ok(dsp::BufferSource::new(
         samples,
         parameters,
