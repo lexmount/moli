@@ -7,8 +7,14 @@ pub struct Worklet {
     fixed_outputs: Option<Outputs>,
     names: Vec<Vec<u16>>,
     pub(super) parameters: Vec<Param>,
-    pub(super) active_source: bool,
-    pub(super) failed: bool,
+    pub state: WorkletState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkletState {
+    ActiveSource,
+    InactiveSource,
+    Failed,
 }
 
 impl Worklet {
@@ -43,8 +49,7 @@ impl Worklet {
             fixed_outputs,
             names,
             parameters,
-            active_source: true,
-            failed: false,
+            state: WorkletState::ActiveSource,
         }
     }
 
@@ -107,11 +112,14 @@ impl Worklet {
             parameters,
         };
         let Some(rendered) = renderer.process(self.id, quantum) else {
-            self.failed = true;
-            self.active_source = false;
+            self.state = WorkletState::Failed;
             return false;
         };
-        self.active_source = rendered.active_source;
+        self.state = if rendered.active_source {
+            WorkletState::ActiveSource
+        } else {
+            WorkletState::InactiveSource
+        };
         for (target, channel) in output.iter_mut().zip(rendered.channels) {
             target.copy_from_slice(&channel);
         }
