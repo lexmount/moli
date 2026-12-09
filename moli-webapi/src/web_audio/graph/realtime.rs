@@ -210,11 +210,6 @@ pub fn set_running<'s>(
     if !state.player.borrow_mut().set_running(running) {
         set_private_value(scope, context, ACTIVE, v8::undefined(scope).into());
     }
-    context::set_realtime_state(
-        scope,
-        context,
-        if running { "running" } else { "suspended" },
-    );
     true
 }
 
@@ -266,6 +261,7 @@ pub(in crate::web_audio) fn start<'s>(
         dsp::BufferSourceSchedule::new(start, stop, rate),
         rate,
         samples,
+        true,
         parameters,
     );
     let done = (state.register)(scope, node, SourceEvent::Ended);

@@ -6,7 +6,6 @@ use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
 use crate::webidl_callback_execution::PreparedWebIdlCallbackExecution;
 use moli_audio::{decode, dsp::realtime::Completion};
 use moli_webapi::web_audio::{audio_context_sample_rate, buffer, graph::realtime};
-use moli_webapi_declare::WebApiInstance;
 
 const SOURCE: &str = "__moliAudioEndSource";
 const SUCCESS: &str = "__moliAudioDecodeSuccess";
@@ -42,7 +41,7 @@ pub(super) fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Loca
 
 fn suspend<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
@@ -51,7 +50,7 @@ fn suspend<'s>(
 
 fn resume<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
@@ -90,7 +89,7 @@ struct DecodeArgs<'s> {
 
 fn decode_audio_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {

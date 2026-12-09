@@ -590,9 +590,10 @@ pub(super) fn render_buffer_source<'s>(
     parameters: [dsp::Param; 2],
 ) -> Result<dsp::BufferSource, dsp::RenderError> {
     let duration = web_audio_number_slot(scope, node, START_DURATION).unwrap_or(f64::INFINITY);
+    let acquired = web_audio_array_slot(scope, node, ACQUIRED_BUFFER);
     let samples = if duration > 0.0
         && schedule.overlaps(frames)
-        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
+        && let Some(channels) = acquired
     {
         buffer::render_channels(scope, channels, remaining_samples)?
     } else {
@@ -604,6 +605,7 @@ pub(super) fn render_buffer_source<'s>(
         schedule,
         context_rate,
         samples.into(),
+        acquired.is_some(),
         parameters,
     ))
 }
@@ -614,6 +616,7 @@ pub(super) fn buffer_source<'s>(
     schedule: dsp::BufferSourceSchedule,
     context_rate: f64,
     samples: std::sync::Arc<[Vec<f32>]>,
+    has_buffer: bool,
     parameters: [dsp::Param; 2],
 ) -> dsp::BufferSource {
     let sample_rate =
@@ -632,6 +635,7 @@ pub(super) fn buffer_source<'s>(
         samples,
         parameters,
         dsp::BufferSourceOptions {
+            has_buffer,
             schedule,
             sample_rate,
             context_rate,

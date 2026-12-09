@@ -5,12 +5,14 @@ use super::{
 
 #[derive(Clone, Copy)]
 struct InputState {
-    channels: usize,
+    quantum: usize,
+    channels: u8,
     active: bool,
 }
 
 impl InputState {
     const SILENCE: Self = Self {
+        quantum: usize::MAX,
         channels: 1,
         active: false,
     };
@@ -47,7 +49,27 @@ impl Delay {
         let maximum = (self.time.max_value() * rate as f32).ceil() as usize;
         let delay_quanta = maximum.div_ceil(quantum).max(usize::from(feedback));
         // Keep the quantum being written as well as the history its reader can reach.
-        (delay_quanta + 1).min(processing / quantum)
+        (delay_quanta + 1)
+            .min(processing / quantum)
+            .max(self.states.len())
+    }
+
+    pub(super) fn history_width(&self) -> usize {
+        self.history.len()
+    }
+
+    pub(super) fn has_tail(&self, frame: usize) -> bool {
+        self.quantum != 0
+            && self.states.iter().any(|state| {
+                state.active
+                    && (frame / self.quantum).saturating_sub(state.quantum) < self.states.len()
+            })
+    }
+
+    pub(super) fn retained_samples(&self) -> usize {
+        self.history.iter().map(Vec::len).sum::<usize>()
+            + self.states.len() * size_of::<InputState>().div_ceil(size_of::<f32>())
+            + self.positions.len() * 2
     }
 
     pub(super) fn storage_samples(
@@ -74,17 +96,44 @@ impl Delay {
         feedback: bool,
     ) {
         let history_quanta = self.history_quanta(processing, quantum, rate, feedback);
-        self.history = vec![vec![0.0; history_quanta * quantum]; channels];
-        self.states = vec![InputState::SILENCE; history_quanta];
-        self.positions = vec![0.0; quantum];
+        let channels = channels.max(self.history_width());
+        if self.states.len() != history_quanta {
+            let mut history = vec![vec![0.0; history_quanta * quantum]; channels];
+            let mut states = vec![InputState::SILENCE; history_quanta];
+            for (slot, &state) in self.states.iter().enumerate() {
+                if state.quantum == usize::MAX {
+                    continue;
+                }
+                let next_slot = state.quantum % history_quanta;
+                let old_offset = slot * quantum;
+                let next_offset = next_slot * quantum;
+                states[next_slot] = state;
+                for (next, old) in history
+                    .iter_mut()
+                    .zip(&self.history)
+                    .take(usize::from(state.channels))
+                {
+                    next[next_offset..next_offset + quantum]
+                        .copy_from_slice(&old[old_offset..old_offset + quantum]);
+                }
+            }
+            self.states = states;
+            self.history = history;
+        } else {
+            self.history
+                .resize_with(channels, || vec![0.0; history_quanta * quantum]);
+        }
+        self.positions.resize(quantum, 0.0);
         self.quantum = quantum;
         self.minimum_frames = if feedback { quantum as f64 } else { 0.0 };
     }
 
     pub(super) fn write(&mut self, start: usize, input: &[Block], active: bool) {
-        let slot = (start / self.quantum) % self.states.len();
+        let quantum = start / self.quantum;
+        let slot = quantum % self.states.len();
         self.states[slot] = InputState {
-            channels: input.len(),
+            quantum,
+            channels: u8::try_from(input.len()).expect("supported audio channel count"),
             active,
         };
         let offset = slot * self.quantum;
@@ -111,7 +160,7 @@ impl Delay {
             // Both sampled frames contribute to the width of the output quantum.
             let first = self.state(position.floor() as i64);
             let second = self.state(position.ceil() as i64);
-            channels = channels.max(first.channels).max(second.channels);
+            channels = channels.max(usize::from(first.channels.max(second.channels)));
             active |= first.active || second.active;
         }
         let output = &mut output[..channels];
@@ -133,7 +182,13 @@ impl Delay {
         if frame < 0 {
             return InputState::SILENCE;
         }
-        self.states[(frame as usize / self.quantum) % self.states.len()]
+        let quantum = frame as usize / self.quantum;
+        let state = self.states[quantum % self.states.len()];
+        if state.quantum == quantum {
+            state
+        } else {
+            InputState::SILENCE
+        }
     }
 
     fn add_sample(
@@ -147,8 +202,12 @@ impl Delay {
         if frame < 0 || weight == 0.0 {
             return;
         }
+        let state = self.state(frame);
+        if state.quantum == usize::MAX {
+            return;
+        }
         let index = frame as usize % self.history[0].len();
-        let channels = self.state(frame).channels;
+        let channels = usize::from(state.channels);
         if let Some(routes) = speaker_mix_routes(speakers, channels, output.len()) {
             for &(source, destination, gain) in routes {
                 output[destination][offset] += self.history[source][index] * (gain * weight);
