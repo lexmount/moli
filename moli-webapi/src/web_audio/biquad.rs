@@ -171,16 +171,17 @@ fn initialize<'s>(
     options: Options,
 ) -> bool {
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
-    let frequency = audio_param(scope, f64::from(DEFAULT_FREQUENCY), 0.0, nyquist);
-    let detune = detune_param(scope);
+    let frequency = audio_param(scope, context, f64::from(DEFAULT_FREQUENCY), 0.0, nyquist);
+    let detune = detune_param(scope, context);
     let q = audio_param(
         scope,
+        context,
         f64::from(DEFAULT_Q),
         f64::from(f32::MIN),
         f64::from(f32::MAX),
     );
     let gain_max = (40.0_f32 * f32::MAX.log10()) as f64;
-    let gain = audio_param(scope, 0.0, f64::from(f32::MIN), gain_max);
+    let gain = audio_param(scope, context, 0.0, f64::from(f32::MIN), gain_max);
     for (param, value) in [
         (frequency, options.frequency),
         (detune, options.detune),

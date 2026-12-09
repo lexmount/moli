@@ -145,8 +145,8 @@ fn initialize<'s>(
     }
     source::initialize_scheduling(scope, oscillator);
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
-    let frequency = audio_param(scope, 440.0, -nyquist, nyquist);
-    let detune = detune_param(scope);
+    let frequency = audio_param(scope, context, 440.0, -nyquist, nyquist);
+    let detune = detune_param(scope, context);
     // Keep the AudioParam's default metadata independent of its initial value.
     audio_param::set_value(scope, frequency, controls.frequency as f32);
     audio_param::set_value(scope, detune, controls.detune as f32);
@@ -311,24 +311,7 @@ fn set_periodic_wave<'s>(
     }
 }
 
-pub(super) fn render_oscillator<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    start: f64,
-    stop: f64,
-    rate: f64,
-    waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
-    remaining_samples: &mut usize,
-) -> Result<dsp::Oscillator, dsp::RenderError> {
-    let waveform = render_waveform(scope, node, waves, remaining_samples)?;
-    let [frequency, detune] =
-        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate));
-    Ok(dsp::Oscillator::new(
-        waveform, frequency, detune, start, stop, rate,
-    ))
-}
-
-fn render_waveform<'s>(
+pub(super) fn render_waveform<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
     waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,

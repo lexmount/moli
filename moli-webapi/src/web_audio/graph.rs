@@ -45,12 +45,20 @@ pub fn initialize_node<'s>(
     node: v8::Local<'s, v8::Object>,
     context: v8::Local<'s, v8::Object>,
 ) {
-    set_private_value(scope, node, CONTEXT, context.into());
+    set_context(scope, node, context);
     node::initialize(scope, node);
     for slot in [INPUTS, OUTPUTS] {
         let array = v8::Array::new(scope, 0);
         set_private_value(scope, node, slot, array.into());
     }
+}
+
+pub(super) fn set_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    endpoint: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    set_private_value(scope, endpoint, CONTEXT, context.into());
 }
 
 pub fn initialize_source<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {
@@ -192,6 +200,15 @@ struct ConnectArgs<'s> {
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioNode.connect")]
+struct ConnectParamArgs<'s> {
+    #[webidl(required, interface = web_api_interfaces::AudioParam)]
+    destination: v8::Local<'s, v8::Object>,
+    #[webidl(default = 0)]
+    output: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AudioNode.disconnect")]
 struct DisconnectNodeArgs<'s> {
     #[webidl(required, interface = web_api_interfaces::AudioNode)]
@@ -204,24 +221,50 @@ struct DisconnectNodeArgs<'s> {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AudioNode.disconnect")]
+struct DisconnectParamArgs<'s> {
+    #[webidl(required, interface = web_api_interfaces::AudioParam)]
+    destination: v8::Local<'s, v8::Object>,
+    #[webidl(default = 0)]
+    output: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioNode.disconnect")]
 struct DisconnectOutputArgs {
     #[webidl(required)]
     output: u32,
+}
+
+fn selects_param_overload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> bool {
+    args.length() <= 2
+        && v8::Local::<v8::Object>::try_from(args.get(0))
+            .is_ok_and(|object| web_api_interfaces::AudioParam::is_instance(scope, object))
 }
 
 pub fn connect<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let parsed = webidl::parse_args::<ConnectArgs>(scope, args)?;
+    let parameter = selects_param_overload(scope, args);
+    let (destination, output, input) = if parameter {
+        let parsed = webidl::parse_args::<ConnectParamArgs>(scope, args)?;
+        (parsed.destination, parsed.output, 0)
+    } else {
+        let parsed = webidl::parse_args::<ConnectArgs>(scope, args)?;
+        (parsed.destination, parsed.output, parsed.input)
+    };
     let source = args.this();
-    let destination = parsed.destination;
     let context = node_context(scope, source)?;
     let target_context = node_context(scope, destination)?;
-    let output = parsed.output;
-    let input = parsed.input;
     let output_count = node::output_count(scope, source);
-    let input_count = node::input_count(scope, destination);
+    let input_count = if parameter {
+        1
+    } else {
+        node::input_count(scope, destination)
+    };
     if !port_in_range(scope, output, output_count) || !port_in_range(scope, input, input_count) {
         return None;
     }
@@ -242,7 +285,7 @@ pub fn connect<'s>(
                 && connection.input == input
         })
     {
-        return Some(destination);
+        return (!parameter).then_some(destination);
     }
     let record = v8::Object::new(scope);
     set_private_value(scope, record, EDGE_SOURCE, source.into());
@@ -256,7 +299,7 @@ pub fn connect<'s>(
         // can process even without an output connection.
         add_edge(scope, context, ANALYSERS, destination);
     }
-    Some(destination)
+    (!parameter).then_some(destination)
 }
 
 pub fn disconnect<'s>(scope: &mut v8::PinScope<'s, '_>, args: &v8::FunctionCallbackArguments<'s>) {
@@ -319,15 +362,19 @@ impl<'s> DisconnectSelection<'s> {
         if args.length() == 0 {
             return Some(Self::default());
         }
+        if selects_param_overload(scope, args) {
+            let parsed = webidl::parse_args::<DisconnectParamArgs>(scope, args)?;
+            return Some(Self {
+                destination: Some(parsed.destination),
+                output: (args.length() >= 2).then_some(parsed.output),
+                input: None,
+            });
+        }
         let value = args.get(0);
         // The single-argument overload accepts a number, including objects
         // convertible to a number. Author Proxies do not acquire native brands.
         let interface = v8::Local::<v8::Object>::try_from(value)
-            .ok()
-            .is_some_and(|object| {
-                web_api_interfaces::AudioNode::is_instance(scope, object)
-                    || web_api_interfaces::AudioParam::is_instance(scope, object)
-            });
+            .is_ok_and(|object| web_api_interfaces::AudioNode::is_instance(scope, object));
         if args.length() == 1 && !interface {
             let parsed = webidl::parse_args::<DisconnectOutputArgs>(scope, args)?;
             return Some(Self {
@@ -420,6 +467,36 @@ pub struct OfflineRender<'s> {
     pub ended_sources: Vec<v8::Local<'s, v8::Object>>,
 }
 
+#[derive(Default)]
+struct RenderNodes<'s> {
+    waves: HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
+    objects: Vec<v8::Local<'s, v8::Object>>,
+    ids: HashMap<v8::Local<'s, v8::Object>, usize>,
+}
+
+impl<'s> RenderNodes<'s> {
+    fn id(&mut self, node: v8::Local<'s, v8::Object>) -> usize {
+        *self.ids.entry(node).or_insert_with(|| {
+            let id = self.objects.len();
+            self.objects.push(node);
+            id
+        })
+    }
+
+    fn parameter(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        param: v8::Local<'s, v8::Object>,
+        rate: f64,
+    ) -> dsp::Param {
+        let mut rendered = audio_param::render_value(scope, param, rate);
+        for connection in connections(scope, param, INPUTS) {
+            rendered.connect(self.id(connection.source), connection.output as usize);
+        }
+        rendered
+    }
+}
+
 pub fn render_offline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
@@ -435,41 +512,31 @@ pub fn render_offline<'s>(
     let channels =
         web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)? as usize;
     let destination = web_audio_object_slot(scope, context, DESTINATION)?;
-    let mut objects_by_id = vec![destination];
-    let mut ids = HashMap::from([(destination, 0)]);
+    let mut nodes = RenderNodes::default();
+    let destination_id = nodes.id(destination);
     let scheduled_sources = objects(scope, context, SCHEDULED_SOURCES);
     for &source in &scheduled_sources {
         if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, source) {
-            ids.insert(source, objects_by_id.len());
-            objects_by_id.push(source);
+            nodes.id(source);
         }
     }
     for analyser in objects(scope, context, ANALYSERS) {
         // Analyser nodes can be pulled even without an output connection.
         if objects(scope, analyser, OUTPUTS).is_empty() {
-            ids.insert(analyser, objects_by_id.len());
-            objects_by_id.push(analyser);
+            nodes.id(analyser);
         }
     }
     let mut graph = Vec::new();
-    let mut waves = HashMap::new();
     let mut remaining_samples =
         dsp::MAX_PCM_SAMPLES.saturating_sub(length.saturating_mul(channels));
-    while let Some(&node) = objects_by_id.get(graph.len()) {
+    while let Some(&node) = nodes.objects.get(graph.len()) {
         let is_destination = node == destination;
         let inputs = connections(scope, node, INPUTS)
             .into_iter()
-            .map(|connection| {
-                let source = *ids.entry(connection.source).or_insert_with(|| {
-                    let id = objects_by_id.len();
-                    objects_by_id.push(connection.source);
-                    id
-                });
-                dsp::InputConnection {
-                    source,
-                    output: connection.output as usize,
-                    input: connection.input as usize,
-                }
+            .map(|connection| dsp::InputConnection {
+                source: nodes.id(connection.source),
+                output: connection.output as usize,
+                input: connection.input as usize,
             })
             .collect();
         let processor = if is_destination {
@@ -481,7 +548,7 @@ pub fn render_offline<'s>(
                 processing_length,
                 rate,
                 &mut remaining_samples,
-                &mut waves,
+                &mut nodes,
             ) {
                 Ok(processor) => processor,
                 Err(error) => {
@@ -497,7 +564,7 @@ pub fn render_offline<'s>(
         });
     }
 
-    let rendered = match dsp::render(graph, 0, frames, rate) {
+    let rendered = match dsp::render(graph, destination_id, frames, rate) {
         Ok(rendered) => rendered,
         Err(error) => {
             throw_render_error(scope, error);
@@ -513,7 +580,7 @@ pub fn render_offline<'s>(
     let mut observations = Vec::new();
     let mut ended_buffers = HashMap::new();
     for (id, observation) in rendered.observations {
-        let node = objects_by_id[id];
+        let node = nodes.objects[id];
         match observation {
             dsp::Observation::Waveform(samples) => {
                 observations.push(node.into());
@@ -604,7 +671,7 @@ fn processor<'s>(
     processing_length: usize,
     rate: f64,
     remaining_samples: &mut usize,
-    waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
+    nodes: &mut RenderNodes<'s>,
 ) -> Result<dsp::Processor, dsp::RenderError> {
     if get_private_value(scope, node, UNSUPPORTED_GENERATOR)
         .is_some_and(|value| value.boolean_value(scope))
@@ -639,6 +706,8 @@ fn processor<'s>(
         if start.is_finite() && web_api_interfaces::AudioBufferSourceNode::is_instance(scope, node)
         {
             let schedule = dsp::BufferSourceSchedule::new(start, stop, rate);
+            let parameters = source::buffer_source_parameters(scope, node)
+                .map(|param| nodes.parameter(scope, param, rate));
             let source = source::render_buffer_source(
                 scope,
                 node,
@@ -646,6 +715,7 @@ fn processor<'s>(
                 processing_length,
                 rate,
                 remaining_samples,
+                parameters,
             )?;
             return Ok(dsp::Processor::BufferSource(Box::new(source)));
         }
@@ -657,24 +727,18 @@ fn processor<'s>(
         if web_api_interfaces::ConstantSourceNode::is_instance(scope, node) {
             let offset = source::constant_source_offset(scope, node);
             return Ok(dsp::Processor::ConstantSource(Box::new(
-                dsp::ConstantSource::new(
-                    audio_param::render_value(scope, offset, rate),
-                    first,
-                    end,
-                ),
+                dsp::ConstantSource::new(nodes.parameter(scope, offset, rate), first, end),
             )));
         }
         return Ok(
             if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
-                dsp::Processor::Oscillator(Box::new(oscillator::render_oscillator(
-                    scope,
-                    node,
-                    start,
-                    stop,
-                    rate,
-                    waves,
-                    remaining_samples,
-                )?))
+                let waveform =
+                    oscillator::render_waveform(scope, node, &mut nodes.waves, remaining_samples)?;
+                let [frequency, detune] = oscillator::render_parameters(scope, node)
+                    .map(|param| nodes.parameter(scope, param, rate));
+                dsp::Processor::Oscillator(Box::new(dsp::Oscillator::new(
+                    waveform, frequency, detune, start, stop, rate,
+                )))
             } else {
                 dsp::Processor::Silent
             },
@@ -690,14 +754,16 @@ fn processor<'s>(
     }
     if web_api_interfaces::GainNode::is_instance(scope, node) {
         let gain = gain::gain_parameter(scope, node);
-        return Ok(dsp::Processor::Gain(Box::new(audio_param::render_value(
-            scope, gain, rate,
-        ))));
+        return Ok(dsp::Processor::Gain(Box::new(
+            nodes.parameter(scope, gain, rate),
+        )));
     }
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
-        return Ok(dsp::Processor::Compressor(Box::new(
-            compressor::render_compressor(scope, node, rate),
-        )));
+        let parameters = compressor::render_parameters(scope, node)
+            .map(|param| nodes.parameter(scope, param, rate));
+        return Ok(dsp::Processor::Compressor(Box::new(dsp::Compressor::new(
+            parameters,
+        ))));
     }
     if web_api_interfaces::PannerNode::is_instance(scope, node) {
         let Some(settings) = panner::settings(scope, node) else {

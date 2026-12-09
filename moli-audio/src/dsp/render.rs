@@ -4,7 +4,7 @@ use super::{
 };
 use std::ops::Range;
 
-const BLOCK: usize = 128;
+pub(super) const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
 // amount of sample processing a single offline render can request.
 pub const MAX_PCM_BYTES: usize = 128 * 1024 * 1024;
@@ -47,6 +47,28 @@ pub enum Processor {
 impl Processor {
     fn outputs_mono_when_inactive(&self) -> bool {
         matches!(self, Self::ChannelMerger(_) | Self::Gain(_))
+    }
+
+    fn parameters(&self) -> &[Param] {
+        match self {
+            Self::Oscillator(node) => &node.parameters,
+            Self::ConstantSource(node) => std::slice::from_ref(&node.offset),
+            Self::BufferSource(node) => &node.parameters,
+            Self::Compressor(node) => &node.parameters,
+            Self::Gain(gain) => std::slice::from_ref(gain.as_ref()),
+            _ => &[],
+        }
+    }
+
+    fn parameters_mut(&mut self) -> &mut [Param] {
+        match self {
+            Self::Oscillator(node) => &mut node.parameters,
+            Self::ConstantSource(node) => std::slice::from_mut(&mut node.offset),
+            Self::BufferSource(node) => &mut node.parameters,
+            Self::Compressor(node) => &mut node.parameters,
+            Self::Gain(gain) => std::slice::from_mut(gain.as_mut()),
+            _ => &mut [],
+        }
     }
 }
 
@@ -139,6 +161,18 @@ impl Outputs {
 }
 
 impl Node {
+    fn dependencies(&self) -> impl Iterator<Item = usize> {
+        self.inputs
+            .iter()
+            .map(|connection| connection.source)
+            .chain(
+                self.processor
+                    .parameters()
+                    .iter()
+                    .flat_map(|param| param.inputs.iter().map(|input| input.source)),
+            )
+    }
+
     fn channel_widths(&self, input_width: usize) -> ChannelWidths {
         let input = match self.processor {
             Processor::Oscillator(_)
@@ -205,7 +239,7 @@ pub fn render(
         &order,
         &cyclic,
         output_samples,
-        frames.processing,
+        &frames,
         rate,
         &mut wave_tables,
     )?;
@@ -266,6 +300,23 @@ pub fn render(
             let node = &mut nodes[id];
             let merger = matches!(node.processor, Processor::ChannelMerger(_));
             let silence_when_inactive = node.processor.outputs_mono_when_inactive();
+            for param in node.processor.parameters_mut() {
+                let count = param.modulation_frames(block_length, quantum_offset);
+                if param.inputs.is_empty() || count == 0 {
+                    continue;
+                }
+                let (inputs, mono) = param.modulation_buffer(start);
+                mono[..count].fill(0.0);
+                for input in inputs {
+                    let channels = widths[input.source].output.port(input.output);
+                    mix(
+                        &buffers[input.source][channels],
+                        std::slice::from_mut(mono),
+                        count,
+                        true,
+                    );
+                }
+            }
             if quantum_offset == 0 {
                 let quantum_end = start + frames.quantum;
                 let input_active = track_activity
@@ -461,7 +512,7 @@ fn prepare(
     order: &[usize],
     cyclic: &[bool],
     output_samples: usize,
-    processing_length: usize,
+    frames: &RenderFrames,
     rate: f64,
     wave_tables: &mut WaveTables,
 ) -> Result<Prepared, RenderError> {
@@ -476,6 +527,7 @@ fn prepare(
     let mut silent_input_widths = vec![1; nodes.len()];
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
+    let mut modulation_operations = 0usize;
     for &id in order {
         let node = &mut nodes[id];
         // Cycles have no implemented delay node to break the feedback path.
@@ -520,7 +572,7 @@ fn prepare(
             work_per_frame = work_per_frame.saturating_add(3 * output);
         }
         let retained = match &node.processor {
-            Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
+            Processor::Analyser => frames.processing.min(MAX_FFT_SIZE),
             Processor::BufferSource(source) => {
                 work_per_frame = work_per_frame.saturating_add(5 * output);
                 source.sample_count()
@@ -553,10 +605,28 @@ fn prepare(
         if matches!(node.processor, Processor::Gain(_)) {
             work_per_frame = work_per_frame.saturating_add(output);
         }
+        for param in node.processor.parameters_mut() {
+            param.inputs.retain(|input| active[input.source]);
+            if param.inputs.is_empty() {
+                continue;
+            }
+            storage_samples = storage_samples.saturating_add(BLOCK);
+            let operations = param.inputs.iter().fold(1usize, |total, input| {
+                total.saturating_add(widths[input.source].output.port(input.output).len())
+            });
+            let samples =
+                param.modulation_frames(frames.quantum, 0) * (frames.processing / frames.quantum);
+            modulation_operations =
+                modulation_operations.saturating_add(samples.saturating_mul(operations));
+        }
     }
     storage_samples = storage_samples.saturating_add(wave_tables.max_samples());
     if storage_samples > MAX_PCM_SAMPLES
-        || processing_length.saturating_mul(work_per_frame) > MAX_SAMPLE_OPERATIONS
+        || frames
+            .processing
+            .saturating_mul(work_per_frame)
+            .saturating_add(modulation_operations)
+            > MAX_SAMPLE_OPERATIONS
     {
         return Err(RenderError::Capacity);
     }
@@ -578,12 +648,11 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         if std::mem::replace(&mut seen[root], true) {
             continue;
         }
-        stack.push((root, nodes[root].inputs.iter()));
+        stack.push((root, nodes[root].dependencies()));
         while let Some((id, inputs)) = stack.last_mut() {
-            if let Some(connection) = inputs.next() {
-                let next = connection.source;
+            if let Some(next) = inputs.next() {
                 if !std::mem::replace(&mut seen[next], true) {
-                    stack.push((next, nodes[next].inputs.iter()));
+                    stack.push((next, nodes[next].dependencies()));
                 }
             } else {
                 order.push(*id);
@@ -594,8 +663,8 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
     let mut outputs = vec![Vec::new(); nodes.len()];
     let mut signals = Vec::new();
     for (id, node) in nodes.iter().enumerate() {
-        for connection in &node.inputs {
-            outputs[connection.source].push(id);
+        for source in node.dependencies() {
+            outputs[source].push(id);
         }
         match &node.processor {
             Processor::Oscillator(_) | Processor::ConstantSource(_) => signals.push(id),
@@ -636,12 +705,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             );
             cursor += 1;
         }
-        if component.len() > 1
-            || nodes[root]
-                .inputs
-                .iter()
-                .any(|connection| connection.source == root)
-        {
+        if component.len() > 1 || nodes[root].dependencies().any(|source| source == root) {
             for &id in &component {
                 cyclic[id] = true;
             }
@@ -812,7 +876,7 @@ mod tests {
             &[1, 2, 3, 0],
             &[false; 4],
             0,
-            128,
+            &RenderFrames::new(128, 128).unwrap(),
             8192.0,
             &mut WaveTables::new(8192.0),
         )
@@ -831,6 +895,76 @@ mod tests {
                 .iter()
                 .map(|connection| connection.source)
                 .eq([1])
+        );
+    }
+
+    #[test]
+    fn k_rate_parameter_samples_downmixed_input_once_per_render_quantum() {
+        use crate::dsp::{BufferSourceOptions, BufferSourceSchedule};
+
+        let rate = 8192.0;
+        let length = 257;
+        let mut offset = Param::constant(1.0, true);
+        offset.connect(2, 0);
+        let mut right_channel = vec![6.0; length];
+        right_channel[0] = 2.0;
+        right_channel[256] = 10.0;
+        let modulator = BufferSource::new(
+            vec![vec![2.0; length], right_channel],
+            [Param::constant(1.0, true), Param::constant(0.0, true)],
+            BufferSourceOptions {
+                schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, rate),
+                sample_rate: rate,
+                context_rate: rate,
+                offset: 0.0,
+                duration: f64::INFINITY,
+                loop_points: None,
+            },
+        );
+        let node = |processor, inputs| Node {
+            processor,
+            inputs,
+            channels: Channels {
+                count: 1,
+                mode: ChannelMode::Explicit,
+                speakers: true,
+            },
+        };
+        let nodes = vec![
+            node(
+                Processor::Destination,
+                vec![InputConnection {
+                    source: 1,
+                    output: 0,
+                    input: 0,
+                }],
+            ),
+            node(
+                Processor::ConstantSource(Box::new(ConstantSource::new(offset, 0, length))),
+                vec![],
+            ),
+            node(Processor::BufferSource(Box::new(modulator)), vec![]),
+        ];
+        let rendered = render(nodes, 0, RenderFrames::new(length, 256).unwrap(), rate)
+            .ok()
+            .expect("valid modulation graph");
+        let samples: Vec<_> = rendered.channels[0]
+            .as_chunks::<SAMPLE_BYTES>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_ne_bytes)
+            .collect();
+        assert_eq!(samples[..256], [3.0; 256]);
+        assert_eq!(samples[256], 7.0);
+        assert!(
+            rendered
+                .observations
+                .iter()
+                .any(|(id, observation)| matches!(
+                    (id, observation),
+                    (1, Observation::ConstantSourceOffset(1.0))
+                ))
         );
     }
 }

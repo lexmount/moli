@@ -154,7 +154,7 @@ fn initialize<'s>(
         Kind::Delay => (0.0, f64::from(options.max_delay as f32)),
         Kind::StereoPanner => (-1.0, 1.0),
     };
-    let param = audio_param(scope, kind.default_value(), min, max);
+    let param = audio_param(scope, context, kind.default_value(), min, max);
     let value = f64::from(options.value as f32).clamp(min, max);
     audio_param::set_value(scope, param, value as f32);
     set_private_value(scope, node, PARAM, param.into());

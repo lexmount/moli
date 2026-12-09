@@ -107,7 +107,7 @@ pub(super) fn get_or_create<'s>(
         .bind(scope)
         .expect("AudioListener declaration should bind");
     for (name, value) in PARAMETERS {
-        let param = audio_param(scope, value, f32::MIN as f64, f32::MAX as f64);
+        let param = audio_param(scope, context, value, f32::MIN as f64, f32::MAX as f64);
         set_private_value(scope, listener, name, param.into());
     }
     set_private_value(scope, context, LISTENER, listener.into());

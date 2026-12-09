@@ -34,8 +34,7 @@ pub struct BufferSourceOptions {
 pub struct BufferSource {
     samples: Vec<Vec<f32>>,
     length: f64,
-    playback_rate: Param,
-    detune: Param,
+    pub(super) parameters: [Param; 2],
     rate_ratio: f64,
     schedule: BufferSourceSchedule,
     loop_points: Option<(f64, f64)>,
@@ -52,7 +51,6 @@ impl BufferSource {
         parameters: [Param; 2],
         options: BufferSourceOptions,
     ) -> Self {
-        let [playback_rate, detune] = parameters;
         let length = samples.first().map_or(0, Vec::len) as f64;
         let to_frames = |time| sample_position(time, options.sample_rate);
         let loop_points = options.loop_points.map(|(start, end)| {
@@ -71,8 +69,7 @@ impl BufferSource {
         Self {
             samples,
             length,
-            playback_rate,
-            detune,
+            parameters,
             rate_ratio: options.sample_rate / options.context_rate,
             schedule,
             loop_points,
@@ -97,10 +94,7 @@ impl BufferSource {
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 2] {
-        [
-            self.playback_rate.current_value(),
-            self.detune.current_value(),
-        ]
+        self.parameters.each_ref().map(Param::current_value)
     }
 
     pub(super) fn ended_at(&self, frames: usize) -> Option<usize> {
@@ -109,16 +103,17 @@ impl BufferSource {
     }
 
     pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> bool {
-        self.playback_rate.begin_quantum(start);
-        self.detune.begin_quantum(start);
+        let [playback_rate, detune] = &mut self.parameters;
+        playback_rate.begin_quantum(start);
+        detune.begin_quantum(start);
         if self.finished_at.is_some() || self.schedule.first >= end || self.schedule.stop <= start {
             return false;
         }
-        let rate = f64::from(self.playback_rate.current_value());
+        let rate = f64::from(playback_rate.computed_value());
         self.step = if rate == 0.0 {
             0.0
         } else {
-            (rate * (f64::from(self.detune.current_value()) / 1200.0).exp2() * self.rate_ratio)
+            (rate * (f64::from(detune.computed_value()) / 1200.0).exp2() * self.rate_ratio)
                 .clamp(-f64::MAX, f64::MAX)
         };
         if start <= self.schedule.first {
