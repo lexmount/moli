@@ -290,6 +290,19 @@ impl OpfsDirectoryIteratorRegistry {
             .map(|state| state.descriptor.clone())
     }
 
+    pub(crate) fn is_loaded(&self, iterator_id: u32) -> bool {
+        self.inner
+            .borrow()
+            .iterators
+            .get(&iterator_id)
+            .is_some_and(|state| {
+                matches!(
+                    state.phase,
+                    OpfsDirectoryIteratorPhase::Ready { .. } | OpfsDirectoryIteratorPhase::Done
+                )
+            })
+    }
+
     pub(crate) fn enqueue_next(
         &self,
         iterator_id: u32,

@@ -659,6 +659,7 @@ impl Default for StorageBucketRegistry {
 impl StorageBucketRegistry {
     pub fn close(&mut self) -> Result<()> {
         self.database.close()?;
+        self.storage_service.active_opfs_buckets.lock().clear();
         self.active.clear();
         Ok(())
     }
@@ -702,6 +703,26 @@ impl StorageBucketRegistry {
                 .expires
                 .is_none_or(|expires| expires > storage_bucket_current_unix_ms()))
         .then_some((identity, record))
+    }
+
+    /// Admit a restored handle by its exact persistent locator. Call this on
+    /// the storage worker when the partition has no active record for it.
+    pub fn activate_opfs_bucket(&self, locator: &StorageBucketLocator) -> bool {
+        let StorageBucketLocator::Named {
+            storage_key,
+            bucket_id,
+        } = locator
+        else {
+            return true;
+        };
+        let Some((_, record)) = self.live_named_bucket(storage_key, *bucket_id) else {
+            return false;
+        };
+        self.storage_service
+            .active_opfs_buckets
+            .lock()
+            .insert(locator.clone(), record.expires);
+        true
     }
 
     pub fn opfs_quota_for_locator(&self, locator: &StorageBucketLocator) -> Option<u64> {
@@ -782,6 +803,12 @@ impl StorageBucketRegistry {
             .entry(name.to_owned())
             .or_default();
         metadata.update(&identity, record);
+        if name != IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME {
+            self.storage_service
+                .active_opfs_buckets
+                .lock()
+                .insert(identity.locator(), record.expires);
+        }
         Ok(identity)
     }
 
@@ -903,6 +930,10 @@ impl StorageBucketRegistry {
         let identities = self.database.revoke(filter, values)?;
         // Publish revocation for every handle as soon as SQLite commits.
         for identity in &identities {
+            self.storage_service
+                .active_opfs_buckets
+                .lock()
+                .remove(&identity.locator());
             if let Some(buckets) = self.active.get_mut(identity.storage_key()) {
                 buckets.remove(identity.name());
                 if buckets.is_empty() {
@@ -1541,8 +1572,18 @@ impl StorageBucketRegistry {
         expires: Option<f64>,
     ) -> Result<bool> {
         let updated = self.database.set_expires(identity, expires)?;
-        if updated && let Some(metadata) = self.metadata_for_identity_mut(identity) {
-            metadata.expires = expires;
+        if updated {
+            if let Some(metadata) = self.metadata_for_identity_mut(identity) {
+                metadata.expires = expires;
+            }
+            if let Some(active) = self
+                .storage_service
+                .active_opfs_buckets
+                .lock()
+                .get_mut(&identity.locator())
+            {
+                *active = expires;
+            }
         }
         Ok(updated)
     }
@@ -1680,7 +1721,7 @@ fn storage_bucket_metadata_expired(metadata: &StorageBucketMetadata, now_ms: f64
     metadata.expires.is_some_and(|expires| expires <= now_ms)
 }
 
-fn storage_bucket_current_unix_ms() -> f64 {
+pub(super) fn storage_bucket_current_unix_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64() * 1_000.0)
