@@ -328,14 +328,10 @@ fn build_document_layout_pass<'host>(
                     )
                 })?;
             services.with_stylesheet_font_declarations(
-                resources.web_fonts().iter().filter_map(|resource| {
-                    let font = resource.web_font()?;
-                    Some(moli_layout::WebFontDeclaration {
-                        slot: font.registration_slot(),
-                        source_key: font.resource_key(),
-                        face: font.face(),
-                    })
-                }),
+                resources
+                    .web_fonts()
+                    .iter()
+                    .filter_map(|resource| resource.web_font().map(|font| font.declaration())),
                 finish,
             )
         } else {

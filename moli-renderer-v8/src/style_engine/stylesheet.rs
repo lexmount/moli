@@ -68,6 +68,7 @@ pub(super) fn moli_ua_stylesheet_base_url() -> &'static url::Url {
 #[derive(Debug)]
 struct HeadlessFontMetricsProvider {
     medium_font_size: f32,
+    document_fonts: Option<StdArc<moli_layout::DocumentFontMetrics>>,
 }
 
 pub(super) fn install_active_stylesheets(
@@ -169,7 +170,7 @@ pub(crate) fn native_font_face_projection_for_stylesheet(
 ) -> NativeStylesheetFontFaceProjection {
     let guard = stylesheet.shared_lock.read();
     let quirks_mode = stylesheet.contents.read_with(&guard).quirks_mode;
-    let stylist = new_stylist_with_viewport(viewport, environment, quirks_mode);
+    let stylist = new_stylist_with_viewport(viewport, environment, quirks_mode, None);
 
     let mut projection = NativeStylesheetFontFaceProjection::default();
     let contents = stylesheet.contents(&guard);
@@ -286,9 +287,10 @@ pub(super) fn new_stylist_with_viewport(
     viewport: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,
+    document_fonts: Option<StdArc<moli_layout::DocumentFontMetrics>>,
 ) -> Stylist {
     Stylist::new(
-        new_style_device_with_viewport(viewport, environment, quirks_mode),
+        new_style_device_with_viewport(viewport, environment, quirks_mode, document_fonts),
         quirks_mode,
     )
 }
@@ -306,6 +308,7 @@ pub(super) fn new_style_device_with_viewport(
     viewport: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,
+    document_fonts: Option<StdArc<moli_layout::DocumentFontMetrics>>,
 ) -> Device {
     let width = viewport.width.unwrap_or(f64::from(DEFAULT_VIEWPORT_WIDTH)) as f32;
     let height = viewport
@@ -328,7 +331,10 @@ pub(super) fn new_style_device_with_viewport(
         Size2D::<f32, CSSPixel>::new(width, height),
         Size2D::<f32, DevicePixel>::new(screen_width * ratio, screen_height * ratio),
         Scale::<f32, CSSPixel, DevicePixel>::new(ratio),
-        Box::new(HeadlessFontMetricsProvider { medium_font_size }),
+        Box::new(HeadlessFontMetricsProvider {
+            medium_font_size,
+            document_fonts,
+        }),
         initial_style,
         environment.stylo_prefers_color_scheme(),
         PointerCapabilities::default(),
@@ -438,14 +444,20 @@ fn author_stylesheet_for_source(
 impl FontMetricsProvider for HeadlessFontMetricsProvider {
     fn query_font_metrics(
         &self,
-        _vertical: bool,
+        vertical: bool,
         font: &Font,
         base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
+        flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
         let mut metrics = FontMetrics::default();
-        if font_family_list_starts_with_ahem(font) {
-            metrics.zero_advance_measure = Some(base_size);
+        if flags.contains(QueryFontMetricsFlags::NEEDS_CH) {
+            metrics.zero_advance_measure = self
+                .document_fonts
+                .as_ref()
+                .filter(|_| flags.contains(QueryFontMetricsFlags::USE_USER_FONT_SET))
+                .and_then(|fonts| fonts.zero_advance(font, base_size.px(), vertical))
+                .map(CSSPixelLength::new)
+                .or_else(|| font_family_list_starts_with_ahem(font).then_some(base_size));
         }
         metrics
     }
