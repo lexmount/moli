@@ -87,6 +87,18 @@ impl WorkerGlobalState {
             ));
         }
     }
+
+    pub(crate) fn send_audio_worklet_module_result(&self, url: url::Url, error: Option<String>) {
+        use crate::page_task_queue::{
+            RendererDedicatedWorkerClientEvent, RendererDedicatedWorkerMessageEvent,
+        };
+
+        if let Some(events) = &self.audio_worklet_client_events {
+            let _ = events.send(RendererDedicatedWorkerClientEvent::Message(
+                RendererDedicatedWorkerMessageEvent::AudioWorkletModuleLoaded { url, error },
+            ));
+        }
+    }
 }
 
 pub(crate) struct WorkerGlobalState {

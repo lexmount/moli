@@ -112,11 +112,10 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
         }
     };
     let worker = args.this();
-    let audio_worklet_module_url = v8::Local::<v8::Object>::try_from(args.get(1))
+    let is_audio_worklet = v8::Local::<v8::Object>::try_from(args.get(1))
         .ok()
         .and_then(|options| get_private_value(scope, options, AUDIO_WORKLET_WORKER_OPTION_SLOT))
-        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
-        .and_then(|value| Url::parse(&value.to_rust_string_lossy(scope)).ok());
+        .is_some_and(|value| value.is_true());
     WorkerObjectDeclaration::new()
         .initialize(scope, worker)
         .expect("Worker declaration should initialize");
@@ -308,7 +307,7 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             };
             let parent_service_worker_client_id =
                 host.service_worker_client_id_for_worker_owner(owner_scope);
-            let reserved_service_worker_client_id = if audio_worklet_module_url.is_some() {
+            let reserved_service_worker_client_id = if is_audio_worklet {
                 None
             } else {
                 reserve_inherited_service_worker_worker_client_for_local_script(
@@ -319,13 +318,12 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                     parent_service_worker_client_id,
                 )
             };
-            let audio_worklet_fetch_context = audio_worklet_module_url.map(|module_url| {
+            let audio_worklet_fetch_context = is_audio_worklet.then(|| {
                 let document_url = creator_document_loader
                     .fetch_context()
                     .document_url()
                     .clone();
                 crate::worker::AudioWorkletFetchContext {
-                    module_url,
                     referrer_url: host
                         .document_referrer_source_url_for_dispatch_scope(dispatch_scope)
                         .unwrap_or_else(|| document_url.clone()),

@@ -150,7 +150,6 @@ pub(crate) enum WorkerScriptSource {
 
 #[derive(Clone, Debug)]
 pub(crate) struct AudioWorkletFetchContext {
-    pub(crate) module_url: url::Url,
     pub(crate) document_url: url::Url,
     pub(crate) referrer_url: url::Url,
     pub(crate) origin: moli_url::WebOrigin,
@@ -740,7 +739,10 @@ fn start_worker_module_graph_fetch(
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerStaticModuleImport,
         ),
         WorkerModuleGraphFetchCspSource::DynamicImportGraph => (
-            state.content_security_policy_snapshot_for_inheritance(),
+            request.worklet_settings().map_or_else(
+                || state.content_security_policy_snapshot_for_inheritance(),
+                |settings| settings.policy.content_security_policy.clone(),
+            ),
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerDynamicModuleImport,
         ),
     };
@@ -849,7 +851,12 @@ fn start_worker_module_graph_fetch(
     let worklet_context = state.audio_worklet_fetch_context.as_ref();
     let referrer_url = worklet_context
         .filter(|_| state.current_script_url.as_ref() == Some(request.referrer_url()))
-        .map(|context| &context.referrer_url)
+        .map(|context| {
+            request
+                .worklet_settings()
+                .and_then(|settings| settings.referrer_url.as_ref())
+                .unwrap_or(&context.referrer_url)
+        })
         .unwrap_or_else(|| request.referrer_url());
     let request_origin = worklet_context
         .map(|context| context.origin.clone())
@@ -2576,6 +2583,18 @@ async fn worker_main(
                     continue;
                 }
                 dispatch::dispatch_audio_worklet_construct(
+                    worker_isolate.worker_isolate_mut(),
+                    &context,
+                    *request,
+                );
+            }
+            WorkerLoopWake::Message(Some(WorkerMessage::AudioWorkletAddModule(request))) => {
+                if pending_module_bootstrap.is_some() {
+                    pending_bootstrap_messages
+                        .push_back(WorkerMessage::AudioWorkletAddModule(request));
+                    continue;
+                }
+                dispatch::dispatch_audio_worklet_add_module(
                     worker_isolate.worker_isolate_mut(),
                     &context,
                     *request,

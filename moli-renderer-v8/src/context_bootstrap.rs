@@ -345,6 +345,7 @@ pub(crate) use web_audio_runtime::realtime_context as web_audio_realtime;
 pub(crate) use web_audio_runtime::retire_audio_contexts_in_current_realm;
 pub(crate) use web_audio_runtime::{
     install_audio_worklet_worker_bindings, receive_audio_worklet_construction,
+    receive_audio_worklet_module,
 };
 mod web_storage;
 mod webassembly_runtime;

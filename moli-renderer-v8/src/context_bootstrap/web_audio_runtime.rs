@@ -57,19 +57,20 @@ pub(in crate::context_bootstrap) use gain::constructor as gain_node_constructor_
 pub(in crate::context_bootstrap) use media_element_source::constructor as media_element_source_constructor_callback;
 
 use moli_webapi::web_audio::*;
+use std::sync::Arc;
 
 const AUDIO_CONTEXT_MODULES_SLOT: &str = "__moliAudioContextModules";
-const AUDIO_CONTEXT_MODULE_LIST_SLOT: &str = "__moliAudioContextModuleList";
 const AUDIO_CONTEXT_PROCESSORS_SLOT: &str = "__moliAudioContextProcessors";
 const AUDIO_CONTEXT_WORKLET_SLOT: &str = "__moliAudioContextWorklet";
 const AUDIO_WORKLET_CONTEXT_SLOT: &str = "__moliAudioWorkletContext";
-const AUDIO_WORKLET_MODULE_CONTEXT_SLOT: &str = "__moliAudioWorkletModuleContext";
-const AUDIO_WORKLET_MODULE_WORKER_SLOT: &str = "__moliAudioWorkletModuleWorker";
+const AUDIO_WORKLET_PORT_SLOT: &str = "__moliAudioWorkletPort";
+const AUDIO_WORKLET_RENDER_PORT_SLOT: &str = "__moliAudioWorkletRenderPort";
+const AUDIO_WORKLET_WORKER_SLOT: &str = "__moliAudioWorkletWorker";
+const AUDIO_WORKLET_SCOPE_READY_SLOT: &str = "__moliAudioWorkletScopeReady";
 const AUDIO_WORKLET_MODULE_RESOLVERS_SLOT: &str = "__moliAudioWorkletModuleResolvers";
 const AUDIO_WORKLET_MODULE_ERROR_SLOT: &str = "__moliAudioWorkletModuleError";
 const AUDIO_WORKLET_MODULE_LOADED_SLOT: &str = "__moliAudioWorkletModuleLoaded";
 const AUDIO_WORKLET_MODULE_SETTLED_SLOT: &str = "__moliAudioWorkletModuleSettled";
-const AUDIO_WORKLET_CALLBACK_MODULE_SLOT: &str = "__moliAudioWorkletCallbackModule";
 const AUDIO_CONTEXT_STATE_SLOT: &str = "__moliAudioContextState";
 
 #[derive(WebApiObject)]
@@ -85,8 +86,6 @@ struct AudioContextObjectDeclaration<'scope> {
     event_listeners: (),
     #[webapi(slot = AUDIO_CONTEXT_MODULES_SLOT)]
     modules: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = AUDIO_CONTEXT_MODULE_LIST_SLOT)]
-    module_list: v8::Local<'scope, v8::Array>,
     #[webapi(slot = AUDIO_CONTEXT_PROCESSORS_SLOT)]
     processors: v8::Local<'scope, v8::Object>,
 }
@@ -98,28 +97,21 @@ struct AudioWorkletObjectDeclaration<'scope> {
     prototype: v8::Local<'scope, v8::Object>,
     #[webapi(slot = AUDIO_WORKLET_CONTEXT_SLOT)]
     context: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = AUDIO_WORKLET_PORT_SLOT)]
+    port: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = AUDIO_WORKLET_RENDER_PORT_SLOT)]
+    render_port: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
 struct AudioWorkletModuleStateDeclaration<'scope> {
-    #[webapi(slot = AUDIO_WORKLET_MODULE_CONTEXT_SLOT)]
-    context: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = AUDIO_WORKLET_MODULE_WORKER_SLOT)]
-    worker: v8::Local<'scope, v8::Object>,
     #[webapi(slot = AUDIO_WORKLET_MODULE_RESOLVERS_SLOT)]
     resolvers: v8::Local<'scope, v8::Array>,
     #[webapi(slot = AUDIO_WORKLET_MODULE_LOADED_SLOT)]
     loaded: bool,
     #[webapi(slot = AUDIO_WORKLET_MODULE_SETTLED_SLOT)]
     settled: bool,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct AudioWorkletWorkerCallbackDataDeclaration<'scope> {
-    #[webapi(slot = AUDIO_WORKLET_CALLBACK_MODULE_SLOT)]
-    module_state: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiObject)]
@@ -280,6 +272,9 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     match interface_name {
         "Worklet" => WorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype),
+        "AudioWorklet" => {
+            AudioWorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype)
+        }
         "BaseAudioContext" => {
             BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
             moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
@@ -307,19 +302,11 @@ fn audio_context_constructor_callback<'s>(
     let context = args.this();
     let destination = audio_destination_node(scope, context);
     let modules = new_web_audio_map_object(scope);
-    let module_list = v8::Array::new(scope, 0);
     let processors = new_web_audio_map_object(scope);
 
-    AudioContextObjectDeclaration::new(
-        44_100.0,
-        "suspended",
-        destination,
-        modules,
-        module_list,
-        processors,
-    )
-    .initialize(scope, context)
-    .expect("AudioContext declaration should initialize object");
+    AudioContextObjectDeclaration::new(44_100.0, "suspended", destination, modules, processors)
+        .initialize(scope, context)
+        .expect("AudioContext declaration should initialize object");
     realtime_context::register_context(scope, context);
     rv.set(context.into());
 }
@@ -335,56 +322,54 @@ fn release_audio_worklets<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(module_list) = web_audio_array_slot(scope, context, AUDIO_CONTEXT_MODULE_LIST_SLOT)
-    {
-        let length = module_list
-            .get(scope, v8str(scope, "length").into())
-            .and_then(|value| value.uint32_value(scope))
-            .unwrap_or(0);
-        for index in 0..length {
-            let Some(value) = module_list.get_index(scope, index) else {
-                continue;
-            };
-            let Ok(module_state) = v8::Local::<v8::Object>::try_from(value) else {
-                continue;
-            };
-            if !audio_worklet_module_bool_slot(
-                scope,
-                module_state,
-                AUDIO_WORKLET_MODULE_SETTLED_SLOT,
-            ) {
-                let error = new_dom_exception_value(
-                    scope,
-                    "AudioWorklet module loading was aborted.",
-                    "AbortError",
-                );
-                settle_audio_worklet_module(scope, module_state, Err(error));
-            }
-            if let Some(worker) =
-                web_audio_object_slot(scope, module_state, AUDIO_WORKLET_MODULE_WORKER_SLOT)
-            {
-                worklet_node::clear_pending_constructions(scope, worker);
-                let _ = call_object_method(scope, worker, "terminate", &[]);
-            }
+    let error = new_dom_exception_value(
+        scope,
+        "AudioWorklet module loading was aborted.",
+        "AbortError",
+    );
+    reject_audio_worklet_modules(scope, context, error);
+    if let Some(worklet) = web_audio_object_slot(scope, context, AUDIO_CONTEXT_WORKLET_SLOT) {
+        if let Some(worker) = web_audio_object_slot(scope, worklet, AUDIO_WORKLET_WORKER_SLOT) {
+            worklet_node::clear_pending_constructions(scope, worker);
+            let _ = call_object_method(scope, worker, "terminate", &[]);
+        }
+        if let Some(port) = web_audio_object_slot(scope, worklet, AUDIO_WORKLET_PORT_SLOT)
+            && let Some(id) = message_ports::message_port_id_from_object(scope, port)
+        {
+            message_ports::discard_message_port_channel(scope, id);
+        }
+        set_private_value(
+            scope,
+            worklet,
+            AUDIO_WORKLET_RENDER_PORT_SLOT,
+            v8::undefined(scope).into(),
+        );
+    }
+    for slot in [AUDIO_CONTEXT_MODULES_SLOT, AUDIO_CONTEXT_PROCESSORS_SLOT] {
+        let map = new_web_audio_map_object(scope);
+        set_private_value(scope, context, slot, map.into());
+    }
+}
+
+fn reject_audio_worklet_modules<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    error: v8::Local<'s, v8::Value>,
+) {
+    let Some(modules) = get_private_value(scope, context, AUDIO_CONTEXT_MODULES_SLOT)
+        .and_then(|value| v8::Local::<v8::Map>::try_from(value).ok())
+    else {
+        return;
+    };
+    let entries = modules.as_array(scope);
+    for index in (1..entries.length()).step_by(2) {
+        if let Some(module) = entries
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        {
+            settle_audio_worklet_module(scope, module, Err(error));
         }
     }
-
-    let modules = new_web_audio_map_object(scope);
-    set_private_value(scope, context, AUDIO_CONTEXT_MODULES_SLOT, modules.into());
-    let module_list = v8::Array::new(scope, 0);
-    set_private_value(
-        scope,
-        context,
-        AUDIO_CONTEXT_MODULE_LIST_SLOT,
-        module_list.into(),
-    );
-    let processors = new_web_audio_map_object(scope);
-    set_private_value(
-        scope,
-        context,
-        AUDIO_CONTEXT_PROCESSORS_SLOT,
-        processors.into(),
-    );
 }
 
 fn audio_context_current_time_getter<'s>(
@@ -435,6 +420,23 @@ struct WorkletPrototypeDeclaration {
     add_module: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::AudioWorklet, enumerable)]
+struct AudioWorkletPrototypeDeclaration {
+    #[webapi(accessor_property, getter = audio_worklet_port_getter)]
+    port: (),
+}
+
+fn audio_worklet_port_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    if let Some(port) = web_audio_object_slot(scope, args.this(), AUDIO_WORKLET_PORT_SLOT) {
+        rv.set(port.into());
+    }
+}
+
 #[derive(Default, WebApiObject)]
 #[webapi(fragment, prototype = "BaseAudioContext", enumerable, receiver = web_api_interfaces::BaseAudioContext::is_instance)]
 struct BaseAudioContextSecureAttributes {
@@ -472,7 +474,10 @@ fn audio_worklet_getter<'s>(
     let Ok(prototype) = ensure_intrinsic_interface_prototype(scope, "AudioWorklet") else {
         return;
     };
-    let worklet = AudioWorkletObjectDeclaration::new(prototype, context)
+    let Some((port, render_port)) = new_message_channel_ports(scope) else {
+        return;
+    };
+    let worklet = AudioWorkletObjectDeclaration::new(prototype, context, port, render_port)
         .bind(scope)
         .expect("AudioWorklet declaration should bind");
     set_private_value(scope, context, AUDIO_CONTEXT_WORKLET_SLOT, worklet.into());
@@ -522,7 +527,7 @@ fn audio_worklet_add_module_callback<'s>(
         let _ = resolver.reject(scope, error);
         return;
     };
-    if let Some(module_state) = map_get_object(scope, modules, &module_url) {
+    if let Some(module_state) = map_get_object(scope, modules, module_url.as_str()) {
         if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_SETTLED_SLOT) {
             if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_LOADED_SLOT)
             {
@@ -540,48 +545,110 @@ fn audio_worklet_add_module_callback<'s>(
         }
         return;
     }
-    let Some(worker) = create_audio_worklet_module_worker(
+    let resolvers = v8::Array::new_with_elements(scope, &[resolver.into()]);
+    let module_state = AudioWorkletModuleStateDeclaration::new(resolvers, false, false)
+        .bind(scope)
+        .expect("AudioWorklet module state declaration should bind");
+    let _ = map_set_object(scope, modules, module_url.as_str(), module_state);
+    if queue_audio_worklet_module(
         scope,
         context,
-        &module_url,
-        parsed.options.credentials.0.into(),
-    ) else {
-        let error = type_error_value(scope, "AudioWorklet module failed.")
-            .unwrap_or_else(|| v8::undefined(scope).into());
-        let _ = resolver.reject(scope, error);
-        return;
-    };
-    let resolvers = v8::Array::new_with_elements(scope, &[resolver.into()]);
-    let module_state =
-        AudioWorkletModuleStateDeclaration::new(context, worker, resolvers, false, false)
-            .bind(scope)
-            .expect("AudioWorklet module state declaration should bind");
-    install_audio_worklet_worker_callbacks(scope, worker, module_state);
-    let _ = map_set_object(scope, modules, &module_url, module_state);
-    if let Some(module_list) = web_audio_array_slot(scope, context, AUDIO_CONTEXT_MODULE_LIST_SLOT)
+        worklet,
+        module_url,
+        parsed.options.credentials.0,
+    )
+    .is_none()
     {
-        let key = v8_string(scope, &module_list.length().to_string()).expect("array index");
-        let _ = module_list.create_data_property(scope, key.into(), module_state.into());
+        let error = error_value(scope, "AudioWorklet module failed.")
+            .unwrap_or_else(|| v8::undefined(scope).into());
+        settle_audio_worklet_module(scope, module_state, Err(error));
     }
+}
+
+fn queue_audio_worklet_module<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    worklet: v8::Local<'s, v8::Object>,
+    url: url::Url,
+    credentials: moli_fetch::RequestCredentialsMode,
+) -> Option<()> {
+    use crate::worker::{
+        WorkerMessage,
+        audio_worklet::{ModuleLoad, ModuleSettings},
+    };
+    let host = context_host_ptr_from_global_bridge(scope)?;
+    let host = unsafe { &*host };
+    let global = scope.get_current_context().global(scope);
+    let owner = super::navigation_window::runtime_window_dispatch_scope(scope, global)?;
+    let policy = host
+        .object_url_policy_source_for_global(scope, global)?
+        .snapshot();
+    let settings = Arc::new(ModuleSettings {
+        credentials,
+        policy,
+        referrer_url: host.document_referrer_source_url_for_dispatch_scope(owner),
+    });
+    let worker = match web_audio_object_slot(scope, worklet, AUDIO_WORKLET_WORKER_SLOT) {
+        Some(worker) => worker,
+        None => {
+            let worker = create_audio_worklet_worker(scope, context, credentials.into())?;
+            install_audio_worklet_worker_callbacks(scope, worker, context);
+            set_private_value(scope, worklet, AUDIO_WORKLET_WORKER_SLOT, worker.into());
+            worker
+        }
+    };
+    let sender = worker_host::running_worker_task_sender(scope, worker)?;
+    let initial_port = web_audio_object_slot(scope, worklet, AUDIO_WORKLET_RENDER_PORT_SLOT);
+    let payload = if let Some(port) = initial_port {
+        let value = v8::undefined(scope);
+        Some(shared::structured_serialize_with_transfer_objects(
+            scope,
+            value.into(),
+            vec![port],
+            "AudioWorklet.addModule",
+        )?)
+    } else {
+        None
+    };
+    let sent = sender
+        .send(WorkerMessage::AudioWorkletAddModule(Box::new(ModuleLoad {
+            url,
+            settings,
+            initial_port: payload,
+        })))
+        .is_ok();
+    if initial_port.is_some() {
+        set_private_value(
+            scope,
+            worklet,
+            AUDIO_WORKLET_RENDER_PORT_SLOT,
+            v8::undefined(scope).into(),
+        );
+        if !sent
+            && let Some(port) = web_audio_object_slot(scope, worklet, AUDIO_WORKLET_PORT_SLOT)
+            && let Some(id) = message_ports::message_port_id_from_object(scope, port)
+        {
+            message_ports::discard_message_port_channel(scope, id);
+        }
+    }
+    sent.then_some(())
 }
 
 fn install_audio_worklet_worker_callbacks<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     worker: v8::Local<'s, v8::Object>,
-    module_state: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Object>,
 ) {
     worklet_node::initialize_pending_constructions(scope, worker);
-    let data = AudioWorkletWorkerCallbackDataDeclaration::new(module_state)
-        .bind(scope)
-        .expect("AudioWorklet worker callback data declaration should bind");
+    set_private_value(scope, worker, AUDIO_WORKLET_CONTEXT_SLOT, context.into());
     if let Some(onmessage) = v8::Function::builder(audio_worklet_worker_message_callback)
-        .data(data.into())
+        .data(worker.into())
         .build(scope)
     {
         let _ = worker.set(scope, v8str(scope, "onmessage").into(), onmessage.into());
     }
     if let Some(onerror) = v8::Function::builder(audio_worklet_worker_error_callback)
-        .data(data.into())
+        .data(worker.into())
         .build(scope)
     {
         let _ = worker.set(scope, v8str(scope, "onerror").into(), onerror.into());
@@ -593,7 +660,7 @@ fn audio_worklet_worker_message_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(module_state) = audio_worklet_callback_module_state(scope, &args) else {
+    let Ok(worker) = v8::Local::<v8::Object>::try_from(args.data()) else {
         return;
     };
     let Ok(event) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
@@ -602,17 +669,41 @@ fn audio_worklet_worker_message_callback<'s>(
     let Some(message) = object_property_as_object(scope, event, "data") else {
         return;
     };
-    let Some(message_type) = object_string_property(scope, message, "__moliAudioWorkletType")
-    else {
-        return;
-    };
-    match message_type.as_str() {
-        "processor-registered" => {
-            let _ = worklet_node::receive_registration(scope, module_state, message);
+    match object_string_property(scope, message, "__moliAudioWorkletType").as_deref() {
+        Some("scope-ready") => {
+            let ready = v8::Boolean::new(scope, true);
+            set_private_value(scope, worker, AUDIO_WORKLET_SCOPE_READY_SLOT, ready.into());
         }
-        "module-loaded" => settle_audio_worklet_module(scope, module_state, Ok(())),
+        Some("processor-registered") => {
+            if let Some(context) = web_audio_object_slot(scope, worker, AUDIO_WORKLET_CONTEXT_SLOT)
+            {
+                let _ = worklet_node::receive_registration(scope, context, message);
+            }
+        }
         _ => {}
     }
+}
+
+pub(crate) fn receive_audio_worklet_module<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker: v8::Local<'s, v8::Object>,
+    url: url::Url,
+    error: Option<String>,
+) -> bool {
+    let Some(context) = web_audio_object_slot(scope, worker, AUDIO_WORKLET_CONTEXT_SLOT) else {
+        return false;
+    };
+    let Some(modules) = web_audio_object_slot(scope, context, AUDIO_CONTEXT_MODULES_SLOT) else {
+        return false;
+    };
+    let Some(module) = map_get_object(scope, modules, url.as_str()) else {
+        return false;
+    };
+    let result = error.map_or(Ok(()), |message| {
+        Err(error_value(scope, &message).unwrap_or_else(|| v8::undefined(scope).into()))
+    });
+    settle_audio_worklet_module(scope, module, result);
+    true
 }
 
 fn audio_worklet_worker_error_callback<'s>(
@@ -620,7 +711,14 @@ fn audio_worklet_worker_error_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(module_state) = audio_worklet_callback_module_state(scope, &args) else {
+    let Ok(worker) = v8::Local::<v8::Object>::try_from(args.data()) else {
+        return;
+    };
+    rv.set_bool(false);
+    if get_private_value(scope, worker, AUDIO_WORKLET_SCOPE_READY_SLOT).is_some() {
+        return;
+    }
+    let Some(context) = web_audio_object_slot(scope, worker, AUDIO_WORKLET_CONTEXT_SLOT) else {
         return;
     };
     let message = v8::Local::<v8::Object>::try_from(args.get(0))
@@ -632,10 +730,7 @@ fn audio_worklet_worker_error_callback<'s>(
         })
         .unwrap_or_else(|| "AudioWorklet module failed.".to_owned());
     let error = error_value(scope, &message).unwrap_or_else(|| v8::undefined(scope).into());
-    settle_audio_worklet_module(scope, module_state, Err(error));
-    // This internal worker failure is reported through addModule's Promise.
-    // Cancel the handled error instead of reporting it again on Window.
-    rv.set_bool(false);
+    reject_audio_worklet_modules(scope, context, error);
 }
 
 fn resolved_undefined_promise<'s>(
@@ -645,13 +740,6 @@ fn resolved_undefined_promise<'s>(
     let promise = resolver.get_promise(scope);
     let _ = resolver.resolve(scope, v8::undefined(scope).into());
     Some(promise)
-}
-
-fn type_error_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    message: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    Some(v8::Exception::type_error(scope, v8_string(scope, message)?))
 }
 
 fn error_value<'s>(
@@ -691,7 +779,7 @@ fn map_set_object<'s>(
 fn resolve_audio_worklet_module_url(
     scope: &mut v8::PinScope<'_, '_>,
     input: &str,
-) -> Option<String> {
+) -> Option<url::Url> {
     use crate::native_bridge::OwnerDispatchScope;
 
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
@@ -703,26 +791,20 @@ fn resolve_audio_worklet_module_url(
         OwnerDispatchScope::Child(handle) => host.child_browsing_context_document_handle(handle)?,
         OwnerDispatchScope::LightweightPopup(id) => host.lightweight_popup_document_handle(id)?,
     };
-    host.document_base_url_for_handle(document)
-        .join(input)
-        .ok()
-        .map(|url| url.to_string())
+    host.document_base_url_for_handle(document).join(input).ok()
 }
 
-fn create_audio_worklet_module_worker<'s>(
+fn create_audio_worklet_worker<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    module_url: &str,
     credentials: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let (time, frame) = worklet_node::clock(scope, context);
     let sample_rate = audio_context_sample_rate(scope, context);
     let render_quantum = offline_context::render_quantum(scope, context);
-    let module_url_literal = serde_json::to_string(module_url).expect("worklet module URL");
     let bootstrap = include_str!("web_audio_runtime/worklet_bootstrap.js");
     let worker_source = format!(
-        "const workletModuleURL = {module_url_literal};
-const workletSampleRate = {sample_rate};
+        "const workletSampleRate = {sample_rate};
 const workletRenderQuantum = {render_quantum};
 let workletTime = {time};
 let workletFrame = {frame};
@@ -730,7 +812,7 @@ let workletFrame = {frame};
     );
     let blob = create_text_javascript_blob(scope, &worker_source)?;
     let object_url = create_object_url(scope, blob)?;
-    let worker = construct_module_worker(scope, object_url, credentials, module_url);
+    let worker = construct_module_worker(scope, object_url, credentials);
     revoke_object_url(scope, object_url);
     worker
 }
@@ -780,7 +862,6 @@ fn construct_module_worker<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     script_url: v8::Local<'s, v8::Value>,
     credentials: &'static str,
-    module_url: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let worker_constructor = ensure_intrinsic_interface_constructor(scope, "Worker").ok()?;
     let options = AudioWorkletWorkerOptionsDeclaration::new("module", credentials)
@@ -791,12 +872,12 @@ fn construct_module_worker<'s>(
     if options.set_prototype(scope, null_prototype.into()) != Some(true) {
         return None;
     }
-    let native_module_url = v8_string(scope, module_url)?;
+    let is_audio_worklet = v8::Boolean::new(scope, true);
     set_private_value(
         scope,
         options,
         super::worker_host::AUDIO_WORKLET_WORKER_OPTION_SLOT,
-        native_module_url.into(),
+        is_audio_worklet.into(),
     );
     worker_constructor.new_instance(scope, &[script_url, options.into()])
 }
@@ -809,14 +890,6 @@ fn new_message_channel_ports<'s>(
     let port1 = object_property_as_object(scope, channel, "port1")?;
     let port2 = object_property_as_object(scope, channel, "port2")?;
     Some((port1, port2))
-}
-
-fn audio_worklet_callback_module_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let data = v8::Local::<v8::Object>::try_from(args.data()).ok()?;
-    web_audio_object_slot(scope, data, AUDIO_WORKLET_CALLBACK_MODULE_SLOT)
 }
 
 fn settle_audio_worklet_module<'s>(
