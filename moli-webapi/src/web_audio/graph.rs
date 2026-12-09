@@ -15,15 +15,6 @@ const EDGE_OUTPUT: &str = "__moliAudioConnectionOutput";
 const EDGE_INPUT: &str = "__moliAudioConnectionInput";
 const START_TIME: &str = "__moliAudioSourceStartTime";
 const STOP_TIME: &str = "__moliAudioSourceStopTime";
-const UNSUPPORTED_PROCESSOR: &str = "__moliAudioNodeNeedsProcessingBackend";
-
-pub fn mark_unsupported_processor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) {
-    let required = v8::Boolean::new(scope, true);
-    set_private_value(scope, node, UNSUPPORTED_PROCESSOR, required.into());
-}
 
 pub fn initialize_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -722,13 +713,6 @@ fn processor<'s>(
     remaining_samples: &mut usize,
     nodes: &mut RenderNodes<'s>,
 ) -> Result<dsp::Processor, dsp::RenderError> {
-    if get_private_value(scope, node, UNSUPPORTED_PROCESSOR)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
-        return Ok(dsp::Processor::Unsupported {
-            generates_signal: false,
-        });
-    }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         if get_private_value(scope, node, SOURCE_ENDED).is_some() {
             return Ok(dsp::Processor::Silent);
@@ -826,6 +810,9 @@ fn processor<'s>(
     if web_api_interfaces::WaveShaperNode::is_instance(scope, node) {
         let shaper = wave_shaper::render_shaper(scope, node, remaining_samples)?;
         return Ok(dsp::Processor::WaveShaper(Box::new(shaper)));
+    }
+    if web_api_interfaces::ConvolverNode::is_instance(scope, node) {
+        return convolver::render_convolver(scope, node, remaining_samples);
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
         return Ok(dsp::Processor::Analyser);

@@ -574,35 +574,15 @@ pub(super) fn render_buffer_source<'s>(
                 web_audio_number_slot(scope, node, LOOP_END).unwrap_or(0.0),
             )
         });
-    let mut samples = Vec::new();
     let acquired = web_audio_array_slot(scope, node, ACQUIRED_BUFFER);
-    if duration > 0.0
+    let samples = if duration > 0.0
         && schedule.overlaps(frames)
         && let Some(channels) = acquired
     {
-        samples.reserve_exact(channels.length() as usize);
-        for index in 0..channels.length() {
-            let channel = channels
-                .get_index(scope, index)
-                .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
-                .expect("Acquired AudioBuffer channel");
-            let store = channel.get_backing_store();
-            let (bytes, _) = store.as_chunks::<{ size_of::<f32>() }>();
-            *remaining_samples = remaining_samples
-                .checked_sub(bytes.len())
-                .ok_or(dsp::RenderError::Capacity)?;
-            let mut channel = Vec::new();
-            channel
-                .try_reserve_exact(bytes.len())
-                .map_err(|_| dsp::RenderError::Capacity)?;
-            channel.extend(
-                bytes
-                    .iter()
-                    .map(|sample| f32::from_ne_bytes(std::array::from_fn(|i| sample[i].get()))),
-            );
-            samples.push(channel);
-        }
-    }
+        buffer::render_channels(scope, channels, remaining_samples)?
+    } else {
+        Vec::new()
+    };
     Ok(dsp::BufferSource::new(
         samples,
         parameters,

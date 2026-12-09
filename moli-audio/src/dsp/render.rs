@@ -1,6 +1,6 @@
 use super::{
-    Biquad, BufferSource, Compressor, ConstantSource, Delay, IirFilter, MAX_FFT_SIZE, Oscillator,
-    Param, WaveShaper, Waveform, oscillator::WaveTables,
+    Biquad, BufferSource, Compressor, ConstantSource, Convolver, Delay, IirFilter, MAX_FFT_SIZE,
+    Oscillator, Param, WaveShaper, Waveform, oscillator::WaveTables,
 };
 use super::{
     biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState,
@@ -41,6 +41,7 @@ pub enum Processor {
     Biquad(Box<Biquad>),
     Iir(Box<IirFilter>),
     WaveShaper(Box<WaveShaper>),
+    Convolver(Box<Convolver>),
     Compressor(Box<Compressor>),
     Delay(Box<Delay>),
     Gain(Box<Param>),
@@ -57,6 +58,7 @@ impl Processor {
             Self::Biquad(_)
                 | Self::Iir(_)
                 | Self::WaveShaper(_)
+                | Self::Convolver(_)
                 | Self::ChannelMerger(_)
                 | Self::Gain(_)
         )
@@ -69,6 +71,7 @@ impl Processor {
             Self::Biquad(filter) => filter.state.channels.has_tail(),
             Self::Iir(filter) => filter.state.has_tail(),
             Self::WaveShaper(shaper) => shaper.generates_signal(),
+            Self::Convolver(convolver) => convolver.has_tail(frame),
             Self::Compressor(_) => active_until > frame,
             Self::Delay(delay) => delay.has_tail(frame),
             _ => false,
@@ -224,6 +227,7 @@ impl Node {
             Processor::Biquad(filter) => Outputs::Bus(input.max(filter.state.channels.width())),
             Processor::Iir(filter) => Outputs::Bus(input.max(filter.state.width())),
             Processor::WaveShaper(shaper) => Outputs::Bus(input.max(shaper.tail_width())),
+            Processor::Convolver(convolver) => Outputs::Bus(convolver.output_width(input)),
             Processor::Delay(delay) => Outputs::Bus(input.max(delay.history_width())),
             _ => Outputs::Bus(input),
         };
@@ -289,6 +293,10 @@ enum NodeState {
         state: WaveShaperState,
         end: usize,
     },
+    Convolver {
+        processor: Box<Convolver>,
+        end: usize,
+    },
     Compressor {
         processor: Box<Compressor>,
         end: usize,
@@ -307,6 +315,7 @@ impl NodeState {
             Self::Biquad { state, .. } => state.channels.retained_samples(),
             Self::Iir { state, .. } => state.retained_samples(),
             Self::WaveShaper { state, .. } => state.storage_samples(0),
+            Self::Convolver { processor, .. } => processor.retained_samples(),
             Self::Compressor { .. } => 2 * Compressor::delay_frames(rate),
             Self::Delay(delay) => delay.retained_samples(),
             Self::Analyser { samples, .. } => samples.len(),
@@ -385,6 +394,11 @@ impl RenderSession {
                 {
                     shaper.restore(state);
                 }
+                (Processor::Convolver(convolver), NodeState::Convolver { processor, end })
+                    if end == start && convolver.same_impulse(&processor) =>
+                {
+                    *convolver = processor;
+                }
                 (
                     Processor::Compressor(compressor),
                     NodeState::Compressor {
@@ -451,6 +465,12 @@ impl RenderSession {
             block_size,
             work,
         } = prepare(&mut nodes, &plan, &progress, frames, rate, &wave_tables)?;
+        let mut remaining_work = self.remaining_work - work;
+        for (node, &active) in nodes.iter_mut().zip(&active) {
+            if active && let Processor::Convolver(convolver) = &mut node.processor {
+                convolver.prepare(frames.processing, rate, &mut remaining_work)?;
+            }
+        }
         if self.channels.is_empty() {
             let byte_length = frames.output * SAMPLE_BYTES;
             let output_channel_count = widths[destination].output.channel_count();
@@ -593,6 +613,9 @@ impl RenderSession {
                         }
                         Processor::Iir(filter) => input_active || filter.state.has_tail(),
                         Processor::WaveShaper(shaper) => input_active || shaper.generates_signal(),
+                        Processor::Convolver(convolver) => {
+                            input_active || convolver.has_tail(start)
+                        }
                         Processor::Compressor(compressor) => {
                             compressor.begin_quantum(start);
                             if input_active {
@@ -626,6 +649,12 @@ impl RenderSession {
                                     .state
                                     .set_input_channels(input_channels, node.channels.speakers),
                             ),
+                            Processor::Convolver(convolver) => {
+                                // Inactive inputs contribute silence even while the convolution
+                                // tail continues with its own channel configuration.
+                                widths[id].input = input_channels.max(1);
+                                Some(convolver.begin_quantum(start, quantum_end, input_channels))
+                            }
                             _ => None,
                         };
                         if let Some(width) = filter_width {
@@ -687,6 +716,14 @@ impl RenderSession {
                     Processor::WaveShaper(shaper) => {
                         shaper.render(block_length, input_width, buffer)
                     }
+                    Processor::Convolver(convolver) => convolver.render(
+                        start,
+                        end,
+                        if input_active { input_width } else { 0 },
+                        node.channels.speakers,
+                        buffer,
+                        &mut remaining_work,
+                    )?,
                     Processor::Compressor(compressor) => {
                         if let (1, [left, right]) = (input_width, &mut *buffer) {
                             right[..block_length].copy_from_slice(&left[..block_length]);
@@ -803,7 +840,7 @@ impl RenderSession {
         }
 
         self.frame = end;
-        self.remaining_work -= work;
+        self.remaining_work = remaining_work;
         if end == frames.processing {
             self.states.clear();
             return Ok(observations);
@@ -831,6 +868,12 @@ impl RenderSession {
                 Processor::WaveShaper(shaper) if shaper.tail_width() != 0 => {
                     Some(NodeState::WaveShaper {
                         state: shaper.state,
+                        end,
+                    })
+                }
+                Processor::Convolver(convolver) if convolver.retained_samples() != 0 => {
+                    Some(NodeState::Convolver {
+                        processor: convolver,
                         end,
                     })
                 }
@@ -910,6 +953,7 @@ fn prepare(
                 Processor::Biquad(filter) => filter.state.channels.retained_samples(),
                 Processor::Iir(filter) => filter.state.retained_samples(),
                 Processor::WaveShaper(shaper) => shaper.storage_samples(0),
+                Processor::Convolver(convolver) => convolver.storage_samples(0),
                 _ => 0,
             };
             storage_samples = storage_samples.saturating_add(retained);
@@ -926,6 +970,7 @@ fn prepare(
             Processor::Biquad(filter) => filter.state.channels.storage_samples(output),
             Processor::Iir(filter) => filter.state.storage_samples(output),
             Processor::WaveShaper(shaper) => shaper.storage_samples(output),
+            Processor::Convolver(convolver) => convolver.storage_samples(frames.processing),
             Processor::Delay(delay) => {
                 if plan.feedback[id] {
                     feedback_channels = feedback_channels.max(input);
@@ -959,6 +1004,7 @@ fn prepare(
             Processor::Biquad(_) => 4 + 10 * output,
             Processor::Iir(filter) => filter.work_per_channel().saturating_mul(output),
             Processor::WaveShaper(shaper) => shaper.work_per_channel().saturating_mul(output),
+            Processor::Convolver(_) => 2,
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);

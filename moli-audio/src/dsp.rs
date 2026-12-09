@@ -5,6 +5,7 @@ mod biquad;
 mod buffer_source;
 mod compressor;
 mod constant_source;
+mod convolver;
 mod delay;
 mod fft;
 mod filter_channels;
@@ -18,6 +19,7 @@ pub use biquad::{Biquad, BiquadFilterType, BiquadFrequencyResponse};
 pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
 pub use constant_source::ConstantSource;
+pub use convolver::Convolver;
 pub use delay::Delay;
 pub use fft::spectrum;
 pub use iir::{
