@@ -13,15 +13,6 @@ const SOURCE: &str = "__moliAudioEndSource";
 const SUCCESS: &str = "__moliAudioDecodeSuccess";
 const FAILURE: &str = "__moliAudioDecodeFailure";
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioContext, enumerable)]
-pub(super) struct ContextMethods {
-    #[webapi(method, length = 0, returns_promise, resolved_callback = suspend)]
-    suspend: (),
-    #[webapi(method, length = 0, returns_promise, resolved_callback = resume)]
-    resume: (),
-}
-
 pub(super) fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
     let audio = realtime::initialize(scope, context, register_end);
     if let Some(host) = crate::util::context_host_ptr_from_global_bridge(scope)
@@ -31,43 +22,6 @@ pub(super) fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Loca
         // during the constructor. Retire its output on frame removal even if
         // another Window keeps this AudioContext reachable.
         unsafe { &mut *host }.window_audio.insert(token, audio);
-    }
-}
-
-fn suspend<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s>,
-) {
-    change_state(scope, instance.target(), false, rv);
-}
-
-fn resume<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s>,
-) {
-    change_state(scope, instance.target(), true, rv);
-}
-
-fn change_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    running: bool,
-    mut rv: v8::ReturnValue<'s>,
-) {
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-        return;
-    };
-    rv.set(resolver.get_promise(scope).into());
-    if realtime::set_running(scope, context, running) {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
-    } else {
-        let error =
-            new_dom_exception_value(scope, "The AudioContext is closed.", "InvalidStateError");
-        let _ = resolver.reject(scope, error);
     }
 }
 

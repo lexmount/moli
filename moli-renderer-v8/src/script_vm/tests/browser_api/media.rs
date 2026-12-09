@@ -4973,7 +4973,7 @@ fn offline_audio_context_analyser_supports_probe_data_methods() {
 
 #[test]
 fn audio_context_exposes_realtime_worklet_surface() {
-    let mut vm = new_storage_test_vm("https://audio-worklet.test/");
+    let mut vm = new_storage_page_task_executor_test_vm("https://audio-worklet.test/");
 
     let result = vm
         .eval(
@@ -4997,13 +4997,17 @@ fn audio_context_exposes_realtime_worklet_surface() {
         .expect("audio worklet surface should evaluate");
     assert_eq!(
         result,
-        r#"{"contextType":"function","webkitSame":true,"contextTag":"[object AudioContext]","state":"running","sampleRate":44100,"destinationTag":"[object AudioDestinationNode]","workletTag":"[object AudioWorklet]","addModuleType":"function","nodeType":"function"}"#
+        r#"{"contextType":"function","webkitSame":true,"contextTag":"[object AudioContext]","state":"suspended","sampleRate":44100,"destinationTag":"[object AudioDestinationNode]","workletTag":"[object AudioWorklet]","addModuleType":"function","nodeType":"function"}"#
     );
 }
 
-#[test]
-fn web_audio_internal_maps_and_errors_ignore_public_primordial_overrides() {
-    let mut vm = new_storage_test_vm("https://audio-primordial-overrides.test/");
+#[tokio::test]
+async fn web_audio_internal_maps_and_errors_ignore_public_primordial_overrides() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://audio-primordial-overrides.test/",
+        &loader,
+    );
 
     vm.exec(
         r#"
@@ -5034,6 +5038,9 @@ fn web_audio_internal_maps_and_errors_ignore_public_primordial_overrides() {
     globalThis.__webAudioPrimordialProbe.rejection =
       `${error.name}:${error instanceof IntrinsicTypeError}`;
   });
+  closed.then(() => {
+    globalThis.__webAudioPrimordialProbe.closedState = context.state;
+  });
 
   globalThis.Map = IntrinsicMap;
   globalThis.Error = IntrinsicError;
@@ -5043,6 +5050,15 @@ fn web_audio_internal_maps_and_errors_ignore_public_primordial_overrides() {
         None,
     )
     .expect("WebAudio primordial override probe should execute");
+
+    for phase in [
+        "startup",
+        "startup statechange",
+        "close",
+        "closed statechange",
+    ] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
 
     let result = vm
         .eval("JSON.stringify(globalThis.__webAudioPrimordialProbe)")

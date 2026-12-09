@@ -220,7 +220,7 @@ pub fn set_running<'s>(
     true
 }
 
-pub(in crate::web_audio) fn close<'s>(
+pub fn close<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {

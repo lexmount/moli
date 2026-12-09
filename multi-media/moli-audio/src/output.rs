@@ -62,6 +62,15 @@ pub fn install_output(mode: OutputMode, open: OpenDevice) {
     });
 }
 
+/// Cargo can enable audio-ext for a headless client as well. Only a client
+/// that installed Web Audio output should drive contexts from the device.
+#[cfg(feature = "audio-ext")]
+pub fn web_audio_enabled() -> bool {
+    MIXER
+        .get()
+        .is_some_and(|mixer| mixer.mode == OutputMode::MediaAndWebAudio)
+}
+
 /// An active input. Its owner must release any source locks before connecting
 /// or dropping this guard. The device may synchronously run its callback.
 pub(crate) struct Stream(Arc<dyn Source>);

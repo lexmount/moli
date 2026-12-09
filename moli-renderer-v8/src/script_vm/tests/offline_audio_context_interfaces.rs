@@ -67,9 +67,11 @@ fn registered_audio_contexts_keep_their_rates_destinations_and_quantum() {
     assert_eq!(result, "ok");
 }
 
-#[test]
-fn registered_audio_context_close_only_transitions_the_owner() {
-    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+#[tokio::test]
+async fn registered_audio_context_close_only_transitions_the_owner() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://bindings.test/", &loader);
     vm.eval(
         r###"
         globalThis.audio = new AudioContext();
@@ -92,6 +94,14 @@ fn registered_audio_context_close_only_transitions_the_owner() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.result !== 'pending')",
+        "true",
+        "registered_audio_context_close_only_transitions_the_owner",
+    )
+    .await;
     assert_eq!(vm.eval("result").unwrap(), "closed:closed:true");
 }
 
