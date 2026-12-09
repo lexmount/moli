@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::exception_reporting::{
     V8ExceptionReport, build_event_handler_exception_report, build_exception_report_without_stack,
@@ -406,6 +407,7 @@ pub(super) fn evaluate_module_worker_bootstrap_source(
         ),
         target: WorkerModuleTreeTarget::Bootstrap,
         options: WorkerModuleGraphFetchOptions {
+            worklet: None,
             root_source_location: None,
             referrer_url: root_url.clone(),
             initiator_url: static_import_initiator_url.unwrap_or(root_url),
@@ -768,11 +770,23 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
     let work = context
         .get_slot::<RefCell<WorkerModuleTrees>>()
         .expect("worker module tree runtime installed");
-    let referrer_policy = modules.borrow().referrer_policy_for_url(&job.base_url);
-    let metadata = tree::fetch_metadata(
-        modules.borrow().credentials_mode,
-        referrer_policy.as_deref(),
-    );
+    let worklet = match &job.destination {
+        WorkerModuleImportDestination::Worklet(settings) => Some(settings.clone()),
+        WorkerModuleImportDestination::Script(_) => None,
+    };
+    let (credentials, referrer_policy) = if let Some(settings) = &worklet {
+        (
+            settings.credentials,
+            settings.policy.referrer_policy.clone(),
+        )
+    } else {
+        let modules = modules.borrow();
+        (
+            modules.credentials_mode,
+            modules.referrer_policy_for_url(&job.base_url),
+        )
+    };
+    let metadata = tree::fetch_metadata(credentials, referrer_policy.as_deref());
     let root = module_tree::ModuleRootInput::External(module_tree::ModuleExternalRootInput {
         source_url: job.key.url.clone(),
         base_url: job.key.url.clone(),
@@ -785,6 +799,7 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
         position: module_tree::TextPosition::default(),
     });
     let options = WorkerModuleGraphFetchOptions {
+        worklet,
         root_source_location: tree::native_key(&job.key)
             .ok()
             .map(|key| (key, job.source_location.clone())),
@@ -800,7 +815,7 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
             module_tree::ModuleTreeConfig {
                 tree_id: job.tree_id,
                 owner: module_tree::ModuleTreeOwner::dynamic_import(),
-                custom_fetch_type: if job.audio_worklet_bootstrap {
+                custom_fetch_type: if job.is_worklet() {
                     module_tree::ModuleScriptCustomFetchType::WorkletAddModule
                 } else {
                     module_tree::ModuleScriptCustomFetchType::None
@@ -1011,9 +1026,7 @@ fn finish_worker_dynamic_module_tree(
             );
         }
         Err(error) => {
-            if job.audio_worklet_bootstrap
-                && error.stage == WorkerDynamicModuleImportErrorStage::Evaluate
-            {
+            if job.is_worklet() && error.stage == WorkerDynamicModuleImportErrorStage::Evaluate {
                 resolve_worker_dynamic_module_import(scope, job, root_entry);
             } else {
                 reject_worker_dynamic_module_import(scope, job, error);
@@ -1109,7 +1122,7 @@ fn finish_worker_dynamic_module_evaluation_reaction(
         return;
     };
     if let Err(reason) = result
-        && !evaluation.job.audio_worklet_bootstrap
+        && !evaluation.job.is_worklet()
     {
         let error = WorkerDynamicModuleImportError::evaluation_rejection_value(
             scope,
@@ -1219,6 +1232,10 @@ fn resolve_worker_dynamic_module_import(
 ) {
     let context = v8::Local::new(scope, &job.context);
     let scope = &mut v8::ContextScope::new(scope, context);
+    let WorkerModuleImportDestination::Script(resolver) = &job.destination else {
+        send_audio_worklet_module_result(scope, job.key.url, None);
+        return;
+    };
     let Some(graph) = context.get_slot::<RefCell<WorkerModuleMap>>() else {
         reject_worker_dynamic_module_import(
             scope,
@@ -1227,16 +1244,13 @@ fn resolve_worker_dynamic_module_import(
         );
         return;
     };
-    let resolver = v8::Local::new(scope, &job.resolver);
+    let resolver = v8::Local::new(scope, resolver);
     let resolved_value = {
         let mut graph = graph.borrow_mut();
         let record = graph.record_mut(entry);
         match job.phase {
             ModuleImportPhase::Evaluation => {
-                // Worklet bootstrap can also resolve after a rejected evaluation.
-                if !job.audio_worklet_bootstrap {
-                    record.evaluation_fulfilled = true;
-                }
+                record.evaluation_fulfilled = true;
                 let module = v8::Local::new(scope, &record.module);
                 Ok(Some(module.get_module_namespace()))
             }
@@ -1282,7 +1296,11 @@ fn reject_worker_dynamic_module_import(
 ) {
     let context = v8::Local::new(scope, &job.context);
     let scope = &mut v8::ContextScope::new(scope, context);
-    let resolver = v8::Local::new(scope, &job.resolver);
+    let WorkerModuleImportDestination::Script(resolver) = &job.destination else {
+        send_audio_worklet_module_result(scope, job.key.url, Some(error.message));
+        return;
+    };
+    let resolver = v8::Local::new(scope, resolver);
     let rejection = match error.rejection {
         Some(value) => v8::Local::new(scope, value),
         None => v8::String::new(scope, &error.message)
@@ -1315,12 +1333,11 @@ impl WorkerDynamicModuleResolver {
     fn new_import(
         &mut self,
         context: v8::Global<v8::Context>,
-        resolver: v8::Global<v8::PromiseResolver>,
+        destination: WorkerModuleImportDestination,
         key: module_tree::ModuleMapKey,
         base_url: Url,
         fetch_initiator_url: Url,
         phase: ModuleImportPhase,
-        audio_worklet_bootstrap: bool,
         source_location: ContentSecurityPolicySourceLocation,
     ) -> WorkerDynamicModuleImportJob {
         self.next_import_id = self
@@ -1330,32 +1347,39 @@ impl WorkerDynamicModuleResolver {
         WorkerDynamicModuleImportJob {
             tree_id: module_tree::ModuleTreeId(self.next_import_id),
             context,
-            resolver,
+            destination,
             key,
             base_url,
             fetch_initiator_url,
             phase,
-            audio_worklet_bootstrap,
             source_location,
         }
     }
 }
 
+enum WorkerModuleImportDestination {
+    Script(v8::Global<v8::PromiseResolver>),
+    Worklet(Arc<super::audio_worklet::ModuleSettings>),
+}
+
 struct WorkerDynamicModuleImportJob {
     tree_id: module_tree::ModuleTreeId,
     context: v8::Global<v8::Context>,
-    resolver: v8::Global<v8::PromiseResolver>,
+    destination: WorkerModuleImportDestination,
     key: module_tree::ModuleMapKey,
     base_url: Url,
     fetch_initiator_url: Url,
     phase: ModuleImportPhase,
-    audio_worklet_bootstrap: bool,
     source_location: ContentSecurityPolicySourceLocation,
 }
 
 impl WorkerDynamicModuleImportJob {
+    fn is_worklet(&self) -> bool {
+        matches!(self.destination, WorkerModuleImportDestination::Worklet(_))
+    }
+
     fn browser_request_metadata(&self) -> BrowserRequestMetadata {
-        if self.audio_worklet_bootstrap {
+        if self.is_worklet() {
             BrowserRequestMetadata::AudioWorklet
         } else {
             BrowserRequestMetadata::Script
@@ -1370,6 +1394,7 @@ struct WorkerDynamicModuleEvaluation {
 
 #[derive(Clone)]
 struct WorkerModuleGraphFetchOptions {
+    worklet: Option<Arc<super::audio_worklet::ModuleSettings>>,
     initiator_url: Url,
     referrer_url: Url,
     csp_source: WorkerModuleGraphFetchCspSource,
@@ -1380,6 +1405,7 @@ struct WorkerModuleGraphFetchOptions {
 
 #[derive(Clone)]
 pub(super) struct WorkerModuleGraphFetchRequest {
+    worklet: Option<Arc<super::audio_worklet::ModuleSettings>>,
     fetch_id: WorkerModuleGraphFetchId,
     key: WorkerModuleKey,
     initiator_url: Url,
@@ -1410,6 +1436,7 @@ impl WorkerModuleGraphFetchRequest {
         browser_request_metadata: BrowserRequestMetadata,
     ) -> Self {
         Self {
+            worklet: None,
             fetch_id,
             key,
             initiator_url,
@@ -1465,6 +1492,10 @@ impl WorkerModuleGraphFetchRequest {
 
     pub(super) fn credentials_mode(&self) -> RequestCredentialsMode {
         self.credentials_mode
+    }
+
+    pub(super) fn worklet_settings(&self) -> Option<&super::audio_worklet::ModuleSettings> {
+        self.worklet.as_deref()
     }
 
     pub(super) fn referrer_policy(&self) -> Option<&str> {
@@ -2492,6 +2523,47 @@ fn ensure_worker_dependency_module_namespace_ready<'s>(
     )
 }
 
+pub(super) fn queue_audio_worklet_module(
+    scope: &mut v8::PinScope<'_, '_>,
+    url: Url,
+    settings: Arc<super::audio_worklet::ModuleSettings>,
+) {
+    let context = scope.get_current_context();
+    let (Some(bootstrap_url), Some(imports)) = (
+        worker_current_script_url(scope),
+        context.get_slot::<RefCell<WorkerDynamicModuleResolver>>(),
+    ) else {
+        send_audio_worklet_module_result(
+            scope,
+            url,
+            Some("AudioWorklet module loader is not available.".to_owned()),
+        );
+        return;
+    };
+    let key = tree::tree_key(&WorkerModuleKey::javascript_or_wasm(url));
+    let mut imports = imports.borrow_mut();
+    let job = imports.new_import(
+        v8::Global::new(scope, context),
+        WorkerModuleImportDestination::Worklet(settings),
+        key,
+        bootstrap_url.clone(),
+        bootstrap_url,
+        ModuleImportPhase::Evaluation,
+        ContentSecurityPolicySourceLocation::default(),
+    );
+    imports.pending_imports.push_back(job);
+}
+
+fn send_audio_worklet_module_result(
+    scope: &mut v8::PinScope<'_, '_>,
+    url: Url,
+    error: Option<String>,
+) {
+    if let Some(state) = super::global_scope::get_worker_state(scope) {
+        state.borrow().send_audio_worklet_module_result(url, error);
+    }
+}
+
 pub(super) fn worker_dynamic_import_callback<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     host_defined_options: v8::Local<'s, v8::Data>,
@@ -2550,9 +2622,7 @@ fn queue_worker_dynamic_import<'s>(
         .to_string(scope)
         .and_then(|value| Url::parse(&value.to_rust_string_lossy(scope)).ok())
         .or_else(|| worker_current_script_url(scope));
-    let audio_worklet_import =
-        audio_worklet_dynamic_import(scope, resource_url.as_ref(), &specifier);
-    if audio_worklet_import == AudioWorkletDynamicImport::Forbidden {
+    if is_audio_worklet(scope) {
         reject_worker_dynamic_import_resolver(
             scope,
             resolver,
@@ -2610,16 +2680,14 @@ fn queue_worker_dynamic_import<'s>(
         .unwrap_or_default();
     let job = dynamic_imports.borrow_mut().new_import(
         v8::Global::new(scope, context),
-        v8::Global::new(scope, resolver),
+        WorkerModuleImportDestination::Script(v8::Global::new(scope, resolver)),
         tree::tree_key(&key),
         base_url,
         fetch_initiator_url,
         phase,
-        audio_worklet_import == AudioWorkletDynamicImport::Bootstrap,
         source_location,
     );
     if phase == ModuleImportPhase::Evaluation
-        && !job.audio_worklet_bootstrap
         && dynamic_imports.borrow().cached_imports_this_checkpoint
             < MAX_CACHED_IMPORTS_PER_CHECKPOINT
         && let Some(root_entry) = context
@@ -2661,8 +2729,7 @@ pub(super) fn worker_dynamic_import_with_phase_callback<'s, 'i>(
             import_attributes,
         ),
         v8::ModuleImportPhase::kSource => {
-            if audio_worklet_dynamic_import(scope, None, "") == AudioWorkletDynamicImport::Forbidden
-            {
+            if is_audio_worklet(scope) {
                 return reject_audio_worklet_dynamic_import(scope);
             }
             queue_worker_dynamic_import(
@@ -2692,41 +2759,9 @@ fn reject_worker_dynamic_import_resolver(
     let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AudioWorkletDynamicImport {
-    None,
-    Bootstrap,
-    Forbidden,
-}
-
-fn audio_worklet_dynamic_import(
-    scope: &mut v8::PinScope<'_, '_>,
-    resource_url: Option<&Url>,
-    specifier: &str,
-) -> AudioWorkletDynamicImport {
-    let Some(bootstrap_url) = audio_worklet_bootstrap_module_url(scope) else {
-        return AudioWorkletDynamicImport::None;
-    };
-    let Some(resource_url) = resource_url else {
-        return AudioWorkletDynamicImport::Forbidden;
-    };
-    let is_bootstrap_import = worker_current_script_url(scope)
-        .as_ref()
-        .is_some_and(|current_url| resource_url == current_url)
-        && resource_url.join(specifier).ok().as_ref() == Some(&bootstrap_url);
-    if is_bootstrap_import {
-        AudioWorkletDynamicImport::Bootstrap
-    } else {
-        AudioWorkletDynamicImport::Forbidden
-    }
-}
-
-fn audio_worklet_bootstrap_module_url(scope: &mut v8::PinScope<'_, '_>) -> Option<Url> {
-    super::global_scope::get_worker_state(scope)?
-        .borrow()
-        .audio_worklet_fetch_context
-        .as_ref()
-        .map(|context| context.module_url.clone())
+fn is_audio_worklet(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    super::global_scope::get_worker_state(scope)
+        .is_some_and(|state| state.borrow().audio_worklet_fetch_context.is_some())
 }
 
 fn reject_audio_worklet_dynamic_import<'s>(

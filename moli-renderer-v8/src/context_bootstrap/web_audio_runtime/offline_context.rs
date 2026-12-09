@@ -1,95 +1,20 @@
 //! OfflineAudioContext construction and rendering.
 
 use super::*;
-use moli_webapi::web_audio::offline_context_options::{
-    RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
-};
+pub(super) use moli_webapi::web_audio::context::render_quantum;
 mod rendering;
 pub(crate) use rendering::retire_offline_audio_contexts_in_current_realm;
 pub(super) use rendering::{close, complete_worklet_render, resume, start_rendering, suspend};
-
-const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";
 
 pub(in crate::context_bootstrap) fn constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if !args.is_construct_call() {
-        throw_type_error(scope, "OfflineAudioContext requires new.");
-        return;
-    }
-    let Some(options) = parse_offline_audio_context_options(scope, &args) else {
+    let Some(context) = context::initialize_offline(scope, &args) else {
         return;
     };
-    if !format::validate(
-        scope,
-        options.number_of_channels,
-        options.length.unwrap_or(1),
-        options.sample_rate,
-    ) {
-        return;
-    }
-    let quantum = match options.render_size_hint {
-        RenderSizeHint::Category(RenderSizeCategory::Default | RenderSizeCategory::Hardware) => {
-            DEFAULT_AUDIO_RENDER_QUANTUM
-        }
-        RenderSizeHint::Frames(frames) => {
-            let maximum = (6.0 * f64::from(options.sample_rate)).floor() as u32;
-            if !(1..=maximum).contains(&frames) {
-                throw_dom_exception(
-                    scope,
-                    "NotSupportedError",
-                    9,
-                    "Unsupported audio render quantum size.",
-                );
-                return;
-            }
-            frames
-        }
-    };
-
-    let context = args.this();
-    let destination = audio_destination_node(scope, context);
-    let modules = new_web_audio_map_object(scope);
-    let module_list = v8::Array::new(scope, 0);
-    let processors = new_web_audio_map_object(scope);
-    set_private_value(scope, context, AUDIO_CONTEXT_MODULES_SLOT, modules.into());
-    set_private_value(
-        scope,
-        context,
-        AUDIO_CONTEXT_MODULE_LIST_SLOT,
-        module_list.into(),
-    );
-    set_private_value(
-        scope,
-        context,
-        AUDIO_CONTEXT_PROCESSORS_SLOT,
-        processors.into(),
-    );
-    set_web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE, f64::from(quantum));
-    let length: v8::Local<v8::Value> = match options.length {
-        Some(length) => v8::Integer::new_from_unsigned(scope, length).into(),
-        None => v8::null(scope).into(),
-    };
-    let sample_rate = f64::from(options.sample_rate);
-    OfflineAudioContextObjectDeclaration::new(
-        length,
-        sample_rate,
-        f64::from(options.number_of_channels),
-        "suspended",
-        destination,
-    )
-    .initialize(scope, context)
-    .expect("OfflineAudioContext declaration should initialize object");
+    reset_worklets(scope, context);
     rendering::register_context(scope, context);
     rv.set(context.into());
-}
-
-pub(super) fn render_quantum<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> usize {
-    web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE)
-        .unwrap_or(f64::from(DEFAULT_AUDIO_RENDER_QUANTUM)) as usize
 }
