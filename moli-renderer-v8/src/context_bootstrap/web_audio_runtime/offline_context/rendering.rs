@@ -1,22 +1,22 @@
 use super::*;
-use graph::{OfflineRender, OfflineRenderError, OfflineRenderSession};
+use graph::{AudioRender, AudioRenderSession, RenderError};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-const RENDER_HEAD: &str = "__moliOfflineRenderHead";
+const RENDER_HEAD: &str = "__moliAudioRenderHead";
 const COMMITTED: &str = "__moliOfflineCommittedFrames";
 const DELIVERED: &str = "__moliOfflineDeliveredFrames";
-const REQUESTS: &str = "__moliOfflineRenderRequests";
+const REQUESTS: &str = "__moliAudioRenderRequests";
 const REQUEST_LENGTH: &str = "__moliOfflineRequestLength";
 const REQUEST_RESOLVER: &str = "__moliOfflineRequestResolver";
-const STARTED: &str = "__moliOfflineRenderStarted";
-const BUSY: &str = "__moliOfflineRenderBusy";
+const STARTED: &str = "__moliAudioRenderStarted";
+const BUSY: &str = "__moliAudioRenderBusy";
 const SUSPENSIONS: &str = "__moliOfflineSuspensions";
 const CONTEXT_ID: &str = "__moliOfflineAudioContextId";
-const PAUSED: &str = "__moliOfflineRenderPaused";
-const RESULT_CONTEXT: &str = "__moliOfflineRenderResultContext";
-const RESULT_BUFFER: &str = "__moliOfflineRenderResultBuffer";
-const RESULT_OBSERVATIONS: &str = "__moliOfflineRenderResultObservations";
-const RESULT_ENDED: &str = "__moliOfflineRenderResultEnded";
+const PAUSED: &str = "__moliAudioRenderPaused";
+const RESULT_CONTEXT: &str = "__moliAudioRenderResultContext";
+const RESULT_BUFFER: &str = "__moliAudioRenderResultBuffer";
+const RESULT_OBSERVATIONS: &str = "__moliAudioRenderResultObservations";
+const RESULT_ENDED: &str = "__moliAudioRenderResultEnded";
 const MAX_EXACT_FRAME: u64 = (1 << 53) - 1;
 
 #[derive(WebApiObject)]
@@ -49,7 +49,7 @@ struct OfflineAudioContexts {
 
 struct OfflineAudioContextState {
     wrapper: v8::Weak<v8::Object>,
-    session: Option<OfflineRenderSession>,
+    session: Option<AudioRenderSession>,
 }
 
 type ContextStore = RefCell<OfflineAudioContexts>;
@@ -112,7 +112,7 @@ fn context_record<'s>(
 fn store_session<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    session: OfflineRenderSession,
+    session: AudioRenderSession,
 ) {
     let (store, id) = context_record(scope, context).expect("OfflineAudioContext registry");
     store
@@ -126,7 +126,7 @@ fn store_session<'s>(
 fn take_session<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> Option<OfflineRenderSession> {
+) -> Option<AudioRenderSession> {
     let (store, id) = context_record(scope, context)?;
     store.borrow_mut().contexts.get_mut(&id)?.session.take()
 }
@@ -390,7 +390,7 @@ fn render_next<'s>(
     let result = (|| {
         let mut session = match take_session(scope, context) {
             Some(session) => session,
-            None => OfflineRenderSession::new(scope, context, quantum)?,
+            None => AudioRenderSession::new(scope, context, quantum)?,
         };
         if session.frame() == session.chunk_end() {
             session.start_chunk(length)?;
@@ -421,30 +421,30 @@ fn render_next<'s>(
 fn render_segment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    mut session: OfflineRenderSession,
-) -> Result<(OfflineRenderSession, OfflineRender<'s>), OfflineRenderError> {
+    mut session: AudioRenderSession,
+) -> Result<(AudioRenderSession, AudioRender<'s>), RenderError> {
     let end = next_boundary(scope, context, session.chunk_end());
     let rendered = if end == session.frame() {
-        OfflineRender {
+        AudioRender {
             buffer: None,
             observations: v8::Array::new(scope, 0),
             ended_sources: Vec::new(),
         }
     } else {
-        graph::render_offline(scope, context, &mut session, end)?
+        graph::render_graph(scope, context, &mut session, end)?
     };
     Ok((session, rendered))
 }
 
 fn render_exception<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    error: OfflineRenderError,
+    error: RenderError,
 ) -> v8::Local<'s, v8::Value> {
     let message = match error {
-        OfflineRenderError::Unsupported => {
+        RenderError::Unsupported => {
             "Offline PCM rendering for this audio graph is not implemented."
         }
-        OfflineRenderError::Capacity => "The requested offline audio render is too large.",
+        RenderError::Capacity => "The requested offline audio render is too large.",
     };
     new_most_derived_dom_exception_value(scope, message, "NotSupportedError")
 }
@@ -452,8 +452,8 @@ fn render_exception<'s>(
 fn queue_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    session: OfflineRenderSession,
-    rendered: OfflineRender<'s>,
+    session: AudioRenderSession,
+    rendered: AudioRender<'s>,
     resumed: bool,
 ) {
     let Some(realm) = context.get_creation_context(scope) else {
@@ -541,7 +541,7 @@ fn deliver_result<'s>(
         frame / rate,
     );
     if let Some(observations) = web_audio_array_slot(scope, payload, RESULT_OBSERVATIONS) {
-        graph::publish_offline_observations(scope, observations);
+        graph::publish_observations(scope, observations);
     }
     if let Some(ended) = web_audio_array_slot(scope, payload, RESULT_ENDED) {
         for index in 0..ended.length() {
@@ -549,7 +549,7 @@ fn deliver_result<'s>(
                 .get_index(scope, index)
                 .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             {
-                queue_offline_source_ended(scope, source);
+                queue_audio_source_ended(scope, source);
             }
         }
     }

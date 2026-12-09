@@ -40,6 +40,7 @@ pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 pub const AUDIO_CONTEXT_CURRENT_TIME_SLOT: &str = "__moliAudioContextCurrentTime";
 pub const DEFAULT_AUDIO_RENDER_QUANTUM: u32 = 128;
 const REALTIME_AUDIO_STARTED_AT_SLOT: &str = "__moliRealtimeAudioStartedAt";
+const REALTIME_RENDERED_FRAME_SLOT: &str = "__moliRealtimeAudioRenderedFrame";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
@@ -121,6 +122,16 @@ pub fn audio_context_current_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> f64 {
+    if let Some(frame) = web_audio_number_slot(scope, context, REALTIME_RENDERED_FRAME_SLOT) {
+        return frame / audio_context_sample_rate(scope, context);
+    }
+    audio_clock_time(scope, context)
+}
+
+fn audio_clock_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> f64 {
     let time =
         web_audio_number_slot(scope, context, AUDIO_CONTEXT_CURRENT_TIME_SLOT).unwrap_or_default();
     let Some(started_at) = web_audio_number_slot(scope, context, REALTIME_AUDIO_STARTED_AT_SLOT)
@@ -132,6 +143,28 @@ pub fn audio_context_current_time<'s>(
         f64::from(DEFAULT_AUDIO_RENDER_QUANTUM) / audio_context_sample_rate(scope, context);
     let elapsed = moli_time::monotonic_timestamp_seconds() - started_at;
     time + (elapsed / quantum_duration).floor() * quantum_duration
+}
+
+pub fn realtime_clock_frame<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> usize {
+    let quantum = DEFAULT_AUDIO_RENDER_QUANTUM as usize;
+    let frames = audio_clock_time(scope, context) * audio_context_sample_rate(scope, context);
+    let quanta = (frames / quantum as f64).round() as usize;
+    quanta.min(usize::MAX / quantum) * quantum
+}
+
+pub fn set_realtime_rendered_frame<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    frame: Option<usize>,
+) {
+    let value = match frame {
+        Some(frame) => v8::Number::new(scope, frame as f64).into(),
+        None => v8::undefined(scope).into(),
+    };
+    set_private_value(scope, context, REALTIME_RENDERED_FRAME_SLOT, value);
 }
 
 pub fn set_realtime_audio_clock_running<'s>(
@@ -232,8 +265,7 @@ pub fn install<'s>(
     }
 }
 
-/// The media backend owns uniqueness across DOM wrappers and adoption.
-/// This callback stores no host or persistent V8 handle in the shared crate.
+/// Embedder callbacks for media ownership and scheduling realtime graph changes.
 pub struct AudioRuntime {
     pub initialize_media_source: for<'s, 'i> fn(
         &mut v8::PinScope<'s, 'i>,
@@ -241,6 +273,8 @@ pub struct AudioRuntime {
         v8::Local<'s, v8::Object>,
         v8::Local<'s, v8::Object>,
     ) -> bool,
+    pub realtime_graph_changed:
+        Option<for<'s, 'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>)>,
 }
 
 pub fn install_runtime(scope: &mut v8::PinScope<'_, '_>, runtime: AudioRuntime) {

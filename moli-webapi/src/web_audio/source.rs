@@ -561,6 +561,7 @@ pub(super) fn render_buffer_source<'s>(
     context_rate: f64,
     remaining_samples: &mut usize,
     parameters: [dsp::Param; 2],
+    cache: Option<(u32, &mut buffer::RenderChannelCache)>,
 ) -> Result<dsp::BufferSource, dsp::RenderError> {
     let sample_rate =
         web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE).unwrap_or(context_rate);
@@ -579,9 +580,9 @@ pub(super) fn render_buffer_source<'s>(
         && schedule.overlaps(frames)
         && let Some(channels) = acquired
     {
-        buffer::render_channels(scope, channels, remaining_samples)?
+        buffer::render_channels(scope, channels, remaining_samples, cache)?
     } else {
-        Vec::new()
+        Default::default()
     };
     Ok(dsp::BufferSource::new(
         samples,

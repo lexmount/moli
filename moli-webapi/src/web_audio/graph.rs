@@ -1,12 +1,13 @@
-//! Audio connections, source schedules, and the host adapter for offline DSP.
+//! Audio connections, source schedules, and snapshots for DSP rendering.
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
-const SCHEDULED_SOURCES: &str = "__moliOfflineAudioScheduledSources";
+const SCHEDULED_SOURCES: &str = "__moliAudioScheduledSources";
+const REALTIME_GRAPH_CLOSED: &str = "__moliRealtimeAudioGraphClosed";
 const DESTINATION: &str = "__moliAudioContextDestination";
 const INPUTS: &str = "__moliAudioNodeInputs";
 const OUTPUTS: &str = "__moliAudioNodeOutputs";
@@ -272,10 +273,11 @@ pub fn connect<'s>(
     add_edge(scope, source, OUTPUTS, record);
     add_edge(scope, destination, INPUTS, record);
     if get_private_value(scope, destination, analyser::FFT_SIZE).is_some() {
-        // Track candidates for offline automatic pull: analysers with input
+        // Track candidates for automatic pull: analysers with input
         // can process even without an output connection.
         add_edge(scope, context, ANALYSERS, destination);
     }
+    notify_realtime_edit(scope, context);
     (!parameter).then_some(destination)
 }
 
@@ -313,6 +315,7 @@ pub fn disconnect<'s>(scope: &mut v8::PinScope<'s, '_>, args: &v8::FunctionCallb
         );
         return;
     }
+    let changed = !selected.is_empty();
     for connection in selected {
         remove_edge(scope, source, OUTPUTS, connection.record);
         remove_edge(scope, connection.destination, INPUTS, connection.record);
@@ -321,6 +324,9 @@ pub fn disconnect<'s>(scope: &mut v8::PinScope<'s, '_>, args: &v8::FunctionCallb
         {
             remove_edge(scope, context, ANALYSERS, connection.destination);
         }
+    }
+    if changed {
+        notify_realtime_edit(scope, context);
     }
 }
 
@@ -404,15 +410,18 @@ pub fn start_source<'s>(
         throw_range_error(scope, "Audio source start arguments must not be negative.");
         return false;
     }
-    let when = when.max(current_time(scope, node));
-    set_web_audio_number_slot(scope, node, START_TIME, when);
     if let Some(context) = web_audio_object_slot(scope, node, CONTEXT)
-        && web_api_interfaces::OfflineAudioContext::is_instance(scope, context)
+        && (web_api_interfaces::AudioContext::is_instance(scope, context)
+            || web_api_interfaces::OfflineAudioContext::is_instance(scope, context))
         && get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_none()
+        && get_private_value(scope, context, REALTIME_GRAPH_CLOSED).is_none()
     {
         // A scheduled source can finish even without an audio connection.
         append_object(scope, context, SCHEDULED_SOURCES, node);
+        notify_realtime_edit(scope, context);
     }
+    let when = when.max(current_time(scope, node));
+    set_web_audio_number_slot(scope, node, START_TIME, when);
     true
 }
 
@@ -436,6 +445,56 @@ pub fn stop_source<'s>(
     }
     let when = when.max(current_time(scope, node));
     set_web_audio_number_slot(scope, node, STOP_TIME, when);
+    if let Some(context) = node_context(scope, node) {
+        notify_realtime_edit(scope, context);
+    }
+}
+
+fn notify_realtime_edit<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
+    if !web_api_interfaces::AudioContext::is_instance(scope, context) {
+        return;
+    }
+    let wake = context
+        .get_creation_context(scope)
+        .and_then(|realm| realm.get_slot::<AudioRuntime>())
+        .and_then(|runtime| runtime.realtime_graph_changed);
+    if let Some(wake) = wake {
+        wake(scope, context);
+    }
+}
+
+pub fn needs_realtime_render<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> bool {
+    has_scheduled_sources(scope, context)
+        || web_audio_array_slot(scope, context, ANALYSERS)
+            .is_some_and(|entries| entries.length() != 0)
+        || web_audio_object_slot(scope, context, DESTINATION)
+            .and_then(|destination| web_audio_array_slot(scope, destination, INPUTS))
+            .is_some_and(|inputs| inputs.length() != 0)
+}
+
+pub fn has_scheduled_sources<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> bool {
+    web_audio_array_slot(scope, context, SCHEDULED_SOURCES)
+        .is_some_and(|sources| sources.length() != 0)
+}
+
+pub fn close_realtime_graph<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let closed = v8::Boolean::new(scope, true);
+    set_private_value(scope, context, REALTIME_GRAPH_CLOSED, closed.into());
+    set_private_value(
+        scope,
+        context,
+        SCHEDULED_SOURCES,
+        v8::undefined(scope).into(),
+    );
 }
 
 pub(super) fn current_time<'s>(
@@ -447,25 +506,26 @@ pub(super) fn current_time<'s>(
         .unwrap_or(0.0)
 }
 
-pub struct OfflineRender<'s> {
+pub struct AudioRender<'s> {
     pub buffer: Option<v8::Local<'s, v8::Object>>,
     pub observations: v8::Local<'s, v8::Array>,
     pub ended_sources: Vec<v8::Local<'s, v8::Object>>,
 }
 
-pub use dsp::RenderError as OfflineRenderError;
+pub use dsp::RenderError;
 
 const RENDER_NODE_ID: &str = "__moliAudioRenderNodeId";
 const NEXT_RENDER_NODE_ID: &str = "__moliAudioNextRenderNodeId";
 const SOURCE_ENDED: &str = "__moliAudioSourceEnded";
 
-pub struct OfflineRenderSession {
+pub struct AudioRenderSession {
     render: dsp::RenderSession,
     quantum: usize,
     processing_limit: usize,
     chunk_length: usize,
     chunk_end: usize,
     rate: f64,
+    realtime_samples: Option<buffer::RenderChannelCache>,
 }
 
 pub fn offline_audio_length<'s>(
@@ -478,15 +538,15 @@ pub fn offline_audio_length<'s>(
         .map(|number| number.value() as usize)
 }
 
-impl OfflineRenderSession {
+impl AudioRenderSession {
     pub fn new<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'s, v8::Object>,
         quantum: usize,
-    ) -> Result<Self, OfflineRenderError> {
+    ) -> Result<Self, RenderError> {
         let processing_limit = match offline_audio_length(scope, context) {
             Some(length) => dsp::RenderFrames::new(length, quantum)
-                .ok_or(OfflineRenderError::Capacity)?
+                .ok_or(RenderError::Capacity)?
                 .processing_frames(),
             None => usize::MAX,
         };
@@ -501,7 +561,20 @@ impl OfflineRenderSession {
             chunk_length: 0,
             chunk_end: 0,
             rate,
+            realtime_samples: None,
         })
+    }
+
+    pub fn realtime(frame: usize, quantum: usize, rate: f64) -> Self {
+        Self {
+            render: dsp::RenderSession::streaming(frame, quantum, rate),
+            quantum,
+            processing_limit: usize::MAX,
+            chunk_length: 0,
+            chunk_end: frame,
+            rate,
+            realtime_samples: Some(buffer::RenderChannelCache::default()),
+        }
     }
 
     pub fn frame(&self) -> usize {
@@ -512,15 +585,30 @@ impl OfflineRenderSession {
         self.chunk_end
     }
 
-    pub fn start_chunk(&mut self, length: usize) -> Result<(), OfflineRenderError> {
-        let frames =
-            dsp::RenderFrames::new(length, self.quantum).ok_or(OfflineRenderError::Capacity)?;
+    pub fn start_chunk(&mut self, length: usize) -> Result<(), RenderError> {
+        let frames = dsp::RenderFrames::new(length, self.quantum).ok_or(RenderError::Capacity)?;
         self.chunk_end = self
             .render
             .start_chunk(frames, self.processing_limit)
-            .ok_or(OfflineRenderError::Capacity)?;
+            .ok_or(RenderError::Capacity)?;
         self.chunk_length = length;
         Ok(())
+    }
+
+    pub fn render_realtime<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Object>,
+        end: usize,
+    ) -> Result<AudioRender<'s>, RenderError> {
+        let length = end - self.frame();
+        let frames =
+            dsp::RenderFrames::discard_output(length, self.quantum).ok_or(RenderError::Capacity)?;
+        self.chunk_end = self
+            .render
+            .start_chunk(frames, self.processing_limit)
+            .ok_or(RenderError::Capacity)?;
+        render_graph(scope, context, self, end)
     }
 }
 
@@ -554,28 +642,33 @@ impl<'s> RenderNodes<'s> {
     }
 }
 
-pub fn render_offline<'s>(
+pub fn render_graph<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    session: &mut OfflineRenderSession,
+    session: &mut AudioRenderSession,
     end: usize,
-) -> Result<OfflineRender<'s>, OfflineRenderError> {
-    let OfflineRenderSession {
+) -> Result<AudioRender<'s>, RenderError> {
+    let AudioRenderSession {
         render,
         chunk_length,
         chunk_end,
         processing_limit,
         rate,
+        realtime_samples,
         ..
     } = session;
     let (length, processing_length, rate) = (*chunk_length, *processing_limit, *rate);
+    let realtime = realtime_samples.is_some();
+    if let Some(cache) = realtime_samples {
+        cache.begin_snapshot();
+    }
     let finished = end == processing_length;
-    let chunk_finished = end == *chunk_end;
+    let chunk_finished = !realtime && end == *chunk_end;
     let segmented = render.frame() != 0 || !finished;
     let channels = web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)
-        .expect("OfflineAudioContext channel count") as usize;
-    let destination = web_audio_object_slot(scope, context, DESTINATION)
-        .expect("OfflineAudioContext destination");
+        .unwrap_or(2.0) as usize;
+    let destination =
+        web_audio_object_slot(scope, context, DESTINATION).expect("AudioContext destination");
     let mut nodes = RenderNodes::default();
     let destination_id = nodes.id(destination);
     let scheduled_sources = objects(scope, context, SCHEDULED_SOURCES);
@@ -588,16 +681,20 @@ pub fn render_offline<'s>(
     }
     for analyser in objects(scope, context, ANALYSERS) {
         // Analyser nodes can be pulled even without an output connection.
-        if objects(scope, analyser, OUTPUTS).is_empty() {
+        if realtime || objects(scope, analyser, OUTPUTS).is_empty() {
             nodes.id(analyser);
         }
     }
     let mut graph = Vec::new();
+    let mut node_ids = Vec::new();
     let mut remaining_samples =
         dsp::MAX_PCM_SAMPLES.saturating_sub(length.saturating_mul(channels));
     while let Some(&node) = nodes.objects.get(graph.len()) {
         let is_destination = node == destination;
-        let inputs = connections(scope, node, INPUTS)
+        if segmented {
+            node_ids.push(render_node_id(scope, context, node));
+        }
+        let mut inputs: Vec<_> = connections(scope, node, INPUTS)
             .into_iter()
             .map(|connection| dsp::InputConnection {
                 source: nodes.id(connection.source),
@@ -605,7 +702,7 @@ pub fn render_offline<'s>(
                 input: connection.input as usize,
             })
             .collect();
-        let processor = if is_destination {
+        let mut processor = if is_destination {
             dsp::Processor::Destination
         } else {
             processor(
@@ -615,8 +712,16 @@ pub fn render_offline<'s>(
                 rate,
                 &mut remaining_samples,
                 &mut nodes,
+                realtime_samples
+                    .as_mut()
+                    .map(|cache| (node_ids[graph.len()], cache)),
             )?
         };
+        if realtime && matches!(processor, dsp::Processor::Unsupported) {
+            // These inputs have no native samples to supply to the realtime graph.
+            processor = dsp::Processor::Silent;
+            inputs.clear();
+        }
         graph.push(dsp::Node {
             inputs,
             channels: node::render_channels(scope, node, is_destination.then_some(channels)),
@@ -624,27 +729,11 @@ pub fn render_offline<'s>(
         });
     }
 
-    let node_ids = if segmented {
-        let mut next =
-            web_audio_number_slot(scope, context, NEXT_RENDER_NODE_ID).unwrap_or(0.0) as u32;
-        let ids = nodes
-            .objects
-            .iter()
-            .map(|&node| {
-                if let Some(id) = web_audio_number_slot(scope, node, RENDER_NODE_ID) {
-                    return id as u32;
-                }
-                let id = next;
-                next = next.checked_add(1).expect("audio graph identity counter");
-                set_web_audio_number_slot(scope, node, RENDER_NODE_ID, f64::from(id));
-                id
-            })
-            .collect::<Vec<_>>();
-        set_web_audio_number_slot(scope, context, NEXT_RENDER_NODE_ID, f64::from(next));
-        ids
-    } else {
-        Vec::new()
-    };
+    if let Some(cache) = realtime_samples {
+        cache.finish_snapshot();
+        let live: HashSet<_> = node_ids.iter().copied().collect();
+        render.retain_nodes(&live);
+    }
     let rendered = render.render_until(graph, destination_id, end, &node_ids)?;
 
     let realm = context
@@ -736,11 +825,26 @@ pub fn render_offline<'s>(
     };
     set_private_value(scope, context, SCHEDULED_SOURCES, remaining_sources);
     ended.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    Ok(OfflineRender {
+    Ok(AudioRender {
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
         ended_sources: ended.into_iter().map(|(_, source)| source).collect(),
     })
+}
+
+fn render_node_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
+) -> u32 {
+    if let Some(id) = web_audio_number_slot(scope, node, RENDER_NODE_ID) {
+        return id as u32;
+    }
+    let id = web_audio_number_slot(scope, context, NEXT_RENDER_NODE_ID).unwrap_or(0.0) as u32;
+    let next = id.checked_add(1).expect("audio graph identity counter");
+    set_web_audio_number_slot(scope, context, NEXT_RENDER_NODE_ID, f64::from(next));
+    set_web_audio_number_slot(scope, node, RENDER_NODE_ID, f64::from(id));
+    id
 }
 
 fn processor<'s>(
@@ -750,6 +854,7 @@ fn processor<'s>(
     rate: f64,
     remaining_samples: &mut usize,
     nodes: &mut RenderNodes<'s>,
+    cache: Option<(u32, &mut buffer::RenderChannelCache)>,
 ) -> Result<dsp::Processor, dsp::RenderError> {
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         if get_private_value(scope, node, SOURCE_ENDED).is_some() {
@@ -769,6 +874,7 @@ fn processor<'s>(
                 rate,
                 remaining_samples,
                 parameters,
+                cache,
             )?;
             return Ok(dsp::Processor::BufferSource(Box::new(source)));
         }
@@ -855,7 +961,7 @@ fn processor<'s>(
         return Ok(dsp::Processor::WaveShaper(Box::new(shaper)));
     }
     if web_api_interfaces::ConvolverNode::is_instance(scope, node) {
-        return convolver::render_convolver(scope, node, remaining_samples);
+        return convolver::render_convolver(scope, node, remaining_samples, cache);
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
         return Ok(dsp::Processor::Analyser);
@@ -878,7 +984,7 @@ fn stage_parameters<'s, const N: usize>(
     }
 }
 
-pub fn publish_offline_observations<'s>(
+pub fn publish_observations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     observations: v8::Local<'s, v8::Array>,
 ) {
