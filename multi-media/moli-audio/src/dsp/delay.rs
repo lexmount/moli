@@ -24,6 +24,7 @@ pub struct Delay {
     states: Vec<InputState>,
     positions: Vec<f64>,
     quantum: usize,
+    max_history_quanta: usize,
     minimum_frames: f64,
 }
 
@@ -35,8 +36,15 @@ impl Delay {
             states: Vec::new(),
             positions: Vec::new(),
             quantum: 0,
+            max_history_quanta: 0,
             minimum_frames: 0.0,
         }
+    }
+
+    fn maximum_history_quanta(&self, quantum: usize, rate: f64, feedback: bool) -> usize {
+        let maximum = (self.time.max_value() * rate as f32).ceil() as usize;
+        // Keep the quantum being written as well as the history its reader can reach.
+        maximum.div_ceil(quantum).max(usize::from(feedback)) + 1
     }
 
     fn history_quanta(
@@ -46,10 +54,7 @@ impl Delay {
         rate: f64,
         feedback: bool,
     ) -> usize {
-        let maximum = (self.time.max_value() * rate as f32).ceil() as usize;
-        let delay_quanta = maximum.div_ceil(quantum).max(usize::from(feedback));
-        // Keep the quantum being written as well as the history its reader can reach.
-        (delay_quanta + 1)
+        self.maximum_history_quanta(quantum, rate, feedback)
             .min(processing / quantum)
             .max(self.states.len())
     }
@@ -62,7 +67,8 @@ impl Delay {
         self.quantum != 0
             && self.states.iter().any(|state| {
                 state.active
-                    && (frame / self.quantum).saturating_sub(state.quantum) < self.states.len()
+                    && (frame / self.quantum).saturating_sub(state.quantum)
+                        < self.max_history_quanta
             })
     }
 
@@ -125,6 +131,7 @@ impl Delay {
         }
         self.positions.resize(quantum, 0.0);
         self.quantum = quantum;
+        self.max_history_quanta = self.maximum_history_quanta(quantum, rate, feedback);
         self.minimum_frames = if feedback { quantum as f64 } else { 0.0 };
     }
 

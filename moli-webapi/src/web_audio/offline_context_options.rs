@@ -42,11 +42,8 @@ fn render_size_member<'s>(
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "OfflineAudioContextOptions")]
 pub struct OfflineAudioContextOptions {
-    // Dictionary members are converted in WebIDL lexical order. This bounded
-    // interface retains required length; the newer nullable/chunked rendering
-    // overload needs a different backend and lifecycle.
-    #[webidl(required)]
-    pub length: u32,
+    #[webidl(nullable)]
+    pub length: Option<u32>,
     #[webidl(default = 1)]
     pub number_of_channels: u32,
     #[webidl(with = render_size_member)]
@@ -82,7 +79,7 @@ pub fn parse_offline_audio_context_options<'s>(
             match result {
                 Ok(Some(options)) => Some(options),
                 Ok(None) => {
-                    throw_type_error(scope, "OfflineAudioContextOptions requires length.");
+                    throw_type_error(scope, "OfflineAudioContextOptions requires sampleRate.");
                     None
                 }
                 Err(error) => {
@@ -93,7 +90,7 @@ pub fn parse_offline_audio_context_options<'s>(
         }
         3.. => webidl::parse_args::<PositionalArgs>(scope, args).map(|args| {
             OfflineAudioContextOptions {
-                length: args.length,
+                length: Some(args.length),
                 number_of_channels: args.number_of_channels,
                 render_size_hint: RenderSizeHint::Category(RenderSizeCategory::Default),
                 sample_rate: args.sample_rate,

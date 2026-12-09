@@ -461,9 +461,21 @@ const SOURCE_ENDED: &str = "__moliAudioSourceEnded";
 
 pub struct OfflineRenderSession {
     render: dsp::RenderSession,
-    length: usize,
-    processing_length: usize,
+    quantum: usize,
+    processing_limit: usize,
+    chunk_length: usize,
+    chunk_end: usize,
     rate: f64,
+}
+
+pub fn offline_audio_length<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<usize> {
+    let value = get_private_value(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)?;
+    v8::Local::<v8::Number>::try_from(value)
+        .ok()
+        .map(|number| number.value() as usize)
 }
 
 impl OfflineRenderSession {
@@ -472,15 +484,22 @@ impl OfflineRenderSession {
         context: v8::Local<'s, v8::Object>,
         quantum: usize,
     ) -> Result<Self, OfflineRenderError> {
-        let length = web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)
-            .expect("OfflineAudioContext length") as usize;
-        let frames = dsp::RenderFrames::new(length, quantum).ok_or(OfflineRenderError::Capacity)?;
+        let processing_limit = match offline_audio_length(scope, context) {
+            Some(length) => dsp::RenderFrames::new(length, quantum)
+                .ok_or(OfflineRenderError::Capacity)?
+                .processing_frames(),
+            None => usize::MAX,
+        };
+        let frames =
+            dsp::RenderFrames::new(0, quantum).expect("Offline render quantum has been validated");
         let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)
             .expect("OfflineAudioContext sample rate");
         Ok(Self {
-            processing_length: frames.processing_frames(),
             render: dsp::RenderSession::new(frames, rate),
-            length,
+            quantum,
+            processing_limit,
+            chunk_length: 0,
+            chunk_end: 0,
             rate,
         })
     }
@@ -489,8 +508,19 @@ impl OfflineRenderSession {
         self.render.frame()
     }
 
-    pub fn processing_length(&self) -> usize {
-        self.processing_length
+    pub fn chunk_end(&self) -> usize {
+        self.chunk_end
+    }
+
+    pub fn start_chunk(&mut self, length: usize) -> Result<(), OfflineRenderError> {
+        let frames =
+            dsp::RenderFrames::new(length, self.quantum).ok_or(OfflineRenderError::Capacity)?;
+        self.chunk_end = self
+            .render
+            .start_chunk(frames, self.processing_limit)
+            .ok_or(OfflineRenderError::Capacity)?;
+        self.chunk_length = length;
+        Ok(())
     }
 }
 
@@ -532,12 +562,15 @@ pub fn render_offline<'s>(
 ) -> Result<OfflineRender<'s>, OfflineRenderError> {
     let OfflineRenderSession {
         render,
-        length,
-        processing_length,
+        chunk_length,
+        chunk_end,
+        processing_limit,
         rate,
+        ..
     } = session;
-    let (length, processing_length, rate) = (*length, *processing_length, *rate);
+    let (length, processing_length, rate) = (*chunk_length, *processing_limit, *rate);
     let finished = end == processing_length;
+    let chunk_finished = end == *chunk_end;
     let segmented = render.frame() != 0 || !finished;
     let channels = web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)
         .expect("OfflineAudioContext channel count") as usize;
@@ -618,7 +651,8 @@ pub fn render_offline<'s>(
         .get_creation_context(scope)
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let buffer = finished.then(|| buffer::rendered(scope, length, rate, render.take_channels()));
+    let buffer =
+        chunk_finished.then(|| buffer::rendered(scope, length, rate, render.take_channels()));
     let mut observations = Vec::new();
     let mut ended_buffers = HashMap::new();
     for (id, observation) in rendered {

@@ -3,13 +3,30 @@ use graph::{OfflineRender, OfflineRenderError, OfflineRenderSession};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 const RENDER_HEAD: &str = "__moliOfflineRenderHead";
-const RENDER_PROMISE: &str = "__moliOfflineRenderPromise";
+const COMMITTED: &str = "__moliOfflineCommittedFrames";
+const DELIVERED: &str = "__moliOfflineDeliveredFrames";
+const REQUESTS: &str = "__moliOfflineRenderRequests";
+const REQUEST_LENGTH: &str = "__moliOfflineRequestLength";
+const REQUEST_RESOLVER: &str = "__moliOfflineRequestResolver";
+const STARTED: &str = "__moliOfflineRenderStarted";
+const BUSY: &str = "__moliOfflineRenderBusy";
 const SUSPENSIONS: &str = "__moliOfflineSuspensions";
 const SESSION_ID: &str = "__moliOfflineRenderSession";
 const PAUSED: &str = "__moliOfflineRenderPaused";
 const RESULT_CONTEXT: &str = "__moliOfflineRenderResultContext";
 const RESULT_BUFFER: &str = "__moliOfflineRenderResultBuffer";
 const RESULT_OBSERVATIONS: &str = "__moliOfflineRenderResultObservations";
+const RESULT_ENDED: &str = "__moliOfflineRenderResultEnded";
+const MAX_EXACT_FRAME: u64 = (1 << 53) - 1;
+
+#[derive(WebApiObject)]
+#[webapi(plain)]
+struct RenderRequest<'s> {
+    #[webapi(slot = REQUEST_LENGTH)]
+    length: f64,
+    #[webapi(slot = REQUEST_RESOLVER)]
+    resolver: v8::Local<'s, v8::Value>,
+}
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -20,12 +37,14 @@ struct RenderResult<'s> {
     buffer: v8::Local<'s, v8::Value>,
     #[webapi(slot = RESULT_OBSERVATIONS)]
     observations: v8::Local<'s, v8::Array>,
+    #[webapi(slot = RESULT_ENDED)]
+    ended: v8::Local<'s, v8::Array>,
 }
 
 #[derive(Default)]
 struct RenderSessions {
     next_id: u64,
-    suspended: HashMap<u64, (v8::Weak<v8::Object>, OfflineRenderSession)>,
+    sessions: HashMap<u64, (v8::Weak<v8::Object>, OfflineRenderSession)>,
 }
 
 type SessionStore = Rc<RefCell<RenderSessions>>;
@@ -56,11 +75,11 @@ fn store_session<'s>(
         context,
         Box::new(move |_| {
             if let Some(store) = weak_store.upgrade() {
-                store.borrow_mut().suspended.remove(&id);
+                store.borrow_mut().sessions.remove(&id);
             }
         }),
     );
-    store.borrow_mut().suspended.insert(id, (owner, session));
+    store.borrow_mut().sessions.insert(id, (owner, session));
     let id = v8::BigInt::new_from_u64(scope, id);
     set_private_value(scope, context, SESSION_ID, id.into());
 }
@@ -77,7 +96,7 @@ fn take_session<'s>(
     scope
         .get_slot::<SessionStore>()?
         .borrow_mut()
-        .suspended
+        .sessions
         .remove(&id)
         .map(|(_, session)| session)
 }
@@ -89,11 +108,47 @@ fn suspensions<'s>(
     get_private_value(scope, context, SUSPENSIONS).and_then(|value| v8::Local::try_from(value).ok())
 }
 
-fn render_resolver<'s>(
+fn requests<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::PromiseResolver>> {
-    get_private_value(scope, context, RENDER_PROMISE).and_then(private_resolver)
+) -> Option<v8::Local<'s, v8::Map>> {
+    get_private_value(scope, context, REQUESTS).and_then(|value| v8::Local::try_from(value).ok())
+}
+
+fn current_request<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<(
+    v8::Local<'s, v8::Map>,
+    v8::Local<'s, v8::Number>,
+    v8::Local<'s, v8::Object>,
+)> {
+    let requests = requests(scope, context)?;
+    let key = web_audio_number_slot(scope, context, DELIVERED).unwrap_or(0.0);
+    let key = v8::Number::new(scope, key);
+    let request = v8::Local::try_from(requests.get(scope, key.into())?).ok()?;
+    Some((requests, key, request))
+}
+
+fn request_resolver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    request: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::PromiseResolver> {
+    get_private_value(scope, request, REQUEST_RESOLVER)
+        .and_then(private_resolver)
+        .expect("Offline rendering request has a promise resolver")
+}
+
+fn document_is_active<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(realm) = context.get_creation_context(scope) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let window = realm.global(scope);
+    navigation_window::runtime_window_document_is_fully_active(scope, window)
 }
 
 fn private_resolver(value: v8::Local<'_, v8::Value>) -> Option<v8::Local<'_, v8::PromiseResolver>> {
@@ -120,8 +175,7 @@ pub(in super::super) fn suspend<'s>(
     let context = args.this();
     let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)
         .expect("OfflineAudioContext sample rate");
-    let length = web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT)
-        .expect("OfflineAudioContext length");
+    let length = graph::offline_audio_length(scope, context);
     let quantum = render_quantum(scope, context) as f64;
     let boundary = (parsed.time * rate / quantum).floor() * quantum;
     let frame = if parsed.time > boundary / rate {
@@ -132,7 +186,8 @@ pub(in super::super) fn suspend<'s>(
     let head = web_audio_number_slot(scope, context, RENDER_HEAD).unwrap_or(0.0);
     if parsed.time < 0.0
         || frame < head
-        || frame >= length
+        || frame > MAX_EXACT_FRAME as f64
+        || length.is_some_and(|length| frame >= length as f64)
         || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
     {
         throw_dom_exception(
@@ -167,10 +222,10 @@ pub(in super::super) fn suspend<'s>(
 fn next_boundary<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    processing_length: usize,
+    chunk_end: usize,
 ) -> usize {
     let Some(scheduled) = suspensions(scope, context) else {
-        return processing_length;
+        return chunk_end;
     };
     let entries = scheduled.as_array(scope);
     (0..entries.length())
@@ -180,7 +235,14 @@ fn next_boundary<'s>(
                 .get_index(scope, index)
                 .and_then(|value| value.number_value(scope))
         })
-        .fold(processing_length, |next, frame| next.min(frame as usize))
+        .fold(chunk_end, |next, frame| next.min(frame as usize))
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "OfflineAudioContext.startRendering")]
+struct StartArgs {
+    #[webidl(nullable)]
+    chunk_size: Option<u32>,
 }
 
 pub(in super::super) fn start_rendering<'s>(
@@ -188,35 +250,76 @@ pub(in super::super) fn start_rendering<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
+    let Some(parsed) = webidl::parse_args::<StartArgs>(scope, &args) else {
+        return;
+    };
     let context = args.this();
-    if render_resolver(scope, context).is_some()
+    let committed = web_audio_number_slot(scope, context, COMMITTED).unwrap_or(0.0) as usize;
+    let remaining =
+        graph::offline_audio_length(scope, context).map(|total| total.saturating_sub(committed));
+    if remaining == Some(0)
         || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
+        || !document_is_active(scope, context)
     {
         throw_dom_exception(
             scope,
             "InvalidStateError",
             11,
-            "Offline audio has already started rendering.",
+            "Offline audio is closed, detached or already committed through its length.",
+        );
+        return;
+    }
+    let quantum = render_quantum(scope, context);
+    let remaining = remaining.unwrap_or(usize::MAX);
+    let requested = parsed
+        .chunk_size
+        .map(|size| size as usize)
+        .unwrap_or_else(|| {
+            if remaining == usize::MAX {
+                quantum
+            } else {
+                remaining
+            }
+        })
+        .min(remaining);
+    let length = requested
+        .checked_next_multiple_of(quantum)
+        .map_or(0, |rounded| rounded.min(remaining));
+    // Frame indexes cross the native/WebIDL boundary as exact JS numbers.
+    let end = committed.checked_add(length);
+    if length == 0
+        || u32::try_from(length).is_err()
+        || end.is_none_or(|end| end as u64 > MAX_EXACT_FRAME)
+    {
+        throw_dom_exception(
+            scope,
+            "NotSupportedError",
+            9,
+            "Unsupported offline audio chunk size.",
         );
         return;
     }
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    let quantum = render_quantum(scope, context);
-    let result = OfflineRenderSession::new(scope, context, quantum)
-        .and_then(|session| render_segment(scope, context, session));
-    let (session, rendered) = match result {
-        Ok(result) => result,
-        Err(error) => {
-            let exception = render_exception(scope, error);
-            scope.throw_exception(exception);
-            return;
-        }
-    };
-    set_private_value(scope, context, RENDER_PROMISE, resolver.into());
+    let queue = requests(scope, context).unwrap_or_else(|| {
+        let queue = v8::Map::new(scope);
+        set_private_value(scope, context, REQUESTS, queue.into());
+        queue
+    });
+    let request = RenderRequest::new(length as f64, resolver.into())
+        .bind(scope)
+        .expect("Offline audio rendering request");
+    let key = v8::Number::new(scope, committed as f64);
+    let _ = queue.set(scope, key.into(), request.into());
+    set_web_audio_number_slot(
+        scope,
+        context,
+        COMMITTED,
+        end.expect("validated frame index") as f64,
+    );
     rv.set(resolver.get_promise(scope).into());
-    queue_result(scope, context, session, rendered, false);
+    let _ = render_next(scope, context, false);
 }
 
 pub(in super::super) fn resume<'s>(
@@ -225,7 +328,10 @@ pub(in super::super) fn resume<'s>(
     mut rv: v8::ReturnValue<'s>,
 ) {
     let context = args.this();
-    let Some(resolver) = render_resolver(scope, context) else {
+    if get_private_value(scope, context, STARTED).is_none()
+        || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
+        || !document_is_active(scope, context)
+    {
         throw_dom_exception(
             scope,
             "InvalidStateError",
@@ -233,34 +339,63 @@ pub(in super::super) fn resume<'s>(
             "Offline rendering is not in progress.",
         );
         return;
-    };
+    }
     if get_private_value(scope, context, PAUSED).is_some() {
         set_private_value(scope, context, PAUSED, v8::undefined(scope).into());
-        let session = take_session(scope, context).expect("paused OfflineAudioContext renderer");
-        match render_segment(scope, context, session) {
-            Ok((session, rendered)) => queue_result(scope, context, session, rendered, true),
-            Err(error) => {
-                let exception = render_exception(scope, error);
-                finish_context(scope, context);
-                let _ = resolver.reject(scope, exception);
-                if let Some(scheduled) = suspensions(scope, context) {
-                    let entries = scheduled.as_array(scope);
-                    scheduled.clear();
-                    for index in (1..entries.length()).step_by(2) {
-                        if let Some(resolver) =
-                            entries.get_index(scope, index).and_then(private_resolver)
-                        {
-                            let _ = resolver.reject(scope, exception);
-                        }
-                    }
-                }
-                scope.throw_exception(exception);
-                return;
-            }
+        if let Err(exception) = render_next(scope, context, true) {
+            scope.throw_exception(exception);
+            return;
         }
     }
     if let Some(promise) = resolved_undefined_promise(scope) {
         rv.set(promise.into());
+    }
+}
+
+fn render_next<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    resumed: bool,
+) -> Result<(), v8::Local<'s, v8::Value>> {
+    if [BUSY, PAUSED, OFFLINE_AUDIO_RENDERED_SLOT]
+        .into_iter()
+        .any(|slot| get_private_value(scope, context, slot).is_some())
+    {
+        return Ok(());
+    }
+    let Some((_, _, request)) = current_request(scope, context) else {
+        return Ok(());
+    };
+    let quantum = render_quantum(scope, context);
+    let length = web_audio_number_slot(scope, request, REQUEST_LENGTH)
+        .expect("Offline audio chunk length") as usize;
+    let result = (|| {
+        let mut session = match take_session(scope, context) {
+            Some(session) => session,
+            None => OfflineRenderSession::new(scope, context, quantum)?,
+        };
+        if session.frame() == session.chunk_end() {
+            session.start_chunk(length)?;
+        }
+        render_segment(scope, context, session)
+    })();
+    match result {
+        Ok((session, rendered)) => {
+            set_private_value(scope, context, BUSY, v8::Boolean::new(scope, true).into());
+            queue_result(scope, context, session, rendered, resumed);
+            Ok(())
+        }
+        Err(error) => {
+            let exception = render_exception(scope, error);
+            if get_private_value(scope, context, STARTED).is_some() {
+                close_context(scope, context, exception, exception);
+            } else {
+                // A failed initial graph can be repaired and submitted again.
+                set_web_audio_number_slot(scope, context, COMMITTED, 0.0);
+                reject_requests(scope, context, exception);
+            }
+            Err(exception)
+        }
     }
 }
 
@@ -269,7 +404,7 @@ fn render_segment<'s>(
     context: v8::Local<'s, v8::Object>,
     mut session: OfflineRenderSession,
 ) -> Result<(OfflineRenderSession, OfflineRender<'s>), OfflineRenderError> {
-    let end = next_boundary(scope, context, session.processing_length());
+    let end = next_boundary(scope, context, session.chunk_end());
     let rendered = if end == session.frame() {
         OfflineRender {
             buffer: None,
@@ -307,26 +442,30 @@ fn queue_result<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     set_web_audio_number_slot(scope, context, RENDER_HEAD, session.frame() as f64);
-    define_non_enumerable_string_property(scope, context, "state", "running");
-    if let Some(callback) = v8::Function::builder(running_statechange)
-        .data(context.into())
-        .build(scope)
-    {
-        scope.enqueue_microtask(callback);
-    }
-    for source in rendered.ended_sources {
-        queue_offline_source_ended(scope, source);
+    if resumed || get_private_value(scope, context, STARTED).is_none() {
+        let started = v8::Boolean::new(scope, true);
+        set_private_value(scope, context, STARTED, started.into());
+        define_non_enumerable_string_property(scope, context, "state", "running");
+        if let Some(callback) = v8::Function::builder(running_statechange)
+            .data(context.into())
+            .build(scope)
+        {
+            scope.enqueue_microtask(callback);
+        }
     }
     let segmented = resumed || rendered.buffer.is_none();
-    let buffer = if let Some(buffer) = rendered.buffer {
-        buffer.into()
-    } else {
-        // The task keeps the context alive until its suspension is delivered.
-        // Afterwards the retained native renderer follows the context's lifetime.
-        store_session(scope, context, session);
-        v8::undefined(scope).into()
-    };
-    let payload = RenderResult::new(context, buffer, rendered.observations)
+    // Both pauses and delivered chunks retain the same DSP timeline.
+    store_session(scope, context, session);
+    let buffer = rendered
+        .buffer
+        .map_or_else(|| v8::undefined(scope).into(), Into::into);
+    let ended = rendered
+        .ended_sources
+        .into_iter()
+        .map(Into::into)
+        .collect::<Vec<_>>();
+    let ended = v8::Array::new_with_elements(scope, &ended);
+    let payload = RenderResult::new(context, buffer, rendered.observations, ended)
         .bind(scope)
         .expect("OfflineAudioContext render result");
     if let Some(task) = v8::Function::builder(deliver_result)
@@ -348,7 +487,9 @@ fn running_statechange<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    if let Ok(context) = v8::Local::<v8::Object>::try_from(args.data()) {
+    if let Ok(context) = v8::Local::<v8::Object>::try_from(args.data())
+        && get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_none()
+    {
         dispatch_statechange(scope, context);
     }
 }
@@ -363,6 +504,13 @@ fn deliver_result<'s>(
     };
     let context = web_audio_object_slot(scope, payload, RESULT_CONTEXT)
         .expect("OfflineAudioContext render owner");
+    if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
+        return;
+    }
+    if !document_is_active(scope, context) {
+        stop_rendering(scope, context);
+        return;
+    }
     let frame = web_audio_number_slot(scope, context, RENDER_HEAD)
         .expect("OfflineAudioContext render head");
     let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)
@@ -376,14 +524,48 @@ fn deliver_result<'s>(
     if let Some(observations) = web_audio_array_slot(scope, payload, RESULT_OBSERVATIONS) {
         graph::publish_offline_observations(scope, observations);
     }
-    if let Some(buffer) = web_audio_object_slot(scope, payload, RESULT_BUFFER) {
-        let resolver =
-            render_resolver(scope, context).expect("OfflineAudioContext rendering promise");
-        finish_context(scope, context);
-        if let Some(event) = events::audio::new_offline_audio_completion_event(scope, buffer) {
-            let _ = dispatch_simple_event_target_event(scope, context, "complete", event);
+    if let Some(ended) = web_audio_array_slot(scope, payload, RESULT_ENDED) {
+        for index in 0..ended.length() {
+            if let Some(source) = ended
+                .get_index(scope, index)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            {
+                queue_offline_source_ended(scope, source);
+            }
         }
+    }
+    if let Some(buffer) = web_audio_object_slot(scope, payload, RESULT_BUFFER) {
+        let (queue, key, request) =
+            current_request(scope, context).expect("Offline audio rendering request");
+        let resolver = request_resolver(scope, request);
+        let length = web_audio_number_slot(scope, request, REQUEST_LENGTH)
+            .expect("Offline audio chunk length");
+        let delivered = key.value() + length;
+        let _ = queue.delete(scope, key.into());
+        set_web_audio_number_slot(scope, context, DELIVERED, delivered);
+        // Promise assimilation can run author code synchronously. The current
+        // chunk is already consumed, and the next chunk cannot start until this
+        // delivery has finished.
         let _ = resolver.resolve(scope, buffer.into());
+        if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
+            return;
+        }
+        if let Some(total) = graph::offline_audio_length(scope, context) {
+            if delivered as usize == total {
+                stop_rendering(scope, context);
+            }
+            if let Some(event) = events::audio::new_offline_audio_completion_event(scope, buffer) {
+                let _ = dispatch_simple_event_target_event(scope, context, "complete", event);
+            }
+        }
+        set_private_value(scope, context, BUSY, v8::undefined(scope).into());
+        if current_request(scope, context).is_some()
+            && let Some(callback) = v8::Function::builder(continue_rendering)
+                .data(context.into())
+                .build(scope)
+        {
+            scope.enqueue_microtask(callback);
+        }
     } else {
         let scheduled = suspensions(scope, context).expect("OfflineAudioContext suspension map");
         let key = v8::Number::new(scope, frame);
@@ -392,6 +574,7 @@ fn deliver_result<'s>(
             .and_then(private_resolver)
             .expect("OfflineAudioContext suspension promise");
         let _ = scheduled.delete(scope, key.into());
+        set_private_value(scope, context, BUSY, v8::undefined(scope).into());
         set_private_value(scope, context, PAUSED, v8::Boolean::new(scope, true).into());
         define_non_enumerable_string_property(scope, context, "state", "suspended");
         let _ = resolver.resolve(scope, v8::undefined(scope).into());
@@ -399,16 +582,101 @@ fn deliver_result<'s>(
     }
 }
 
-fn finish_context<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
+fn continue_rendering<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    if let Ok(context) = v8::Local::<v8::Object>::try_from(args.data()) {
+        let _ = render_next(scope, context, false);
+    }
+}
+
+fn reject_requests<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    exception: v8::Local<'s, v8::Value>,
+) {
+    if let Some(queue) = requests(scope, context) {
+        let pending = queue.as_array(scope);
+        queue.clear();
+        for index in (1..pending.length()).step_by(2) {
+            if let Some(request) = pending
+                .get_index(scope, index)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            {
+                let _ = request_resolver(scope, request).reject(scope, exception);
+            }
+        }
+    }
+}
+
+fn stop_rendering<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
+    let aborted = new_most_derived_dom_exception_value(
+        scope,
+        "Offline audio rendering was stopped.",
+        "AbortError",
+    );
+    let closed = new_most_derived_dom_exception_value(
+        scope,
+        "Offline audio rendering is closed.",
+        "InvalidStateError",
+    );
+    close_context(scope, context, aborted, closed);
+}
+
+fn close_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    render_error: v8::Local<'s, v8::Value>,
+    suspension_error: v8::Local<'s, v8::Value>,
+) {
     set_private_value(
         scope,
         context,
         OFFLINE_AUDIO_RENDERED_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
-    set_private_value(scope, context, RENDER_PROMISE, v8::undefined(scope).into());
+    set_private_value(scope, context, BUSY, v8::undefined(scope).into());
+    set_private_value(scope, context, PAUSED, v8::undefined(scope).into());
+    let _ = take_session(scope, context);
     define_non_enumerable_string_property(scope, context, "state", "closed");
+    reject_requests(scope, context, render_error);
+    if let Some(scheduled) = suspensions(scope, context) {
+        let entries = scheduled.as_array(scope);
+        scheduled.clear();
+        for index in (1..entries.length()).step_by(2) {
+            if let Some(resolver) = entries.get_index(scope, index).and_then(private_resolver) {
+                let _ = resolver.reject(scope, suspension_error);
+            }
+        }
+    }
     dispatch_statechange(scope, context);
+}
+
+pub(in super::super) fn close<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let context = args.this();
+    if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
+        || !document_is_active(scope, context)
+    {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "Offline audio is closed or detached.",
+        );
+        return;
+    }
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    rv.set(resolver.get_promise(scope).into());
+    stop_rendering(scope, context);
+    let _ = resolver.resolve(scope, v8::undefined(scope).into());
 }
 
 fn dispatch_statechange<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
