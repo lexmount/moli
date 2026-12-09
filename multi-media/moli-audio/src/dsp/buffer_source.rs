@@ -35,7 +35,7 @@ pub struct BufferSourceOptions {
 pub struct BufferSource {
     samples: Arc<[Vec<f32>]>,
     length: f64,
-    parameters: [Param; 2],
+    pub(super) parameters: [Param; 2],
     rate_ratio: f64,
     schedule: BufferSourceSchedule,
     loop_points: Option<(f64, f64)>,
@@ -114,17 +114,18 @@ impl BufferSource {
     }
 
     pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> bool {
-        for param in &mut self.parameters {
-            param.begin_quantum(start);
-        }
+        let [playback_rate, detune] = &mut self.parameters;
+        playback_rate.begin_quantum(start);
+        detune.begin_quantum(start);
         if !self.generates_signal() || self.schedule.first >= end || self.schedule.stop <= start {
             return false;
         }
-        let [rate, detune] = self.parameter_values().map(f64::from);
+        let rate = f64::from(playback_rate.computed_value());
         self.step = if rate == 0.0 {
             0.0
         } else {
-            (rate * (detune / 1200.0).exp2() * self.rate_ratio).clamp(-f64::MAX, f64::MAX)
+            (rate * (f64::from(detune.computed_value()) / 1200.0).exp2() * self.rate_ratio)
+                .clamp(-f64::MAX, f64::MAX)
         };
         if start <= self.schedule.first {
             if let Some((loop_start, loop_end)) = self.loop_points {
@@ -285,7 +286,14 @@ mod tests {
                 value,
                 kind: AutomationKind::SetValue,
             };
-            Param::new(initial, vec![event], 8000.0, f64::MIN..=f64::MAX, true)
+            Param::new(
+                initial,
+                initial,
+                vec![event],
+                8000.0,
+                f64::MIN..=f64::MAX,
+                true,
+            )
         };
         let mut source = BufferSource::new(
             vec![(0..10).map(|i| i as f32).collect()],

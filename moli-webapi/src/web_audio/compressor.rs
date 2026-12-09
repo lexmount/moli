@@ -147,16 +147,6 @@ fn slot_getter<'s>(
     }
 }
 
-pub(super) fn render_compressor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    rate: f64,
-) -> dsp::Compressor {
-    dsp::Compressor::new(
-        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate)),
-    )
-}
-
 pub(super) fn render_parameters<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,

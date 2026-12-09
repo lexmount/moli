@@ -589,6 +589,7 @@ pub(super) fn render_buffer_source<'s>(
     frames: usize,
     context_rate: f64,
     remaining_samples: &mut usize,
+    parameters: [dsp::Param; 2],
 ) -> Result<dsp::BufferSource, dsp::RenderError> {
     let duration = web_audio_number_slot(scope, node, START_DURATION).unwrap_or(f64::INFINITY);
     let samples = if duration > 0.0
@@ -605,6 +606,7 @@ pub(super) fn render_buffer_source<'s>(
         schedule,
         context_rate,
         samples.into(),
+        parameters,
     ))
 }
 
@@ -614,6 +616,7 @@ pub(super) fn buffer_source<'s>(
     schedule: dsp::BufferSourceSchedule,
     context_rate: f64,
     samples: std::sync::Arc<[Vec<f32>]>,
+    parameters: [dsp::Param; 2],
 ) -> dsp::BufferSource {
     let sample_rate =
         web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE).unwrap_or(context_rate);
@@ -627,8 +630,6 @@ pub(super) fn buffer_source<'s>(
                 web_audio_number_slot(scope, node, LOOP_END).unwrap_or(0.0),
             )
         });
-    let parameters = buffer_source_parameters(scope, node)
-        .map(|parameter| audio_param::render_value(scope, parameter, context_rate));
     dsp::BufferSource::new(
         samples,
         parameters,

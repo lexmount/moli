@@ -312,24 +312,7 @@ fn set_periodic_wave<'s>(
     }
 }
 
-pub(super) fn render_oscillator<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    start: f64,
-    stop: f64,
-    rate: f64,
-    waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
-    remaining_samples: &mut usize,
-) -> Result<dsp::Oscillator, dsp::RenderError> {
-    let waveform = render_waveform(scope, node, waves, remaining_samples)?;
-    let [frequency, detune] =
-        render_parameters(scope, node).map(|param| audio_param::render_value(scope, param, rate));
-    Ok(dsp::Oscillator::new(
-        waveform, frequency, detune, start, stop, rate,
-    ))
-}
-
-fn render_waveform<'s>(
+pub(super) fn render_waveform<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
     waves: &mut HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,

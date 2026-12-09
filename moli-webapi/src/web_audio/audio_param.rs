@@ -677,13 +677,14 @@ pub(super) fn render_value<'s>(
     rate: f64,
 ) -> dsp::Param {
     let value = intrinsic_value(scope, param) as f32;
+    let default = web_audio_number_slot(scope, param, DEFAULT_VALUE).expect("AudioParam default");
     let (min, max) = parameter_limits(scope, param);
     let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
         .is_some_and(|value| value.strict_equals(v8str(scope, "k-rate").into()));
     let events = web_audio_array_slot(scope, param, SCHEDULE)
         .map(|schedule| read_events(scope, schedule))
         .unwrap_or_default();
-    dsp::Param::new(value, events, rate, min..=max, k_rate)
+    dsp::Param::new(value, default as f32, events, rate, min..=max, k_rate)
 }
 
 fn automation_rate_getter<'s>(
