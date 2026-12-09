@@ -63,14 +63,16 @@ impl LoadedFollowedLocationNavigation {
         seed: Option<&crate::native_bridge::NavigationHistoryEntrySeed>,
     ) -> crate::context_bootstrap::PageSwapNavigation {
         let (final_url, headers, cross_origin_redirect) = match self {
-            Self::StreamingDocument { response, .. } => (
-                &response.final_url,
-                &response.headers,
-                response
-                    .redirect_chain
-                    .iter()
-                    .any(|redirect| !moli_url::same_origin(&redirect.from_url, &redirect.to_url)),
-            ),
+            Self::StreamingDocument { resource, .. } => {
+                let response = resource.fetch_result.response();
+                (
+                    &response.final_url,
+                    &response.headers,
+                    response.redirect_chain.iter().any(|redirect| {
+                        !moli_url::same_origin(&redirect.from_url, &redirect.to_url)
+                    }),
+                )
+            }
             Self::ExternalDocument {
                 final_url,
                 response_headers,
@@ -253,7 +255,11 @@ pub(super) async fn load_followed_location_navigation(
     let mut download = response_headers_indicate_download(&response.headers);
     if !download {
         let headers = response.headers.clone();
-        let mime_type = resource.fetch_result.response_mut().sniff_navigation_mime_type(&headers).await?;
+        let mime_type = resource
+            .fetch_result
+            .response_mut()
+            .sniff_navigation_mime_type(&headers)
+            .await?;
         download = !moli_web_mime::is_supported_document_mime_type(&mime_type);
     }
     if download {
@@ -290,6 +296,7 @@ pub(super) async fn load_followed_location_navigation(
             ),
         ));
     }
+    let response = resource.fetch_result.response();
     let document_referrer = referrer_request
         .map(|(source, mut request)| {
             if response.redirect_chain.is_empty() {

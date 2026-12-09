@@ -684,14 +684,16 @@ pub trait StylesheetFetcher: Clone + Send + 'static {
                             let request = self.fetch_stylesheet_resource(
                                 document_url.clone(),
                                 url.clone(),
-                                StylesheetFetchOptions::default().with_render_blocking(render_blocking),
+                                StylesheetFetchOptions::default()
+                                    .with_render_blocking(render_blocking),
                             );
                             Box::pin(async move {
                                 StylesheetImportNetworkResult::new(
                                     url,
                                     start_unix_millis,
                                     request.await,
-                                ).with_render_blocking(render_blocking)
+                                )
+                                .with_render_blocking(render_blocking)
                             })
                         })
                     })

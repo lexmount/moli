@@ -51,7 +51,7 @@ impl DocumentRuntime {
                 },
             )
             .into_violations();
-        if enforced_violation.is_some() {
+        if !enforced_violation.is_empty() {
             // The eventual DOM client owns violation reporting and its
             // load/error event. Speculation only decides whether a physical
             // resource may start.
@@ -320,7 +320,10 @@ impl DocumentRuntime {
         &self,
         signatures: &HashSet<DocumentBlockingStylesheetSignature>,
     ) -> bool {
-        self.has_pending_parser_stylesheet_signatures_for_document(self.document_handle(), signatures)
+        self.has_pending_parser_stylesheet_signatures_for_document(
+            self.document_handle(),
+            signatures,
+        )
     }
 
     pub(crate) fn has_pending_parser_stylesheet_signatures_for_document(
@@ -385,7 +388,7 @@ impl DocumentRuntime {
         self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);
     }
 
-    pub(super) fn parser_blocking_stylesheet_release_is_ready(&self) -> bool {
+    pub(crate) fn parser_blocking_stylesheet_release_is_ready(&self) -> bool {
         self.parser_blocking_stylesheets_ready_for_document(self.document_handle())
     }
 

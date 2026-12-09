@@ -58,6 +58,7 @@ impl LiveStylesheet {
                     .map(|request| crate::stylesheet_blocking::StylesheetImportRule {
                         id: request.edge_id.in_stylesheet(stylesheet.id),
                         url: request.url,
+                        import_options: request.import_options,
                     }),
             );
             pending.extend(

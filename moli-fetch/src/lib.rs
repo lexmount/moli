@@ -114,8 +114,8 @@ pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port}
 pub use response::{
     DispatchedRequest, InternalRedirectKind, NegotiatedHttpVersion, NetworkRequestExtraInfo,
     NetworkResponseExtraInfo, PreloadResponseFilter, RawResponse, RedirectInfo, RedirectSource,
-    ResourceRenderBlockingTiming,
-    Response, ResponseBody, ResponseCacheState, ResponseHead, ResponsePreloadState,
+    ResourceRenderBlockingTiming, Response, ResponseBody, ResponseCacheState, ResponseHead,
+    ResponsePreloadState,
 };
 pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;

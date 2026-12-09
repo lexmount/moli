@@ -39,7 +39,6 @@ mod module_scripts;
 mod nested_history;
 mod registry;
 mod request_scope;
-mod srcdoc_history;
 mod target_snapshot;
 pub(in crate::native_bridge::context_host) use embedded_csp::EmbeddedContentCspAdmission;
 pub(in crate::native_bridge::context_host) use target_snapshot::ChildNavigationTargetSnapshot;

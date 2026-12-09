@@ -566,6 +566,31 @@ fn request_sec_fetch_site(request: &Request, request_url: &Url) -> String {
     }
 }
 
+pub(crate) fn configure_http_easy(
+    easy: &mut Easy2<crate::runtime::FetchTransferHandler>,
+    config: &FetchConfig,
+    proxy_route: &HttpProxyRoute,
+    request: &Request,
+    request_url: &Url,
+    cookie_header: Option<&str>,
+    http_version: RequestHttpVersion,
+    validation_headers: Option<Vec<(String, Vec<u8>)>>,
+) -> Result<Vec<(String, String)>> {
+    let outgoing_headers = configure_easy(
+        easy,
+        config,
+        proxy_route,
+        request,
+        request_url,
+        cookie_header,
+        http_version,
+        validation_headers,
+    )?;
+    let handler = easy.get_mut();
+    handler.begin_dictionary_response(request, request_url);
+    Ok(outgoing_headers)
+}
+
 pub(crate) fn configure_easy<H: Handler>(
     easy: &mut Easy2<H>,
     config: &FetchConfig,
@@ -666,9 +691,6 @@ pub(crate) fn configure_easy<H: Handler>(
         .context("failed to enable curl response decompression")?;
     easy.http_content_decoding(false)
         .context("failed to configure response content decoding")?;
-    easy.get_mut()
-        .begin_dictionary_response(request, request_url);
-
     if request_url.scheme() == "https" {
         // TLS client identities are Fetch credentials. Apply the credentials
         // policy for this redirect target before curl matches reusable connections.

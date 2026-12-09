@@ -491,15 +491,17 @@ impl PageScriptHost {
             Ok(ChildDocumentLoadOutcome::Redirect(mut fetch)) => {
                 let handle = target.child_handle();
                 if let Some(loader) = self.document_resource_loader_for_owner(target.task_owner()) {
-                    let destination = fetch
-                        .request()
-                        .expect("redirect retains its next request")
-                        .url
-                        .clone();
-                    self.register_reserved_service_worker_child_client_for_navigation(
-                        handle,
-                        &destination,
-                    );
+                    let request = fetch.request().expect("redirect retains its next request");
+                    if let Some(storage_key) = request.network_partition_key() {
+                        self.register_reserved_service_worker_child_client_for_navigation(
+                            handle,
+                            &request.url,
+                            storage_key.to_owned(),
+                            request.navigation_destination(),
+                        );
+                    } else {
+                        self.clear_pending_service_worker_child_client(handle);
+                    }
                     fetch.service_worker_client_id = self
                         .child_browsing_contexts
                         .get(&handle)
@@ -1806,7 +1808,7 @@ fn child_document_load_outcome_from_response(
     // Reuse Fetch's redirect state machine so a later permissive policy cannot
     // restore a referrer already omitted or reduced on an earlier hop.
     for redirect in &head.redirect_chain {
-        if redirect.source != moli_fetch::RedirectSource::Internal {
+        if !redirect.source.is_internal() {
             request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
         }
     }
@@ -1855,7 +1857,7 @@ fn child_document_load_outcome_from_response(
         resource_timing_redirected: head
             .redirect_chain
             .iter()
-            .any(|hop| hop.source != moli_fetch::RedirectSource::Internal),
+            .any(|hop| !hop.source.is_internal()),
         resource_timing_protocol: head
             .negotiated_http_version
             .filter(|_| head.cache_state != moli_fetch::ResponseCacheState::Local),

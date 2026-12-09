@@ -11,7 +11,7 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
     stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
     document_url: Url,
     urls: Vec<Url>,
-    options: crate::stylesheet_blocking::StylesheetFetchOptions,
+    options: Option<crate::stylesheet_blocking::StylesheetFetchOptions>,
     source_owners: Vec<DomHandle>,
     linked_root: Option<&crate::stylesheet_blocking::StylesheetFetch>,
 ) -> (
@@ -83,12 +83,13 @@ pub(crate) fn live_stylesheet_import_responses(
     graph
         .response_groups()
         .map(|(rule, responses)| {
-            let responses = responses
-                .iter()
-                .map(|result| {
-                    let terminal = result.terminal();
-                    let ready_response = terminal.ready_response();
-                    crate::live_stylesheet::LiveStylesheetImportResponse {
+            let responses =
+                responses
+                    .iter()
+                    .map(|result| {
+                        let terminal = result.terminal();
+                        let ready_response = terminal.ready_response();
+                        crate::live_stylesheet::LiveStylesheetImportResponse {
                         import_options: result.import_options().cloned(),
                         request_url: result.request_url().clone(),
                         response_url: match terminal.physical() {
@@ -104,8 +105,8 @@ pub(crate) fn live_stylesheet_import_responses(
                         successful: ready_response.is_some(),
                         origin_clean: terminal.origin_clean().unwrap_or(false),
                     }
-                })
-                .collect();
+                    })
+                    .collect();
             (rule, responses)
         })
         .collect()

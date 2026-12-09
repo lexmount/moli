@@ -88,7 +88,8 @@ impl DocumentRuntime {
         publication
             .client_terminals
             .retain(|client| client.load().installs_stylesheet());
-        if network_owner.is_some() && host.current_main_document_task_owner() == network_owner
+        if network_owner.is_some()
+            && host.current_main_document_task_owner() == network_owner
             && let Some(target) =
                 host.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
         {
@@ -143,7 +144,7 @@ impl DocumentRuntime {
         self.drain_blocking_stylesheet_completions();
         let network_results = self.take_ready_stylesheet_network_results();
         let client_terminals = self.take_ready_stylesheet_link_client_terminals();
-        let ready_import_graphs = self.take_ready_blocking_style_import_graphs();
+        let ready_import_graphs = self.take_ready_style_import_graphs();
         let publication = ReadyStylesheetPublication {
             network_results,
             client_terminals,
