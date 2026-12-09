@@ -11,6 +11,7 @@
 //! routed to the worker's own Tokio runtime — no manual pumping required.
 
 pub(crate) mod abort;
+pub(crate) mod audio_worklet;
 mod bitmap_tasks;
 mod canvas_blob_tasks;
 mod codec_tasks;

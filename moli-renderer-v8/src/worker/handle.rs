@@ -99,6 +99,8 @@ pub(crate) enum WorkerMessage {
     },
     /// A `postMessage` payload encoded via V8 structured clone.
     Post(V8StructuredClonePayload),
+    /// Construct a processor, retaining its node identity even if options fail to decode.
+    AudioWorkletConstruct(Box<super::audio_worklet::ProcessorConstruction>),
     /// Dispatch a ServiceWorker message at this client's container, retaining
     /// the source version and origin rather than using the parent message port.
     ServiceWorkerClientMessage(Box<crate::types::ServiceWorkerClientMessageData>),

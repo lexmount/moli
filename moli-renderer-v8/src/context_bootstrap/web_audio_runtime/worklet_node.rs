@@ -1,6 +1,7 @@
 //! Control-thread node construction and processor registration in the worklet.
 
 use super::*;
+use crate::worker::audio_worklet::{CONSTRUCTOR_SLOT, ConstructionError, ProcessorConstruction};
 use moli_webapi::web_audio::{
     graph,
     worklet_param_map::{AudioParamDescriptor, ParameterData},
@@ -13,6 +14,7 @@ const PORT: &str = "__moliAudioWorkletNodePort";
 const PARAMETERS: &str = "__moliAudioWorkletNodeParameters";
 const MODULE: &str = "__moliAudioWorkletProcessorModule";
 const DESCRIPTORS: &str = "__moliAudioWorkletProcessorDescriptors";
+const PENDING_CONSTRUCTIONS: &str = "__moliAudioWorkletPendingConstructions";
 
 type ParamDescriptor = webidl::Dictionary<AudioParamDescriptor>;
 
@@ -82,17 +84,6 @@ struct ProcessorRegistration<'s> {
     module: v8::Local<'s, v8::Object>,
     #[webapi(slot = DESCRIPTORS)]
     descriptors: v8::Local<'s, v8::Array>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain, data_properties, enumerable)]
-struct ConstructMessage<'s> {
-    #[webapi(data_property = "__moliAudioWorkletType")]
-    kind: &'static str,
-    name: v8::Local<'s, v8::String>,
-    options: v8::Local<'s, v8::Object>,
-    current_time: f64,
-    current_frame: f64,
 }
 
 #[derive(WebApiObject)]
@@ -224,15 +215,13 @@ fn initialize_node<'s>(
     }
     let options_object = options.to_js_snapshot(scope, SnapshotPrototype::Ordinary)?;
     let (time, frame) = clock(scope, context);
-    let message = ConstructMessage::new("construct", name, options_object, time, frame)
-        .bind(scope)
-        .expect("AudioWorklet processor construction message");
+    let pending = pending_constructions(scope, worker)?;
     let (port, processor_port) = new_message_channel_ports(scope)?;
-    let port_id = message_ports::message_port_id_from_object(scope, port);
+    let id = message_ports::message_port_id_from_object(scope, port)?;
     let result = (|| {
         let payload = shared::structured_serialize_with_transfer_objects(
             scope,
-            message.into(),
+            options_object.into(),
             vec![processor_port],
             "AudioWorkletNode",
         )?;
@@ -241,15 +230,85 @@ fn initialize_node<'s>(
         NodeObject::new(port, parameters)
             .initialize(scope, node)
             .expect("AudioWorkletNode declaration should initialize object");
-        worker_host::queue_worker_task(scope, worker, crate::worker::WorkerMessage::Post(payload));
+        let key = v8::BigInt::new_from_u64(scope, id);
+        pending.set(scope, key.into(), node.into())?;
+        worker_host::queue_worker_task(
+            scope,
+            worker,
+            crate::worker::WorkerMessage::AudioWorkletConstruct(Box::new(ProcessorConstruction {
+                id,
+                name: parsed.name,
+                options: payload,
+                time,
+                frame,
+            })),
+        );
         Some(())
     })();
-    if result.is_none()
-        && let Some(id) = port_id
-    {
+    if result.is_none() {
         message_ports::discard_message_port_channel(scope, id);
     }
     result
+}
+
+pub(super) fn initialize_pending_constructions<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker: v8::Local<'s, v8::Object>,
+) {
+    let pending = v8::Map::new(scope);
+    set_private_value(scope, worker, PENDING_CONSTRUCTIONS, pending.into());
+}
+
+fn pending_constructions<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Map>> {
+    v8::Local::<v8::Map>::try_from(get_private_value(scope, worker, PENDING_CONSTRUCTIONS)?).ok()
+}
+
+pub(super) fn clear_pending_constructions<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker: v8::Local<'s, v8::Object>,
+) {
+    if let Some(pending) = pending_constructions(scope, worker) {
+        pending.clear();
+    }
+}
+
+pub(crate) fn receive_construction<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker: v8::Local<'s, v8::Object>,
+    id: crate::types::MessagePortId,
+    error: Option<ConstructionError>,
+) -> bool {
+    let Some(pending) = pending_constructions(scope, worker) else {
+        return false;
+    };
+    let key = v8::BigInt::new_from_u64(scope, id).into();
+    let target = pending
+        .get(scope, key)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+    let _ = pending.delete(scope, key);
+    let (Some(target), Some(error)) = (target, error) else {
+        return false;
+    };
+    let Some(realm) = target.get_creation_context(scope) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let Some(event) =
+        moli_webapi::events::subclasses::error::construct_worklet_processor_error_event(
+            scope,
+            &error.message,
+            error.filename,
+            error.lineno,
+            error.colno,
+        )
+    else {
+        return false;
+    };
+    dispatch_simple_event_target_event(scope, target, "processorerror", event);
+    true
 }
 
 fn build_parameters<'s>(
@@ -325,7 +384,7 @@ pub(super) fn clock<'s>(
 }
 
 /// Private entry points captured by the worker bootstrap before importing a module.
-pub(crate) fn install_registration<'s>(
+pub(crate) fn install_worker_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {
@@ -340,10 +399,13 @@ pub(crate) fn install_registration<'s>(
         .ok_or_else(|| anyhow::anyhow!("AudioWorklet processor lookup function"))?;
     let publish = v8::Function::new(scope, publish_worklet_message)
         .ok_or_else(|| anyhow::anyhow!("AudioWorklet control message function"))?;
+    let set_constructor = v8::Function::new(scope, set_processor_constructor)
+        .ok_or_else(|| anyhow::anyhow!("AudioWorklet constructor binding function"))?;
     for (name, function) in [
         ("__moliAudioWorkletRegister", register),
         ("__moliAudioWorkletLookup", lookup),
         ("__moliAudioWorkletPublish", publish),
+        ("__moliAudioWorkletSetConstructor", set_constructor),
     ] {
         if global.create_data_property(scope, v8str(scope, name).into(), function.into())
             != Some(true)
@@ -352,6 +414,15 @@ pub(crate) fn install_registration<'s>(
         }
     }
     Ok(())
+}
+
+fn set_processor_constructor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let global = scope.get_current_context().global(scope);
+    set_private_value(scope, global, CONSTRUCTOR_SLOT, args.get(0));
 }
 
 fn publish_worklet_message<'s>(

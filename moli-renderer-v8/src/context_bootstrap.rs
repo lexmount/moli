@@ -341,9 +341,11 @@ mod rtc_rtp;
 mod view_transition_runtime;
 mod web_audio_runtime;
 pub(crate) use web_audio_runtime::decode as web_audio_decode;
-pub(crate) use web_audio_runtime::install_audio_worklet_registration;
 pub(crate) use web_audio_runtime::realtime_context as web_audio_realtime;
 pub(crate) use web_audio_runtime::retire_audio_contexts_in_current_realm;
+pub(crate) use web_audio_runtime::{
+    install_audio_worklet_worker_bindings, receive_audio_worklet_construction,
+};
 mod web_storage;
 mod webassembly_runtime;
 pub(crate) use rtc_rtp::rtp_transceivers::apply_task as apply_webrtc_task;

@@ -187,6 +187,13 @@ pub(crate) fn exception_message_details<'s>(
     value: v8::Local<'s, v8::Value>,
 ) -> (String, String, u32, u32) {
     let description = v8::Exception::create_message(scope, value);
+    v8_message_details(scope, description)
+}
+
+pub(crate) fn v8_message_details<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    description: v8::Local<'s, v8::Message>,
+) -> (String, String, u32, u32) {
     let message = description.get(scope).to_rust_string_lossy(scope);
     let filename = description
         .get_script_resource_name(scope)

@@ -2508,6 +2508,18 @@ async fn worker_main(
                 }
                 dispatch_message_event(worker_isolate.worker_isolate_mut(), &context, &payload);
             }
+            WorkerLoopWake::Message(Some(WorkerMessage::AudioWorkletConstruct(request))) => {
+                if pending_module_bootstrap.is_some() {
+                    pending_bootstrap_messages
+                        .push_back(WorkerMessage::AudioWorkletConstruct(request));
+                    continue;
+                }
+                dispatch::dispatch_audio_worklet_construct(
+                    worker_isolate.worker_isolate_mut(),
+                    &context,
+                    *request,
+                );
+            }
             WorkerLoopWake::Message(Some(WorkerMessage::MessagePortWake(port_id, task))) => {
                 if pending_module_bootstrap.is_some() {
                     pending_bootstrap_messages
