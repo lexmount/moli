@@ -158,17 +158,14 @@ fn initialize<'s>(
     let value = f64::from(options.value as f32).clamp(min, max);
     audio_param::set_value(scope, param, value as f32);
     set_private_value(scope, node, PARAM, param.into());
-    if matches!(kind, Kind::Delay) {
-        graph::mark_unsupported_processor(scope, node);
-    }
     true
 }
 
-pub(super) fn stereo_pan_parameter<'s>(
+pub(super) fn parameter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    web_audio_object_slot(scope, node, PARAM).expect("StereoPannerNode pan parameter")
+    web_audio_object_slot(scope, node, PARAM).expect("Audio node primary parameter")
 }
 
 fn construct<'s>(

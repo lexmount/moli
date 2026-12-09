@@ -606,9 +606,9 @@ pub fn render_offline<'s>(
                 let gain = gain::gain_parameter(scope, node);
                 stage_parameters(scope, &mut observations, [gain], [value]);
             }
-            dsp::Observation::StereoPan(value) => {
-                let pan = param_nodes::stereo_pan_parameter(scope, node);
-                stage_parameters(scope, &mut observations, [pan], [value]);
+            dsp::Observation::DelayTime(value) | dsp::Observation::StereoPan(value) => {
+                let param = param_nodes::parameter(scope, node);
+                stage_parameters(scope, &mut observations, [param], [value]);
             }
             dsp::Observation::BufferSource {
                 parameters,
@@ -759,10 +759,16 @@ fn processor<'s>(
         )));
     }
     if web_api_interfaces::StereoPannerNode::is_instance(scope, node) {
-        let pan = param_nodes::stereo_pan_parameter(scope, node);
+        let pan = param_nodes::parameter(scope, node);
         return Ok(dsp::Processor::StereoPanner(Box::new(
             nodes.parameter(scope, pan, rate),
         )));
+    }
+    if web_api_interfaces::DelayNode::is_instance(scope, node) {
+        let time = param_nodes::parameter(scope, node);
+        return Ok(dsp::Processor::Delay(Box::new(dsp::Delay::new(
+            nodes.parameter(scope, time, rate),
+        ))));
     }
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
         let parameters = compressor::render_parameters(scope, node)
