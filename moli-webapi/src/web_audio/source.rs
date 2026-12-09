@@ -574,9 +574,10 @@ pub(super) fn render_buffer_source<'s>(
                 web_audio_number_slot(scope, node, LOOP_END).unwrap_or(0.0),
             )
         });
+    let acquired = web_audio_array_slot(scope, node, ACQUIRED_BUFFER);
     let samples = if duration > 0.0
         && schedule.overlaps(frames)
-        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
+        && let Some(channels) = acquired
     {
         buffer::render_channels(scope, channels, remaining_samples)?
     } else {
@@ -586,6 +587,7 @@ pub(super) fn render_buffer_source<'s>(
         samples,
         parameters,
         dsp::BufferSourceOptions {
+            has_buffer: acquired.is_some(),
             schedule,
             sample_rate,
             context_rate,

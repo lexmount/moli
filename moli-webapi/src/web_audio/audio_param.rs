@@ -4,6 +4,7 @@ use dsp::{AutomationEvent, AutomationKind};
 
 const DEFAULT_VALUE: &str = "__moliAudioParamDefaultValue";
 const VALUE: &str = "__moliAudioParamValue";
+const INITIAL_VALUE: &str = "__moliAudioParamInitialValue";
 const PENDING_RENDER_VALUE: &str = "__moliAudioParamPendingRenderValue";
 const MIN_VALUE: &str = "__moliAudioParamMinValue";
 const MAX_VALUE: &str = "__moliAudioParamMaxValue";
@@ -18,6 +19,8 @@ const FIXED_AUTOMATION_RATE: &str = "__moliAudioParamFixedAutomationRate";
 struct AudioParamObjectDeclaration {
     #[webapi(slot = VALUE)]
     value: f64,
+    #[webapi(slot = INITIAL_VALUE)]
+    initial_value: f64,
     #[webapi(slot = DEFAULT_VALUE)]
     default_value: f64,
     #[webapi(slot = MIN_VALUE)]
@@ -74,7 +77,7 @@ pub fn audio_param<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let value = value as f32 as f64;
     let param =
-        AudioParamObjectDeclaration::new(value, value, min as f32 as f64, max as f32 as f64)
+        AudioParamObjectDeclaration::new(value, value, value, min as f32 as f64, max as f32 as f64)
             .bind(scope)
             .expect("AudioParam declaration should bind");
     graph::set_context(scope, param, context);
@@ -99,9 +102,23 @@ pub(super) fn set_value<'s>(
     param: v8::Local<'s, v8::Object>,
     value: f32,
 ) {
+    let value = clamped_value(scope, param, value);
+    set_web_audio_number_slot(scope, param, INITIAL_VALUE, value);
+    write_value(scope, param, value);
+}
+
+fn clamped_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    value: f32,
+) -> f64 {
     let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
     let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
-    set_web_audio_number_slot(scope, param, VALUE, f64::from(value).clamp(min, max));
+    f64::from(value).clamp(min, max)
+}
+
+fn write_value<'s>(scope: &mut v8::PinScope<'s, '_>, param: v8::Local<'s, v8::Object>, value: f64) {
+    set_web_audio_number_slot(scope, param, VALUE, value);
     // A write between startRendering() and completion wins over the snapshot.
     if get_private_value(scope, param, PENDING_RENDER_VALUE).is_some() {
         set_private_value(
@@ -131,7 +148,7 @@ pub(super) fn publish_render_value<'s>(
     param: v8::Local<'s, v8::Object>,
 ) {
     if let Some(value) = web_audio_number_slot(scope, param, PENDING_RENDER_VALUE) {
-        set_value(scope, param, value as f32);
+        write_value(scope, param, value);
     }
 }
 
@@ -193,6 +210,8 @@ fn schedule_value<'s>(
     value: f32,
     time: f64,
 ) -> bool {
+    let current_time = graph::current_time(scope, param);
+    let time = time.max(current_time);
     let scheduled = schedule_event(
         scope,
         param,
@@ -202,8 +221,13 @@ fn schedule_value<'s>(
             kind: AutomationKind::SetValue,
         },
     );
-    if scheduled && time == 0.0 {
-        set_value(scope, param, value);
+    if scheduled && time == current_time {
+        if time == 0.0 {
+            set_value(scope, param, value);
+        } else {
+            let value = clamped_value(scope, param, value);
+            write_value(scope, param, value);
+        }
     }
     scheduled
 }
@@ -267,7 +291,22 @@ fn schedule_ramp<'s>(
         throw_range_error(scope, "An exponential ramp must end at a nonzero value.");
         return false;
     }
+    let current_time = graph::current_time(scope, param);
+    let end_time = end_time.max(current_time);
     let initial_value = intrinsic_value(scope, param);
+    if current_time > 0.0
+        && web_audio_array_slot(scope, param, SCHEDULE).is_none_or(|events| events.length() == 0)
+    {
+        schedule_event(
+            scope,
+            param,
+            AutomationEvent {
+                time: current_time,
+                value: initial_value,
+                kind: AutomationKind::SetValue,
+            },
+        );
+    }
     let kind = if exponential {
         AutomationKind::ExponentialRamp { initial_value }
     } else {
@@ -311,11 +350,12 @@ fn set_target_at_time<'s>(
         return;
     }
     let param = args.this();
+    let start_time = parsed.start_time.max(graph::current_time(scope, param));
     if schedule_event(
         scope,
         param,
         AutomationEvent {
-            time: parsed.start_time,
+            time: start_time,
             value: f64::from(parsed.target),
             kind: AutomationKind::SetTarget {
                 time_constant: parsed.time_constant,
@@ -363,16 +403,17 @@ fn set_value_curve_at_time<'s>(
     }
     let values = parsed.values.0.into_iter().map(|sample| sample.0).collect();
     let param = args.this();
+    let start_time = parsed.start_time.max(graph::current_time(scope, param));
     if schedule_event(
         scope,
         param,
         AutomationEvent {
-            time: parsed.start_time,
+            time: start_time,
             value: 0.0,
             kind: AutomationKind::ValueCurve {
                 values,
                 duration: parsed.duration,
-                end_time: parsed.start_time + parsed.duration,
+                end_time: start_time + parsed.duration,
             },
         },
     ) {
@@ -420,14 +461,11 @@ fn cancel_events<'s>(
     let param = args.this();
     if let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) {
         let mut events = read_events(scope, schedule);
+        let cancel_time = parsed.cancel_time.max(graph::current_time(scope, param));
         if hold {
-            dsp::cancel_and_hold(
-                intrinsic_value(scope, param) as f32,
-                &mut events,
-                parsed.cancel_time,
-            );
+            dsp::cancel_and_hold(initial_value(scope, param) as f32, &mut events, cancel_time);
         } else {
-            dsp::cancel_scheduled_values(&mut events, parsed.cancel_time);
+            dsp::cancel_scheduled_values(&mut events, cancel_time);
         }
         let has_curves = events
             .iter()
@@ -626,7 +664,7 @@ pub(super) fn render_value<'s>(
     param: v8::Local<'s, v8::Object>,
     rate: f64,
 ) -> dsp::Param {
-    let value = intrinsic_value(scope, param) as f32;
+    let value = initial_value(scope, param) as f32;
     let default = web_audio_number_slot(scope, param, DEFAULT_VALUE).expect("AudioParam default");
     let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
     let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
@@ -636,6 +674,10 @@ pub(super) fn render_value<'s>(
         .map(|schedule| read_events(scope, schedule))
         .unwrap_or_default();
     dsp::Param::new(value, default as f32, events, rate, min..=max, k_rate)
+}
+
+fn initial_value<'s>(scope: &mut v8::PinScope<'s, '_>, param: v8::Local<'s, v8::Object>) -> f64 {
+    web_audio_number_slot(scope, param, INITIAL_VALUE).expect("AudioParam initial value")
 }
 
 fn automation_rate_getter<'s>(

@@ -2,11 +2,6 @@
 //! The embedder manages the owning document, Worklet workers and event delivery.
 
 use super::*;
-use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
-use offline_context_options::{
-    RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
-};
-
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
 pub(super) struct BaseAudioContextMetadata {
@@ -23,109 +18,11 @@ pub(super) struct OfflineAudioContextMetadata {
     length: (),
 }
 
-const AUDIO_CONTEXT_DESTINATION_SLOT: &str = "__moliAudioContextDestination";
-const AUDIO_CONTEXT_STATE_SLOT: &str = "__moliAudioContextState";
-const AUDIO_CONTEXT_TIME_SLOT: &str = "__moliAudioContextTime";
-const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
+pub const AUDIO_CONTEXT_DESTINATION_SLOT: &str = "__moliAudioContextDestination";
 
 const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";
 
 pub(super) const REALTIME_SAMPLE_RATE: f64 = 44_100.0;
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::AudioContext)]
-struct AudioContextObjectDeclaration<'scope> {
-    #[webapi(slot = AUDIO_CONTEXT_STATE_SLOT)]
-    state: &'static str,
-    #[webapi(slot = AUDIO_CONTEXT_DESTINATION_SLOT)]
-    destination: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
-    event_listeners: (),
-}
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::OfflineAudioContext)]
-struct OfflineAudioContextObjectDeclaration<'scope> {
-    #[webapi(slot = OFFLINE_AUDIO_LENGTH_SLOT)]
-    internal_length: f64,
-    #[webapi(slot = OFFLINE_AUDIO_SAMPLE_RATE_SLOT)]
-    internal_sample_rate: f64,
-    #[webapi(slot = OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)]
-    channel_count: f64,
-    #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
-    event_listeners: (),
-    #[webapi(slot = AUDIO_CONTEXT_DESTINATION_SLOT)]
-    destination: v8::Local<'scope, v8::Object>,
-}
-
-pub fn initialize_realtime<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if !args.is_construct_call() {
-        throw_type_error(
-            scope,
-            "Failed to construct 'AudioContext': Please use the 'new' operator.",
-        );
-        return None;
-    }
-
-    let context = args.this();
-    let destination = audio_destination_node(scope, context);
-    AudioContextObjectDeclaration::new("running", destination)
-        .initialize(scope, context)
-        .expect("AudioContext declaration should initialize object");
-    Some(context)
-}
-
-pub fn initialize_offline<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if !args.is_construct_call() {
-        throw_type_error(scope, "OfflineAudioContext requires new.");
-        return None;
-    }
-    let options = parse_offline_audio_context_options(scope, args)?;
-    if !format::validate(
-        scope,
-        options.number_of_channels,
-        options.length,
-        options.sample_rate,
-    ) {
-        return None;
-    }
-    let requested = match options.render_size_hint {
-        RenderSizeHint::Category(RenderSizeCategory::Default | RenderSizeCategory::Hardware) => {
-            None
-        }
-        RenderSizeHint::Frames(frames) => Some(frames),
-    };
-    let Some(quantum) = dsp::format::render_quantum(options.sample_rate, requested) else {
-        throw_dom_exception(
-            scope,
-            "NotSupportedError",
-            9,
-            "Unsupported audio render quantum size.",
-        );
-        return None;
-    };
-
-    let context = args.this();
-    let destination = audio_destination_node(scope, context);
-    set_web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE, f64::from(quantum));
-    let length = f64::from(options.length);
-    let sample_rate = f64::from(options.sample_rate);
-    OfflineAudioContextObjectDeclaration::new(
-        length,
-        sample_rate,
-        f64::from(options.number_of_channels),
-        destination,
-    )
-    .initialize(scope, context)
-    .expect("OfflineAudioContext declaration should initialize object");
-    Some(context)
-}
 
 fn destination_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -169,61 +66,4 @@ fn render_quantum<'s>(
 ) -> usize {
     web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE)
         .unwrap_or(f64::from(dsp::format::DEFAULT_RENDER_QUANTUM)) as usize
-}
-
-pub fn current_time_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s>,
-) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated audio context");
-    rv.set_double(web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT).unwrap_or(0.0));
-}
-
-pub fn state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    owner_active: bool,
-) -> v8::Local<'s, v8::Value> {
-    if let Some(state) = get_private_value(scope, context, AUDIO_CONTEXT_STATE_SLOT) {
-        return state;
-    }
-    let closed =
-        !owner_active || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some();
-    v8str(scope, if closed { "closed" } else { "suspended" }).into()
-}
-
-pub fn close_realtime<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
-    set_private_value(
-        scope,
-        context,
-        AUDIO_CONTEXT_STATE_SLOT,
-        v8str(scope, "closed").into(),
-    );
-}
-
-pub fn render_offline<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> Option<graph::OfflineRender<'s>> {
-    if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
-        throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            11,
-            "Offline audio has already rendered.",
-        );
-        return None;
-    }
-    let quantum = render_quantum(scope, context);
-    let rendered = graph::render_offline(scope, context, quantum)?;
-    set_web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT, rendered.duration);
-    set_private_value(
-        scope,
-        context,
-        OFFLINE_AUDIO_RENDERED_SLOT,
-        v8::Boolean::new(scope, true).into(),
-    );
-    Some(rendered)
 }
