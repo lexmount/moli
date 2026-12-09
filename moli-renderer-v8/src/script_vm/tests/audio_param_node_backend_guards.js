@@ -102,10 +102,12 @@
       sample === (frame % 256 === 0 ? 0.5 ** (frame / 256 + 1) : 0)), 'one echo per 256-frame quantum');
   });
   for (const automaticPull of [false, true]) {
-    await check('WaveShaperNode/unsupported processing/' + automaticPull, async () => {
+    await check('ConvolverNode/unsupported processing/' + automaticPull, async () => {
       const context = new OfflineAudioContext(1, 32, 8000);
       const source = context.createOscillator();
-      const node = new WaveShaperNode(context, {curve: [-1, 0, 0.5]});
+      const impulse = context.createBuffer(1, 2, context.sampleRate);
+      impulse.getChannelData(0).set([1, 0.5]);
+      const node = new ConvolverNode(context, {buffer: impulse});
       const analyser = context.createAnalyser();
       source.connect(node); node.connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);

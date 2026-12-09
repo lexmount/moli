@@ -21,20 +21,6 @@ const EDGE_INPUT: &str = "__moliAudioConnectionInput";
 const START_TIME: &str = "__moliAudioSourceStartTime";
 const STOP_TIME: &str = "__moliAudioSourceStopTime";
 const UNSUPPORTED_PROCESSOR: &str = "__moliAudioNodeNeedsProcessingBackend";
-const UNSUPPORTED_GENERATOR: &str = "__moliAudioNodeNeedsGenerationBackend";
-
-pub fn set_unsupported_generator<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    required: bool,
-) {
-    set_private_value(
-        scope,
-        node,
-        UNSUPPORTED_GENERATOR,
-        v8::Boolean::new(scope, required).into(),
-    );
-}
 
 pub fn mark_unsupported_processor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -776,24 +762,12 @@ fn processor<'s>(
     nodes: &mut RenderNodes<'s>,
 ) -> Result<dsp::Processor, dsp::RenderError> {
     let instance = WebApiInstance::from_object(scope, node);
-    if get_private_value(scope, node, UNSUPPORTED_GENERATOR)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
-        return Ok(dsp::Processor::Unsupported {
-            generates_signal: true,
-        });
-    }
     if get_private_value(scope, node, UNSUPPORTED_PROCESSOR)
         .is_some_and(|value| value.boolean_value(scope))
     {
         return Ok(dsp::Processor::Unsupported {
             generates_signal: false,
         });
-    }
-    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::WaveShaperNode::DESCRIPTOR))
-    {
-        let shaper = wave_shaper::render_shaper(scope, node, remaining_samples)?;
-        return Ok(dsp::Processor::WaveShaper(Box::new(shaper)));
     }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         if get_private_value(scope, node, SOURCE_ENDED).is_some() {
@@ -918,6 +892,11 @@ fn processor<'s>(
         return Ok(dsp::Processor::Iir(Box::new(iir::render_filter(
             scope, node,
         ))));
+    }
+    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::WaveShaperNode::DESCRIPTOR))
+    {
+        let shaper = wave_shaper::render_shaper(scope, node, remaining_samples)?;
+        return Ok(dsp::Processor::WaveShaper(Box::new(shaper)));
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
         return Ok(dsp::Processor::Analyser);

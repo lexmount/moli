@@ -102,7 +102,9 @@
   await check('active channel routing still rejects unsupported downstream nodes', async () => {
     const context = new OfflineAudioContext(1, 32, 8000);
     const source = bufferSource(context, [1]), merger = context.createChannelMerger(1);
-    const filter = new WaveShaperNode(context, {curve: [-1, 0, 0.5]}), analyser = context.createAnalyser();
+    const impulse = context.createBuffer(1, 2, context.sampleRate);
+    impulse.getChannelData(0).set([1, 0.5]);
+    const filter = new ConvolverNode(context, {buffer: impulse}), analyser = context.createAnalyser();
     source.connect(merger).connect(filter).connect(analyser).connect(context.destination);
     source.start();
     let error; try { await context.startRendering(); } catch (value) { error = value; }
