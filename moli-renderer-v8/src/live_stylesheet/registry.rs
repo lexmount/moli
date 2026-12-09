@@ -489,8 +489,8 @@ impl LiveStylesheetRegistry {
                 } else if request.url.scheme() == "data" {
                     *data_expansions = data_expansions.saturating_add(1);
                     let environment_encoding = request.import_options.as_ref().and_then(
-                    crate::stylesheet_blocking::StylesheetFetchOptions::environment_encoding,
-                );
+                        crate::stylesheet_blocking::StylesheetFetchOptions::environment_encoding,
+                    );
                     let decoded = (*data_expansions <= MAX_DATA_STYLESHEET_IMPORT_EXPANSIONS)
                         .then(|| decode_data_stylesheet(&request.url, environment_encoding))
                         .flatten();
@@ -512,7 +512,6 @@ impl LiveStylesheetRegistry {
                                     document_referrer_policy.map(str::to_owned),
                                 )
                                 .with_environment_encoding(Some(encoding.to_owned())),
-                                ),
                             ),
                         },
                         None => LiveStylesheetImportResponse {
@@ -533,6 +532,7 @@ impl LiveStylesheetRegistry {
                         parsed_stylesheet: None,
                         successful: false,
                         origin_clean: false,
+                        import_options: None,
                     })
                 };
                 all_successful &= response.successful;

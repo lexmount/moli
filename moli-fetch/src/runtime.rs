@@ -39,7 +39,7 @@ use crate::{
         CachedStreamingResponseLookup, RawStreamingResponseCollector, RequestHttpVersion,
         RequestTransferMetrics, ResponseCollector, StreamingCachePlan, StreamingHtmlResponseStart,
         StreamingResponseCollector, cached_streaming_response_body_exceeds_response_limit,
-        cached_streaming_response_needs_validation, configure_easy, cookie_access_report_for_request, cookie_header_from_report, finalized_request_headers, finish_streaming_cached_response, load_cached_streaming_response_lookup, log_request_completion, merge_cached_not_modified_streaming_response_lookup, next_followed_redirect_url_from_parts, outgoing_request_headers_for_url, remove_cached_response, request_cache_policy_for_url, request_sends_body, response_headers_forbid_cache_storage, transfer_metrics_from_easy,
+        cached_streaming_response_needs_validation, configure_http_easy, cookie_access_report_for_request, cookie_header_from_report, finalized_request_headers, finish_streaming_cached_response, load_cached_streaming_response_lookup, log_request_completion, merge_cached_not_modified_streaming_response_lookup, next_followed_redirect_url_from_parts, outgoing_request_headers_for_url, remove_cached_response, request_cache_policy_for_url, request_sends_body, response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
     },
     cancellation::ResponseProgress,
@@ -846,7 +846,7 @@ impl RuntimeOwner {
             Ok(route) => route,
             Err(error) => return Err((job.response_tx, error)),
         };
-        let outgoing_headers = match configure_easy(
+        let outgoing_headers = match configure_http_easy(
             &mut easy,
             &self.config,
             &connection,
@@ -1053,7 +1053,7 @@ impl RuntimeOwner {
             Ok(route) => route,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
-        let outgoing_headers = match configure_easy(
+        let outgoing_headers = match configure_http_easy(
             &mut easy,
             &self.config,
             &connection,
@@ -1285,7 +1285,7 @@ impl RuntimeOwner {
             Ok(route) => route,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
-        let outgoing_headers = match configure_easy(
+        let outgoing_headers = match configure_http_easy(
             &mut easy,
             &self.config,
             &connection,
@@ -2600,7 +2600,7 @@ impl FetchHopClock {
         request
             .redirect_chain
             .iter()
-            .filter(|redirect| redirect.source != crate::RedirectSource::Internal)
+            .filter(|redirect| !redirect.source.is_internal())
             .count()
     }
 
@@ -4809,7 +4809,7 @@ mod tests {
 
         config.set_http_proxy(Some(String::new()));
         let connection = resolve_http_connection(&config, &request.url).unwrap();
-        configure_easy(
+        configure_http_easy(
             &mut easy,
             &config,
             &connection,

@@ -110,7 +110,8 @@ use stylesheet_runtime::{ConnectedLinkReadinessFetchOptions, ConnectedLoadParame
 pub(crate) use stylesheet_runtime::{
     ConnectedLoadCompletion, ConnectedLoadOperation, LinkedStylesheetImportGraphCompletion,
     LiveStylesheetImportLoadCompletion, StylesheetImportCompletionAuthority,
-    fetch_complete_stylesheet_import_graph, live_stylesheet_import_responses, stylesheet_import_options,
+    fetch_complete_stylesheet_import_graph, live_stylesheet_import_responses,
+    stylesheet_import_options,
 };
 pub(crate) use stylesheet_runtime::{
     ConnectedStyleEventElementKind, ConnectedStyleLoadEventAdmission, ConnectedStyleLoadEventPlan,

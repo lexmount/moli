@@ -1226,16 +1226,16 @@ impl DocumentRuntime {
         if let Some(disposition) = stylesheet_link_disposition(&self.dom_host, node_id) {
             let load_event_binding =
                 Self::load_event_binding_for_connected_admission(event_admission);
-            let defer_data_response = defers_data_stylesheet_response(from_dom_api, &disposition);
+            let stylesheet_fetcher = self.stylesheet_fetcher_for_owner(handle, host_ptr);
+            let defer_data_response = stylesheet_fetcher.child_task_producer().is_none()
+                && defers_data_stylesheet_response(from_dom_api, &disposition);
             let script_created = self
                 .dom_host
                 .node(handle)
                 .is_some_and(|node| !node.flags().parser_created());
-            let mut stylesheet_fetcher = self
-                .stylesheet_fetcher_for_owner(handle, host_ptr)
-                .with_data_url_poll_on_admission(
-                    script_created && !host_ptr.is_null() && !defer_data_response,
-                );
+            let mut stylesheet_fetcher = stylesheet_fetcher.with_data_url_poll_on_admission(
+                script_created && !host_ptr.is_null() && !defer_data_response,
+            );
             if let Some(policy) = document_referrer_policy.as_ref() {
                 stylesheet_fetcher =
                     stylesheet_fetcher.with_document_referrer_policy(Some(policy.clone()));
@@ -1256,11 +1256,9 @@ impl DocumentRuntime {
                 node_id,
                 document_url.clone(),
                 disposition.url().clone(),
-                options
-                    .clone()
-                    .with_quirks_mode_mime_compatibility(
-                        stylesheet_fetcher.quirks_mode() == style::context::QuirksMode::Quirks,
-                    ),
+                options.clone().with_quirks_mode_mime_compatibility(
+                    stylesheet_fetcher.quirks_mode() == style::context::QuirksMode::Quirks,
+                ),
             );
             // A response settled during insertion has no Networking terminal
             // to deliver its request-time CSP reports.
@@ -1837,7 +1835,11 @@ impl DocumentRuntime {
             .owner_document_handle(handle)
             .and_then(|document| self.dom_host.document_character_set_for_handle(document))
             .map(str::to_owned);
-        let urls = match super::import_graph::stylesheet_import_readiness(check_csp, urls, environment.as_deref()) {
+        let urls = match super::import_graph::stylesheet_import_readiness(
+            check_csp,
+            urls,
+            environment.as_deref(),
+        ) {
             ConnectedStyleImportReadiness::Ready(mut successful) => {
                 if had_pending_imports && !host_ptr.is_null() {
                     for root in &roots {
@@ -1883,7 +1885,10 @@ impl DocumentRuntime {
                         context.document_url(),
                         node_id,
                         urls,
-                        moli_stylesheet_blocking::style_element_render_blocking(&self.dom_host, handle),
+                        moli_stylesheet_blocking::style_element_render_blocking(
+                            &self.dom_host,
+                            handle,
+                        ),
                     )
             });
         let blocking_operation = Some(operation);
@@ -2362,7 +2367,7 @@ impl DocumentRuntime {
             self.unblock_rendering_on(load.owner());
             if !host_ptr.is_null()
                 && document_owner.is_some_and(|owner| {
-                    unsafe { &*host_ptr }.connected_style_document_owner_is_current(owner)
+                    unsafe { &*host_ptr }.document_task_owner_is_current(owner)
                 })
             {
                 self.request_parser_if_stylesheet_blockers_released(had_pending_blocker);

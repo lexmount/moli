@@ -1,5 +1,4 @@
 use super::*;
-use crate::stylesheet_blocking::StylesheetFetcher;
 
 #[derive(Debug)]
 pub(crate) struct LinkedStylesheetImportGraphCompletion {

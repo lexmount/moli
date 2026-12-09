@@ -1812,7 +1812,7 @@ fn child_document_load_outcome_from_response(
     // Reuse Fetch's redirect state machine so a later permissive policy cannot
     // restore a referrer already omitted or reduced on an earlier hop.
     for redirect in &head.redirect_chain {
-        if redirect.source != moli_fetch::RedirectSource::Internal {
+        if !redirect.source.is_internal() {
             request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
         }
     }
@@ -1861,7 +1861,7 @@ fn child_document_load_outcome_from_response(
         resource_timing_redirected: head
             .redirect_chain
             .iter()
-            .any(|hop| hop.source != moli_fetch::RedirectSource::Internal),
+            .any(|hop| !hop.source.is_internal()),
         resource_timing_protocol: head
             .negotiated_http_version
             .filter(|_| head.cache_state != moli_fetch::ResponseCacheState::Local),
