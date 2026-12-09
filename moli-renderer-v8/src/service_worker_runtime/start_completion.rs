@@ -21,7 +21,7 @@ use super::{
     host::SharedRendererServiceWorkerHost,
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     run_owner::ServiceWorkerRunOwner,
-    script_loading::{ServiceWorkerScriptResource, ServiceWorkerScriptUpdateCheckCompletion},
+    script_loading::ServiceWorkerScriptUpdateCheckCompletion,
     state::WeakServiceWorkerRuntimeService,
     version::{
         ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout, ServiceWorkerVersionStartFailure,
@@ -38,7 +38,7 @@ enum ServiceWorkerRuntimeCompletionKind {
     VersionStartCompleted {
         owner: ServiceWorkerRunOwner,
         final_script_url: String,
-        script_resource: ServiceWorkerScriptResource,
+        script_resource: WorkerScriptResource,
         fetch_handler_type: ServiceWorkerFetchHandlerType,
     },
     VersionStartFailed {
@@ -177,7 +177,7 @@ impl ServiceWorkerRuntimeCompletion {
         runtime_service: WeakServiceWorkerRuntimeService,
         owner: ServiceWorkerRunOwner,
         final_script_url: String,
-        script_resource: ServiceWorkerScriptResource,
+        script_resource: WorkerScriptResource,
         fetch_handler_type: ServiceWorkerFetchHandlerType,
     ) -> Self {
         Self {

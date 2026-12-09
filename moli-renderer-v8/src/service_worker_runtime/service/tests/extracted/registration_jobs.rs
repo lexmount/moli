@@ -1123,7 +1123,7 @@ fn queued_register_does_not_coalesce_different_update_via_cache() {
 }
 #[test]
 fn stored_registration_resources_use_serialized_storage_key() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -2460,7 +2460,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
     );
     let host = new_running_test_host_with_handle(version_id, &run, handle);
     let initial_resource = test_script_resource(&script_url);
-    let initial_sha = initial_resource.body_sha256.clone();
+    let initial_sha = initial_resource.metadata.body_sha256.clone();
     {
         let mut state = service.inner.state.lock();
         let version = state
@@ -2529,7 +2529,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
     // Completing restart with a different loaded script resource must not overwrite the
     // already-installed version's stored main_script_resource or make the in-flight check stale.
     let mut different_resource = test_script_resource(&script_url);
-    different_resource.body_sha256 = "different-restart-body-sha256".to_owned();
+    different_resource.metadata.body_sha256 = "different-restart-body-sha256".to_owned();
     service.finish_worker_start_completed_with_script_resource(
         version_id,
         run.clone(),
@@ -2545,7 +2545,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
             .versions
             .get(&version_id)
             .and_then(|version| version.main_script_resource.as_ref())
-            .map(|resource| resource.body_sha256.as_str()),
+            .map(|resource| resource.metadata.body_sha256.as_str()),
         Some(initial_sha.as_str())
     );
 

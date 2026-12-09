@@ -29,7 +29,7 @@ use super::RendererBrowserContextRuntime;
 /// amount of browser-context state that must exist before first use.
 pub(super) struct LazyServiceWorkerRuntime {
     state: Mutex<LazyServiceWorkerRuntimeState>,
-    resource_store: crate::SharedServiceWorkerResourceStore,
+    resource_store: crate::ServiceWorkerResourceStore,
     restored_worker_context_runtime: super::RendererWorkerContextRuntime,
     browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     client_id_allocator: crate::service_worker_runtime::ServiceWorkerClientIdAllocator,
@@ -70,7 +70,7 @@ impl std::fmt::Debug for LazyServiceWorkerRuntime {
 
 impl LazyServiceWorkerRuntime {
     pub(super) fn new(
-        resource_store: crate::SharedServiceWorkerResourceStore,
+        resource_store: crate::ServiceWorkerResourceStore,
         restored_worker_context_runtime: super::RendererWorkerContextRuntime,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
         browser_context_runtime_id: crate::runtime::RendererBrowserContextRuntimeId,

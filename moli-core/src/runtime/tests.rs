@@ -686,6 +686,60 @@ async fn fetch_allow_http_error_materializes_error_status_pages() -> Result<()> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn installed_service_worker_reopens_with_saved_scripts() -> Result<()> {
+    let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
+    let profile = TempProfileDir::new("installed-service-worker-scripts");
+    let mut config = AppConfig::default();
+    config.set_profile_dir(Some(profile.path.clone()));
+    {
+        let browser = Browser::new(config.clone())?;
+        let mut page = browser
+            .fetch(&format!("{base_url}/installed/register.html"))
+            .await?;
+        browser
+            .wait_for_script_truthy(
+                &mut page,
+                "globalThis.registrationResult !== 'pending'",
+                Duration::from_secs(5),
+            )
+            .await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("globalThis.registrationResult")
+                .await?["value"],
+            "ready",
+        );
+    }
+
+    let browser = Browser::new(config)?;
+    let mut page = browser
+        .fetch(&format!("{base_url}/installed/probe.html"))
+        .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("document.body.textContent")
+            .await?["value"],
+        "saved:NetworkError",
+    );
+    let requests = requests.lock().await;
+    for path in ["/installed/worker.js", "/installed/dep.js"] {
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request_path(request).as_deref() == Some(path))
+                .count(),
+            1,
+            "{path} should only be downloaded at installation"
+        );
+    }
+    assert!(
+        !requests
+            .iter()
+            .any(|request| { request_path(request).as_deref() == Some("/installed/late.js") })
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn browser_fetch_main_resource_navigation_uses_service_worker_response() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
     let browser = Browser::new(AppConfig::default())?;
@@ -6331,6 +6385,37 @@ async fn read_http_request_head(stream: &mut tokio::net::TcpStream) -> Result<St
 
 fn main_resource_service_worker_response(path: &str) -> (&'static str, &'static str, &'static str) {
     match path {
+        "/installed/register.html" => (
+            "200 OK",
+            "text/html",
+            r#"<!doctype html><script>
+globalThis.registrationResult = "pending";
+navigator.serviceWorker.register("worker.js")
+  .then(() => navigator.serviceWorker.ready)
+  .then(async ({active}) => {
+    if (active.state !== "activated") {
+      await new Promise(resolve => active.addEventListener("statechange", resolve, {once: true}));
+    }
+    globalThis.registrationResult = "ready";
+  })
+  .catch(error => { globalThis.registrationResult = String(error); });
+</script>"#,
+        ),
+        "/installed/worker.js" => (
+            "200 OK",
+            "text/javascript",
+            r#"importScripts("./dep.js");
+self.addEventListener("fetch", event => {
+  if (!event.request.url.endsWith("/probe.html")) return;
+  let result = "loaded";
+  try { importScripts("./late.js"); } catch (error) { result = error.name; }
+  event.respondWith(new Response(self.saved + ":" + result, {
+    headers: {"Content-Type": "text/html"}
+  }));
+});"#,
+        ),
+        "/installed/dep.js" => ("200 OK", "text/javascript", "self.saved = 'saved';"),
+        "/installed/late.js" => ("200 OK", "text/javascript", "self.late = true;"),
         "/app/register.html" => (
             "200 OK",
             "text/html",

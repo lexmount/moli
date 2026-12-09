@@ -682,7 +682,7 @@ impl NavigationEngine {
         );
         let browser_context_owner =
             RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-                moli_renderer_v8::new_shared_service_worker_resource_store(),
+                moli_renderer_v8::ServiceWorkerResourceStore::default(),
                 resource_runtime,
                 config.debugger_enabled(),
             );

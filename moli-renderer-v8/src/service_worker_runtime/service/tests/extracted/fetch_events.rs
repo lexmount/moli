@@ -521,6 +521,11 @@ fn navigation_preload_state_survives_initial_activation() {
         Err(ServiceWorkerNavigationPreloadStateError::InvalidState),
         "an installed worker that has not started activation is still inactive"
     );
+    assert!(
+        service
+            .store_registration_resources_for_test(registration_id, version_id)
+            .expect("install must persist the waiting version before activation")
+    );
     {
         let mut state = service.inner.state.lock();
         let version = state.versions.get_mut(&version_id).unwrap();
@@ -564,6 +569,10 @@ fn navigation_preload_state_survives_initial_activation() {
         .find(|registration| registration.scope_url == scope_url)
         .expect("activation must persist the navigation preload state");
     assert_eq!(stored.navigation_preload_state, expected);
+    assert_eq!(
+        stored.lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Activated
+    );
 }
 
 #[test]
@@ -987,7 +996,7 @@ fn same_options_register_aborts_pending_unregistration_fast_path() {
 }
 #[test]
 fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),

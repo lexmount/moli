@@ -250,7 +250,7 @@ pub(super) fn fetch_worker_import_source_blocking(
         response_time_ms,
     );
     if retain_install_source {
-        resource.install_body = Some(body_bytes.into());
+        resource.stage_body(body_bytes.into());
     }
     Ok(WorkerImportScriptSource {
         final_url: head.final_url,

@@ -2,7 +2,6 @@ use crate::content_security_policy::ContentSecurityPolicy;
 
 use std::time::Instant;
 
-use moli_crypto::sha256_hex;
 use moli_fetch::{
     FetchCancelHandle, Request, RequestCacheMode, RequestCredentialsMode, ResponseHead,
     ScriptFetchRequestMetadata,
@@ -11,7 +10,7 @@ use url::Url;
 
 use crate::content_security_policy::ContentSecurityPolicyReportingEndpoints;
 use crate::network::ResourceRequestClient;
-use crate::worker::WorkerScriptResourceKind;
+use crate::worker::{WorkerScriptResource, WorkerScriptResourceKind};
 
 use super::{
     jobs::ServiceWorkerLaunchParams,
@@ -45,49 +44,19 @@ impl ServiceWorkerScriptLoadParams {
 pub(super) struct ServiceWorkerScriptUpdateCheckParams {
     pub(super) main_script: ServiceWorkerScriptLoadParams,
     pub(super) newest_main_body_sha256: String,
-    pub(super) imported_scripts: Vec<ServiceWorkerScriptResource>,
+    pub(super) imported_scripts: Vec<WorkerScriptResource>,
     pub(super) imported_script_cache_mode: RequestCacheMode,
     pub(super) skip_script_comparison: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ServiceWorkerScriptResource {
-    pub(super) request_url: Url,
-    pub(super) final_url: Url,
-    pub(super) kind: WorkerScriptResourceKind,
-    pub(super) status: u16,
-    pub(super) headers: Vec<(String, Vec<u8>)>,
-    pub(super) body_len: usize,
-    pub(super) body_sha256: String,
-    pub(super) response_time_ms: u64,
-    pub(super) mime_type: Option<String>,
-    pub(super) install_body: Option<std::sync::Arc<parking_lot::Mutex<Option<bytes::Bytes>>>>,
-}
-
-impl PartialEq for ServiceWorkerScriptResource {
-    fn eq(&self, other: &Self) -> bool {
-        self.request_url == other.request_url
-            && self.final_url == other.final_url
-            && self.kind == other.kind
-            && self.status == other.status
-            && self.headers == other.headers
-            && self.body_len == other.body_len
-            && self.body_sha256 == other.body_sha256
-            && self.response_time_ms == other.response_time_ms
-            && self.mime_type == other.mime_type
-    }
-}
-
-impl Eq for ServiceWorkerScriptResource {}
-
-impl ServiceWorkerScriptResource {
+impl WorkerScriptResource {
     pub(crate) fn into_installed_response(self, bytes: bytes::Bytes) -> moli_fetch::Response {
         let head = ResponseHead {
-            redirected: self.request_url != self.final_url,
-            final_url: self.final_url,
-            status: self.status,
+            redirected: self.metadata.request_url != self.metadata.final_url,
+            final_url: self.metadata.final_url,
+            status: self.metadata.status,
             status_text: None,
-            headers: self.headers,
+            headers: self.metadata.headers,
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             redirect_chain: Vec::new(),
@@ -97,65 +66,10 @@ impl ServiceWorkerScriptResource {
         };
         moli_fetch::Response::from_head_and_lossy_body_bytes(head, bytes.into())
     }
-
-    pub(super) fn stage_body(&mut self, body: bytes::Bytes) {
-        self.install_body = Some(std::sync::Arc::new(parking_lot::Mutex::new(Some(body))));
-    }
-
-    pub(super) fn staged_body(&self) -> Option<bytes::Bytes> {
-        self.install_body.as_ref()?.lock().clone()
-    }
-
-    pub(super) fn release_staged_body(&self) {
-        if let Some(body) = &self.install_body {
-            body.lock().take();
-        }
-    }
-
-    fn from_response_parts(
-        request_url: Url,
-        head: &ResponseHead,
-        body_bytes: &[u8],
-        response_time_ms: u64,
-    ) -> Self {
-        let body_sha256 = sha256_hex(body_bytes);
-        let mime_type = moli_web_mime::response_header_value(&head.headers, "content-type");
-        Self {
-            request_url,
-            final_url: head.final_url.clone(),
-            kind: WorkerScriptResourceKind::JavaScript,
-            status: head.status,
-            headers: head.headers.clone(),
-            body_len: body_bytes.len(),
-            body_sha256,
-            response_time_ms,
-            mime_type,
-            install_body: None,
-        }
-    }
-
-    pub(super) fn from_worker_script_resource(
-        resource: crate::worker::WorkerScriptResource,
-    ) -> Self {
-        Self {
-            request_url: resource.request_url,
-            final_url: resource.final_url,
-            kind: resource.kind,
-            status: resource.status,
-            headers: resource.headers,
-            body_len: resource.body_len,
-            body_sha256: resource.body_sha256,
-            response_time_ms: resource.response_time_ms,
-            mime_type: resource.mime_type,
-            install_body: resource
-                .install_body
-                .map(|body| std::sync::Arc::new(parking_lot::Mutex::new(Some(body)))),
-        }
-    }
 }
 
 pub(super) struct LoadedServiceWorkerScript {
-    pub(super) resource: ServiceWorkerScriptResource,
+    pub(super) resource: WorkerScriptResource,
     pub(super) source: String,
     pub(super) response_referrer_policy: Option<String>,
     pub(super) response_content_security_policies: Vec<ContentSecurityPolicy>,
@@ -286,7 +200,7 @@ pub(super) fn load_service_worker_script_source_for_params(
         service_worker_allowed_header.as_deref(),
     )?;
     let (head, body, body_bytes) = response.into_parts();
-    let mut resource = ServiceWorkerScriptResource::from_response_parts(
+    let mut resource = WorkerScriptResource::from_response_parts(
         request_url,
         &head,
         &body_bytes,
@@ -294,34 +208,31 @@ pub(super) fn load_service_worker_script_source_for_params(
     );
     let mut final_url = head.final_url;
     final_url.set_fragment(params.script_url.fragment());
-    resource.final_url = final_url;
+    resource.metadata.final_url = final_url;
     resource.stage_body(body_bytes.into());
     Ok(loaded_script(resource, body))
 }
 
 pub(super) fn loaded_installed_script(
-    resource: ServiceWorkerScriptResource,
+    resource: WorkerScriptResource,
     bytes: bytes::Bytes,
 ) -> LoadedServiceWorkerScript {
     loaded_script(resource, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn loaded_script(
-    resource: ServiceWorkerScriptResource,
-    source: String,
-) -> LoadedServiceWorkerScript {
+fn loaded_script(resource: WorkerScriptResource, source: String) -> LoadedServiceWorkerScript {
     let response_referrer_policy =
-        crate::referrer_policy::response_referrer_policy_from_headers(&resource.headers);
+        crate::referrer_policy::response_referrer_policy_from_headers(&resource.metadata.headers);
     let response_content_security_policies =
-        crate::content_security_policy::content_security_policy_headers(&resource.headers);
+        crate::content_security_policy::content_security_policy_headers(&resource.metadata.headers);
     let response_content_security_report_only_policies =
         crate::content_security_policy::content_security_policy_report_only_headers(
-            &resource.headers,
+            &resource.metadata.headers,
         );
     let response_content_security_reporting_endpoints =
         crate::content_security_policy::content_security_policy_reporting_endpoints_from_headers(
-            &resource.headers,
-            &resource.final_url,
+            &resource.metadata.headers,
+            &resource.metadata.final_url,
         );
     LoadedServiceWorkerScript {
         resource,
@@ -344,7 +255,7 @@ pub(super) fn load_service_worker_script_update_check(
             change: ServiceWorkerScriptUpdateCheckChange::ScriptComparisonSkipped,
         });
     }
-    if main_script.resource.body_sha256 != params.newest_main_body_sha256 {
+    if main_script.resource.metadata.body_sha256 != params.newest_main_body_sha256 {
         return Ok(ServiceWorkerScriptUpdateCheckResult {
             main_script,
             change: ServiceWorkerScriptUpdateCheckChange::MainScriptDifferent,
@@ -354,24 +265,27 @@ pub(super) fn load_service_worker_script_update_check(
     for imported_script in &params.imported_scripts {
         let result = load_imported_script_resource_for_update_check(
             request_client,
-            &imported_script.request_url,
-            &main_script.resource.final_url,
+            &imported_script.metadata.request_url,
+            &main_script.resource.metadata.final_url,
             params.imported_script_cache_mode,
-            imported_script.kind,
+            imported_script.metadata.kind,
         );
         match result {
-            Ok(updated_resource) if updated_resource.body_sha256 != imported_script.body_sha256 => {
+            Ok(updated_resource)
+                if updated_resource.metadata.body_sha256
+                    != imported_script.metadata.body_sha256 =>
+            {
                 return Ok(ServiceWorkerScriptUpdateCheckResult {
                     main_script,
                     change: ServiceWorkerScriptUpdateCheckChange::ImportedScriptDifferent {
-                        script_url: imported_script.request_url.clone(),
+                        script_url: imported_script.metadata.request_url.clone(),
                     },
                 });
             }
             Ok(_) => {}
             Err(message) => {
                 tracing::debug!(
-                    script_url = %imported_script.request_url,
+                    script_url = %imported_script.metadata.request_url,
                     error = %message,
                     "ignored service worker imported script update check failure"
                 );
@@ -390,7 +304,7 @@ fn load_imported_script_resource_for_update_check(
     initiator_url: &Url,
     cache_mode: RequestCacheMode,
     kind: WorkerScriptResourceKind,
-) -> Result<ServiceWorkerScriptResource, String> {
+) -> Result<WorkerScriptResource, String> {
     let mut request_url_without_fragment = request_url.clone();
     request_url_without_fragment.set_fragment(None);
     let request = Request::new("GET", request_url_without_fragment.as_str(), None, vec![])
@@ -434,16 +348,16 @@ fn load_imported_script_resource_for_update_check(
         .map_err(|error| error.to_string())?;
     ensure_imported_script_resource_mime(kind, &response)?;
     let (head, body_bytes) = response.into_byte_parts();
-    let mut resource = ServiceWorkerScriptResource::from_response_parts(
+    let mut resource = WorkerScriptResource::from_response_parts(
         request_url_without_fragment,
         &head,
         &body_bytes,
         response_time_ms,
     );
-    resource.kind = kind;
+    resource.metadata.kind = kind;
     let mut final_url = head.final_url;
     final_url.set_fragment(request_url.fragment());
-    resource.final_url = final_url;
+    resource.metadata.final_url = final_url;
     Ok(resource)
 }
 
@@ -486,12 +400,11 @@ mod tests {
     use url::Url;
 
     use crate::network::ResourceRequestClient;
-    use crate::worker::WorkerScriptResourceKind;
+    use crate::worker::{WorkerScriptResource, WorkerScriptResourceKind};
 
     use super::{
-        ServiceWorkerScriptLoadParams, ServiceWorkerScriptResource,
-        ServiceWorkerScriptUpdateCheckChange, ServiceWorkerScriptUpdateCheckParams,
-        load_service_worker_script_update_check,
+        ServiceWorkerScriptLoadParams, ServiceWorkerScriptUpdateCheckChange,
+        ServiceWorkerScriptUpdateCheckParams, load_service_worker_script_update_check,
     };
 
     #[test]
@@ -512,19 +425,22 @@ mod tests {
         };
 
         let resource =
-            ServiceWorkerScriptResource::from_response_parts(request_url.clone(), &head, b"abc", 7);
+            WorkerScriptResource::from_response_parts(request_url.clone(), &head, b"abc", 7);
 
-        assert_eq!(resource.request_url, request_url);
-        assert_eq!(resource.final_url, head.final_url);
-        assert_eq!(resource.status, 200);
-        assert_eq!(resource.body_len, 3);
-        assert_eq!(resource.kind, WorkerScriptResourceKind::JavaScript);
+        assert_eq!(resource.metadata.request_url, request_url);
+        assert_eq!(resource.metadata.final_url, head.final_url);
+        assert_eq!(resource.metadata.status, 200);
+        assert_eq!(resource.metadata.body_len, 3);
+        assert_eq!(resource.metadata.kind, WorkerScriptResourceKind::JavaScript);
         assert_eq!(
-            resource.body_sha256,
+            resource.metadata.body_sha256,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        assert_eq!(resource.response_time_ms, 7);
-        assert_eq!(resource.mime_type.as_deref(), Some("text/javascript"));
+        assert_eq!(resource.metadata.response_time_ms, 7);
+        assert_eq!(
+            resource.metadata.mime_type.as_deref(),
+            Some("text/javascript")
+        );
     }
 
     #[test]
@@ -566,7 +482,7 @@ mod tests {
             })
             .expect("update check should load main script");
 
-        assert_eq!(result.main_script.resource.request_url, script_url);
+        assert_eq!(result.main_script.resource.metadata.request_url, script_url);
         assert_eq!(
             result.change,
             ServiceWorkerScriptUpdateCheckChange::ImportedScriptDifferent {
@@ -607,7 +523,7 @@ mod tests {
             })
             .expect("update check should load main script");
 
-        assert_eq!(result.main_script.resource.request_url, script_url);
+        assert_eq!(result.main_script.resource.metadata.request_url, script_url);
         assert_eq!(
             result.change,
             ServiceWorkerScriptUpdateCheckChange::ScriptComparisonSkipped
@@ -877,7 +793,7 @@ mod tests {
         server.join().expect("script response server should finish");
     }
 
-    fn script_resource_with_body(script_url: &Url, body: &[u8]) -> ServiceWorkerScriptResource {
+    fn script_resource_with_body(script_url: &Url, body: &[u8]) -> WorkerScriptResource {
         script_resource_with_body_mime_and_kind(
             script_url,
             body,
@@ -891,7 +807,7 @@ mod tests {
         body: &[u8],
         mime_type: &str,
         kind: WorkerScriptResourceKind,
-    ) -> ServiceWorkerScriptResource {
+    ) -> WorkerScriptResource {
         let head = ResponseHead {
             status_text: None,
             final_url: script_url.clone(),
@@ -906,8 +822,8 @@ mod tests {
             negotiated_http_version: None,
         };
         let mut resource =
-            ServiceWorkerScriptResource::from_response_parts(script_url.clone(), &head, body, 0);
-        resource.kind = kind;
+            WorkerScriptResource::from_response_parts(script_url.clone(), &head, body, 0);
+        resource.metadata.kind = kind;
         resource
     }
 

@@ -383,26 +383,45 @@ impl WorkerErrorReport {
     }
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct WorkerScriptResource {
+#[derive(Debug, Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkerScriptMetadata {
     pub(crate) request_url: Url,
     pub(crate) final_url: Url,
     pub(crate) kind: WorkerScriptResourceKind,
     pub(crate) status: u16,
+    #[serde(deserialize_with = "moli_fetch::deserialize_headers")]
     pub(crate) headers: Vec<(String, Vec<u8>)>,
     pub(crate) body_len: usize,
     pub(crate) body_sha256: String,
     pub(crate) response_time_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mime_type: Option<String>,
-    pub(crate) install_body: Option<bytes::Bytes>,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone)]
+pub(crate) struct WorkerScriptResource {
+    pub(crate) metadata: WorkerScriptMetadata,
+    install_body: Option<Arc<Mutex<Option<bytes::Bytes>>>>,
+}
+
+impl PartialEq for WorkerScriptResource {
+    fn eq(&self, other: &Self) -> bool {
+        self.metadata == other.metadata
+    }
+}
+
+impl Eq for WorkerScriptResource {}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum WorkerScriptResourceKind {
+    #[serde(rename = "javascript")]
     JavaScript,
     CssModule,
     JsonModule,
     TextModule,
+    #[serde(rename = "webassembly-module")]
     WebAssemblyModule,
 }
 
@@ -419,6 +438,13 @@ impl WorkerScriptResourceKind {
 }
 
 impl WorkerScriptResource {
+    pub(crate) fn new(metadata: WorkerScriptMetadata) -> Self {
+        Self {
+            metadata,
+            install_body: None,
+        }
+    }
+
     pub(crate) fn from_response_parts(
         request_url: Url,
         head: &ResponseHead,
@@ -427,7 +453,7 @@ impl WorkerScriptResource {
     ) -> Self {
         let body_sha256 = sha256_hex(body_bytes);
         let mime_type = moli_web_mime::response_header_value(&head.headers, "content-type");
-        Self {
+        Self::new(WorkerScriptMetadata {
             request_url,
             final_url: head.final_url.clone(),
             kind: WorkerScriptResourceKind::JavaScript,
@@ -437,13 +463,26 @@ impl WorkerScriptResource {
             body_sha256,
             response_time_ms,
             mime_type,
-            install_body: None,
-        }
+        })
     }
 
     pub(crate) fn with_kind(mut self, kind: WorkerScriptResourceKind) -> Self {
-        self.kind = kind;
+        self.metadata.kind = kind;
         self
+    }
+
+    pub(crate) fn stage_body(&mut self, body: bytes::Bytes) {
+        self.install_body = Some(Arc::new(Mutex::new(Some(body))));
+    }
+
+    pub(crate) fn staged_body(&self) -> Option<bytes::Bytes> {
+        self.install_body.as_ref()?.lock().clone()
+    }
+
+    pub(crate) fn release_staged_body(&self) {
+        if let Some(body) = &self.install_body {
+            body.lock().take();
+        }
     }
 }
 

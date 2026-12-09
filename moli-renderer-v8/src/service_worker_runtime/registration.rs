@@ -10,7 +10,8 @@ use super::{
 
 pub(crate) const DEFAULT_NAVIGATION_PRELOAD_HEADER_VALUE: &str = "true";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ServiceWorkerNavigationPreloadState {
     pub(crate) enabled: bool,
     pub(crate) header_value: String,

@@ -93,13 +93,13 @@ impl ServiceWorkerRuntimeService {
                 .imported_script_resources
                 .values()
                 .map(|resource| ServiceWorkerScriptResourceDiagnostics {
-                    request_url: resource.request_url.to_string(),
-                    final_url: resource.final_url.to_string(),
-                    kind: resource.kind.as_str(),
-                    status: resource.status,
-                    body_len: resource.body_len,
-                    body_sha256: resource.body_sha256.clone(),
-                    mime_type: resource.mime_type.clone(),
+                    request_url: resource.metadata.request_url.to_string(),
+                    final_url: resource.metadata.final_url.to_string(),
+                    kind: resource.metadata.kind.as_str(),
+                    status: resource.metadata.status,
+                    body_len: resource.metadata.body_len,
+                    body_sha256: resource.metadata.body_sha256.clone(),
+                    mime_type: resource.metadata.mime_type.clone(),
                 })
                 .collect::<Vec<_>>();
             diagnostics.versions.push(ServiceWorkerVersionDiagnostics {
@@ -110,19 +110,19 @@ impl ServiceWorkerRuntimeService {
                 main_script_status: version
                     .main_script_resource
                     .as_ref()
-                    .map(|resource| resource.status),
+                    .map(|resource| resource.metadata.status),
                 main_script_body_len: version
                     .main_script_resource
                     .as_ref()
-                    .map(|resource| resource.body_len),
+                    .map(|resource| resource.metadata.body_len),
                 main_script_body_sha256: version
                     .main_script_resource
                     .as_ref()
-                    .map(|resource| resource.body_sha256.clone()),
+                    .map(|resource| resource.metadata.body_sha256.clone()),
                 main_script_mime_type: version
                     .main_script_resource
                     .as_ref()
-                    .and_then(|resource| resource.mime_type.clone()),
+                    .and_then(|resource| resource.metadata.mime_type.clone()),
                 imported_script_count: imported_scripts.len(),
                 imported_scripts,
                 script_kind: version.script_kind,

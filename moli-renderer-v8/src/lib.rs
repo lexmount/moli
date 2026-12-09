@@ -379,8 +379,8 @@ pub use runtime::{
     RendererViewportWheelPhase,
 };
 pub use service_worker_runtime::{
-    SharedServiceWorkerResourceStore, new_shared_json_service_worker_resource_store,
-    new_shared_service_worker_resource_store, new_shared_sqlite_service_worker_resource_store,
+    ServiceWorkerResourceStore, SharedServiceWorkerResourceStore,
+    new_shared_json_service_worker_resource_store, new_shared_service_worker_resource_store,
 };
 pub use shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;
 #[cfg(any(test, feature = "devtools"))]

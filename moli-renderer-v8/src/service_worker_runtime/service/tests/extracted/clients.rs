@@ -2505,7 +2505,7 @@ fn registration_lookup_uses_client_url_and_omits_pending_unregistration() {
 }
 #[test]
 fn resource_store_restores_registration_for_matching_client() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -2572,13 +2572,13 @@ fn resource_store_restores_registration_for_matching_client() {
 }
 #[test]
 fn on_demand_restore_filters_client_observation_by_storage_key() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let scope_url = url("https://example.test/app/");
     let document_url = url("https://example.test/app/page.html");
     let script_url = url("https://example.test/app/worker.js");
     let wrong_script_url = url("https://example.test/app/wrong-worker.js");
     resource_store
-        .store_registration(ServiceWorkerStoredRegistration {
+        .store_installed_version(ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(1),
             storage_key: "https://other-top-level.example".to_string(),
             scope_url: scope_url.clone(),
@@ -2595,7 +2595,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
         })
         .expect("wrong-key registration should store");
     resource_store
-        .store_registration(ServiceWorkerStoredRegistration {
+        .store_installed_version(ServiceWorkerStoredRegistration {
             version_id: ServiceWorkerVersionId(2),
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&document_url),
             scope_url: scope_url.clone(),
@@ -2648,7 +2648,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
 }
 #[test]
 fn client_observation_uses_explicit_partitioned_storage_key() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let scope_url = url("https://cdn.example.test/app/");
     let document_url = url("https://cdn.example.test/app/page.html");
     let first_script_url = url("https://cdn.example.test/app/first-worker.js");
@@ -2672,7 +2672,7 @@ fn client_observation_uses_explicit_partitioned_storage_key() {
         (second_storage_key.clone(), second_script_url.clone(), 12),
     ] {
         resource_store
-            .store_registration(ServiceWorkerStoredRegistration {
+            .store_installed_version(ServiceWorkerStoredRegistration {
                 version_id: ServiceWorkerVersionId(check_time),
                 storage_key,
                 scope_url: scope_url.clone(),
