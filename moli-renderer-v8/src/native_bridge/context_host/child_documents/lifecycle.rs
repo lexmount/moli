@@ -1381,7 +1381,7 @@ impl PageScriptHost {
             .frame_owner_store
             .child_document_task_owner_is_current(handle, action.owner())
         {
-            crate::context_bootstrap::retire_offline_audio_contexts_in_current_realm(scope);
+            unsafe { &mut *host_ptr }.retire_web_audio_in_current_realm(scope);
             return;
         }
         dispatch_pagehide_for_runtime_owner(scope, window);
@@ -1404,7 +1404,7 @@ impl PageScriptHost {
                 false,
             );
         }
-        crate::context_bootstrap::retire_offline_audio_contexts_in_current_realm(scope);
+        unsafe { &mut *host_ptr }.retire_web_audio_in_current_realm(scope);
         let _ = unsafe { &mut *host_ptr }
             .frame_owner_store
             .finish_current_child_document_unload(action);

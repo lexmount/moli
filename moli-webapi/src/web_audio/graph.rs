@@ -652,7 +652,7 @@ pub fn render_offline<'s>(
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
     let buffer =
-        chunk_finished.then(|| buffer::rendered(scope, length, rate, render.take_channels()));
+        chunk_finished.then(|| buffer::from_pcm_bytes(scope, length, rate, render.take_channels()));
     let mut observations = Vec::new();
     let mut ended_buffers = HashMap::new();
     for (id, observation) in rendered {

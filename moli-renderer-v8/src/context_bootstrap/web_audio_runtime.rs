@@ -10,6 +10,7 @@ use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use moli_webapi::web_audio::*;
+pub(crate) mod decode;
 mod media_element_source;
 mod offline_context;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
@@ -176,6 +177,8 @@ struct BaseAudioContextPrototypeDeclaration {
         enumerable
     )]
     onstatechange: (),
+    #[webapi(method = "decodeAudioData", returns_promise, length = 1, callback = decode::decode_audio_data)]
+    decode_audio_data: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -204,6 +207,16 @@ struct OfflineAudioContextPrototypeDeclaration {
     resume: (),
     #[webapi(method, returns_promise, length = 0, callback = offline_context::close)]
     close: (),
+}
+
+fn active_audio_context_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    let realm = context.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let window = realm.global(scope);
+    navigation_window::runtime_window_document_is_fully_active(scope, window).then_some(realm)
 }
 
 pub(in crate::context_bootstrap) fn build_audio_context_constructor_template<'s>(
