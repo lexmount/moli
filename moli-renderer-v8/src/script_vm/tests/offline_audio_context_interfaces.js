@@ -33,8 +33,10 @@
         assert(value.length === 17 && value.destination.channelCount === 2 && reads === 1, 'three or more arguments select positional overload');
       });
       await check(label + '/dictionary type and required members', () => {
-        for (const value of [undefined, null, {}, 1, true, 'x', Symbol(), 1n, {length: 16}, {sampleRate: 48000}])
+        for (const value of [undefined, null, {}, 1, true, 'x', Symbol(), 1n, {length: 16}])
           assert(thrown(() => new C(value)) instanceof w.TypeError, 'dictionary and required fields');
+        for (const dictionary of [{sampleRate: 48000}, {length: null, sampleRate: 48000}])
+          assert(new C(dictionary).length === null, 'nullable dictionary length');
         const value = new C(Object.create(options));
         assert(value.length === 16 && value.sampleRate === 48000 && value.destination.channelCount === 1, 'inherited options and default channels');
         const callable = () => {};
@@ -90,7 +92,7 @@
         }
         for (const length of [0, .9, NaN, Infinity, null, 4294967296]) {
           assert(thrown(() => new C(1, length, 48000)).name === 'NotSupportedError', 'invalid positional length');
-          assert(thrown(() => new C({...options, length})).name === 'NotSupportedError', 'invalid dictionary length');
+          if (length !== null) assert(thrown(() => new C({...options, length})).name === 'NotSupportedError', 'invalid dictionary length');
         }
         assert(new C({...options, numberOfChannels: undefined}).destination.channelCount === 1, 'undefined applies default');
         for (const sampleRate of [0, -1, 2999, 768001])
