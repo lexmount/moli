@@ -38,17 +38,17 @@ impl Channels {
 
 pub enum Processor {
     Silent,
-    Gain(Box<Param>),
     Oscillator(Box<Oscillator>),
     ConstantSource(Box<ConstantSource>),
     BufferSource(Box<BufferSource>),
     ChannelMerger(usize),
     ChannelSplitter,
     Compressor(Box<Compressor>),
+    Gain(Box<Param>),
+    StereoPanner(Box<Param>),
     Iir(Box<super::IirFilter>),
     Biquad(Box<super::Biquad>),
     Analyser,
-    StereoPanner(Box<super::Param>),
     Panner(Box<super::Panner>),
     Destination,
     WaveShaper(Box<super::WaveShaper>),
@@ -66,7 +66,7 @@ impl Processor {
             Self::ConstantSource(node) => std::slice::from_ref(&node.offset),
             Self::BufferSource(node) => &node.parameters,
             Self::Compressor(node) => &node.parameters,
-            Self::Gain(gain) => std::slice::from_ref(gain.as_ref()),
+            Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_ref(param.as_ref()),
             _ => &[],
         }
     }
@@ -77,7 +77,7 @@ impl Processor {
             Self::ConstantSource(node) => std::slice::from_mut(&mut node.offset),
             Self::BufferSource(node) => &mut node.parameters,
             Self::Compressor(node) => &mut node.parameters,
-            Self::Gain(gain) => std::slice::from_mut(gain.as_mut()),
+            Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_mut(param.as_mut()),
             _ => &mut [],
         }
     }
@@ -100,7 +100,6 @@ pub enum Observation {
     Waveform(Vec<f32>),
     OscillatorParameters([f32; 2]),
     BiquadParameters([f32; 4]),
-    StereoPan(f32),
     PannerParameters([f32; 15]),
     ConstantSourceOffset(f32),
     BufferSource {
@@ -108,6 +107,7 @@ pub enum Observation {
         ended_at: Option<usize>,
     },
     Gain(f32),
+    StereoPan(f32),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -355,8 +355,8 @@ pub fn render(
                         }
                         active_until[id] > start
                     }
-                    Processor::Gain(gain) => {
-                        gain.begin_quantum(start);
+                    Processor::Gain(param) | Processor::StereoPanner(param) => {
+                        param.begin_quantum(start);
                         input_active
                     }
                     _ => input_active,
@@ -421,6 +421,9 @@ pub fn render(
                     shaper.render(block_length, input_width, buffer);
                 }
                 Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
+                Processor::StereoPanner(pan) => {
+                    apply_stereo_pan(pan, start, end, input_width, buffer)
+                }
                 Processor::Analyser if end > history_start => {
                     let mut mono = [[0.0; BLOCK]];
                     mix(buffer, &mut mono, block_length, true);
@@ -433,12 +436,6 @@ pub fn render(
                         panner.begin_quantum(start);
                     }
                     panner.render(start, end, input_width, buffer);
-                }
-                Processor::StereoPanner(pan) => {
-                    if quantum_offset == 0 {
-                        pan.begin_quantum(start);
-                    }
-                    apply_stereo_pan(pan, start, end, input_width, buffer);
                 }
                 Processor::Destination if start < frames.output => {
                     let output_end = end.min(frames.output);
@@ -481,9 +478,6 @@ pub fn render(
             Processor::Panner(panner) if active[id] => {
                 Some((id, Observation::PannerParameters(panner.parameter_values())))
             }
-            Processor::StereoPanner(pan) if active[id] => {
-                Some((id, Observation::StereoPan(pan.current_value())))
-            }
             Processor::ConstantSource(source) if active[id] => {
                 Some((id, Observation::ConstantSourceOffset(source.offset())))
             }
@@ -499,6 +493,12 @@ pub fn render(
                     gain.begin_quantum(frames.processing.saturating_sub(frames.quantum));
                 }
                 Some((id, Observation::Gain(gain.current_value())))
+            }
+            Processor::StereoPanner(mut pan) => {
+                if !active[id] {
+                    pan.begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                }
+                Some((id, Observation::StereoPan(pan.current_value())))
             }
             Processor::Compressor(compressor) if active[id] => Some((
                 id,

@@ -643,10 +643,6 @@ pub(super) fn render_offline<'s>(
                 let parameters = panner::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
-            dsp::Observation::StereoPan(value) => {
-                let pan = param_nodes::stereo_pan_parameter(scope, node);
-                stage_parameters(scope, &mut observations, [pan], [value]);
-            }
             dsp::Observation::ConstantSourceOffset(value) => {
                 let offset = source::constant_source_offset(scope, node);
                 stage_parameters(scope, &mut observations, [offset], [value]);
@@ -654,6 +650,10 @@ pub(super) fn render_offline<'s>(
             dsp::Observation::Gain(value) => {
                 let gain = gain::gain_parameter(scope, node);
                 stage_parameters(scope, &mut observations, [gain], [value]);
+            }
+            dsp::Observation::StereoPan(value) => {
+                let pan = param_nodes::stereo_pan_parameter(scope, node);
+                stage_parameters(scope, &mut observations, [pan], [value]);
             }
             dsp::Observation::BufferSource {
                 parameters,
@@ -820,6 +820,14 @@ fn processor<'s>(
             nodes.parameter(scope, gain, rate),
         )));
     }
+    if instance
+        .is_some_and(|i| i.implements(scope, web_api_interfaces::StereoPannerNode::DESCRIPTOR))
+    {
+        let pan = param_nodes::stereo_pan_parameter(scope, node);
+        return Ok(dsp::Processor::StereoPanner(Box::new(
+            nodes.parameter(scope, pan, rate),
+        )));
+    }
     if instance.is_some_and(|i| {
         i.implements(
             scope,
@@ -838,19 +846,11 @@ fn processor<'s>(
                 generates_signal: false,
             });
         };
-        let parameters = panner::render_parameters(scope, node)
-            .map(|param| audio_param::render_value(scope, param, rate));
+        let parameters =
+            panner::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
         return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(
             parameters, settings,
         ))));
-    }
-    if instance
-        .is_some_and(|i| i.implements(scope, web_api_interfaces::StereoPannerNode::DESCRIPTOR))
-    {
-        let parameter = param_nodes::stereo_pan_parameter(scope, node);
-        return Ok(dsp::Processor::StereoPanner(Box::new(
-            audio_param::render_value(scope, parameter, rate),
-        )));
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
         return Ok(dsp::Processor::Analyser);
