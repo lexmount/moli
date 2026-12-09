@@ -5,6 +5,7 @@ mod biquad;
 mod buffer_source;
 mod compressor;
 mod constant_source;
+mod delay;
 mod fft;
 mod iir;
 mod oscillator;
@@ -16,6 +17,7 @@ pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
 pub use buffer_source::{BufferSource, BufferSourceOptions, BufferSourceSchedule};
 pub use compressor::Compressor;
 pub use constant_source::ConstantSource;
+pub use delay::Delay;
 pub use fft::spectrum;
 pub use iir::{
     IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,

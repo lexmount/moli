@@ -1,10 +1,12 @@
 use super::{
-    BufferSource, Compressor, ConstantSource, MAX_FFT_SIZE, Oscillator, Param, Waveform,
+    BufferSource, Compressor, ConstantSource, Delay, MAX_FFT_SIZE, Oscillator, Param, Waveform,
     oscillator::WaveTables,
 };
+use std::collections::VecDeque;
 use std::ops::Range;
 
-pub(super) const BLOCK: usize = 128;
+const BLOCK: usize = 128;
+
 // Rendering runs on the context owner. Bound both retained PCM and the
 // amount of sample processing a single offline render can request.
 pub const MAX_PCM_BYTES: usize = 128 * 1024 * 1024;
@@ -33,6 +35,7 @@ pub enum Processor {
     ChannelMerger(usize),
     ChannelSplitter,
     Compressor(Box<Compressor>),
+    Delay(Box<Delay>),
     Gain(Box<Param>),
     StereoPanner(Box<Param>),
     Iir(Box<super::IirFilter>),
@@ -47,12 +50,22 @@ impl Processor {
         matches!(self, Self::ChannelMerger(_) | Self::Gain(_))
     }
 
+    fn generates_signal(&self) -> bool {
+        match self {
+            Self::Oscillator(_) | Self::ConstantSource(_) => true,
+            Self::BufferSource(source) => source.generates_signal(),
+            Self::WaveShaper(shaper) => shaper.generates_signal(),
+            _ => false,
+        }
+    }
+
     fn parameters(&self) -> &[Param] {
         match self {
             Self::Oscillator(node) => &node.parameters,
             Self::ConstantSource(node) => std::slice::from_ref(&node.offset),
             Self::BufferSource(node) => &node.parameters,
             Self::Compressor(node) => &node.parameters,
+            Self::Delay(node) => std::slice::from_ref(&node.time),
             Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_ref(param.as_ref()),
             _ => &[],
         }
@@ -64,6 +77,7 @@ impl Processor {
             Self::ConstantSource(node) => std::slice::from_mut(&mut node.offset),
             Self::BufferSource(node) => &mut node.parameters,
             Self::Compressor(node) => &mut node.parameters,
+            Self::Delay(node) => std::slice::from_mut(&mut node.time),
             Self::Gain(param) | Self::StereoPanner(param) => std::slice::from_mut(param.as_mut()),
             _ => &mut [],
         }
@@ -92,6 +106,7 @@ pub enum Observation {
         ended_at: Option<usize>,
     },
     Gain(f32),
+    DelayTime(f32),
     StereoPan(f32),
     Compressor {
         reduction: f64,
@@ -135,7 +150,7 @@ struct ChannelWidths {
     output: Outputs,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Outputs {
     Bus(usize),
     MonoPorts(usize),
@@ -157,9 +172,10 @@ impl Outputs {
 }
 
 impl Node {
-    fn dependencies(&self) -> impl Iterator<Item = usize> {
+    fn dependencies(&self, feedback: bool) -> impl Iterator<Item = usize> {
         self.inputs
             .iter()
+            .filter(move |_| !feedback)
             .map(|connection| connection.source)
             .chain(
                 self.processor
@@ -203,12 +219,20 @@ impl Node {
             .max()
             .unwrap_or(1)
     }
+
+    fn input_is_active(&self, active_until: &[usize], start: usize) -> bool {
+        self.inputs
+            .iter()
+            .any(|connection| active_until[connection.source] > start)
+    }
 }
 
 struct Prepared {
     active: Vec<bool>,
     widths: Vec<ChannelWidths>,
     silent_input_widths: Vec<usize>,
+    feedback_channels: usize,
+    block_size: usize,
 }
 
 pub fn render(
@@ -217,7 +241,7 @@ pub fn render(
     frames: RenderFrames,
     rate: f64,
 ) -> Result<Rendered, RenderError> {
-    let (order, cyclic) = dependency_order(&nodes)?;
+    let plan = GraphPlan::new(&nodes)?;
     let output_samples = frames
         .output
         .saturating_mul(nodes[destination].channels.count);
@@ -226,10 +250,11 @@ pub fn render(
         active,
         mut widths,
         silent_input_widths,
+        feedback_channels,
+        block_size,
     } = prepare(
         &mut nodes,
-        &order,
-        &cyclic,
+        &plan,
         output_samples,
         &frames,
         rate,
@@ -246,29 +271,43 @@ pub fn render(
         bytes.resize(byte_length, 0);
         channels.push(bytes);
     }
-    let order: Vec<_> = order.into_iter().filter(|&id| active[id]).collect();
-    let track_activity = nodes
+    let order: Vec<_> = plan.order.into_iter().filter(|&id| active[id]).collect();
+    let feedback: Vec<_> = order
         .iter()
-        .any(|node| node.processor.outputs_mono_when_inactive());
+        .copied()
+        .filter(|&id| plan.feedback[id])
+        .collect();
+    let track_activity = nodes.iter().any(|node| {
+        node.processor.outputs_mono_when_inactive() || matches!(node.processor, Processor::Delay(_))
+    });
     let dynamic_channels = track_activity || nodes.iter().any(|node| {
         matches!(&node.processor, Processor::BufferSource(source) if source.channel_count() > 1)
     });
     let mut active_until = vec![0; nodes.len()];
     let compressor_delay = Compressor::delay_frames(rate);
-    let mut buffers: Vec<Vec<[f32; BLOCK]>> = active
+    let mut buffers: Vec<Vec<Block>> = active
         .iter()
         .zip(&widths)
         .map(|(&active, width)| {
-            vec![
-                [0.0; BLOCK];
-                if active {
-                    width.output.channel_count()
-                } else {
-                    0
-                }
-            ]
+            let channels = if active {
+                width.output.channel_count()
+            } else {
+                0
+            };
+            (0..channels).map(|_| vec![0.0; block_size]).collect()
         })
         .collect();
+    let mut feedback_input: Vec<_> = (0..feedback_channels)
+        .map(|_| vec![0.0; block_size])
+        .collect();
+    let mut mono = if order
+        .iter()
+        .any(|&id| matches!(nodes[id].processor, Processor::Analyser))
+    {
+        vec![0.0; block_size]
+    } else {
+        Vec::new()
+    };
     let history_length = frames.processing.min(MAX_FFT_SIZE);
     let history_start = frames.processing - history_length;
     let mut history: Vec<_> = nodes
@@ -285,8 +324,9 @@ pub fn render(
 
     let mut start = 0;
     while start < frames.processing && !order.is_empty() {
-        let quantum_offset = start % frames.quantum;
-        let block_length = BLOCK.min(frames.quantum - quantum_offset);
+        let quantum = frames.quantum;
+        let quantum_offset = start % quantum;
+        let block_length = block_size.min(quantum - quantum_offset);
         let end = start + block_length;
         for &id in &order {
             let node = &mut nodes[id];
@@ -297,8 +337,8 @@ pub fn render(
                 if param.inputs.is_empty() || count == 0 {
                     continue;
                 }
-                let (inputs, mono) = param.modulation_buffer(start);
-                mono[..count].fill(0.0);
+                let (inputs, mono) = param.modulation_buffer(start, count);
+                mono.fill(0.0);
                 for input in inputs {
                     let channels = widths[input.source].output.port(input.output);
                     mix(
@@ -309,13 +349,19 @@ pub fn render(
                     );
                 }
             }
+            if plan.feedback[id] {
+                let Processor::Delay(delay) = &mut node.processor else {
+                    unreachable!("Only delays break feedback cycles");
+                };
+                let (channels, playing) =
+                    delay.read(start, &mut buffers[id], rate, node.channels.speakers);
+                widths[id].output = Outputs::Bus(channels);
+                active_until[id] = if playing { end } else { start };
+                continue;
+            }
+            let input_active = track_activity && node.input_is_active(&active_until, start);
             if quantum_offset == 0 {
-                let quantum_end = start + frames.quantum;
-                let input_active = track_activity
-                    && node
-                        .inputs
-                        .iter()
-                        .any(|connection| active_until[connection.source] > start);
+                let quantum_end = start + quantum;
                 let processing = match &mut node.processor {
                     Processor::BufferSource(source) => {
                         let playing = source.begin_quantum(start, quantum_end);
@@ -342,6 +388,7 @@ pub fn render(
                         param.begin_quantum(start);
                         input_active
                     }
+                    Processor::WaveShaper(shaper) => shaper.generates_signal() || input_active,
                     _ => input_active,
                 };
                 if track_activity && processing {
@@ -380,6 +427,14 @@ pub fn render(
                     node.channels.speakers,
                 );
             }
+            if let Processor::Delay(delay) = &mut node.processor {
+                delay.write(start, &buffers[id][..input_width], input_active);
+                let (channels, playing) =
+                    delay.read(start, &mut buffers[id], rate, node.channels.speakers);
+                widths[id].output = Outputs::Bus(channels);
+                active_until[id] = if playing { end } else { start };
+                continue;
+            }
             let buffer = &mut buffers[id][..output_width];
             match &mut node.processor {
                 Processor::Oscillator(oscillator) => {
@@ -403,11 +458,11 @@ pub fn render(
                     apply_stereo_pan(pan, start, end, input_width, buffer)
                 }
                 Processor::Analyser if end > history_start => {
-                    let mut mono = [[0.0; BLOCK]];
-                    mix(buffer, &mut mono, block_length, true);
+                    mono.fill(0.0);
+                    mix(buffer, std::slice::from_mut(&mut mono), block_length, true);
                     let first = history_start.max(start);
                     history[id][first - history_start..end - history_start]
-                        .copy_from_slice(&mono[0][first - start..block_length]);
+                        .copy_from_slice(&mono[first - start..block_length]);
                 }
                 Processor::Destination if start < frames.output => {
                     let output_end = end.min(frames.output);
@@ -422,6 +477,30 @@ pub fn render(
                 Processor::Iir(filter) => filter.render(block_length, buffer),
                 _ => {}
             }
+        }
+        // A feedback delay reads the preceding quanta before the graph renders,
+        // then receives its inputs once all outputs for this quantum are available.
+        for &id in &feedback {
+            let node = &mut nodes[id];
+            let width = node.connected_width(&widths).max(silent_input_widths[id]);
+            let input = &mut feedback_input[..node.channel_widths(width).input];
+            let input_active = node.input_is_active(&active_until, start);
+            for channel in &mut *input {
+                channel.fill(0.0);
+            }
+            for connection in &node.inputs {
+                let channels = widths[connection.source].output.port(connection.output);
+                mix(
+                    &buffers[connection.source][channels],
+                    input,
+                    quantum,
+                    node.channels.speakers,
+                );
+            }
+            let Processor::Delay(delay) = &mut node.processor else {
+                unreachable!("Only delays break feedback cycles");
+            };
+            delay.write(start, input, input_active);
         }
         start = end;
     }
@@ -454,6 +533,14 @@ pub fn render(
                 }
                 Some((id, Observation::Gain(gain.current_value())))
             }
+            Processor::Delay(mut delay) => {
+                if !active[id] {
+                    delay
+                        .time
+                        .begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                }
+                Some((id, Observation::DelayTime(delay.time.current_value())))
+            }
             Processor::StereoPanner(mut pan) => {
                 if !active[id] {
                     pan.begin_quantum(frames.processing.saturating_sub(frames.quantum));
@@ -478,34 +565,34 @@ pub fn render(
 
 fn prepare(
     nodes: &mut [Node],
-    order: &[usize],
-    cyclic: &[bool],
+    plan: &GraphPlan,
     output_samples: usize,
     frames: &RenderFrames,
     rate: f64,
     wave_tables: &WaveTables,
 ) -> Result<Prepared, RenderError> {
-    let mut active = vec![false; nodes.len()];
-    let mut widths = vec![
-        ChannelWidths {
-            input: 1,
-            output: Outputs::Bus(1)
-        };
-        nodes.len()
-    ];
+    let (active, widths) = prepare_channels(nodes, plan);
+    // Delays negotiate their output width across all samples of a quantum.
+    // Other graphs can keep using bounded blocks for large render-size hints.
+    let block_size = if nodes
+        .iter()
+        .zip(&active)
+        .any(|(node, &active)| active && matches!(node.processor, Processor::Delay(_)))
+    {
+        frames.quantum
+    } else {
+        BLOCK.min(frames.quantum)
+    };
     let mut silent_input_widths = vec![1; nodes.len()];
     let mut waveforms = [false; Waveform::COUNT];
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
     let mut modulation_operations = 0usize;
-    for &id in order {
+    let mut feedback_channels = 0usize;
+    let mut analysing = false;
+    for &id in &plan.order {
         let node = &mut nodes[id];
-        // Cycles have no implemented delay node to break the feedback path.
-        if cyclic[id] {
-            continue;
-        }
-        let ChannelWidths { input, output } = node.channel_widths(node.connected_width(&widths));
-        widths[id] = ChannelWidths { input, output };
+        let ChannelWidths { input, output } = widths[id];
         // Connected silence still affects mixing format. Prune those edges
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|connection| {
@@ -518,31 +605,33 @@ fn prepare(
             }
             active[connection.source]
         });
-        active[id] = match &node.processor {
-            Processor::Oscillator(_) | Processor::ConstantSource(_) => true,
-            Processor::BufferSource(source) => source.generates_signal(),
-            Processor::Silent | Processor::Unsupported { .. } => false,
-            Processor::WaveShaper(ref shaper) => {
-                shaper.generates_signal() || !node.inputs.is_empty()
-            }
-            _ => !node.inputs.is_empty(),
-        };
         if !active[id] {
-            if node.processor.outputs_mono_when_inactive() {
-                widths[id].output = Outputs::Bus(1);
-            }
             continue;
         }
         let output = output.channel_count();
-        storage_samples = storage_samples.saturating_add(output * BLOCK);
+        storage_samples = storage_samples.saturating_add(output.saturating_mul(block_size));
         let retained = match &node.processor {
-            Processor::Analyser => frames.processing.min(MAX_FFT_SIZE),
+            Processor::Analyser => {
+                analysing = true;
+                frames.processing.min(MAX_FFT_SIZE)
+            }
             Processor::WaveShaper(shaper) => {
-                work_per_frame =
-                    work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
+                work_per_frame = work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
                 shaper.storage_samples(output)
             }
-            Processor::Compressor(_) => input * Compressor::delay_frames(rate),
+            Processor::Compressor(_) => output * Compressor::delay_frames(rate),
+            Processor::Delay(delay) => {
+                if plan.feedback[id] {
+                    feedback_channels = feedback_channels.max(input);
+                }
+                delay.storage_samples(
+                    input,
+                    frames.processing,
+                    frames.quantum,
+                    rate,
+                    plan.feedback[id],
+                )
+            }
             Processor::BufferSource(source) => source.sample_count(),
             Processor::Oscillator(oscillator) => {
                 waveforms[oscillator.waveform() as usize] = true;
@@ -560,7 +649,7 @@ fn prepare(
             .saturating_add(input.saturating_mul(node.inputs.len()));
         if matches!(
             node.processor,
-            Processor::Gain(_) | Processor::StereoPanner(_)
+            Processor::Gain(_) | Processor::StereoPanner(_) | Processor::Delay(_)
         ) {
             work_per_frame = work_per_frame.saturating_add(output);
         }
@@ -569,7 +658,8 @@ fn prepare(
             if param.inputs.is_empty() {
                 continue;
             }
-            storage_samples = storage_samples.saturating_add(BLOCK);
+            storage_samples =
+                storage_samples.saturating_add(param.modulation_frames(block_size, 0));
             let operations = param.inputs.iter().fold(1usize, |total, input| {
                 total.saturating_add(widths[input.source].output.port(input.output).len())
             });
@@ -579,7 +669,9 @@ fn prepare(
                 modulation_operations.saturating_add(samples.saturating_mul(operations));
         }
     }
-    storage_samples = storage_samples.saturating_add(wave_tables.max_samples(waveforms));
+    storage_samples = storage_samples
+        .saturating_add(wave_tables.max_samples(waveforms))
+        .saturating_add((feedback_channels + usize::from(analysing)).saturating_mul(block_size));
     if storage_samples > MAX_PCM_SAMPLES
         || frames
             .processing
@@ -589,16 +681,116 @@ fn prepare(
     {
         return Err(RenderError::Capacity);
     }
+    for (id, node) in nodes.iter_mut().enumerate() {
+        if active[id]
+            && let Processor::Delay(delay) = &mut node.processor
+        {
+            delay.prepare(
+                widths[id].input,
+                frames.processing,
+                frames.quantum,
+                rate,
+                plan.feedback[id],
+            );
+        }
+    }
     Ok(Prepared {
         active,
         widths,
         silent_input_widths,
+        feedback_channels,
+        block_size,
     })
 }
 
-fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderError> {
-    // Two iterative DFS passes find strongly connected components without
-    // placing author-controlled graph depth on the Rust call stack.
+fn prepare_channels(nodes: &[Node], plan: &GraphPlan) -> (Vec<bool>, Vec<ChannelWidths>) {
+    let mut consumers = vec![Vec::new(); nodes.len()];
+    for (id, node) in nodes.iter().enumerate() {
+        for connection in &node.inputs {
+            consumers[connection.source].push(id);
+        }
+    }
+    let mut frontier: Vec<_> = (0..nodes.len())
+        .filter(|&id| nodes[id].processor.generates_signal())
+        .collect();
+    let mut active = vec![false; nodes.len()];
+    while let Some(id) = frontier.pop() {
+        if active[id]
+            || plan.muted[id]
+            || matches!(
+                nodes[id].processor,
+                Processor::Silent | Processor::Unsupported { .. }
+            )
+        {
+            continue;
+        }
+        active[id] = true;
+        frontier.extend_from_slice(&consumers[id]);
+    }
+    let mut widths = vec![
+        ChannelWidths {
+            input: 1,
+            output: Outputs::Bus(1)
+        };
+        nodes.len()
+    ];
+    let mut pending = VecDeque::from(plan.order.clone());
+    let mut queued = vec![true; nodes.len()];
+    // Audio widths may travel back to a delay writer through a feedback edge.
+    // Start at mono and revisit consumers when an output width increases.
+    while let Some(id) = pending.pop_front() {
+        queued[id] = false;
+        if plan.muted[id] {
+            continue;
+        }
+        let node = &nodes[id];
+        let mut next = node.channel_widths(node.connected_width(&widths));
+        if !active[id] && node.processor.outputs_mono_when_inactive() {
+            next.output = Outputs::Bus(1);
+        }
+        if widths[id].output != next.output {
+            pending.extend(
+                consumers[id]
+                    .iter()
+                    .copied()
+                    .filter(|&id| !std::mem::replace(&mut queued[id], true)),
+            );
+        }
+        widths[id] = next;
+    }
+    (active, widths)
+}
+
+struct GraphPlan {
+    order: Vec<usize>,
+    muted: Vec<bool>,
+    feedback: Vec<bool>,
+}
+
+impl GraphPlan {
+    fn new(nodes: &[Node]) -> Result<Self, RenderError> {
+        let mut feedback = vec![false; nodes.len()];
+        let (mut order, outputs) = dependency_order(nodes, &feedback);
+        validate_processors(nodes, &outputs)?;
+        let mut muted = cyclic_nodes(&order, &outputs);
+        for (id, node) in nodes.iter().enumerate() {
+            feedback[id] = muted[id] && matches!(node.processor, Processor::Delay(_));
+        }
+        if feedback.iter().any(|&value| value) {
+            let (acyclic_order, outputs) = dependency_order(nodes, &feedback);
+            muted = cyclic_nodes(&acyclic_order, &outputs);
+            order = acyclic_order;
+        }
+        Ok(Self {
+            order,
+            muted,
+            feedback,
+        })
+    }
+}
+
+fn dependency_order(nodes: &[Node], feedback: &[bool]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    // Iterative DFS keeps author-controlled graph depth off the call stack.
     let mut seen = vec![false; nodes.len()];
     let mut order = Vec::with_capacity(nodes.len());
     let mut stack = Vec::new();
@@ -606,11 +798,11 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         if std::mem::replace(&mut seen[root], true) {
             continue;
         }
-        stack.push((root, nodes[root].dependencies()));
+        stack.push((root, nodes[root].dependencies(feedback[root])));
         while let Some((id, inputs)) = stack.last_mut() {
             if let Some(next) = inputs.next() {
                 if !std::mem::replace(&mut seen[next], true) {
-                    stack.push((next, nodes[next].dependencies()));
+                    stack.push((next, nodes[next].dependencies(feedback[next])));
                 }
             } else {
                 order.push(*id);
@@ -619,23 +811,32 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
         }
     }
     let mut outputs = vec![Vec::new(); nodes.len()];
-    let mut signals = Vec::new();
     for (id, node) in nodes.iter().enumerate() {
-        for source in node.dependencies() {
+        for source in node.dependencies(feedback[id]) {
             outputs[source].push(id);
         }
-        match &node.processor {
-            Processor::Oscillator(_) | Processor::ConstantSource(_) => signals.push(id),
-            Processor::BufferSource(source) if source.generates_signal() => signals.push(id),
+    }
+    (order, outputs)
+}
+
+fn validate_processors(nodes: &[Node], outputs: &[Vec<usize>]) -> Result<(), RenderError> {
+    let mut signals = Vec::new();
+    for (id, node) in nodes.iter().enumerate() {
+        if matches!(
+            node.processor,
             Processor::Unsupported {
-                generates_signal: true,
-            } => return Err(RenderError::Unsupported),
-            _ => {}
+                generates_signal: true
+            }
+        ) {
+            return Err(RenderError::Unsupported);
+        }
+        if node.processor.generates_signal() {
+            signals.push(id);
         }
     }
-    // Validate before muting feedback. In particular a cycle containing an
-    // unsupported delay could carry signal and must still reject rendering.
-    seen.fill(false);
+    // Validate on the original edges so a cycle with an unsupported processor
+    // cannot silently render a graph that requires a processing backend.
+    let mut seen = vec![false; nodes.len()];
     while let Some(id) = signals.pop() {
         if !std::mem::replace(&mut seen[id], true) {
             if matches!(nodes[id].processor, Processor::Unsupported { .. }) {
@@ -644,8 +845,12 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             signals.extend_from_slice(&outputs[id]);
         }
     }
-    seen.fill(false);
-    let mut cyclic = vec![false; nodes.len()];
+    Ok(())
+}
+
+fn cyclic_nodes(order: &[usize], outputs: &[Vec<usize>]) -> Vec<bool> {
+    let mut seen = vec![false; order.len()];
+    let mut cyclic = vec![false; order.len()];
     let mut component = Vec::new();
     for &root in order.iter().rev() {
         if std::mem::replace(&mut seen[root], true) {
@@ -663,16 +868,16 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             );
             cursor += 1;
         }
-        if component.len() > 1 || nodes[root].dependencies().any(|source| source == root) {
+        if component.len() > 1 || outputs[root].contains(&root) {
             for &id in &component {
                 cyclic[id] = true;
             }
         }
     }
-    Ok((order, cyclic))
+    cyclic
 }
 
-pub(super) type Block = [f32; BLOCK];
+pub(super) type Block = Vec<f32>;
 
 fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) {
     let mut frame = start;
@@ -735,10 +940,14 @@ fn pan_gains(position: f64) -> (f32, f32) {
     (left as f32, right as f32)
 }
 
-fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
+pub(super) fn speaker_mix_routes(
+    speakers: bool,
+    source: usize,
+    target: usize,
+) -> Option<&'static [(usize, usize, f32)]> {
     const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
     // (input channel, output channel, coefficient), per Web Audio speaker mixing.
-    let routes: &[(usize, usize, f32)] = match (speakers, source.len(), target.len()) {
+    let routes: &[(usize, usize, f32)] = match (speakers, source, target) {
         (true, 1, 2 | 4) => &[(0, 0, 1.0), (0, 1, 1.0)],
         (true, 1, 6) => &[(0, 2, 1.0)],
         (true, 2, 1) => &[(0, 0, 0.5), (1, 0, 0.5)],
@@ -768,15 +977,20 @@ fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
             (4, 2, 1.0),
             (5, 3, 1.0),
         ],
-        _ => {
-            for (input, output) in source.iter().zip(target) {
-                add(input, output, frames, 1.0);
-            }
-            return;
-        }
+        _ => return None,
     };
-    for &(input, output, gain) in routes {
-        add(&source[input], &mut target[output], frames, gain);
+    Some(routes)
+}
+
+fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
+    if let Some(routes) = speaker_mix_routes(speakers, source.len(), target.len()) {
+        for &(input, output, gain) in routes {
+            add(&source[input], &mut target[output], frames, gain);
+        }
+    } else {
+        for (input, output) in source.iter().zip(target) {
+            add(input, output, frames, 1.0);
+        }
     }
 }
 
@@ -829,10 +1043,10 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
+        let plan = GraphPlan::new(&nodes).ok().expect("supported graph");
         let Prepared { active, widths, .. } = prepare(
             &mut nodes,
-            &[1, 2, 3, 0],
-            &[false; 4],
+            &plan,
             0,
             &RenderFrames::new(128, 128).unwrap(),
             8192.0,

@@ -1,4 +1,4 @@
-use super::render::{BLOCK, Block};
+use super::render::Block;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -298,19 +298,23 @@ impl Param {
         self.inputs.push(ParamInput { source, output });
     }
 
-    pub(super) fn modulation_frames(&self, block_length: usize, quantum_offset: usize) -> usize {
+    pub(super) fn modulation_frames(&self, frames: usize, quantum_offset: usize) -> usize {
         if self.k_rate {
             usize::from(quantum_offset == 0)
         } else {
-            block_length
+            frames
         }
     }
 
-    pub(super) fn modulation_buffer(&mut self, start: usize) -> (&[ParamInput], &mut Block) {
+    pub(super) fn modulation_buffer(
+        &mut self,
+        start: usize,
+        frames: usize,
+    ) -> (&[ParamInput], &mut Block) {
         let modulation = self.modulation.get_or_insert_with(|| {
             Box::new(Modulation {
                 start,
-                samples: [0.0; BLOCK],
+                samples: vec![0.0; frames],
             })
         });
         modulation.start = start;
@@ -378,6 +382,10 @@ impl Param {
     pub(super) fn computed_value(&self) -> f32 {
         self.value
     }
+
+    pub(super) fn max_value(&self) -> f32 {
+        *self.limits.end() as f32
+    }
 }
 
 #[cfg(test)]
@@ -407,7 +415,7 @@ mod tests {
         let mut source = ramp(0.0, 1.0, false);
         let mut modulated = Param::new(1.0, 1.0, Vec::new(), 1.0, limits, true);
         for frame in (0..2000).step_by(128) {
-            let (_, samples) = modulated.modulation_buffer(frame);
+            let (_, samples) = modulated.modulation_buffer(frame, 1);
             samples[0] = source.at(frame);
             modulated.begin_quantum(frame);
             reference.begin_quantum(frame);
@@ -423,7 +431,7 @@ mod tests {
             kind: AutomationKind::SetValue,
         }];
         let mut param = Param::new(1.0, 0.25, events, 1.0, -2.0..=2.0, false);
-        let (_, samples) = param.modulation_buffer(0);
+        let (_, samples) = param.modulation_buffer(0, 2);
         samples[0] = -3.0;
         samples[1] = f32::NAN;
         param.begin_quantum(0);
