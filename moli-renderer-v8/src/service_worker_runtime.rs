@@ -82,6 +82,7 @@ pub(crate) use registration::{
     ServiceWorkerNavigationPreloadState, ServiceWorkerNavigationPreloadStateError,
     ServiceWorkerUpdateViaCache,
 };
+pub(crate) use resource_store::InstalledScript;
 pub use resource_store::{
     SharedServiceWorkerResourceStore, new_shared_json_service_worker_resource_store,
     new_shared_service_worker_resource_store, new_shared_sqlite_service_worker_resource_store,

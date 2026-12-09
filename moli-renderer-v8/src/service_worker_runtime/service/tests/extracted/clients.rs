@@ -2580,6 +2580,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
     resource_store
         .lock()
         .store_registration(ServiceWorkerStoredRegistration {
+            version_id: ServiceWorkerVersionId(1),
             storage_key: "https://other-top-level.example".to_string(),
             scope_url: scope_url.clone(),
             script_url: wrong_script_url.clone(),
@@ -2597,6 +2598,7 @@ fn on_demand_restore_filters_client_observation_by_storage_key() {
     resource_store
         .lock()
         .store_registration(ServiceWorkerStoredRegistration {
+            version_id: ServiceWorkerVersionId(2),
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&document_url),
             scope_url: scope_url.clone(),
             script_url: script_url.clone(),
@@ -2674,6 +2676,7 @@ fn client_observation_uses_explicit_partitioned_storage_key() {
         resource_store
             .lock()
             .store_registration(ServiceWorkerStoredRegistration {
+                version_id: ServiceWorkerVersionId(check_time),
                 storage_key,
                 scope_url: scope_url.clone(),
                 script_url: script_url.clone(),

@@ -14,6 +14,7 @@ use url::Url;
 use crate::worker::{WorkerScriptKind, WorkerScriptResourceKind};
 
 use super::{
+    ids::ServiceWorkerVersionId,
     jobs::ServiceWorkerRegistrationKey,
     registration::{ServiceWorkerNavigationPreloadState, ServiceWorkerUpdateViaCache},
     script_loading::ServiceWorkerScriptResource,
@@ -24,7 +25,7 @@ use super::{
 };
 
 mod sqlite;
-use sqlite::SqlResourceStore;
+pub(super) use sqlite::SqlResourceStore;
 
 const SERVICE_WORKER_RESOURCE_STORE_MUTATION_RETRY_COUNT: usize = 1;
 
@@ -40,6 +41,7 @@ pub type SharedServiceWorkerResourceStore = Arc<Mutex<ServiceWorkerResourceStore
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ServiceWorkerStoredRegistration {
+    pub(super) version_id: ServiceWorkerVersionId,
     pub(super) storage_key: String,
     pub(super) scope_url: Url,
     pub(super) script_url: Url,
@@ -52,6 +54,14 @@ pub(super) struct ServiceWorkerStoredRegistration {
     pub(super) last_update_check_time_ms: Option<u64>,
     pub(super) main_script_resource: ServiceWorkerScriptResource,
     pub(super) imported_script_resources: BTreeMap<String, ServiceWorkerScriptResource>,
+}
+
+pub(crate) type InstalledScript = (ServiceWorkerScriptResource, bytes::Bytes);
+
+pub(super) struct InstalledScriptLookup {
+    pub(super) version_id: ServiceWorkerVersionId,
+    pub(super) request_url: Url,
+    pub(super) digest: String,
 }
 
 fn standalone_runtime() -> RuntimeHandle {
@@ -139,22 +149,28 @@ impl ServiceWorkerResourceStore {
         Ok(())
     }
 
-    pub(super) fn registration_for_key(
+    pub(super) fn versions_for_key(
         &self,
         key: &ServiceWorkerRegistrationKey,
-    ) -> Option<ServiceWorkerStoredRegistration> {
+    ) -> Vec<ServiceWorkerStoredRegistration> {
         self.store
             .registrations_for(
                 Some(key.storage_key.clone()),
                 Some(key.scope_url.clone()),
                 true,
             )
-            .map_err(
-                |error| tracing::warn!(%error, "could not restore Service Worker registration"),
-            )
-            .ok()?
-            .into_iter()
-            .next()
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not restore Service Worker registration");
+                Vec::new()
+            })
+    }
+
+    #[cfg(test)]
+    pub(super) fn registration_for_key(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+    ) -> Option<ServiceWorkerStoredRegistration> {
+        self.versions_for_key(key).into_iter().next()
     }
 
     pub(super) fn registrations_for_context(
@@ -191,18 +207,16 @@ impl ServiceWorkerResourceStore {
         self.store.is_empty().unwrap_or(false)
     }
 
-    pub(super) fn read_installed_source(
-        &self,
-        key: &ServiceWorkerRegistrationKey,
-        request_url: &Url,
-        expected_digest: Option<String>,
-    ) -> Result<Option<(ServiceWorkerScriptResource, bytes::Bytes)>> {
-        self.store
-            .read_installed_source(key.clone(), request_url.clone(), expected_digest)
+    pub(super) fn script_store(&self) -> SqlResourceStore {
+        self.store.clone()
     }
 
     pub(super) fn delete_registration(&mut self, key: &ServiceWorkerRegistrationKey) -> Result<()> {
         self.retry_mutation(|store| store.delete_registration(key.clone()))
+    }
+
+    pub(super) fn retire_version(&mut self, version_id: ServiceWorkerVersionId) -> Result<()> {
+        self.retry_mutation(|store| store.retire_version(version_id))
     }
 
     fn retry_mutation(
@@ -293,7 +307,10 @@ struct JsonScriptResource {
 }
 
 impl JsonStoredRegistration {
-    fn into_stored_registration(self) -> Result<ServiceWorkerStoredRegistration> {
+    fn into_stored_registration(
+        self,
+        version_id: ServiceWorkerVersionId,
+    ) -> Result<ServiceWorkerStoredRegistration> {
         let scope_url = parse_url_field("scopeUrl", &self.scope_url)?;
         let storage_key = self
             .storage_key
@@ -302,6 +319,7 @@ impl JsonStoredRegistration {
             })
             .unwrap_or_else(|| ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url));
         Ok(ServiceWorkerStoredRegistration {
+            version_id,
             storage_key,
             scope_url,
             script_url: parse_url_field("scriptUrl", &self.script_url)?,
@@ -503,12 +521,14 @@ mod tests {
     use url::Url;
 
     use super::{
-        ServiceWorkerResourceStore, ServiceWorkerScriptResource, ServiceWorkerStoredRegistration,
-        ServiceWorkerUpdateViaCache, ServiceWorkerVersionLifecycleState, WorkerScriptKind,
-        WorkerScriptResourceKind, new_shared_json_service_worker_resource_store,
+        InstalledScriptLookup, ServiceWorkerResourceStore, ServiceWorkerScriptResource,
+        ServiceWorkerStoredRegistration, ServiceWorkerUpdateViaCache,
+        ServiceWorkerVersionLifecycleState, WorkerScriptKind, WorkerScriptResourceKind,
+        new_shared_json_service_worker_resource_store, new_shared_service_worker_resource_store,
     };
     use crate::service_worker_runtime::{
         ServiceWorkerNavigationPreloadState,
+        ids::ServiceWorkerVersionId,
         jobs::ServiceWorkerRegistrationKey,
         version::{ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType},
     };
@@ -579,7 +599,6 @@ mod tests {
             resource.body_sha256 = moli_crypto::sha256_hex(&source);
             resource.stage_body(source.clone());
         }
-        let key = registration_key_for(&registration);
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)?;
             store.lock().store_registration(registration.clone())?;
@@ -591,24 +610,119 @@ mod tests {
         {
             let (_, restored) = store
                 .lock()
-                .read_installed_source(
-                    &key,
-                    &resource.request_url,
-                    Some(resource.body_sha256.clone()),
-                )?
+                .script_store()
+                .read_installed_source(InstalledScriptLookup {
+                    version_id: registration.version_id,
+                    request_url: resource.request_url.clone(),
+                    digest: resource.body_sha256.clone(),
+                })?
                 .expect("installed script");
             assert_eq!(restored, source);
             assert!(
                 store
                     .lock()
-                    .read_installed_source(
-                        &key,
-                        &resource.request_url,
-                        Some("different digest".into()),
-                    )?
+                    .script_store()
+                    .read_installed_source(InstalledScriptLookup {
+                        version_id: registration.version_id,
+                        request_url: resource.request_url.clone(),
+                        digest: "different digest".into(),
+                    })?
                     .is_none()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn active_and_waiting_script_sets_survive_reopen_and_promotion() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("active-and-waiting");
+        let mut active = stored_registration();
+        let mut waiting = active.clone();
+        waiting.version_id = ServiceWorkerVersionId(2);
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        // The waiting version may omit an import still needed by the active version.
+        waiting.imported_script_resources.clear();
+        for (registration, text) in [
+            (&mut active, b"active".as_slice()),
+            (&mut waiting, b"waiting"),
+        ] {
+            for resource in std::iter::once(&mut registration.main_script_resource)
+                .chain(registration.imported_script_resources.values_mut())
+            {
+                resource.body_len = text.len();
+                resource.body_sha256 = moli_crypto::sha256_hex(text);
+                resource.stage_body(bytes::Bytes::from_static(text));
+            }
+        }
+        {
+            let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+            store.lock().store_registration(active.clone())?;
+            store.lock().store_registration(waiting.clone())?;
+            // Metadata updates to the active slot must preserve the waiting slot.
+            store.lock().store_registration(active.clone())?;
+        }
+        let reopened = new_shared_json_service_worker_resource_store(&temp.path)?;
+        let mut store = reopened.lock();
+        let key = registration_key_for(&active);
+        assert_eq!(
+            store.versions_for_key(&key),
+            vec![active.clone(), waiting.clone()]
+        );
+        let reader = store.script_store();
+        assert_eq!(reader.next_version_id(), ServiceWorkerVersionId(3));
+        let read = |registration: &ServiceWorkerStoredRegistration,
+                    script: &ServiceWorkerScriptResource| {
+            reader.read_installed_source(InstalledScriptLookup {
+                version_id: registration.version_id,
+                request_url: script.request_url.clone(),
+                digest: script.body_sha256.clone(),
+            })
+        };
+        let active_import = active.imported_script_resources.values().next().unwrap();
+        assert_eq!(
+            read(&active, active_import)?.unwrap().1,
+            b"active".as_slice()
+        );
+        assert_eq!(
+            read(&waiting, &waiting.main_script_resource)?.unwrap().1,
+            b"waiting".as_slice()
+        );
+        waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Activated;
+        store.store_registration(waiting.clone())?;
+        assert_eq!(store.versions_for_key(&key), vec![waiting.clone()]);
+        assert!(read(&active, active_import)?.is_none());
+        assert_eq!(
+            read(&waiting, &waiting.main_script_resource)?.unwrap().1,
+            b"waiting".as_slice()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installed_script_lookup_yields_while_storage_is_blocked() -> anyhow::Result<()> {
+        let store = new_shared_service_worker_resource_store();
+        let reader = store.lock().script_store();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (complete, mut completion) = tokio::sync::oneshot::channel();
+        reader.enqueue_installed_source(
+            move || {
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+                None
+            },
+            move |result| {
+                let _ = complete.send(result);
+            },
+        )?;
+        let timeout = std::time::Duration::from_secs(10);
+        tokio::time::timeout(timeout, started).await??;
+        assert!(matches!(
+            completion.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        release.send(())?;
+        assert!(tokio::time::timeout(timeout, completion).await???.is_none());
         Ok(())
     }
 
@@ -719,6 +833,7 @@ mod tests {
         let temp = TempStorePath::new("storage-key");
         let first = stored_registration();
         let mut second = stored_registration();
+        second.version_id = ServiceWorkerVersionId(2);
         second.storage_key = "https://embedder.test".to_owned();
         second.last_update_check_time_ms = Some(84);
         let first_key = registration_key_for(&first);
@@ -772,10 +887,8 @@ mod tests {
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
             .expect("SQLite service worker resource store should reopen");
-        assert_eq!(
-            reopened.lock().registration_for_key(&expected_key),
-            Some(expected)
-        );
+        let restored = reopened.lock().registration_for_key(&expected_key).unwrap();
+        assert_eq!(restored, expected);
     }
 
     fn registration_key_for(
@@ -800,6 +913,7 @@ mod tests {
             WorkerScriptResourceKind::CssModule,
         );
         ServiceWorkerStoredRegistration {
+            version_id: ServiceWorkerVersionId(1),
             storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
             scope_url,
             script_url: "https://service-worker-resources.test/app/worker.js"

@@ -1,4 +1,11 @@
-use std::{fs, io::BufReader, sync::Arc};
+use std::{
+    fs,
+    io::BufReader,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use anyhow::{Context, ensure};
 
@@ -9,7 +16,7 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, Visitor};
 use super::*;
 
 const APPLICATION_ID: i32 = 0x4d4c5357; // MLSW
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const SERVICE_WORKER_SCHEMA: &str = "
 CREATE TABLE store_state (
     imported INTEGER NOT NULL CHECK(imported IN (0, 1))
@@ -22,25 +29,30 @@ CREATE TABLE registrations (
     PRIMARY KEY (storage_key, scope_url)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX registrations_by_scope ON registrations(scope_url);
-CREATE TABLE active_versions (
+";
+const VERSION_SCHEMA: &str = "
+CREATE TABLE versions (
     storage_key TEXT NOT NULL,
     scope_url TEXT NOT NULL,
+    version_id INTEGER NOT NULL UNIQUE CHECK(version_id > 0),
+    slot TEXT CHECK(slot IN ('active', 'waiting')),
     properties TEXT NOT NULL,
-    PRIMARY KEY (storage_key, scope_url),
+    PRIMARY KEY (storage_key, scope_url, version_id),
+    UNIQUE (storage_key, scope_url, slot),
     FOREIGN KEY (storage_key, scope_url) REFERENCES registrations ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE script_resources (
-    storage_key TEXT NOT NULL,
-    scope_url TEXT NOT NULL,
+    version_id INTEGER NOT NULL,
     name TEXT NOT NULL,
     request_url TEXT NOT NULL,
     digest TEXT NOT NULL,
     properties TEXT NOT NULL,
     body BLOB,
-    PRIMARY KEY (storage_key, scope_url, name),
-    FOREIGN KEY (storage_key, scope_url) REFERENCES active_versions ON DELETE CASCADE
+    PRIMARY KEY (version_id, name),
+    FOREIGN KEY (version_id) REFERENCES versions(version_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX script_resources_by_request ON script_resources(storage_key, scope_url, request_url);
+CREATE INDEX script_resources_by_version_request
+    ON script_resources(version_id, request_url);
 ";
 
 #[derive(Serialize, Deserialize)]
@@ -59,8 +71,10 @@ struct StoredVersion {
     fetch_handler_type: Option<String>,
 }
 
-pub(super) struct SqlResourceStore {
+#[derive(Clone)]
+pub(in super::super) struct SqlResourceStore {
     connection: Arc<Mutex<Option<Connection>>>,
+    next_version_id: Arc<AtomicU64>,
     runtime: RuntimeHandle,
     path: Option<PathBuf>,
 }
@@ -77,9 +91,9 @@ impl SqlResourceStore {
         };
         let open_path = path.clone();
         let worker = runtime.clone();
-        let connection = runtime.wait(async move {
+        let (connection, next_version_id) = runtime.wait(async move {
             worker
-                .blocking(move || -> Result<Connection> {
+                .blocking(move || -> Result<(Connection, u64)> {
                     let mut connection = match open_path {
                         Some(path) => {
                             if let Some(parent) = path.parent() {
@@ -93,12 +107,14 @@ impl SqlResourceStore {
                         None => moli_sqlite::open_private_memory(options)?,
                     };
                     initialize(&mut connection, legacy.as_deref())?;
-                    Ok(connection)
+                    let next = next_version_id(&connection)?;
+                    Ok((connection, next))
                 })
                 .await
         })???;
         Ok(Self {
             connection: Arc::new(Mutex::new(Some(connection))),
+            next_version_id: Arc::new(AtomicU64::new(next_version_id)),
             runtime,
             path,
         })
@@ -108,23 +124,32 @@ impl SqlResourceStore {
         self.path.as_deref()
     }
 
+    pub(in super::super) fn next_version_id(&self) -> ServiceWorkerVersionId {
+        let id = self.next_version_id.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            id <= i64::MAX as u64,
+            "Service Worker version IDs exhausted"
+        );
+        ServiceWorkerVersionId(id)
+    }
+
     fn query<T: Send + 'static>(
         &self,
         query: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let connection = self.connection.clone();
+        let store = self.clone();
         let runtime = self.runtime.clone();
-        self.runtime.wait(async move {
-            runtime
-                .blocking(move || {
-                    let mut connection = connection.lock();
-                    let connection = connection
-                        .as_mut()
-                        .context("Service Worker store is closed")?;
-                    query(connection)
-                })
-                .await
-        })??
+        self.runtime
+            .wait(async move { runtime.blocking(move || store.with_connection(query)).await })??
+    }
+
+    fn with_connection<T>(&self, query: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut connection = self.connection.lock();
+        query(
+            connection
+                .as_mut()
+                .context("Service Worker store is closed")?,
+        )
     }
 
     pub(super) fn close(&self) -> Result<()> {
@@ -146,12 +171,16 @@ impl SqlResourceStore {
         &self,
         registration: ServiceWorkerStoredRegistration,
     ) -> Result<()> {
+        let version_id = registration.version_id.as_u64();
         self.query(move |connection| {
             let tx = connection.transaction()?;
             write_registration(&tx, &registration)?;
             tx.commit()?;
             Ok(())
-        })
+        })?;
+        self.next_version_id
+            .fetch_max(version_id + 1, Ordering::Relaxed);
+        Ok(())
     }
 
     pub(super) fn delete_registration(&self, key: ServiceWorkerRegistrationKey) -> Result<()> {
@@ -159,6 +188,16 @@ impl SqlResourceStore {
             connection.execute(
                 "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2",
                 params![key.storage_key, key.scope_url.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn retire_version(&self, version_id: ServiceWorkerVersionId) -> Result<()> {
+        self.query(move |connection| {
+            connection.execute(
+                "DELETE FROM versions WHERE version_id=?1 AND slot IS NULL",
+                [i64::try_from(version_id.as_u64())?],
             )?;
             Ok(())
         })
@@ -173,30 +212,32 @@ impl SqlResourceStore {
         self.query(move |connection| {
             let (filter, args): (&str, Vec<&str>) = match (storage_key.as_deref(), scope.as_ref()) {
                 (Some(key), Some(scope)) if exact => (
-                    "WHERE registrations.storage_key=?1 AND registrations.scope_url=?2", vec![key, scope.as_str()]
+                    "AND registrations.storage_key=?1 AND registrations.scope_url=?2", vec![key, scope.as_str()]
                 ),
                 (Some(key), Some(scope)) => (
-                    "WHERE registrations.storage_key=?1 AND substr(?2, 1, length(registrations.scope_url))=registrations.scope_url", vec![key, scope.as_str()]
+                    "AND registrations.storage_key=?1 AND substr(?2, 1, length(registrations.scope_url))=registrations.scope_url", vec![key, scope.as_str()]
                 ),
-                (Some(key), None) => ("WHERE registrations.storage_key=?1", vec![key]),
-                (None, Some(scope)) => ("WHERE registrations.scope_url=?1", vec![scope.as_str()]),
+                (Some(key), None) => ("AND registrations.storage_key=?1", vec![key]),
+                (None, Some(scope)) => ("AND registrations.scope_url=?1", vec![scope.as_str()]),
                 (None, None) => ("", Vec::new()),
             };
             let sql = format!(
-                "SELECT registrations.storage_key, registrations.scope_url, options, properties
-                 FROM registrations JOIN active_versions USING(storage_key, scope_url)
-                 {filter}
-                 ORDER BY registrations.storage_key, registrations.scope_url",
+                "SELECT registrations.storage_key, registrations.scope_url, options, properties, version_id
+                 FROM registrations JOIN versions USING(storage_key, scope_url)
+                 WHERE versions.slot IS NOT NULL {filter}
+                 ORDER BY registrations.storage_key, registrations.scope_url, versions.slot",
             );
             let mut query = connection.prepare_cached(&sql)?;
             let candidates = query.query_map(rusqlite::params_from_iter(args), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+                    row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?))
             })?;
             let mut registrations = Vec::new();
             for candidate in candidates {
-                let (storage_key, scope, options, version) = candidate?;
-                registrations.push(read_registration(connection, storage_key, scope, &options, &version)?);
+                let (storage_key, scope, options, version, version_id) = candidate?;
+                registrations.push(read_registration(
+                    connection, storage_key, scope, &options, &version, version_id,
+                )?);
             }
             Ok(registrations)
         })
@@ -221,40 +262,66 @@ impl SqlResourceStore {
         })
     }
 
-    pub(super) fn read_installed_source(
+    pub(in super::super) fn read_installed_source(
         &self,
-        key: ServiceWorkerRegistrationKey,
-        request_url: Url,
-        expected_digest: Option<String>,
-    ) -> Result<Option<(ServiceWorkerScriptResource, bytes::Bytes)>> {
-        self.query(move |connection| {
-            let row = connection
-                .query_row(
-                    "SELECT properties, body FROM script_resources
-                 WHERE storage_key=?1 AND scope_url=?2 AND request_url=?3 AND body IS NOT NULL
-                   AND (?4 IS NULL OR digest=?4)
-                 ORDER BY name LIMIT 1",
-                    params![
-                        key.storage_key,
-                        key.scope_url.as_str(),
-                        request_url.as_str(),
-                        expected_digest
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
-                )
-                .optional()?;
-            row.map(|(properties, bytes)| {
-                let resource: JsonScriptResource = serde_json::from_str(&properties)?;
-                ensure!(
-                    resource.body_len == bytes.len()
-                        && resource.body_sha256 == moli_crypto::sha256_hex(&bytes),
-                    "stored Service Worker script does not match its recorded bytes"
-                );
-                Ok((resource.into_script_resource()?, bytes.into()))
-            })
-            .transpose()
-        })
+        lookup: InstalledScriptLookup,
+    ) -> Result<Option<InstalledScript>> {
+        self.query(move |connection| read_installed_source(connection, lookup))
     }
+
+    pub(in super::super) fn enqueue_installed_source(
+        &self,
+        locate: impl FnOnce() -> Option<InstalledScriptLookup> + Send + 'static,
+        complete: impl FnOnce(Result<Option<InstalledScript>>) + Send + 'static,
+    ) -> Result<()> {
+        let store = self.clone();
+        let runtime = self.runtime.clone();
+        self.runtime.spawn(async move {
+            let result = runtime
+                .blocking(move || {
+                    let Some(lookup) = locate() else {
+                        return Ok(None);
+                    };
+                    store.with_connection(|connection| read_installed_source(connection, lookup))
+                })
+                .await;
+            complete(
+                result
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result),
+            );
+        })?;
+        Ok(())
+    }
+}
+
+fn read_installed_source(
+    connection: &Connection,
+    lookup: InstalledScriptLookup,
+) -> Result<Option<InstalledScript>> {
+    let row = connection
+        .query_row(
+            "SELECT properties, body FROM script_resources
+             WHERE version_id=?1 AND request_url=?2 AND digest=?3 AND body IS NOT NULL
+             ORDER BY name LIMIT 1",
+            params![
+                i64::try_from(lookup.version_id.as_u64())?,
+                lookup.request_url.as_str(),
+                lookup.digest,
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()?;
+    row.map(|(properties, bytes)| {
+        let resource: JsonScriptResource = serde_json::from_str(&properties)?;
+        ensure!(
+            resource.body_len == bytes.len()
+                && resource.body_sha256 == moli_crypto::sha256_hex(&bytes),
+            "stored Service Worker script does not match its recorded bytes"
+        );
+        Ok((resource.into_script_resource()?, bytes.into()))
+    })
+    .transpose()
 }
 
 fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> {
@@ -264,6 +331,7 @@ fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> 
     if (application, version) == (0, 0) {
         let tx = connection.transaction()?;
         tx.execute_batch(SERVICE_WORKER_SCHEMA)?;
+        tx.execute_batch(VERSION_SCHEMA)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -272,7 +340,32 @@ fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> 
             application == APPLICATION_ID,
             "not a Service Worker database"
         );
-        moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
+        if version == 1 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE script_resources RENAME TO previous_scripts;
+                 ALTER TABLE active_versions RENAME TO previous_versions;",
+            )?;
+            tx.execute_batch(VERSION_SCHEMA)?;
+            tx.execute_batch(
+                "INSERT INTO versions
+                    SELECT storage_key, scope_url, row_number() OVER (ORDER BY storage_key, scope_url),
+                           CASE json_extract(properties, '$.lifecycle_state')
+                               WHEN 'installed' THEN 'waiting' ELSE 'active' END,
+                           properties
+                    FROM previous_versions;
+                 INSERT INTO script_resources
+                    SELECT version_id, name, request_url, digest,
+                           previous_scripts.properties, body
+                    FROM previous_scripts JOIN versions USING(storage_key, scope_url);
+                 DROP TABLE previous_scripts;
+                 DROP TABLE previous_versions;",
+            )?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        } else {
+            moli_sqlite::require_schema_version(connection, SCHEMA_VERSION)?;
+        }
     }
     let imported: bool =
         connection.query_row("SELECT imported FROM store_state", [], |row| row.get(0))?;
@@ -287,7 +380,17 @@ fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> 
         tx.execute("UPDATE store_state SET imported=1", [])?;
         tx.commit()?;
     }
+    connection.execute("DELETE FROM versions WHERE slot IS NULL", [])?;
     Ok(())
+}
+
+fn next_version_id(connection: &Connection) -> Result<u64> {
+    let largest: i64 = connection.query_row(
+        "SELECT coalesce(max(version_id), 0) FROM versions",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(largest)? + 1)
 }
 
 fn write_registration(
@@ -296,6 +399,12 @@ fn write_registration(
 ) -> Result<()> {
     let scope = registration.scope_url.as_str();
     let storage_key = &registration.storage_key;
+    let version_id = i64::try_from(registration.version_id.as_u64())?;
+    let slot = match registration.lifecycle_state {
+        ServiceWorkerVersionLifecycleState::Installed => "waiting",
+        ServiceWorkerVersionLifecycleState::Activated => "active",
+        _ => anyhow::bail!("only installed Service Worker versions can be persisted"),
+    };
     let options = serde_json::to_string(&RegistrationOptions {
         update_via_cache: registration.update_via_cache.as_str().to_owned(),
         navigation_preload_state: Some(JsonNavigationPreloadState::from(
@@ -320,23 +429,41 @@ fn write_registration(
          WHERE options != excluded.options",
         params![storage_key, scope, options],
     )?;
+    if slot == "waiting" {
+        // A replaced waiting version may already be activating. Preserve its
+        // backing until the runtime retires it or publishes it as active.
+        connection.execute(
+            "UPDATE versions SET slot=NULL
+             WHERE storage_key=?1 AND scope_url=?2 AND slot=?3 AND version_id!=?4",
+            params![storage_key, scope, slot, version_id],
+        )?;
+    } else {
+        connection.execute(
+            "DELETE FROM versions
+             WHERE storage_key=?1 AND scope_url=?2 AND slot=?3 AND version_id!=?4",
+            params![storage_key, scope, slot, version_id],
+        )?;
+    }
     connection.execute(
-        "INSERT INTO active_versions VALUES (?1, ?2, ?3)
-         ON CONFLICT(storage_key, scope_url) DO UPDATE SET properties=excluded.properties
-         WHERE properties != excluded.properties",
-        params![storage_key, scope, version],
+        "INSERT INTO versions VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(storage_key, scope_url, version_id) DO UPDATE SET
+            slot=excluded.slot, properties=excluded.properties
+         WHERE slot IS NOT excluded.slot OR properties!=excluded.properties",
+        params![storage_key, scope, version_id, slot, version],
     )?;
     let mut existing = connection.prepare_cached(
-        "SELECT name FROM script_resources WHERE storage_key=?1 AND scope_url=?2 AND name!=''",
+        "SELECT name FROM script_resources
+         WHERE version_id=?1 AND name!=''",
     )?;
     let old = existing
-        .query_map(params![storage_key, scope], |row| row.get::<_, String>(0))?
+        .query_map([version_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for name in old {
         if !registration.imported_script_resources.contains_key(&name) {
             connection.execute(
-                "DELETE FROM script_resources WHERE storage_key=?1 AND scope_url=?2 AND name=?3",
-                params![storage_key, scope, name],
+                "DELETE FROM script_resources
+                 WHERE version_id=?1 AND name=?2",
+                params![version_id, name],
             )?;
         }
     }
@@ -347,8 +474,8 @@ fn write_registration(
             .map(|(key, value)| (key.as_str(), value)),
     );
     let mut write = connection.prepare_cached(
-        "INSERT INTO script_resources VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(storage_key, scope_url, name) DO UPDATE SET
+        "INSERT INTO script_resources VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(version_id, name) DO UPDATE SET
             request_url=excluded.request_url, properties=excluded.properties,
             body=CASE WHEN excluded.body IS NOT NULL THEN excluded.body
                       WHEN digest=excluded.digest THEN body ELSE NULL END,
@@ -358,8 +485,7 @@ fn write_registration(
     for (name, resource) in all_resources {
         let body = resource.staged_body();
         write.execute(params![
-            storage_key,
-            scope,
+            version_id,
             name,
             resource.request_url.as_str(),
             resource.body_sha256,
@@ -376,13 +502,13 @@ fn read_registration(
     scope_url: String,
     options: &str,
     version: &str,
+    version_id: i64,
 ) -> Result<ServiceWorkerStoredRegistration> {
     let options: RegistrationOptions = serde_json::from_str(options)?;
     let version: StoredVersion = serde_json::from_str(version)?;
-    let mut scripts = connection.prepare_cached(
-        "SELECT name, properties FROM script_resources WHERE storage_key=?1 AND scope_url=?2",
-    )?;
-    let mut rows = scripts.query(params![storage_key, scope_url])?;
+    let mut scripts = connection
+        .prepare_cached("SELECT name, properties FROM script_resources WHERE version_id=?1")?;
+    let mut rows = scripts.query([version_id])?;
     let mut main = None;
     let mut imports = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -409,7 +535,7 @@ fn read_registration(
         main_script_resource: main.context("Service Worker version has no main script")?,
         imported_script_resources: imports,
     }
-    .into_stored_registration()
+    .into_stored_registration(ServiceWorkerVersionId(u64::try_from(version_id)?))
 }
 
 struct LegacyFile<'a>(&'a Connection);
@@ -476,13 +602,15 @@ impl<'de> Visitor<'de> for LegacyRegistrations<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut next = next_version_id(self.0).map_err(A::Error::custom)?;
         while let Some((_, registration)) =
             map.next_entry::<serde::de::IgnoredAny, JsonStoredRegistration>()?
         {
             let registration = registration
-                .into_stored_registration()
+                .into_stored_registration(ServiceWorkerVersionId(next))
                 .map_err(A::Error::custom)?;
             write_registration(self.0, &registration).map_err(A::Error::custom)?;
+            next += 1;
         }
         Ok(())
     }

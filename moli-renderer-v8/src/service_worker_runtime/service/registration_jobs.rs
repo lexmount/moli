@@ -874,13 +874,7 @@ impl ServiceWorkerRuntimeService {
         ServiceWorkerVersionLaunchConfig,
         SharedRendererServiceWorkerHost,
     )> {
-        let version_id = loop {
-            let id =
-                ServiceWorkerVersionId(self.inner.next_version_id.fetch_add(1, Ordering::Relaxed));
-            if !state.versions.contains_key(&id) {
-                break id;
-            }
-        };
+        let version_id = self.next_unused_version_id_locked(state);
         let owner = ServiceWorkerRunOwner::fresh(version_id);
         let registration = state.registrations.get_mut(&registration_id)?;
         registration.script_url = queued_job.script_url.clone();

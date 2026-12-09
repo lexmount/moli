@@ -34,7 +34,7 @@ use crate::network::{
 };
 use crate::runtime::RendererWorkerContextRuntime;
 use crate::service_worker_runtime::{
-    ServiceWorkerClientId, ServiceWorkerClientType, ServiceWorkerRuntimeService,
+    InstalledScript, ServiceWorkerClientId, ServiceWorkerClientType, ServiceWorkerRuntimeService,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -774,8 +774,12 @@ fn start_worker_module_graph_fetch(
             .with_csp_violations(response_csp_context.take_violations());
         let _ = completion_tx_for_callback.send(completion);
     };
-    if let Some((runtime, version)) = installed {
-        match runtime.load_installed_script_for_run(version, request.url()) {
+    let installed_url = request.url().clone();
+    let start_error_key = request.module_key();
+    let start_error_tx = completion_tx.clone();
+    let start_error_csp = csp_context.clone();
+    let dispatch = move |cached: Result<Option<InstalledScript>, String>| {
+        match cached {
             Ok(Some((resource, bytes))) => {
                 send_completion(Ok(resource.into_installed_response(bytes)), true);
                 return;
@@ -786,46 +790,58 @@ fn start_worker_module_graph_fetch(
                 return;
             }
         }
-    }
-    let Some(load) = loader.register_load(
-        ResourceLoadKind::Script,
-        ResourceLoadDisposition::Ordinary,
-        None,
-    ) else {
-        let _ = completion_tx.send(
-            WorkerModuleGraphFetchCompletion::new(
-                fetch_id,
-                request.module_key(),
-                Err("worker module dependency fetch rejected during shutdown".to_owned()),
+        let Some(load) = loader.register_load(
+            ResourceLoadKind::Script,
+            ResourceLoadDisposition::Ordinary,
+            None,
+        ) else {
+            let _ = completion_tx.send(
+                WorkerModuleGraphFetchCompletion::new(
+                    fetch_id,
+                    request.module_key(),
+                    Err("worker module dependency fetch rejected during shutdown".to_owned()),
+                )
+                .with_csp_violations(csp_context.take_violations()),
+            );
+            return;
+        };
+        let completion_load = load.clone();
+        if let Err(error) = loader
+            .request_client()
+            .fetch_cacheable_script_text_callback_with_load(
+                fetch_request,
+                load.clone(),
+                move |result| {
+                    completion_load.finish();
+                    send_completion(result, false);
+                },
             )
-            .with_csp_violations(csp_context.take_violations()),
-        );
-        return;
+        {
+            load.finish();
+            let _ = completion_tx.send(
+                WorkerModuleGraphFetchCompletion::new(
+                    fetch_id,
+                    request.module_key(),
+                    Err(format!(
+                        "failed to start module worker dependency fetch `{}`: {error}",
+                        request.url()
+                    )),
+                )
+                .with_csp_violations(csp_context.take_violations()),
+            );
+        }
     };
-    let completion_load = load.clone();
-    if let Err(error) = loader
-        .request_client()
-        .fetch_cacheable_script_text_callback_with_load(
-            fetch_request,
-            load.clone(),
-            move |result| {
-                completion_load.finish();
-                send_completion(result, false);
-            },
-        )
-    {
-        load.finish();
-        let _ = completion_tx.send(
-            WorkerModuleGraphFetchCompletion::new(
-                fetch_id,
-                request.module_key(),
-                Err(format!(
-                    "failed to start module worker dependency fetch `{}`: {error}",
-                    request.url()
-                )),
-            )
-            .with_csp_violations(csp_context.take_violations()),
-        );
+    if let Some((runtime, version)) = installed {
+        if let Err(error) =
+            runtime.enqueue_installed_script_for_run(version, installed_url, dispatch)
+        {
+            let _ = start_error_tx.send(
+                WorkerModuleGraphFetchCompletion::new(fetch_id, start_error_key, Err(error))
+                    .with_csp_violations(start_error_csp.take_violations()),
+            );
+        }
+    } else {
+        dispatch(Ok(None));
     }
 }
 

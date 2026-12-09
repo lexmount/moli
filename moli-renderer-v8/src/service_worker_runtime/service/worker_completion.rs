@@ -740,7 +740,7 @@ impl ServiceWorkerRuntimeService {
             }
             version
                 .imported_script_resources
-                .insert(resource.final_url.to_string(), resource);
+                .insert(resource.request_url.to_string(), resource);
             matches!(
                 version.lifecycle_state,
                 ServiceWorkerVersionLifecycleState::Installed

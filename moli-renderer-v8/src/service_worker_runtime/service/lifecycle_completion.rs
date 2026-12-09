@@ -65,7 +65,20 @@ impl ServiceWorkerRuntimeService {
                                         registration.waiting_version_id =
                                             previous_waiting_version_id;
                                     }
-                                    stored
+                                    stored.map(|_| {
+                                        let previous = previous_waiting_version_id?;
+                                        let version = state.versions.get_mut(&previous)?;
+                                        if version.lifecycle_state
+                                            != ServiceWorkerVersionLifecycleState::Installed
+                                        {
+                                            return None;
+                                        }
+                                        change.set_worker_state(
+                                            version,
+                                            ServiceWorkerVersionLifecycleState::Redundant,
+                                        );
+                                        Some(previous)
+                                    })
                                 });
                             if let Err(error) = &result {
                                 let version = state.versions.get_mut(&version_id).unwrap();
@@ -112,11 +125,19 @@ impl ServiceWorkerRuntimeService {
                         {
                             version.skip_waiting_requested = true;
                         }
-                        let mut progress = self
-                            .activation_progress_for_registration_if_ready_locked(
-                                &mut state,
-                                registration_id,
+                        let mut progress = Vec::new();
+                        if let Ok(Some(retired)) = result {
+                            self.retire_waiting_version_resources_locked(retired);
+                            progress.extend(
+                                super::registration_jobs::remove_version_and_shutdown_host_locked(
+                                    &mut state, retired,
+                                ),
                             );
+                        }
+                        progress.extend(self.activation_progress_for_registration_if_ready_locked(
+                            &mut state,
+                            registration_id,
+                        ));
                         progress.extend(
                             self.advance_registration_job_queue_locked(&mut state, registration_id),
                         );
