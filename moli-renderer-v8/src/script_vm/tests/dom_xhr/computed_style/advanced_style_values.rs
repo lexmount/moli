@@ -849,13 +849,53 @@ fn iframe_dimension_attributes_follow_the_cascade_and_update_layout() {
   values.push(size(frame));
   frame.removeAttribute('height');
   values.push(size(frame));
+  frame.style.width = 'auto';
+  values.push(size(frame));
+  frame.style.removeProperty('width');
+  frame.setAttribute('width', '20*');
+  values.push(size(frame));
   return JSON.stringify(values);
 })()
 "#,
         )
         .expect("iframe dimension hints should update layout");
 
-    assert_eq!(result, "[[360,454],80,[360,260],[360,150]]");
+    assert_eq!(
+        result,
+        "[[360,454],80,[360,260],[360,150],[300,150],[300,150]]"
+    );
+}
+
+#[test]
+fn html_replaced_dimensions_distinguish_css_hints_from_canvas_bitmap_size() {
+    let mut vm = new_parsed_test_vm(
+        "https://replaced-dimensions.test/",
+        r#"<!doctype html>
+        <canvas id="canvas" width="36.5"></canvas>
+        <embed id="embed" type="application/x-no-plugin" width="45px" height="15">
+        <video id="video" width="45px" height="15"></video>
+        <input id="button" type="image" width="45px" height="15">"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"(() => {
+                const canvas = document.getElementById('canvas');
+                const button = document.getElementById('button');
+                const size = (id) => {
+                    const element = document.getElementById(id);
+                    return [element.offsetWidth, element.offsetHeight, getComputedStyle(element).aspectRatio];
+                };
+                const sizes = ['canvas', 'embed', 'video', 'button'].map(size);
+                button.type = 'text';
+                return JSON.stringify([sizes, [canvas.width, canvas.height], getComputedStyle(button).aspectRatio]);
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[[36,150,"auto"],[45,15,"auto"],[45,15,"auto 45 / 15"],[45,15,"auto 45 / 15"]],[36,150],"auto"]"#
+    );
 }
 
 #[test]

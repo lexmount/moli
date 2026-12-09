@@ -124,6 +124,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
 
     pub(crate) fn replaced_image(&self, id: LayoutBoxId) -> Option<Cow<'a, LayoutImageResource>> {
         let layout_box = &self.world.boxes[id];
+        if let Some(Cow::Borrowed(image)) = layout_box.replaced_image {
+            return Some(Cow::Borrowed(image));
+        }
         if let Some(source) = layout_box.source()
             && let Some(kind) = layout_box
                 .element_semantics()
@@ -176,7 +179,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
                 return lookup(source, kind).map(Cow::Owned);
             }
         }
-        layout_box.replaced_image.as_ref().map(Cow::Borrowed)
+        layout_box.replaced_image.as_deref().map(Cow::Borrowed)
     }
 
     pub(crate) fn geometry(&self, index: usize) -> &LayoutBoxGeometry {

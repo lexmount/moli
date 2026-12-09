@@ -10,10 +10,10 @@ use taffy::CoreStyle;
 
 use style::{Atom, values::computed::ContainIntrinsicSize};
 use taffy::{
-    AvailableSpace, BoxSizing, Layout, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, LeafLayoutContext, LengthPercentageAuto, MaybeMath, MaybeResolve, NodeId,
-    RequestedAxis, ResolveOrZero, ResolvedAspectRatio, RunMode, Size, SizingMode, SizingPurpose,
-    TraversePartialTree, WritingMode, compute_grid_layout, compute_leaf_layout_with_context,
+    AvailableSpace, Layout, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
+    LeafLayoutContext, MaybeResolve, NodeId, RequestedAxis, ResolvedAspectRatio, RunMode, Size,
+    SizingMode, SizingPurpose, TraversePartialTree, WritingMode, compute_grid_layout,
+    compute_leaf_layout_with_context,
 };
 
 use crate::{
@@ -213,6 +213,9 @@ where
         let layout_box = &self.boxes[child];
         let preferred_width = layout_box.style.numeric().size().width;
         let is_replaced = layout_box.is_replaced();
+        let resolves_ratio_block_size = !is_replaced
+            && layout_box.style.display() == LayoutDisplay::InlineBlock
+            && layout_box.style.writing_mode() == WritingMode::HorizontalTb;
         let uses_fit_content = !is_replaced
             && (preferred_width.is_auto() || preferred_width.is_fit_content())
             && matches!(
@@ -259,22 +262,13 @@ where
             };
         }
 
-        // Apply the automatic content minimum only for this layout pass.
-        // Restore the numeric snapshot after either the baseline or size path.
-        let previous_numeric =
-            self.atomic_ratio_content_minimum(child, &mut inputs)
-                .map(|minimum| {
-                    let numeric = &mut self.boxes[child].style.numeric;
-                    let previous = numeric.clone();
-                    let mut min_size = numeric.view().min_size();
-                    min_size.height = minimum;
-                    numeric.set_min_size(min_size);
-                    previous
-                });
+        if resolves_ratio_block_size {
+            inputs = taffy::compute::resolve_ratio_block_inputs(self, child.to_taffy(), inputs);
+        }
 
         // A size-only result can omit the baseline. The containing line needs
         // it to measure the box's ascent and descent on the block axis.
-        let output = if needs_baseline
+        if needs_baseline
             && !is_replaced
             && inputs.run_mode == RunMode::ComputeSize
             && inputs.axis != RequestedAxis::from(inputs.parent_writing_mode.inline_axis())
@@ -282,99 +276,7 @@ where
             self.measure_complete_layout(child.to_taffy(), inputs, measured_sizes)
         } else {
             self.compute_child_layout_with_measurements(child.to_taffy(), inputs, measured_sizes)
-        };
-        if let Some(previous) = previous_numeric {
-            self.boxes[child].style.numeric = previous;
         }
-        output
-    }
-
-    /// CSS Sizing 4 §4.3: a non-replaced, non-scrolling atomic flow box with
-    /// an automatic ratio-dependent height cannot shrink below its content.
-    fn atomic_ratio_content_minimum(
-        &mut self,
-        child: LayoutBoxId,
-        inputs: &mut LayoutInput,
-    ) -> Option<LengthPercentageAuto> {
-        let layout_box = &self.boxes[child];
-        let style = layout_box.style.numeric();
-        if layout_box.is_replaced()
-            || layout_box.style.display() != LayoutDisplay::InlineBlock
-            || layout_box.style.writing_mode() != WritingMode::HorizontalTb
-            || layout_box.resolved_aspect_ratio().is_none()
-            || !style.size().height.is_auto()
-            || !style.min_size().height.is_auto()
-            || style.overflow().y.is_scroll_container()
-            || inputs.known_dimensions.height.is_some()
-            || inputs.sizing_mode != SizingMode::InherentSize
-            || inputs.axis == RequestedAxis::Horizontal
-        {
-            return None;
-        }
-        // Resolve intrinsic width constraints before installing the temporary
-        // height minimum. Keep the resolved width for the final layout too.
-        *inputs = taffy::compute::resolve_used_width_inputs(self, child.to_taffy(), *inputs).inputs;
-        let inputs = *inputs;
-        let style = self.boxes[child].style.numeric();
-        let padding_border = (style
-            .padding()
-            .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value)
-            + style
-                .border()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value))
-        .sum_axes();
-        let adjustment = if style.box_sizing() == BoxSizing::ContentBox {
-            padding_border
-        } else {
-            Size::ZERO
-        };
-        let width = inputs.known_dimensions.width.or_else(|| {
-            style
-                .size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
-                .maybe_add(adjustment.width)
-                .maybe_clamp(
-                    style
-                        .min_size()
-                        .width
-                        .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
-                        .maybe_add(adjustment.width),
-                    style
-                        .max_size()
-                        .width
-                        .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
-                        .maybe_add(adjustment.width),
-                )
-        })?;
-        let maximum = style
-            .max_size()
-            .height
-            .maybe_resolve(inputs.parent_size.height, resolve_stylo_calc_value)
-            .maybe_add(adjustment.height);
-        let measured = self.compute_child_layout(
-            child.to_taffy(),
-            LayoutInput {
-                run_mode: RunMode::ComputeSize,
-                sizing_mode: SizingMode::ContentSize,
-                known_dimensions: Size {
-                    width: Some(width),
-                    height: None,
-                },
-                known_dimensions_are_definite: Size {
-                    width: true,
-                    height: true,
-                },
-                available_space: Size {
-                    width: AvailableSpace::Definite(width),
-                    height: AvailableSpace::MaxContent,
-                },
-                ..inputs
-            },
-        );
-        Some(LengthPercentageAuto::length(
-            (measured.size.height.maybe_min(maximum) - adjustment.height).max(0.0),
-        ))
     }
 }
 

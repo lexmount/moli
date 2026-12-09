@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{HashMap, HashSet},
     fmt::Debug,
@@ -290,7 +291,9 @@ pub struct LayoutBox<N> {
     pub(crate) scroll_offset: LayoutPoint,
     /// Pass-local natural sizing retained once at box construction.
     pub(crate) replaced_context: Option<ReplacedContext>,
-    pub(crate) replaced_image: Option<crate::LayoutImageResource>,
+    /// Owned paint inputs are sampled for one pass. Borrowed artwork is
+    /// immutable and shared across publications.
+    pub(crate) replaced_image: Option<Cow<'static, crate::LayoutImageResource>>,
     /// Suppresses ordinary per-box border paint for parts participating in a
     /// collapsed table. Their authored borders have already entered the table
     /// owner's conflict-resolution grid.
@@ -513,6 +516,12 @@ impl<N> LayoutBox<N> {
                 .is_some_and(crate::LayoutReplacedKind::is_live_paint_image)
     }
 
+    pub(crate) fn release_pass_local_replaced_image(&mut self) -> bool {
+        self.replaced_image
+            .take_if(|image| matches!(image, Cow::Owned(_)))
+            .is_some()
+    }
+
     pub fn anonymous_reason(&self) -> Option<LayoutAnonymousReason> {
         self.anonymous_reason
     }
@@ -612,6 +621,9 @@ where
     pub(crate) fixed_viewport_layout: Option<Box<ViewportLayoutState>>,
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
+    /// Generated paint content whose containing lines must survive lightweight
+    /// screen publication, even when they cannot be reused for another layout.
+    published_inline_placement: Vec<LayoutBoxId>,
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
     pub(crate) inline_svg_layouts: RefCell<InlineSvgLayouts<N>>,
     /// Full numeric measurement retains baselines without publishing layouts.
@@ -928,6 +940,7 @@ where
             fixed_viewport_layout: None,
             css_image_references: Vec::new(),
             inline_numeric_reuse: None,
+            published_inline_placement: Vec::new(),
             retained_inline_fonts: None,
             inline_svg_layouts: RefCell::default(),
             measure_baselines: false,
@@ -1017,6 +1030,10 @@ where
         }
     }
 
+    pub(crate) fn retain_inline_placements_for_paint(&mut self, boxes: &[LayoutBoxId]) {
+        self.published_inline_placement.extend_from_slice(boxes);
+    }
+
     /// Drop inputs that are only needed for painting and report whether the
     /// publication can still paint using its retained layout and live assets.
     pub(crate) fn release_paint_storage(&mut self, retain_published_paint: bool) -> bool {
@@ -1037,19 +1054,14 @@ where
             .relayout_boundaries
             .as_ref()
             .is_some_and(|layouts| !layouts.is_empty());
-        // Generated fallback content can introduce atomic boxes and floats
-        // into an IFC. Keep their accepted placement in the publication even
-        // when those lines are ineligible for numeric reuse.
-        let mut fallback_ancestors = HashSet::new();
+        let mut placed_for_paint = HashSet::new();
         if retain_published_paint && paint_inputs_survive && !preserve_accepted_geometry {
-            for (id, layout_box) in self.boxes.keyed() {
-                if layout_box.anonymous_reason != Some(LayoutAnonymousReason::ImageFallbackContent)
-                {
-                    continue;
-                }
+            // A generated item may sit inside more than one inline formatting
+            // context, so follow its normalized ancestors to keep each placement.
+            for &id in &self.published_inline_placement {
                 let mut ancestor = Some(id);
                 while let Some(id) = ancestor {
-                    if !fallback_ancestors.insert(id) {
+                    if !placed_for_paint.insert(id) {
                         break;
                     }
                     ancestor = self.boxes[id].parent;
@@ -1065,7 +1077,7 @@ where
                 layout_box.inline_layout = None;
             } else if let Some(context) = &mut layout_box.inline_layout {
                 let preserve_lines = preserve_accepted_geometry
-                    || fallback_ancestors.contains(&id)
+                    || placed_for_paint.contains(&id)
                     || self
                         .inline_numeric_reuse
                         .as_ref()
@@ -1079,11 +1091,7 @@ where
                     .is_some_and(|context| context.laid_out.is_some());
             }
             layout_box.table_measure_cache = None;
-            // The anonymous broken-image icon is immutable shared artwork.
-            // Its retained reference lets paint recover it without a DOM source.
-            if layout_box.anonymous_reason != Some(LayoutAnonymousReason::ImageFallbackContent)
-                && layout_box.replaced_image.take().is_some()
-            {
+            if layout_box.release_pass_local_replaced_image() {
                 paint_inputs_survive &= layout_box.has_live_replaced_image();
             }
         }
@@ -1394,6 +1402,8 @@ where
         self.numeric_tree = None;
         self.boxes.retain(|id| live.contains_key(id));
         assert_eq!(self.boxes.len(), live.len());
+        self.published_inline_placement
+            .retain(|id| live.contains_key(*id));
         if let Some(layouts) = self.relayout_boundaries.as_mut() {
             layouts.retain(|id| live.contains_key(id));
         }

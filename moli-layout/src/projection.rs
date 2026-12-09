@@ -286,7 +286,7 @@ where
             // Inline SVG scenes belong to the boxes that measured their viewports.
             for layout_box in world.boxes.values_mut() {
                 if layout_box.has_live_replaced_image() {
-                    layout_box.replaced_image = None;
+                    layout_box.release_pass_local_replaced_image();
                 }
             }
             paint

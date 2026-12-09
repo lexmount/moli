@@ -299,8 +299,14 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         if kind == LayoutReplacedKind::Svg {
             return Some(super::inline_svg::replaced_metrics(element));
         }
-        let attribute_width = numeric_dimension_attribute(self.host(), node, "width");
-        let attribute_height = numeric_dimension_attribute(self.host(), node, "height");
+        if kind == LayoutReplacedKind::Canvas {
+            let (width, height) = crate::native_bridge::element::canvas_dimensions(element);
+            return Some(ReplacedMetrics {
+                intrinsic_width: Some(width as f32),
+                intrinsic_height: Some(height as f32),
+                ..ReplacedMetrics::default()
+            });
+        }
         let intrinsic = self.runtime.image_resource_intrinsic_size(node);
         #[cfg(all(
             feature = "media-ext",
@@ -315,10 +321,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         Some(ReplacedMetrics {
             intrinsic_width: intrinsic.map(|(width, _)| width),
             intrinsic_height: intrinsic.map(|(_, height)| height),
-            attribute_width,
-            attribute_height,
-            intrinsic_ratio: intrinsic
-                .and_then(|(width, height)| (height > 0.0).then_some(width / height)),
+            ..ReplacedMetrics::default()
         })
     }
 
@@ -586,12 +589,6 @@ fn non_negative_u16_attribute(
         .and_then(|value| value.trim().parse::<u32>().ok())
         .map(|value| value.min(u32::from(maximum)) as u16)
         .unwrap_or(default)
-}
-
-fn numeric_dimension_attribute(host: &DomHost, node: DomHandle, name: &str) -> Option<f32> {
-    let value = host.get_attribute(node, name)?;
-    let value = value.trim().parse::<f32>().ok()?;
-    value.is_finite().then_some(value.max(0.0))
 }
 
 #[cfg(test)]

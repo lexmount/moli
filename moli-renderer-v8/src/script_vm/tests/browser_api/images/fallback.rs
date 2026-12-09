@@ -158,6 +158,44 @@ async fn image_dimension_ratio_hint_survives_css_sizing_and_ignores_relative_att
 }
 
 #[tokio::test]
+async fn decoded_image_uses_natural_dimensions_when_author_css_overrides_attributes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut page =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-sizing.test/", &loader);
+    page.set_layout_policy(LayoutPolicy::Lazy);
+    page.eval(
+        r#"
+        globalThis.image = new Image(80, 40);
+        image.onload = () => { globalThis.imageLoaded = true; };
+        image.src = 'data:image/svg+xml,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"><rect width="30" height="10"/></svg>'
+        );
+        document.body.append(image);
+        "#,
+    )
+    .unwrap();
+    run_next_image_event_task(&mut page, &loader, "decoded image load").await;
+    assert_eq!(page.eval("globalThis.imageLoaded").unwrap(), "true");
+
+    for (css, expected) in [
+        ("", "80|40|30|10"),
+        ("width:auto;height:auto", "30|10|30|10"),
+        ("width:60px;height:auto", "60|20|30|10"),
+    ] {
+        page.eval(&format!("image.style.cssText = {css:?}"))
+            .unwrap();
+        let _ = fallback_snapshot(&mut page);
+        assert_eq!(
+            page.eval("[image.offsetWidth,image.offsetHeight,image.naturalWidth,image.naturalHeight].join('|')")
+                .unwrap(),
+            expected,
+            "{css}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkpoints() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     loader.set_image_fetch_enabled(true);
