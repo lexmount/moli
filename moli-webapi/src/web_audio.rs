@@ -40,7 +40,7 @@ pub const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
 pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 pub const AUDIO_CONTEXT_CURRENT_TIME_SLOT: &str = "__moliAudioContextCurrentTime";
-pub const DEFAULT_AUDIO_RENDER_QUANTUM: u32 = 128;
+pub const DEFAULT_AUDIO_RENDER_QUANTUM: u32 = dsp::format::DEFAULT_RENDER_QUANTUM;
 const REALTIME_AUDIO_STARTED_AT_SLOT: &str = "__moliRealtimeAudioStartedAt";
 const REALTIME_RENDERED_FRAME_SLOT: &str = "__moliRealtimeAudioRenderedFrame";
 
@@ -260,7 +260,7 @@ pub fn set_web_audio_number_slot(
     set_private_value(scope, object, slot, value.into());
 }
 
-pub fn audio_destination_node<'s>(
+fn audio_destination_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {

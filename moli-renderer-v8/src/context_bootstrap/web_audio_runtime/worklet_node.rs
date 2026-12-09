@@ -14,8 +14,6 @@ use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
 const PORT: &str = "__moliAudioWorkletNodePort";
 const WORKER: &str = "__moliAudioWorkletNodeWorker";
-const MODULE: &str = "__moliAudioWorkletProcessorModule";
-const DESCRIPTORS: &str = "__moliAudioWorkletProcessorDescriptors";
 const PENDING_CONSTRUCTIONS: &str = "__moliAudioWorkletPendingConstructions";
 
 type ParamDescriptor = webidl::Dictionary<AudioParamDescriptor>;
@@ -80,15 +78,6 @@ struct ConstructorArgs<'s> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(plain)]
-struct ProcessorRegistration<'s> {
-    #[webapi(slot = MODULE)]
-    module: v8::Local<'s, v8::Object>,
-    #[webapi(slot = DESCRIPTORS)]
-    descriptors: v8::Local<'s, v8::Array>,
-}
-
-#[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
 struct RegisterMessage<'s> {
     #[webapi(data_property = "__moliAudioWorkletType")]
@@ -139,10 +128,9 @@ fn processor_map<'s>(
 
 pub(super) fn receive_registration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    module: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Object>,
     message: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
-    let context = web_audio_object_slot(scope, module, AUDIO_WORKLET_MODULE_CONTEXT_SLOT)?;
     let processors = processor_map(scope, context)?;
     let name =
         v8::Local::<v8::String>::try_from(message.get(scope, v8str(scope, "name").into())?).ok()?;
@@ -150,10 +138,7 @@ pub(super) fn receive_registration<'s>(
         v8::Local::<v8::Array>::try_from(message.get(scope, v8str(scope, "descriptors").into())?)
             .ok()?;
     if !processors.has(scope, name.into())? {
-        let entry = ProcessorRegistration::new(module, descriptors)
-            .bind(scope)
-            .ok()?;
-        processors.set(scope, name.into(), entry.into())?;
+        processors.set(scope, name.into(), descriptors.into())?;
     }
     Some(())
 }
@@ -163,16 +148,13 @@ fn registration<'s>(
     context: v8::Local<'s, v8::Object>,
     name: v8::Local<'s, v8::String>,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Array>)> {
-    let entry =
-        v8::Local::<v8::Object>::try_from(processor_map(scope, context)?.get(scope, name.into())?)
+    let descriptors =
+        v8::Local::<v8::Array>::try_from(processor_map(scope, context)?.get(scope, name.into())?)
             .ok()?;
-    let module = web_audio_object_slot(scope, entry, MODULE)?;
-    if !audio_worklet_module_bool_slot(scope, module, AUDIO_WORKLET_MODULE_LOADED_SLOT) {
-        return None;
-    }
+    let worklet = web_audio_object_slot(scope, context, AUDIO_CONTEXT_WORKLET_SLOT)?;
     Some((
-        web_audio_object_slot(scope, module, AUDIO_WORKLET_MODULE_WORKER_SLOT)?,
-        web_audio_array_slot(scope, entry, DESCRIPTORS)?,
+        web_audio_object_slot(scope, worklet, AUDIO_WORKLET_WORKER_SLOT)?,
+        descriptors,
     ))
 }
 

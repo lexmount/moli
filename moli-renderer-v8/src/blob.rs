@@ -66,11 +66,25 @@ pub(crate) struct ObjectUrlPolicySource {
         Option<moli_dom::native::DocumentMetaReferrerPolicySource>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ObjectUrlPolicySnapshot {
     pub(crate) content_security_policy:
         crate::content_security_policy::InheritedContentSecurityPolicy,
     pub(crate) referrer_policy: Option<String>,
+}
+
+impl ObjectUrlPolicySource {
+    pub(crate) fn snapshot(self) -> ObjectUrlPolicySnapshot {
+        ObjectUrlPolicySnapshot {
+            content_security_policy: self.content_security_policy.read().clone(),
+            referrer_policy: self
+                .document_meta_referrer_policy
+                .as_ref()
+                .and_then(moli_dom::native::DocumentMetaReferrerPolicySource::get)
+                .map(str::to_owned)
+                .or(self.referrer_policy),
+        }
+    }
 }
 
 static BLOB_STORE: OnceLock<RendererBlobStore> = OnceLock::new();
@@ -199,16 +213,9 @@ pub(crate) fn object_url_body_and_type_with_access_key(
 }
 
 pub(crate) fn object_url_policy(url: &str) -> Option<ObjectUrlPolicySnapshot> {
-    let source = blob_store().object_url_metadata(url)?;
-    Some(ObjectUrlPolicySnapshot {
-        content_security_policy: source.content_security_policy.read().clone(),
-        referrer_policy: source
-            .document_meta_referrer_policy
-            .as_ref()
-            .and_then(moli_dom::native::DocumentMetaReferrerPolicySource::get)
-            .map(str::to_owned)
-            .or(source.referrer_policy),
-    })
+    blob_store()
+        .object_url_metadata(url)
+        .map(ObjectUrlPolicySource::snapshot)
 }
 
 pub(super) fn revoke_object_url(
