@@ -6,11 +6,12 @@ use std::sync::Arc;
 pub struct ScriptProcessor {
     buffer_size: usize,
     input_channels: usize,
-    output_channels: usize,
+    pub(super) output_channels: usize,
     offset: usize,
     input: Vec<Vec<f32>>,
     playing: Option<Arc<[Vec<f32>]>>,
     next_output: Option<Arc<[Vec<f32>]>>,
+    pub(super) completed: Option<ScriptProcessorBlock>,
 }
 
 /// The input and playback position for one audioprocess callback.
@@ -35,11 +36,17 @@ impl ScriptProcessor {
             input: Vec::new(),
             playing: None,
             next_output: None,
+            completed: None,
         }
     }
 
     pub fn frames_until_callback(&self) -> usize {
         self.buffer_size - self.offset
+    }
+
+    pub(super) fn storage_samples(&self, block_size: usize) -> usize {
+        (self.input_channels + 2 * self.output_channels) * self.buffer_size
+            + self.input_channels * block_size
     }
 
     /// Queue the current callback's output for playback after the next boundary.
