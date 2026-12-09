@@ -99,16 +99,15 @@
     assert(rendered.getChannelData(0).every(sample => sample === 1), 'constant stays in the first channel');
     assert(rendered.getChannelData(1).every((sample, frame) => sample === (frame < quantum || frame >= 2 * quantum ? 1 : 0)), 'the zero-valued source still makes the merger active');
   });
-  await check('active channel routing still rejects unsupported downstream nodes', async () => {
+  await check('channel routing rejects an unsupported custom oscillator', async () => {
     const context = new OfflineAudioContext(1, 32, 8000);
-    const source = bufferSource(context, [1]), merger = context.createChannelMerger(1);
-    const impulse = context.createBuffer(1, 2, context.sampleRate);
-    impulse.getChannelData(0).set([1, 0.5]);
-    const filter = new ConvolverNode(context, {buffer: impulse}), analyser = context.createAnalyser();
-    source.connect(merger).connect(filter).connect(analyser).connect(context.destination);
+    const source = context.createOscillator(), merger = context.createChannelMerger(1);
+    source.setPeriodicWave(context.createPeriodicWave([0, 0], [0, 1]));
+    const analyser = context.createAnalyser();
+    source.connect(merger).connect(analyser).connect(context.destination);
     source.start();
     let error; try { await context.startRendering(); } catch (value) { error = value; }
-    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported node rejects active input');
+    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported source rejects rendering');
     assert(context.state === 'suspended', 'failure preserves the rendering state');
     const bins = new Float32Array(analyser.frequencyBinCount);
     analyser.getFloatFrequencyData(bins);
