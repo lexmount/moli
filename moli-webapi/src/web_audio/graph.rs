@@ -655,10 +655,6 @@ pub fn render_offline<'s>(
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
-            dsp::Observation::BiquadParameters(values) => {
-                let parameters = biquad::render_parameters(scope, node);
-                stage_parameters(scope, &mut observations, parameters, values);
-            }
             dsp::Observation::PannerParameters(values) => {
                 let parameters = panner::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
@@ -674,6 +670,10 @@ pub fn render_offline<'s>(
             dsp::Observation::DelayTime(value) | dsp::Observation::StereoPan(value) => {
                 let param = param_nodes::parameter(scope, node);
                 stage_parameters(scope, &mut observations, [param], [value]);
+            }
+            dsp::Observation::BiquadParameters(values) => {
+                let parameters = biquad::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
             }
             dsp::Observation::BufferSource {
                 parameters,
@@ -757,11 +757,6 @@ fn processor<'s>(
     if web_api_interfaces::WaveShaperNode::is_instance(scope, node) {
         let shaper = wave_shaper::render_shaper(scope, node, remaining_samples)?;
         return Ok(dsp::Processor::WaveShaper(Box::new(shaper)));
-    }
-    if web_api_interfaces::BiquadFilterNode::is_instance(scope, node) {
-        return Ok(dsp::Processor::Biquad(Box::new(biquad::render_biquad(
-            scope, node, rate,
-        ))));
     }
     if web_api_interfaces::IIRFilterNode::is_instance(scope, node) {
         return Ok(dsp::Processor::Iir(Box::new(iir::render_filter(
@@ -857,6 +852,13 @@ fn processor<'s>(
             panner::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
         return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(
             parameters, settings,
+        ))));
+    }
+    if web_api_interfaces::BiquadFilterNode::is_instance(scope, node) {
+        let parameters =
+            biquad::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
+        return Ok(dsp::Processor::Biquad(Box::new(biquad::render_biquad(
+            scope, node, parameters,
         ))));
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
