@@ -6043,8 +6043,9 @@ async fn fetch_client_retries_raw_streaming_empty_http_navigation_over_https() -
     config.set_tls_verify_host(false);
     config.set_http_host_resolve(vec![server.resolve_entry()]);
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let cancel = FetchCancelHandle::new();
     let mut response = client
-        .fetch_raw_stream_with_cancel(Request::get(&server.url())?, FetchCancelHandle::new())
+        .fetch_raw_stream_with_cancel(Request::get(&server.url())?, cancel.clone())
         .await?;
     let mut body = Vec::new();
     while let Some(chunk) = response.next_chunk().await {
@@ -6052,6 +6053,8 @@ async fn fetch_client_retries_raw_streaming_empty_http_navigation_over_https() -
     }
     response.finish().await?;
 
+    assert!(cancel.response_completion_is_committed());
+    assert!(cancel.response_timing().response_started_at().is_some());
     assert_eq!(body, b"https upgrade fallback");
     assert_eq!(response.final_url.scheme(), "https");
     assert!(response.redirected);
@@ -6070,16 +6073,19 @@ fn fetch_client_retries_buffered_empty_http_navigation_over_https() -> Result<()
     config.set_tls_verify_host(false);
     config.set_http_host_resolve(vec![server.resolve_entry()]);
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let cancel = FetchCancelHandle::new();
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
     client.fetch_with_cancel_callback(
         Request::get(&server.url())?,
-        FetchCancelHandle::new(),
+        cancel.clone(),
         move |result| {
             let _ = result_tx.send(result);
         },
     )?;
     let response = result_rx.recv_timeout(Duration::from_secs(5))??;
 
+    assert!(cancel.response_completion_is_committed());
+    assert!(!cancel.cancel_if_response_pending());
     assert_eq!(response.body_text(), "https upgrade fallback");
     assert_eq!(response.final_url.scheme(), "https");
     assert!(response.redirected);

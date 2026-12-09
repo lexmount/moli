@@ -5,8 +5,9 @@ use moli_cookie_jar::{SharedBrowserCookieStore, StoredCookieSetReport};
 use url::Url;
 
 use crate::{
-    FetchCancelHandle, FetchConfig, InterceptedResponseKind, NetworkFetchResult, RawResponse,
-    Request, Response, StreamingHtmlResponse, StreamingRawResponse,
+    FetchCancelHandle, FetchCancelled, FetchConfig, InterceptedResponseKind, NetworkFetchResult,
+    RawResponse, Request, Response, StreamingHtmlResponse, StreamingRawResponse,
+    cancellation::DeferredResponseFailure,
     client_hints::{ClientHintPreferences, ClientHintResponsePolicy, SharedClientHintPreferences},
     network_fetch_result::{NetworkFetchFailureContext, NetworkObservationRecorder},
     response_effects::{apply_http_response_effects, can_apply_response_effect},
@@ -88,7 +89,7 @@ impl FetchClientHandle {
                 .fetch_with_navigation_compatibility(
                     request,
                     cancel_handle,
-                    |request, cancel| async move {
+                    |request, cancel, _| async move {
                         self.runtime
                             .submit_auth_raw(request, cancel)?
                             .await
@@ -133,9 +134,9 @@ impl FetchClientHandle {
         self.fetch_with_navigation_compatibility(
             request,
             cancel_handle,
-            |request, cancel| async move {
+            |request, cancel, deferred_failure| async move {
                 self.runtime
-                    .submit_raw_stream(request, cancel)?
+                    .submit_raw_stream(request, cancel, deferred_failure)?
                     .into_response()
                     .await
             },
@@ -182,7 +183,7 @@ impl FetchClientHandle {
                 .fetch_with_navigation_compatibility(
                     request,
                     cancel_handle,
-                    |request, cancel| async move {
+                    |request, cancel, _| async move {
                         self.runtime
                             .submit_with_cancel(request, cancel)?
                             .await
@@ -228,9 +229,9 @@ impl FetchClientHandle {
         self.fetch_with_navigation_compatibility(
             request,
             FetchCancelHandle::new(),
-            |request, cancel| async move {
+            |request, cancel, deferred_failure| async move {
                 self.runtime
-                    .submit_html_stream_with_cancel(request, cancel)?
+                    .submit_html_stream_with_cancel(request, cancel, deferred_failure)?
                     .into_response()
                     .await
             },
@@ -244,23 +245,40 @@ impl FetchClientHandle {
         &self,
         mut request: Request,
         cancel: FetchCancelHandle,
-        fetch: impl Fn(Request, FetchCancelHandle) -> F,
+        fetch: impl Fn(Request, FetchCancelHandle, Option<DeferredResponseFailure>) -> F,
     ) -> Result<T>
     where
         F: std::future::Future<Output = Result<T>>,
     {
         if !has_navigation_compatibility_retry(&request) {
-            return fetch(request, cancel).await;
+            return fetch(request, cancel, None).await;
         }
         loop {
-            let result = fetch(request.clone(), cancel.clone()).await;
-            if let Err(error) = &result
-                && let Some(next) = self.next_compatibility_request(&request, &cancel, error)?
-            {
-                request = next;
-                continue;
-            }
-            return result;
+            let deferred_failure = DeferredResponseFailure::default();
+            let result = fetch(
+                request.clone(),
+                cancel.clone(),
+                Some(deferred_failure.clone()),
+            )
+            .await;
+            let Err(error) = result else {
+                return result;
+            };
+            let error = match self.next_compatibility_request(&request, &cancel, &error) {
+                Ok(Some(next)) => {
+                    request = next;
+                    continue;
+                }
+                Ok(None) => error,
+                Err(error) => error,
+            };
+            return Err(
+                if deferred_failure.commit() || error.is::<FetchCancelled>() {
+                    error
+                } else {
+                    error.context(FetchCancelled)
+                },
+            );
         }
     }
 

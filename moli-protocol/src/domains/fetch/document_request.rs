@@ -226,15 +226,11 @@ impl PreparedInterceptedNavigationRequest {
         if !capture {
             return Ok(NavigationHopResponse::Streaming(resource));
         }
-        let (response, journal) = resource.fetch_result.into_parts_with_observation_journal();
-        let response = response
-            .into_materialized_raw_response()
+        let resource = resource
+            .try_map_response(async |response| response.into_materialized_raw_response().await)
             .await
             .context("failed to read page body from stream")?;
-        Ok(NavigationHopResponse::Buffered(NavigationMainResource {
-            fetch_result: NetworkFetchResult::with_observation_journal(response, journal),
-            reserved_service_worker_client: resource.reserved_service_worker_client,
-        }))
+        Ok(NavigationHopResponse::Buffered(resource))
     }
 }
 
