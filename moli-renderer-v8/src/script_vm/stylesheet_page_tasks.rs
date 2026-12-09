@@ -23,7 +23,8 @@ impl ScriptVm {
         &mut self,
         owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
     ) {
-        let Some(mut publication) = self.document_runtime.take_ready_stylesheet_publication() else {
+        let Some(mut publication) = self.document_runtime.take_ready_stylesheet_publication()
+        else {
             return;
         };
         if self.current_main_world().is_none()

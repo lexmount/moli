@@ -638,9 +638,10 @@ impl BufferedDocumentPreloadState {
         let claimed_import_urls = inputs
             .iter()
             .filter_map(|input| match input.signature() {
-                DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls } => {
-                    Some(urls.iter().map(crate::live_stylesheet::import_url_identity))
-                }
+                DocumentBlockingStylesheetSignature::ParserCreatedStyleImport { urls } => Some(
+                    urls.iter()
+                        .map(moli_css_parse::stylesheet_import_url_identity),
+                ),
                 DocumentBlockingStylesheetSignature::Link { .. } => None,
             })
             .flatten()
@@ -669,8 +670,9 @@ impl BufferedDocumentPreloadState {
         }
         self.pending_stylesheet_preloads.retain(|request| {
             if request.inline_style.is_some() {
-                !claimed_import_urls
-                    .contains(&crate::live_stylesheet::import_url_identity(&request.url))
+                !claimed_import_urls.contains(&moli_css_parse::stylesheet_import_url_identity(
+                    &request.url,
+                ))
             } else {
                 !claimed_resources.contains(&request.options.resource_key(request.url.clone()))
             }

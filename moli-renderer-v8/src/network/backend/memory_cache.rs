@@ -1753,6 +1753,7 @@ mod tests {
         let navigation = prefetch
             .clone()
             .with_resource_type(RequestResourceType::Script)
+            .with_request_mode(RequestMode::Navigate)
             .with_top_level_navigation_cookie_context();
         let key =
             |request: &Request| raw_subresource_memory_cache_key(request, &request.request_headers);
@@ -1812,6 +1813,7 @@ mod tests {
         let mut navigation = prefetch
             .clone()
             .with_resource_type(RequestResourceType::Script)
+            .with_request_mode(RequestMode::Navigate)
             .with_top_level_navigation_cookie_context();
         navigation.request_headers =
             RequestHeaders::from_bytes(vec![("Sec-Fetch-Mode".to_owned(), b"navigate".to_vec())]);

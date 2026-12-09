@@ -181,6 +181,7 @@ impl StylesheetImportRuleId {
 pub struct StylesheetImportRule {
     pub id: StylesheetImportRuleId,
     pub url: Url,
+    pub import_options: Option<crate::StylesheetFetchOptions>,
 }
 
 pub struct StylesheetImportRequestGroup {

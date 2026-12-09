@@ -567,13 +567,17 @@ impl PageScriptHost {
         if !self.abort_child_document_parser_for_navigation(child_handle) {
             self.cancel_child_document_script_work_for_owner(child_handle, owner);
         }
-        self.frame_document_stylesheets
-            .remove_document(owner.document_owner());
-        if let Some(loader) = self.document_resource_loader_for_owner(owner) {
-            loader.cancel_loads_of_kind(crate::network::loads::ResourceLoadKind::Stylesheet);
-        }
+        let stylesheet_resource_scope =
+            self.document_resource_loader_for_owner(owner)
+                .map(|loader| {
+                    loader
+                        .cancel_loads_of_kind(crate::network::loads::ResourceLoadKind::Stylesheet);
+                    loader.identity().value()
+                });
         self.cancel_document_visual_subresource_fetches(owner);
         if let Some(document) = self.child_browsing_context_document_handle(child_handle) {
+            unsafe { &mut *self.document_runtime }
+                .retire_document_stylesheets(document, stylesheet_resource_scope);
             self.clear_document_render_blockers(document);
         }
         if self.current_child_navigation_load(child_handle).is_none() {

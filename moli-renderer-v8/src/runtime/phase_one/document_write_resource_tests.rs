@@ -771,26 +771,24 @@ fn assert_parser_publishes_inline_import_before_script(document_write: bool, nes
             } else {
                 (css.to_string(), "")
             };
-            let markup = format!(
-                r#"<style id="parser-style" onload="globalThis.styleLoaded = true">@import url("{import_url}");</style>
-<script>
+            let style_markup = format!(
+                r#"<style id="parser-style" onload="globalThis.styleLoaded = true">@import url("{import_url}");</style>"#,
+            );
+            let head = if document_write {
+                format!("<script>document.write({style_markup:?});</script>")
+            } else {
+                style_markup
+            };
+            let html = format!(
+                r#"<!doctype html><html><head>{head}<script>
 const sheet = document.getElementById('parser-style').sheet.cssRules[0].styleSheet{nested_sheet};
 globalThis.importScriptRuns = (globalThis.importScriptRuns ?? 0) + 1;
 globalThis.importAtScript = JSON.stringify({{
   color: sheet?.cssRules[0]?.style.color,
   loadDispatched: !!globalThis.styleLoaded
 }});
-</script>"#,
+</script></head><body></body></html>"#,
             );
-            let head = if document_write {
-                format!(
-                    "<script>document.write(`{}`);</script>",
-                    markup.replace("</script>", "<\\/script>")
-                )
-            } else {
-                markup
-            };
-            let html = format!("<!doctype html><html><head>{head}</head><body></body></html>");
             let pending = start_standalone_parser_page(
                 PageId::new_for_testing(904),
                 html,

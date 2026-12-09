@@ -176,9 +176,10 @@ async fn child_autofocus_preserves_candidates_until_its_stylesheet_completion() 
             "/autofocus.css","HTTP/1.1 200 OK","#hidden { display: none }".to_owned(),Duration::ZERO,
         )]).await;
         let loader=crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
-        let (mut page_vm,mut queue,mut wake)=page_vm_with_bound_task_sources_and_owner_wake(
+        let (mut page_vm, _, _)=page_vm_with_bound_task_sources_and_owner_wake(
             &loader,Url::parse(&format!("{base_url}/parent"))?,
         );
+        page_vm.vm_mut().queue_initial_connected_style_loads_for_current_owner();
         super::rendering_update::dispatch_main_document_domcontentloaded_for_rendering_test(
             &mut page_vm,
         ).await?;
@@ -189,18 +190,14 @@ async fn child_autofocus_preserves_candidates_until_its_stylesheet_completion() 
         run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
             &mut page_vm,ChildFrameSemanticTurnKind::NavigationCommit,"child autofocus parser",
         ).await;
+        run_expected_child_realm_materialization_for_wait(&mut page_vm, "child autofocus realm").await;
         page_vm.vm_mut().eval("document.body.insertAdjacentHTML('beforeend','<input id=parentCandidate autofocus>')")?;
         assert!(page_vm.run_exact_selected_page_task_for_test(
             PageSelectedTaskTestSelector::RenderingUpdate,&loader,
         ).await?);
         assert_eq!(page_vm.vm_mut().eval("document.activeElement===document.body")?,"true",
             "an unresolved child stylesheet preserves queue order before the parent's candidate");
-        super::child_document_completion::wait_for_page_resource_completion(
-            &mut queue,&mut wake,"child autofocus stylesheet",
-        ).await;
-        assert!(page_vm.run_exact_selected_page_task_for_test(
-            PageSelectedTaskTestSelector::ResourceCompletion,&loader,
-        ).await?);
+        super::apply_stylesheet_networking_task(&mut page_vm).await?;
         assert!(page_vm.run_exact_selected_page_task_for_test(
             PageSelectedTaskTestSelector::RenderingUpdate,&loader,
         ).await?,"stylesheet settlement must publish another rendering opportunity");
