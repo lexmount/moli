@@ -93,14 +93,12 @@ pub(crate) enum TextEditInputType {
     InsertFromViewportPaste,
     #[cfg(feature = "devtools")]
     InsertFromPaste,
-    #[cfg(feature = "molio")]
-    HistoryUndo,
-    #[cfg(feature = "molio")]
-    HistoryRedo,
     #[cfg(any(feature = "devtools", feature = "molio"))]
     DeleteByCut,
     DeleteContentBackward,
     DeleteContentForward,
+    HistoryUndo,
+    HistoryRedo,
 }
 
 impl TextEditInputType {
@@ -138,14 +136,12 @@ impl TextEditInputType {
             Self::InsertFromViewportPaste => "insertFromPaste",
             #[cfg(feature = "devtools")]
             Self::InsertFromPaste => "insertFromPaste",
-            #[cfg(feature = "molio")]
-            Self::HistoryUndo => "historyUndo",
-            #[cfg(feature = "molio")]
-            Self::HistoryRedo => "historyRedo",
             #[cfg(any(feature = "devtools", feature = "molio"))]
             Self::DeleteByCut => "deleteByCut",
             Self::DeleteContentBackward => "deleteContentBackward",
             Self::DeleteContentForward => "deleteContentForward",
+            Self::HistoryUndo => "historyUndo",
+            Self::HistoryRedo => "historyRedo",
         }
     }
 
@@ -162,8 +158,6 @@ impl TextEditInputType {
             Self::InsertFromDrop => Some(text),
             #[cfg(feature = "devtools")]
             Self::InsertFromPaste => (!text.is_empty()).then_some(text),
-            #[cfg(feature = "molio")]
-            Self::HistoryUndo | Self::HistoryRedo => None,
             #[cfg(any(feature = "devtools", feature = "molio"))]
             Self::DeleteByCut => None,
             Self::None
@@ -186,7 +180,9 @@ impl TextEditInputType {
             | Self::InsertParagraph
             | Self::InsertUnorderedList
             | Self::DeleteContentBackward
-            | Self::DeleteContentForward => None,
+            | Self::DeleteContentForward
+            | Self::HistoryUndo
+            | Self::HistoryRedo => None,
         }
     }
 }

@@ -7,7 +7,10 @@ use crate::context_bootstrap::{live_ranges_character_data_edit, selection_value_
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{ContentEditableState, DomHost, DomStringValue, Node, NodeType};
 use crate::native_bridge::document::XHTML_NS;
-use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot, element::ComputedStyleRead};
+use crate::native_bridge::{
+    DocumentSelectionSnapshot, PageScriptHost, SelectionBoundarySnapshot,
+    element::ComputedStyleRead,
+};
 use crate::style_engine::ComputedDisplayKind;
 use crate::util::node_wrapper_from_handle;
 
@@ -1048,6 +1051,50 @@ fn new_editing_range<'s>(
     );
     range::set_range_boundary(scope, range, RangeBoundarySide::End, end_node, end.offset);
     Some(range)
+}
+
+pub(crate) fn restore_editing_selection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: *mut PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    snapshot: DocumentSelectionSnapshot,
+    backward: bool,
+) {
+    let dom = unsafe { &*runtime }.dom_host();
+    let clamp_point = |point: SelectionBoundarySnapshot| {
+        let node = dom.node(point.container)?;
+        std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
+            .any(|node| node == host)
+            .then(|| SelectionBoundarySnapshot {
+                offset: point
+                    .offset
+                    .min(editing_boundary_length(dom, node, point.container) as u32),
+                ..point
+            })
+    };
+    let Some((start, end)) = clamp_point(snapshot.start).zip(clamp_point(snapshot.end)) else {
+        return;
+    };
+    let window = scope.get_current_context().global(scope);
+    let Some(selection) = selection_value_for_window(scope, window) else {
+        return;
+    };
+    let Some(document) = node_wrapper_from_handle(scope, document) else {
+        return;
+    };
+    let (anchor, focus) = if backward { (end, start) } else { (start, end) };
+    if let Some((anchor_node, focus_node)) = node_wrapper_from_handle(scope, anchor.container)
+        .zip(node_wrapper_from_handle(scope, focus.container))
+    {
+        super::super::selection_callbacks::set_selection_boundaries(
+            scope,
+            selection,
+            document,
+            (anchor_node, anchor.offset),
+            (focus_node, focus.offset),
+        );
+    }
 }
 
 fn collapse_editing_selection<'s>(
