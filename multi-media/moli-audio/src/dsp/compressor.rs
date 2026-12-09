@@ -48,10 +48,10 @@ impl Compressor {
         self.parameters.each_ref().map(Param::current_value)
     }
 
-    pub(super) fn render<const BLOCK: usize>(
+    pub(super) fn render(
         &mut self,
         frames: usize,
-        buffer: &mut [[f32; BLOCK]],
+        buffer: &mut [impl AsRef<[f32]> + AsMut<[f32]>],
         rate: f64,
     ) {
         let delay_frames = Self::delay_frames(rate);
@@ -76,9 +76,9 @@ impl Compressor {
             let target = self.detector.asin() / std::f32::consts::FRAC_PI_2;
             let envelope = self.envelope_rate(target, attack_frames, release_frames);
             for frame in start..frames.min(start + ENVELOPE_FRAMES) {
-                let peak = buffer
-                    .iter()
-                    .fold(0.0_f32, |peak, channel| peak.max(channel[frame].abs()));
+                let peak = buffer.iter().fold(0.0_f32, |peak, channel| {
+                    peak.max(channel.as_ref()[frame].abs())
+                });
                 let attenuation = if peak <= 0.0001 {
                     1.0
                 } else {
@@ -108,6 +108,7 @@ impl Compressor {
 
                 let output_gain = curve.makeup * gain;
                 for (channel, delay) in buffer.iter_mut().zip(&mut self.delay) {
+                    let channel = channel.as_mut();
                     let delayed = std::mem::replace(&mut delay[self.cursor], channel[frame]);
                     channel[frame] = delayed * output_gain;
                 }

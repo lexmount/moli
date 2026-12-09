@@ -73,10 +73,40 @@
       assert(node.pan.value === 1, 'completion publishes the rendered pan');
     });
   }
+  await check('DelayNode/fractional delay and tail', async () => {
+    const context = new OfflineAudioContext(2, 128, 8192);
+    const buffer = context.createBuffer(2, 1, context.sampleRate);
+    buffer.getChannelData(0)[0] = 0.25;
+    buffer.getChannelData(1)[0] = 0.75;
+    const source = new AudioBufferSourceNode(context, {buffer});
+    const delay = new DelayNode(context, {delayTime: 2.5 / context.sampleRate});
+    source.connect(delay).connect(context.destination);
+    source.start();
+    const rendered = await context.startRendering();
+    [0.125, 0.375].forEach((peak, channel) => {
+      assert(rendered.getChannelData(channel).every((sample, frame) =>
+        sample === (frame === 2 || frame === 3 ? peak : 0)), 'fractional delay on channel ' + channel);
+    });
+  });
+  await check('DelayNode/feedback uses the context render quantum', async () => {
+    const context = new OfflineAudioContext({numberOfChannels: 1, length: 768, sampleRate: 8192, renderSizeHint: 256});
+    const buffer = context.createBuffer(1, 1, context.sampleRate);
+    buffer.getChannelData(0)[0] = 1;
+    const source = new AudioBufferSourceNode(context, {buffer});
+    const delay = new DelayNode(context, {delayTime: 1 / context.sampleRate});
+    const gain = new GainNode(context, {gain: 0.5});
+    source.connect(gain).connect(delay).connect(gain).connect(context.destination);
+    source.start();
+    const rendered = await context.startRendering();
+    assert(rendered.getChannelData(0).every((sample, frame) =>
+      sample === (frame % 256 === 0 ? 0.5 ** (frame / 256 + 1) : 0)), 'one echo per 256-frame quantum');
+  });
   for (const automaticPull of [false, true]) {
-    await check('createDelay/unsupported processing/' + automaticPull, async () => {
+    await check('IIRFilterNode/unsupported processing/' + automaticPull, async () => {
       const context = new OfflineAudioContext(1, 32, 8000);
-      const source = context.createOscillator(), node = context.createDelay(), analyser = context.createAnalyser();
+      const source = context.createOscillator();
+      const node = context.createIIRFilter([0.5], [1]);
+      const analyser = context.createAnalyser();
       source.connect(node); node.connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);
       node.__moliAudioNodeNeedsProcessingBackend = false;
