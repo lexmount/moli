@@ -26,7 +26,7 @@ pub use iir::{
     IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,
     frequency_response as iir_frequency_response,
 };
-pub use oscillator::{Oscillator, Waveform};
+pub use oscillator::{Oscillator, PeriodicWave, Waveform};
 pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold, cancel_scheduled_values};
 pub use render::{
     ChannelMode, Channels, InputConnection, MAX_PCM_SAMPLES, Node, Observation, Processor,

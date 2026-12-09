@@ -1,20 +1,60 @@
 // The wavetable bands and interpolation follow Blink's PeriodicWaveHandler
 // and OscillatorHandler. See licenses/Blink-WebAudio.txt.
 
-use super::{Param, fft, first_frame};
+use super::{Param, RenderError, fft, first_frame};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 const BANDS_PER_OCTAVE: usize = 3;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Waveform {
     Sine,
     Square,
     Sawtooth,
     Triangle,
+    Custom(Arc<PeriodicWave>),
 }
 
 impl Waveform {
-    pub(super) const COUNT: usize = 4;
+    const BUILTIN_COUNT: usize = 4;
+
+    fn builtin_index(&self) -> usize {
+        match self {
+            Self::Sine => 0,
+            Self::Square => 1,
+            Self::Sawtooth => 2,
+            Self::Triangle => 3,
+            Self::Custom(_) => unreachable!("Custom waveforms have their own cache"),
+        }
+    }
+}
+
+/// Cosine and sine coefficients beginning at the fundamental.
+pub struct PeriodicWave {
+    coefficients: Vec<[f32; 2]>,
+    harmonics: usize,
+    normalize: bool,
+}
+
+impl PeriodicWave {
+    pub fn new(coefficients: Vec<[f32; 2]>, normalize: bool) -> Self {
+        let harmonics = coefficients
+            .iter()
+            .rposition(|&pair| pair != [0.0; 2])
+            .map_or(0, |index| index + 1);
+        Self {
+            coefficients,
+            harmonics,
+            normalize,
+        }
+    }
+
+    fn table_size(&self, minimum: usize) -> usize {
+        // Keep enough points per period of the highest supplied harmonic for
+        // polynomial interpolation, including the required 8192 coefficients.
+        minimum.max(16 * self.harmonics.next_power_of_two())
+    }
 }
 
 pub struct Oscillator {
@@ -23,7 +63,7 @@ pub struct Oscillator {
     start_offset: f64,
     first: usize,
     end: usize,
-    pub(super) position: f64,
+    pub(super) phase: f64,
 }
 
 impl Oscillator {
@@ -42,12 +82,17 @@ impl Oscillator {
             start_offset: first as f64 - start_time * rate,
             first,
             end: first_frame(stop_time, rate),
-            position: 0.0,
+            phase: 0.0,
         }
     }
 
-    pub(super) fn waveform(&self) -> Waveform {
-        self.waveform
+    pub(super) fn waveform(&self) -> &Waveform {
+        &self.waveform
+    }
+
+    pub(super) fn additional_work_per_frame(&self) -> usize {
+        // Custom tables always interpolate both bands with five samples each.
+        10 * usize::from(matches!(self.waveform, Waveform::Custom(_)))
     }
 
     pub(super) fn begin_quantum(&mut self, frame: usize) {
@@ -64,11 +109,25 @@ impl Oscillator {
         self.parameters.each_ref().map(Param::current_value)
     }
 
-    pub(super) fn render(&mut self, start: usize, output: &mut [f32], tables: &mut WaveTables) {
+    pub(super) fn render(
+        &mut self,
+        start: usize,
+        output: &mut [f32],
+        tables: &mut WaveTables,
+        work: &mut usize,
+    ) -> Result<(), RenderError> {
         let mut frame = self.first.max(start);
         let end = self.end.min(start + output.len());
-        let size = tables.size as f64;
+        let custom = matches!(self.waveform, Waveform::Custom(_));
+        let size = tables.size_for(&self.waveform) as f64;
         let inverse_size = size.recip();
+        let rate_scale = size as f32 / tables.rate;
+        let phase_scale = if custom {
+            size / f64::from(tables.rate)
+        } else {
+            f64::from(rate_scale)
+        };
+        let mut position = self.phase * size;
         let [frequency_param, detune] = &mut self.parameters;
         while frame < end {
             let detune_scale = (detune.at(frame) / 1200.0).exp2();
@@ -79,44 +138,60 @@ impl Oscillator {
             } else {
                 frequency.clamp(-nyquist, nyquist)
             };
-            let increment = frequency * tables.rate_scale;
+            let increment = frequency * rate_scale;
+            let step = if custom {
+                f64::from(frequency) * phase_scale
+            } else {
+                f64::from(increment)
+            };
             if frame == self.first {
                 // Preserve the phase of a start between two sample times.
-                self.position =
-                    (self.start_offset * f64::from(frequency) * f64::from(tables.rate_scale))
-                        .rem_euclid(size);
+                position =
+                    (self.start_offset * f64::from(frequency) * phase_scale).rem_euclid(size);
             }
 
             // These controls are constant until the next automation event.
             let span_end = end
                 .min(frequency_param.next_change().unwrap_or(end))
                 .min(detune.next_change().unwrap_or(end));
-            let pair = tables.select(self.waveform, frequency);
+            let pair = tables.select(&self.waveform, frequency, work)?;
             for sample in &mut output[frame - start..span_end - start] {
-                *sample = pair.sample(self.position, increment.abs());
-                self.position += f64::from(increment);
-                self.position -= (self.position * inverse_size).floor() * size;
+                *sample = pair.sample(position, increment.abs(), custom);
+                position += step;
+                position -= (position * inverse_size).floor() * size;
             }
             frame = span_end;
         }
+        // Store phase independently of the size of the selected wavetable.
+        self.phase = position * inverse_size;
+        Ok(())
     }
 }
 
-/// Built-in waves are shared by all oscillators in one offline render. Each
+/// Waves are shared by all oscillators in one offline render. Each
 /// shape uses one normalization and materializes its bands only as needed.
 pub(super) struct WaveTables {
     size: usize,
-    bands: usize,
-    rate_scale: f32,
+    rate: f32,
     nyquist: f32,
-    lowest_frequency: f32,
-    shapes: [WaveformTables; Waveform::COUNT],
+    shapes: [WaveformTables; Waveform::BUILTIN_COUNT],
+    used_shapes: [bool; Waveform::BUILTIN_COUNT],
+    custom: HashMap<*const PeriodicWave, CustomTables>,
 }
 
 #[derive(Default)]
 struct WaveformTables {
     scale: f32,
     bands: Vec<Vec<f32>>,
+}
+
+#[derive(Default)]
+struct CustomTables {
+    scale: f64,
+    bands: HashMap<usize, Vec<f32>>,
+    size: usize,
+    harmonics: usize,
+    coefficient_samples: usize,
 }
 
 impl WaveTables {
@@ -131,45 +206,75 @@ impl WaveTables {
         };
         Self {
             size,
-            bands: BANDS_PER_OCTAVE * size.ilog2() as usize,
-            rate_scale: size as f32 / rate,
+            rate,
             nyquist: rate * 0.5,
-            lowest_frequency: rate / size as f32,
             shapes: std::array::from_fn(|_| WaveformTables::default()),
+            used_shapes: [false; Waveform::BUILTIN_COUNT],
+            custom: HashMap::new(),
         }
     }
 
-    pub(super) fn max_samples(&self, used_shapes: [bool; Waveform::COUNT]) -> usize {
-        let [sine, square, sawtooth, triangle] = used_shapes;
+    fn size_for(&self, waveform: &Waveform) -> usize {
+        match waveform {
+            Waveform::Custom(wave) => wave.table_size(self.size),
+            _ => self.size,
+        }
+    }
+
+    pub(super) fn reserve(&mut self, waveform: &Waveform) {
+        if let Waveform::Custom(wave) = waveform {
+            self.custom
+                .entry(Arc::as_ptr(wave))
+                .or_insert_with(|| CustomTables {
+                    size: wave.table_size(self.size),
+                    harmonics: wave.harmonics,
+                    coefficient_samples: 2 * wave.coefficients.capacity(),
+                    ..CustomTables::default()
+                });
+        } else {
+            self.used_shapes[waveform.builtin_index()] = true;
+        }
+    }
+
+    pub(super) fn max_samples(&self) -> usize {
+        let [sine, square, sawtooth, triangle] = self.used_shapes;
         let other_shapes = [square, sawtooth, triangle]
             .into_iter()
             .filter(|&used| used)
             .count();
-        let tables = 2 * usize::from(sine) + other_shapes * self.bands;
-        if tables == 0 {
-            return 0;
+        let tables = 2 * usize::from(sine) + other_shapes * band_count(self.size);
+        let mut storage = tables * self.size;
+        let mut largest = if tables == 0 { 0 } else { self.size };
+        for wave in self.custom.values() {
+            storage = storage.saturating_add(wave.max_samples());
+            largest = largest.max(wave.size);
         }
-        let scratch = self.size * size_of::<fft::Complex>() / size_of::<f32>();
-        tables * self.size + scratch
+        let scratch = largest * size_of::<fft::Complex>() / size_of::<f32>();
+        storage.saturating_add(scratch)
     }
 
-    fn select(&mut self, waveform: Waveform, frequency: f32) -> WaveTablePair<'_> {
-        let ratio = if frequency == 0.0 {
-            0.5
-        } else {
-            frequency.abs() / self.lowest_frequency
-        };
-        let position =
-            (1.0 + ratio.log2() * BANDS_PER_OCTAVE as f32).clamp(0.0, (self.bands - 1) as f32);
-        let higher_band = position as usize;
-        let lower_band = (higher_band + 1).min(self.bands - 1);
+    fn select(
+        &mut self,
+        waveform: &Waveform,
+        frequency: f32,
+        work: &mut usize,
+    ) -> Result<WaveTablePair<'_>, RenderError> {
+        if let Waveform::Custom(wave) = waveform {
+            return self
+                .custom
+                .get_mut(&Arc::as_ptr(wave))
+                .expect("Custom waveform must be accounted for before rendering")
+                .select(wave, self.rate, frequency, work);
+        }
+        let bands = band_count(self.size);
+        let (higher_band, lower_band, blend) = select_bands(self.size, self.rate, frequency);
         let table_index = |band| {
             // Until the fundamental is culled, every sine band is identical.
             if matches!(waveform, Waveform::Sine) {
-                if band <= self.bands - BANDS_PER_OCTAVE {
+                if band <= bands - BANDS_PER_OCTAVE {
                     0
                 } else {
-                    self.bands - 1
+                    bands - 1
                 }
             } else {
                 band
@@ -177,9 +282,9 @@ impl WaveTables {
         };
         let higher = table_index(higher_band);
         let lower = table_index(lower_band);
-        let shape = &mut self.shapes[waveform as usize];
+        let shape = &mut self.shapes[waveform.builtin_index()];
         if shape.bands.is_empty() {
-            shape.bands.resize_with(self.bands, Vec::new);
+            shape.bands.resize_with(bands, Vec::new);
             let mut full = band_table(waveform, self.size, 0);
             let peak = full
                 .iter()
@@ -199,12 +304,108 @@ impl WaveTables {
                 shape.bands[index] = table;
             }
         }
-        WaveTablePair {
+        Ok(WaveTablePair {
             higher: &shape.bands[higher],
             lower: &shape.bands[lower],
-            blend: position - higher_band as f32,
-        }
+            blend,
+        })
     }
+}
+
+impl CustomTables {
+    fn max_samples(&self) -> usize {
+        let mut previous = usize::MAX;
+        let mut tables = 0usize;
+        for band in 0..band_count(self.size) {
+            let partials = band_partials(self.size, band).min(self.harmonics);
+            if partials != previous {
+                tables += 1;
+                previous = partials;
+            }
+        }
+        self.size
+            .saturating_mul(tables)
+            .saturating_add(self.coefficient_samples)
+    }
+
+    fn select(
+        &mut self,
+        wave: &PeriodicWave,
+        rate: f32,
+        frequency: f32,
+        work: &mut usize,
+    ) -> Result<WaveTablePair<'_>, RenderError> {
+        let (higher, lower, blend) = select_bands(self.size, rate, frequency);
+        let higher = band_partials(self.size, higher).min(self.harmonics);
+        let lower = band_partials(self.size, lower).min(self.harmonics);
+        if self.bands.is_empty() {
+            self.scale = 1.0;
+            if wave.normalize {
+                let full = custom_table(wave, self.size, self.harmonics, work)?;
+                let peak = full
+                    .iter()
+                    .fold(0.0_f64, |peak, sample| peak.max(sample.re.abs()));
+                if peak != 0.0 {
+                    self.scale = peak.recip();
+                }
+                self.bands
+                    .insert(self.harmonics, scaled_table(full, self.scale));
+            }
+        }
+        for partials in [higher, lower] {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.bands.entry(partials) {
+                let table = custom_table(wave, self.size, partials, work)?;
+                entry.insert(scaled_table(table, self.scale));
+            }
+        }
+        Ok(WaveTablePair {
+            higher: &self.bands[&higher],
+            lower: &self.bands[&lower],
+            blend,
+        })
+    }
+}
+
+fn band_count(size: usize) -> usize {
+    BANDS_PER_OCTAVE * size.ilog2() as usize
+}
+
+fn select_bands(size: usize, rate: f32, frequency: f32) -> (usize, usize, f32) {
+    let ratio = if frequency == 0.0 {
+        0.5
+    } else {
+        frequency.abs() / (rate / size as f32)
+    };
+    let last = band_count(size) - 1;
+    let position = (1.0 + ratio.log2() * BANDS_PER_OCTAVE as f32).clamp(0.0, last as f32);
+    let higher = position as usize;
+    (higher, (higher + 1).min(last), position - higher as f32)
+}
+
+fn scaled_table(values: Vec<fft::Complex>, scale: f64) -> Vec<f32> {
+    values
+        .into_iter()
+        .map(|sample| (sample.re * scale) as f32)
+        .collect()
+}
+
+fn custom_table(
+    wave: &PeriodicWave,
+    size: usize,
+    partials: usize,
+    work: &mut usize,
+) -> Result<Vec<fft::Complex>, RenderError> {
+    let butterflies = if partials == 0 {
+        0
+    } else {
+        (size / 2) * size.ilog2() as usize
+    };
+    *work = work
+        .checked_sub(size + butterflies)
+        .ok_or(RenderError::Capacity)?;
+    Ok(table_spectrum(size, partials, |harmonic| {
+        wave.coefficients[harmonic - 1]
+    }))
 }
 
 struct WaveTablePair<'a> {
@@ -214,10 +415,10 @@ struct WaveTablePair<'a> {
 }
 
 impl WaveTablePair<'_> {
-    fn sample(&self, position: f64, increment: f32) -> f32 {
+    fn sample(&self, position: f64, increment: f32, custom: bool) -> f32 {
         let index = position as usize;
         let mask = self.higher.len() - 1;
-        if increment >= 0.3 {
+        if !custom && increment >= 0.3 {
             let fraction = position as f32 - index as f32;
             let at = index & mask;
             let next = (index + 1) & mask;
@@ -226,11 +427,11 @@ impl WaveTablePair<'_> {
             return high + self.blend * (low - high);
         }
 
-        // Slow oscillators traverse the table in many small steps. A local
-        // Lagrange polynomial keeps those steps smooth.
+        // The polynomial keeps small phase steps smooth and preserves the
+        // upper harmonics of custom wavetables between their sample points.
         let t = position - index as f64;
         let t2 = t * t;
-        if increment >= 0.16 {
+        if !custom && increment >= 0.16 {
             self.polynomial(
                 index.wrapping_sub(1),
                 [0.5 * t * (t - 1.0), 1.0 - t2, 0.5 * t * (t + 1.0)],
@@ -262,30 +463,55 @@ impl WaveTablePair<'_> {
     }
 }
 
-fn band_table(waveform: Waveform, size: usize, band: usize) -> Vec<f32> {
+fn band_partials(size: usize, band: usize) -> usize {
     let nyquist = size / 2;
     let cutoff = 2.0_f32.powf(-(band as f32) / BANDS_PER_OCTAVE as f32);
-    let partials = ((cutoff * nyquist as f32) as usize).min(nyquist - 1);
-    let mut coefficients = vec![fft::Complex::default(); size];
-    for harmonic in 1..=partials {
-        let base = 2.0 / (std::f32::consts::PI * harmonic as f32);
-        let odd = !harmonic.is_multiple_of(2);
-        let amplitude = match waveform {
-            Waveform::Sine if harmonic == 1 => 1.0,
-            Waveform::Square if odd => 2.0 * base,
-            Waveform::Triangle if odd => {
-                let sign = if harmonic % 4 == 1 { 1.0 } else { -1.0 };
-                2.0 * (base * base) * sign
-            }
-            Waveform::Sawtooth => base * if odd { 1.0 } else { -1.0 },
-            _ => 0.0,
-        };
-        let imaginary = f64::from(amplitude) * 0.5;
-        coefficients[harmonic].im = -imaginary;
-        coefficients[size - harmonic].im = imaginary;
+    ((cutoff * nyquist as f32) as usize).min(nyquist - 1)
+}
+
+fn band_table(waveform: &Waveform, size: usize, band: usize) -> Vec<f32> {
+    scaled_table(
+        table_spectrum(size, band_partials(size, band), |harmonic| {
+            let base = 2.0 / (std::f32::consts::PI * harmonic as f32);
+            let odd = !harmonic.is_multiple_of(2);
+            let amplitude = match waveform {
+                Waveform::Sine if harmonic == 1 => 1.0,
+                Waveform::Square if odd => 2.0 * base,
+                Waveform::Triangle if odd => {
+                    let sign = if harmonic % 4 == 1 { 1.0 } else { -1.0 };
+                    2.0 * (base * base) * sign
+                }
+                Waveform::Sawtooth => base * if odd { 1.0 } else { -1.0 },
+                _ => 0.0,
+            };
+            [0.0, amplitude]
+        }),
+        1.0,
+    )
+}
+
+fn table_spectrum(
+    size: usize,
+    partials: usize,
+    coefficients: impl Fn(usize) -> [f32; 2],
+) -> Vec<fft::Complex> {
+    let mut bins = vec![fft::Complex::default(); size];
+    if partials == 0 {
+        return bins;
     }
-    fft::transform(&mut coefficients, true);
-    coefficients.iter().map(|sample| sample.re as f32).collect()
+    for harmonic in 1..=partials {
+        let [real, imaginary] = coefficients(harmonic).map(|value| f64::from(value) * 0.5);
+        bins[harmonic] = fft::Complex {
+            re: real,
+            im: -imaginary,
+        };
+        bins[size - harmonic] = fft::Complex {
+            re: real,
+            im: imaginary,
+        };
+    }
+    fft::transform(&mut bins, true);
+    bins
 }
 
 #[cfg(test)]
@@ -318,8 +544,13 @@ mod tests {
                 RATE,
             );
             let mut samples = [0.0; 64];
+            let mut work = usize::MAX;
             oscillator.begin_quantum(0);
-            oscillator.render(0, &mut samples, &mut tables);
+            assert!(
+                oscillator
+                    .render(0, &mut samples, &mut tables, &mut work)
+                    .is_ok()
+            );
             for (index, expected) in [7, 31, 33].into_iter().zip(expected) {
                 assert!((samples[index] - expected).abs() < 0.00001);
             }
@@ -342,7 +573,11 @@ mod tests {
         };
         for waveform in [Waveform::Square, Waveform::Sawtooth, Waveform::Triangle] {
             let mut tables = WaveTables::new(8192.0);
-            let pair = tables.select(waveform, 256.0);
+            let mut work = usize::MAX;
+            let pair = tables
+                .select(&waveform, 256.0, &mut work)
+                .ok()
+                .expect("built-in oscillator table");
             assert!((fundamental(pair.higher) - fundamental(pair.lower)).abs() < 1e-6);
         }
     }

@@ -2,6 +2,7 @@
 
 use super::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
@@ -497,6 +498,7 @@ impl OfflineRenderSession {
 struct RenderNodes<'s> {
     objects: Vec<v8::Local<'s, v8::Object>>,
     ids: HashMap<v8::Local<'s, v8::Object>, usize>,
+    waves: HashMap<v8::Local<'s, v8::Object>, Arc<dsp::PeriodicWave>>,
 }
 
 impl<'s> RenderNodes<'s> {
@@ -546,9 +548,7 @@ pub fn render_offline<'s>(
     let scheduled_sources = objects(scope, context, SCHEDULED_SOURCES);
     for &source in &scheduled_sources {
         if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, source)
-            || (segmented
-                && web_api_interfaces::OscillatorNode::is_instance(scope, source)
-                && !oscillator::needs_rendering_backend(scope, source))
+            || (segmented && web_api_interfaces::OscillatorNode::is_instance(scope, source))
         {
             nodes.id(source);
         }
@@ -745,17 +745,14 @@ fn processor<'s>(
                 dsp::ConstantSource::new(nodes.parameter(scope, offset, rate), first, end),
             )));
         }
-        if oscillator::needs_rendering_backend(scope, node) {
-            return Ok(dsp::Processor::Unsupported {
-                generates_signal: true,
-            });
-        }
         return Ok(
             if web_api_interfaces::OscillatorNode::is_instance(scope, node) {
-                let parameters = oscillator::render_parameters(scope, node)
+                let waveform =
+                    oscillator::render_waveform(scope, node, &mut nodes.waves, remaining_samples)?;
+                let [frequency, detune] = oscillator::render_parameters(scope, node)
                     .map(|param| nodes.parameter(scope, param, rate));
-                dsp::Processor::Oscillator(Box::new(oscillator::render_oscillator(
-                    scope, node, start, stop, rate, parameters,
+                dsp::Processor::Oscillator(Box::new(dsp::Oscillator::new(
+                    waveform, frequency, detune, start, stop, rate,
                 )))
             } else {
                 dsp::Processor::Silent
@@ -817,9 +814,7 @@ fn processor<'s>(
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {
         return Ok(dsp::Processor::Analyser);
     }
-    Ok(dsp::Processor::Unsupported {
-        generates_signal: false,
-    })
+    Ok(dsp::Processor::Unsupported)
 }
 
 fn stage_parameters<'s, const N: usize>(

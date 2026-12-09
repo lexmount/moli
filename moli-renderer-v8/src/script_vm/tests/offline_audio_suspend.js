@@ -102,10 +102,9 @@
   const laterResult = rejection(failing.suspend(384 / rate));
   const renderResult = rejection(failing.startRendering());
   await suspended;
-  const custom = failing.createOscillator();
-  custom.setPeriodicWave(failing.createPeriodicWave([0, 0], [0, 1]));
-  custom.connect(failing.destination);
-  custom.start();
+  await failing.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
+  const worklet = new AudioWorkletNode(failing, 'offline-pcm');
+  source.connect(worklet).connect(failing.destination);
   assert(await rejection(failing.resume()) === 'NotSupportedError', 'resume reports an unsupported graph');
   assert(await renderResult === 'NotSupportedError' && await laterResult === 'NotSupportedError', 'pending promises settle after failure');
   assert(failing.state === 'closed', 'failed continuation closes the context');

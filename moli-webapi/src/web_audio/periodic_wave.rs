@@ -1,5 +1,4 @@
-//! Native Fourier coefficients for custom oscillators. Wave-table generation,
-//! normalization and anti-aliased PCM rendering still need an audio backend.
+//! Native Fourier coefficients and render snapshots for custom oscillators.
 
 use super::*;
 use webidl::WebIdlDictionary;
@@ -193,4 +192,33 @@ pub fn create<'s>(
         .bind(scope)
         .expect("PeriodicWave declaration should bind");
     rv.set(wave.into());
+}
+
+pub(super) fn render_wave<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wave: v8::Local<'s, v8::Object>,
+    remaining_samples: &mut usize,
+) -> Result<dsp::PeriodicWave, dsp::RenderError> {
+    let [real, imag] = [REAL, IMAG].map(|slot| {
+        get_private_value(scope, wave, slot)
+            .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
+            .expect("PeriodicWave coefficients should have backing storage")
+            .get_backing_store()
+    });
+    let (real, _) = real.as_chunks::<{ size_of::<f32>() }>();
+    let (imag, _) = imag.as_chunks::<{ size_of::<f32>() }>();
+    let harmonics = real.len() - 1;
+    *remaining_samples = remaining_samples
+        .checked_sub(harmonics.saturating_mul(2))
+        .ok_or(dsp::RenderError::Capacity)?;
+    let mut coefficients = Vec::new();
+    coefficients
+        .try_reserve_exact(harmonics)
+        .map_err(|_| dsp::RenderError::Capacity)?;
+    coefficients.extend(real.iter().zip(imag).skip(1).map(|(real, imag)| {
+        [real, imag].map(|bytes| f32::from_ne_bytes(std::array::from_fn(|i| bytes[i].get())))
+    }));
+    let normalize =
+        get_private_value(scope, wave, NORMALIZE).is_some_and(|value| value.boolean_value(scope));
+    Ok(dsp::PeriodicWave::new(coefficients, normalize))
 }

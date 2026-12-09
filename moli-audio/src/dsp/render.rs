@@ -1,6 +1,6 @@
 use super::{
     Biquad, BufferSource, Compressor, ConstantSource, Convolver, Delay, IirFilter, MAX_FFT_SIZE,
-    Oscillator, Param, WaveShaper, Waveform, oscillator::WaveTables,
+    Oscillator, Param, WaveShaper, oscillator::WaveTables,
 };
 use super::{
     biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState,
@@ -48,7 +48,7 @@ pub enum Processor {
     StereoPanner(Box<Param>),
     Analyser,
     Destination,
-    Unsupported { generates_signal: bool },
+    Unsupported,
 }
 
 impl Processor {
@@ -377,8 +377,8 @@ impl RenderSession {
                 continue;
             };
             match (&mut nodes[index].processor, state) {
-                (Processor::Oscillator(oscillator), NodeState::Oscillator(position)) => {
-                    oscillator.position = position;
+                (Processor::Oscillator(oscillator), NodeState::Oscillator(phase)) => {
+                    oscillator.phase = phase;
                 }
                 (Processor::BufferSource(source), NodeState::BufferSource(state)) => {
                     source.restore_state(state);
@@ -464,7 +464,7 @@ impl RenderSession {
             feedback_channels,
             block_size,
             work,
-        } = prepare(&mut nodes, &plan, &progress, frames, rate, &wave_tables)?;
+        } = prepare(&mut nodes, &plan, &progress, frames, rate, &mut wave_tables)?;
         let mut remaining_work = self.remaining_work - work;
         for (node, &active) in nodes.iter_mut().zip(&active) {
             if active && let Processor::Convolver(convolver) = &mut node.processor {
@@ -701,7 +701,12 @@ impl RenderSession {
                 let buffer = &mut buffers[id][..output_width];
                 match &mut node.processor {
                     Processor::Oscillator(oscillator) => {
-                        oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
+                        oscillator.render(
+                            start,
+                            &mut buffer[0][..block_length],
+                            &mut wave_tables,
+                            &mut remaining_work,
+                        )?;
                     }
                     Processor::ConstantSource(source) => {
                         source.render(start, &mut buffer[0][..block_length]);
@@ -849,9 +854,7 @@ impl RenderSession {
             nodes.into_iter().zip(history).zip(node_ids).enumerate()
         {
             let state = match node.processor {
-                Processor::Oscillator(oscillator) => {
-                    Some(NodeState::Oscillator(oscillator.position))
-                }
+                Processor::Oscillator(oscillator) => Some(NodeState::Oscillator(oscillator.phase)),
                 Processor::BufferSource(source) => {
                     source.save_state(end).map(NodeState::BufferSource)
                 }
@@ -911,7 +914,7 @@ fn prepare(
     progress: &Progress<'_>,
     frames: &RenderFrames,
     rate: f64,
-    wave_tables: &WaveTables,
+    wave_tables: &mut WaveTables,
 ) -> Result<Prepared, RenderError> {
     let (active, widths) = prepare_channels(nodes, plan, progress.signals);
     // Delays negotiate their output width across all samples of a quantum.
@@ -926,7 +929,6 @@ fn prepare(
         BLOCK.min(frames.quantum)
     };
     let mut silent_input_widths = vec![1; nodes.len()];
-    let mut waveforms = [false; Waveform::COUNT];
     let mut storage_samples = progress.retained_samples;
     let mut work_per_frame = 0usize;
     let mut modulation_operations = 0usize;
@@ -985,7 +987,7 @@ fn prepare(
             }
             Processor::BufferSource(source) => source.sample_count(),
             Processor::Oscillator(oscillator) => {
-                waveforms[oscillator.waveform() as usize] = true;
+                wave_tables.reserve(oscillator.waveform());
                 0
             }
             _ => 0,
@@ -1005,6 +1007,7 @@ fn prepare(
             Processor::Iir(filter) => filter.work_per_channel().saturating_mul(output),
             Processor::WaveShaper(shaper) => shaper.work_per_channel().saturating_mul(output),
             Processor::Convolver(_) => 2,
+            Processor::Oscillator(oscillator) => oscillator.additional_work_per_frame(),
             _ => 0,
         };
         work_per_frame = work_per_frame.saturating_add(filter_work);
@@ -1025,7 +1028,7 @@ fn prepare(
         }
     }
     storage_samples = storage_samples
-        .saturating_add(wave_tables.max_samples(waveforms))
+        .saturating_add(wave_tables.max_samples())
         .saturating_add((feedback_channels + usize::from(analysing)).saturating_mul(block_size));
     let work = progress
         .range
@@ -1076,7 +1079,7 @@ fn prepare_channels(
             || plan.muted[id]
             || matches!(
                 nodes[id].processor,
-                Processor::Silent | Processor::Unsupported { .. }
+                Processor::Silent | Processor::Unsupported
             )
         {
             continue;
@@ -1181,23 +1184,13 @@ fn validate_processors(
     outputs: &[Vec<usize>],
     signals: &[bool],
 ) -> Result<(), RenderError> {
-    for node in nodes {
-        if matches!(
-            node.processor,
-            Processor::Unsupported {
-                generates_signal: true
-            }
-        ) {
-            return Err(RenderError::Unsupported);
-        }
-    }
     // Validate on the original edges so a cycle with an unsupported processor
     // cannot silently render a graph that requires a processing backend.
     let mut seen = vec![false; nodes.len()];
     let mut frontier: Vec<_> = (0..nodes.len()).filter(|&id| signals[id]).collect();
     while let Some(id) = frontier.pop() {
         if !std::mem::replace(&mut seen[id], true) {
-            if matches!(nodes[id].processor, Processor::Unsupported { .. }) {
+            if matches!(nodes[id].processor, Processor::Unsupported) {
                 return Err(RenderError::Unsupported);
             }
             frontier.extend_from_slice(&outputs[id]);
@@ -1361,7 +1354,7 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::Param;
+    use crate::dsp::{Param, Waveform};
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {
@@ -1418,7 +1411,7 @@ mod tests {
             },
             &RenderFrames::new(128, 128).unwrap(),
             8192.0,
-            &WaveTables::new(8192.0),
+            &mut WaveTables::new(8192.0),
         )
         .ok()
         .expect("small graph should fit within the renderer budget");
