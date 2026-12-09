@@ -1,7 +1,7 @@
 use super::Param;
 
 pub struct ConstantSource {
-    offset: Param,
+    pub(super) offset: Param,
     start: usize,
     stop: usize,
 }
