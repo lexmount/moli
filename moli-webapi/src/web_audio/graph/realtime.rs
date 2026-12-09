@@ -250,10 +250,10 @@ pub(in crate::web_audio) fn start<'s>(
     } else {
         let acquired = buffer::acquire(scope, buffer);
         let mut budget = dsp::MAX_PCM_BYTES / size_of::<f32>();
-        let Ok(channels) = buffer::render_channels(scope, acquired, &mut budget) else {
+        let Ok(channels) = buffer::render_channels(scope, acquired, &mut budget, None) else {
             return true;
         };
-        channels.into()
+        channels
     };
     let rate = audio_context_sample_rate(scope, context);
     let start = web_audio_number_slot(scope, node, START_TIME)

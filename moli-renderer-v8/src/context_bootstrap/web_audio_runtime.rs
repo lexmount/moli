@@ -1010,7 +1010,7 @@ fn set_audio_worklet_module_bool_slot<'s>(
     set_private_value(scope, object, slot, value.into());
 }
 
-fn queue_offline_source_ended<'s>(
+fn queue_audio_source_ended<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
 ) {
@@ -1021,7 +1021,7 @@ fn queue_offline_source_ended<'s>(
     let Some(host) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    if let Some(task) = v8::Function::builder(offline_source_ended_callback)
+    if let Some(task) = v8::Function::builder(audio_source_ended_callback)
         .data(source.into())
         .build(scope)
     {
@@ -1029,7 +1029,7 @@ fn queue_offline_source_ended<'s>(
     }
 }
 
-fn offline_source_ended_callback<'s>(
+fn audio_source_ended_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
@@ -1037,6 +1037,17 @@ fn offline_source_ended_callback<'s>(
     let Ok(source) = v8::Local::<v8::Object>::try_from(args.data()) else {
         return;
     };
+    dispatch_audio_source_ended(scope, source);
+}
+
+fn dispatch_audio_source_ended<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+) {
+    let Some(realm) = source.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some(event) = events::construct_original_event(scope, "ended") {
         let _ = dispatch_simple_event_target_event(scope, source, "ended", event);
     }
@@ -1047,6 +1058,7 @@ pub(crate) fn install_audio_runtime(scope: &mut v8::PinScope<'_, '_>) {
         scope,
         moli_webapi::web_audio::AudioRuntime {
             initialize_media_source: media_element_source::initialize_native_source,
+            realtime_graph_changed: Some(realtime_context::wake_render),
         },
     );
 }
