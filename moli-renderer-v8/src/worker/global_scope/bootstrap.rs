@@ -192,7 +192,7 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     crate::context_bootstrap::install_worker_base64_runtime_state(scope, global)?;
     initialize_simple_event_target(scope, global);
     if state.borrow().audio_worklet_fetch_context.is_some() {
-        crate::context_bootstrap::install_audio_worklet_registration(scope, global)?;
+        crate::context_bootstrap::install_audio_worklet_worker_bindings(scope, global)?;
     }
 
     let script_url = state.borrow().current_script_url.clone();

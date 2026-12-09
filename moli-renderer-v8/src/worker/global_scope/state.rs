@@ -71,6 +71,22 @@ impl WorkerGlobalState {
             let _ = self.parent_tx.send(WorkerToParentMessage::Post(payload));
         }
     }
+
+    pub(crate) fn send_audio_worklet_construction_result(
+        &self,
+        id: MessagePortId,
+        error: Option<crate::worker::audio_worklet::ConstructionError>,
+    ) {
+        use crate::page_task_queue::{
+            RendererDedicatedWorkerClientEvent, RendererDedicatedWorkerMessageEvent,
+        };
+
+        if let Some(events) = &self.audio_worklet_client_events {
+            let _ = events.send(RendererDedicatedWorkerClientEvent::Message(
+                RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed { id, error },
+            ));
+        }
+    }
 }
 
 pub(crate) struct WorkerGlobalState {

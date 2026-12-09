@@ -1,6 +1,89 @@
 use super::*;
 
 #[tokio::test]
+async fn audio_worklet_constructor_errors_reach_their_own_nodes() {
+    run_page_vm_async_test(async move {
+        let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
+            r#"
+            class FailingProcessor extends AudioWorkletProcessor {
+                constructor(options) {
+                    throw options.processorOptions.message;
+                }
+            }
+            class ReadyProcessor extends AudioWorkletProcessor {
+                constructor() {
+                    super();
+                    this.port.postMessage("ready");
+                }
+            }
+            registerProcessor("failing", FailingProcessor);
+            registerProcessor("ready", ReadyProcessor);
+            "#,
+        )
+        .await;
+        let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
+        let mut page_vm = test_page_vm_with_document_url(document_url);
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                    (async function () {
+                        const context = new OfflineAudioContext(1, 128, 48000);
+                        await context.audioWorklet.addModule("/throwing-processor.js");
+                        const errors = ["first exception", "second exception"].map(message => {
+                            const node = new AudioWorkletNode(context, "failing", {
+                                processorOptions: { message }
+                            });
+                            const handler = new Promise(resolve => {
+                                node.onprocessorerror = resolve;
+                            });
+                            const listener = new Promise(resolve => {
+                                node.addEventListener("processorerror", resolve, { once: true });
+                            });
+                            return Promise.all([handler, listener]).then(([event, other]) => {
+                                if (event !== other || event.target !== node ||
+                                    !(event instanceof ErrorEvent) || !event.isTrusted ||
+                                    event.type !== "processorerror" ||
+                                    !event.message.includes(message) ||
+                                    !event.filename.endsWith("/throwing-processor.js") ||
+                                    event.lineno <= 0 || event.colno <= 0) {
+                                    throw new Error("Incorrect processor error for " + message);
+                                }
+                            });
+                        });
+                        const healthy = new AudioWorkletNode(context, "ready");
+                        const reply = new Promise(resolve => {
+                            healthy.port.onmessage = event => resolve(event.data);
+                        });
+                        const [status] = await Promise.all([reply, ...errors]);
+                        healthy.port.close();
+                        globalThis.workletConstructorErrorResult = status;
+                    })().catch(error => {
+                        globalThis.workletConstructorErrorResult = String(error);
+                    })
+                    "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page_vm,
+                    "String(typeof globalThis.workletConstructorErrorResult === 'string')",
+                    "AudioWorklet constructor errors should reach each failing node",
+                )
+                .await?;
+                page_vm
+                    .vm_mut()
+                    .eval("globalThis.workletConstructorErrorResult")
+            })
+            .await
+            .expect("AudioWorklet error test should run on owner lane");
+        request_rx.await.expect("worklet module request");
+        server.await.expect("worklet module server");
+        assert_eq!(result, "ready");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn audio_worklet_dynamic_registrations_precede_the_processor_port_reply() {
     run_page_vm_async_test(async move {
         let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(

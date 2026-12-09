@@ -4041,6 +4041,17 @@ pub(super) fn dispatch_message_event(
     });
 }
 
+pub(super) fn dispatch_audio_worklet_construct(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    request: crate::worker::audio_worklet::ProcessorConstruction,
+) {
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        crate::worker::audio_worklet::construct(scope, request);
+        true
+    });
+}
+
 pub(super) fn dispatch_shared_worker_connect_event(
     isolate: &mut v8::OwnedIsolate,
     context: &v8::Global<v8::Context>,

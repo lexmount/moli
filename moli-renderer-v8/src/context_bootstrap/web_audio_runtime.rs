@@ -37,7 +37,10 @@ pub(in crate::context_bootstrap) use oscillator::constructor as oscillator_const
 pub(in crate::context_bootstrap) use periodic_wave::constructor as periodic_wave_constructor;
 pub(in crate::context_bootstrap) use wave_shaper::constructor as wave_shaper_constructor;
 pub(in crate::context_bootstrap) use worklet_node::build_template as build_audio_worklet_node_constructor_template;
-pub(crate) use worklet_node::install_registration as install_audio_worklet_registration;
+pub(crate) use worklet_node::{
+    install_worker_bindings as install_audio_worklet_worker_bindings,
+    receive_construction as receive_audio_worklet_construction,
+};
 
 pub(in crate::context_bootstrap) use buffer::constructor as audio_buffer_constructor;
 pub(in crate::context_bootstrap) use channel_nodes::{
@@ -358,6 +361,7 @@ fn release_audio_worklets<'s>(
             if let Some(worker) =
                 web_audio_object_slot(scope, module_state, AUDIO_WORKLET_MODULE_WORKER_SLOT)
             {
+                worklet_node::clear_pending_constructions(scope, worker);
                 let _ = call_object_method(scope, worker, "terminate", &[]);
             }
         }
@@ -564,6 +568,7 @@ fn install_audio_worklet_worker_callbacks<'s>(
     worker: v8::Local<'s, v8::Object>,
     module_state: v8::Local<'s, v8::Object>,
 ) {
+    worklet_node::initialize_pending_constructions(scope, worker);
     let data = AudioWorkletWorkerCallbackDataDeclaration::new(module_state)
         .bind(scope)
         .expect("AudioWorklet worker callback data declaration should bind");
@@ -604,12 +609,6 @@ fn audio_worklet_worker_message_callback<'s>(
             let _ = worklet_node::receive_registration(scope, module_state, message);
         }
         "module-loaded" => settle_audio_worklet_module(scope, module_state, Ok(())),
-        "processor-error" => {
-            let message = object_string_property(scope, message, "message")
-                .unwrap_or_else(|| "AudioWorklet processor failed.".to_owned());
-            let error = error_value(scope, &message).unwrap_or_else(|| v8::undefined(scope).into());
-            settle_audio_worklet_module(scope, module_state, Err(error));
-        }
         _ => {}
     }
 }
