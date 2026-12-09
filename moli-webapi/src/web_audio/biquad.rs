@@ -3,6 +3,7 @@ use dsp::{BiquadFilterType, BiquadFrequencyResponse};
 use webidl::WebIdlEnum;
 
 const TYPE: &str = "__moliBiquadType";
+const TYPE_REVISION: &str = "__moliBiquadTypeRevision";
 const FREQUENCY: &str = "__moliBiquadFrequency";
 const DETUNE: &str = "__moliBiquadDetune";
 const Q: &str = "__moliBiquadQ";
@@ -226,7 +227,15 @@ fn type_setter<'s>(
     // An enum attribute ignores invalid tokens after string conversion.
     if let Some(kind) = Kind::parse_token(&parsed.value) {
         let token = v8str(scope, kind.token());
-        set_private_value(scope, instance.target(), TYPE, token.into());
+        let node = instance.target();
+        if get_private_value(scope, node, TYPE)
+            .is_some_and(|previous| previous.strict_equals(token.into()))
+        {
+            return;
+        }
+        let revision = web_audio_number_slot(scope, node, TYPE_REVISION).unwrap_or(0.0);
+        set_private_value(scope, node, TYPE, token.into());
+        set_web_audio_number_slot(scope, node, TYPE_REVISION, revision + 1.0);
     }
 }
 
@@ -263,22 +272,21 @@ fn render_type<'s>(
         .0
 }
 
+pub(super) fn render_biquad<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    parameters: [dsp::Param; 4],
+) -> dsp::Biquad {
+    let revision = web_audio_number_slot(scope, node, TYPE_REVISION).unwrap_or(0.0) as u64;
+    dsp::Biquad::new(render_type(scope, node), parameters, revision)
+}
+
 pub(super) fn render_parameters<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> [v8::Local<'s, v8::Object>; 4] {
     [FREQUENCY, DETUNE, Q, GAIN]
         .map(|slot| web_audio_object_slot(scope, node, slot).expect("BiquadFilterNode AudioParam"))
-}
-
-pub(super) fn render_biquad<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    rate: f64,
-) -> dsp::Biquad {
-    let parameters = render_parameters(scope, node)
-        .map(|parameter| audio_param::render_value(scope, parameter, rate));
-    dsp::Biquad::new(render_type(scope, node), parameters)
 }
 
 fn get_frequency_response<'s>(

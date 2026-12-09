@@ -46,10 +46,12 @@
     const delay = new DelayNode(context, {delayTime: 256 / rate});
     const feedback = new GainNode(context, {gain: 0.25});
     const compressor = context.createDynamicsCompressor();
+    const filter = new BiquadFilterNode(context, {frequency: 1800, Q: 3});
     const analyser = context.createAnalyser();
     source.connect(delay).connect(compressor);
     delay.connect(feedback).connect(delay);
-    oscillator.connect(compressor).connect(analyser).connect(context.destination);
+    oscillator.connect(compressor).connect(filter).connect(analyser).connect(context.destination);
+    filter.frequency.linearRampToValueAtTime(900, 512 / rate);
     source.start();
     oscillator.start(0.5 / rate);
     const suspended = withPause ? context.suspend(128 / rate) : null;
@@ -68,6 +70,29 @@
   for (const key of ['output', 'history']) {
     assert(resumed[key].every((sample, frame) => sample === uninterrupted[key][frame]), `continuous ${key}`);
   }
+
+  async function renderFilterTail(reset) {
+    const tail = new OfflineAudioContext(2, 1024, rate);
+    const pulse = new AudioBuffer({length: 128, numberOfChannels: 2, sampleRate: rate});
+    pulse.getChannelData(1)[127] = 1;
+    const stereo = new AudioBufferSourceNode(tail, {buffer: pulse});
+    const filter = new BiquadFilterNode(tail, {frequency: 350});
+    stereo.connect(filter).connect(tail.destination);
+    stereo.start();
+    const beforeTail = tail.suspend(128 / rate);
+    const tailResult = tail.startRendering();
+    await beforeTail;
+    stereo.disconnect();
+    if (reset) filter.type = 'highpass';
+    filter.type = 'lowpass';
+    await tail.resume();
+    return tailResult;
+  }
+  const tailBuffer = await renderFilterTail(false);
+  assert(tailBuffer.getChannelData(0).every(sample => sample === 0), 'stereo filter tail does not leak into the other channel');
+  assert(Math.abs(tailBuffer.getChannelData(1)[128]) > 0.01, 'filter history survives disconnection at a pause');
+  const resetTail = await renderFilterTail(true);
+  assert(resetTail.getChannelData(1).subarray(128).every(sample => sample === 0), 'an actual filter type change resets the history');
 
   const failing = new OfflineAudioContext(1, 512, rate);
   const source = new ConstantSourceNode(failing);
