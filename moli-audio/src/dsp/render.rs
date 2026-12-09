@@ -1,8 +1,8 @@
 use super::{
-    Biquad, BufferSource, Compressor, ConstantSource, Delay, MAX_FFT_SIZE, Oscillator, Param,
-    oscillator::WaveTables,
+    Biquad, BufferSource, Compressor, ConstantSource, Delay, IirFilter, MAX_FFT_SIZE, Oscillator,
+    Param, oscillator::WaveTables,
 };
-use super::{biquad::BiquadState, buffer_source::BufferSourceState};
+use super::{biquad::BiquadState, buffer_source::BufferSourceState, iir::IirState};
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
@@ -36,11 +36,11 @@ pub enum Processor {
     ChannelMerger(usize),
     ChannelSplitter,
     Biquad(Box<Biquad>),
+    Iir(Box<IirFilter>),
     Compressor(Box<Compressor>),
     Delay(Box<Delay>),
     Gain(Box<Param>),
     StereoPanner(Box<Param>),
-    Iir(Box<super::IirFilter>),
     Analyser,
     Panner(Box<super::Panner>),
     Destination,
@@ -52,7 +52,7 @@ impl Processor {
     fn outputs_mono_when_inactive(&self) -> bool {
         matches!(
             self,
-            Self::Biquad(_) | Self::ChannelMerger(_) | Self::Gain(_)
+            Self::Biquad(_) | Self::Iir(_) | Self::ChannelMerger(_) | Self::Gain(_)
         )
     }
 
@@ -61,7 +61,8 @@ impl Processor {
             Self::Oscillator(_) | Self::ConstantSource(_) => true,
             Self::BufferSource(source) => source.generates_signal(),
             Self::WaveShaper(shaper) => shaper.generates_signal(),
-            Self::Biquad(filter) => filter.state.has_tail(),
+            Self::Biquad(filter) => filter.state.channels.has_tail(),
+            Self::Iir(filter) => filter.state.has_tail(),
             Self::Compressor(_) => active_until > frame,
             Self::Delay(delay) => delay.has_tail(frame),
             _ => false,
@@ -217,7 +218,8 @@ impl Node {
             Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_) => {
                 Outputs::Bus(2)
             }
-            Processor::Biquad(filter) => Outputs::Bus(input.max(filter.state.width())),
+            Processor::Biquad(filter) => Outputs::Bus(input.max(filter.state.channels.width())),
+            Processor::Iir(filter) => Outputs::Bus(input.max(filter.state.width())),
             Processor::Delay(delay) => Outputs::Bus(input.max(delay.history_width())),
             _ => Outputs::Bus(input),
         };
@@ -275,6 +277,10 @@ enum NodeState {
         state: BiquadState,
         end: usize,
     },
+    Iir {
+        state: IirState,
+        end: usize,
+    },
     Compressor {
         processor: Box<Compressor>,
         end: usize,
@@ -290,7 +296,8 @@ enum NodeState {
 impl NodeState {
     fn retained_samples(&self, rate: f64) -> usize {
         match self {
-            Self::Biquad { state, .. } => state.retained_samples(),
+            Self::Biquad { state, .. } => state.channels.retained_samples(),
+            Self::Iir { state, .. } => state.retained_samples(),
             Self::Compressor { .. } => 2 * Compressor::delay_frames(rate),
             Self::Delay(delay) => delay.retained_samples(),
             Self::Analyser { samples, .. } => samples.len(),
@@ -360,6 +367,9 @@ impl RenderSession {
                 }
                 (Processor::Biquad(filter), NodeState::Biquad { state, end }) if end == start => {
                     filter.state.restore(state);
+                }
+                (Processor::Iir(filter), NodeState::Iir { state, end }) if end == start => {
+                    filter.state = state;
                 }
                 (
                     Processor::Compressor(compressor),
@@ -566,8 +576,9 @@ impl RenderSession {
                         }
                         Processor::Biquad(filter) => {
                             filter.begin_quantum(start);
-                            input_active || filter.state.has_tail()
+                            input_active || filter.state.channels.has_tail()
                         }
+                        Processor::Iir(filter) => input_active || filter.state.has_tail(),
                         Processor::Compressor(compressor) => {
                             compressor.begin_quantum(start);
                             if input_active {
@@ -593,12 +604,23 @@ impl RenderSession {
                         let input_width =
                             node.connected_width(&widths).max(silent_input_widths[id]);
                         widths[id] = node.channel_widths(input_width);
-                        if let Processor::Biquad(filter) = &mut node.processor {
-                            let input_channels = if input_active { widths[id].input } else { 0 };
-                            filter
-                                .state
-                                .set_input_channels(input_channels, node.channels.speakers);
-                            widths[id].output = Outputs::Bus(filter.state.width().max(1));
+                        let input_channels = if input_active { widths[id].input } else { 0 };
+                        let filter_width = match &mut node.processor {
+                            Processor::Biquad(filter) => Some(
+                                filter
+                                    .state
+                                    .channels
+                                    .set_input_channels(input_channels, node.channels.speakers),
+                            ),
+                            Processor::Iir(filter) => Some(
+                                filter
+                                    .state
+                                    .set_input_channels(input_channels, node.channels.speakers),
+                            ),
+                            _ => None,
+                        };
+                        if let Some(width) = filter_width {
+                            widths[id].output = Outputs::Bus(width);
                         }
                         if silence_when_inactive && !processing {
                             widths[id].output = Outputs::Bus(1);
@@ -655,6 +677,9 @@ impl RenderSession {
                     Processor::Biquad(filter) => {
                         filter.render(start, end, rate, node.channels.speakers, buffer);
                     }
+                    Processor::Iir(filter) => {
+                        filter.render(block_length, node.channels.speakers, buffer);
+                    }
                     Processor::Compressor(compressor) => {
                         if let (1, [left, right]) = (input_width, &mut *buffer) {
                             right[..block_length].copy_from_slice(&left[..block_length]);
@@ -664,7 +689,6 @@ impl RenderSession {
                     Processor::WaveShaper(shaper) => {
                         shaper.render(block_length, input_width, buffer);
                     }
-                    Processor::Iir(filter) => filter.render(block_length, buffer),
                     Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
                     Processor::StereoPanner(pan) => {
                         apply_stereo_pan(pan, start, end, input_width, buffer)
@@ -794,7 +818,13 @@ impl RenderSession {
                 Processor::BufferSource(source) => {
                     source.save_state(end).map(NodeState::BufferSource)
                 }
-                Processor::Biquad(filter) if filter.state.has_tail() => Some(NodeState::Biquad {
+                Processor::Biquad(filter) if filter.state.channels.has_tail() => {
+                    Some(NodeState::Biquad {
+                        state: filter.state,
+                        end,
+                    })
+                }
+                Processor::Iir(filter) if filter.state.has_tail() => Some(NodeState::Iir {
                     state: filter.state,
                     end,
                 }),
@@ -870,7 +900,8 @@ fn prepare(
         if !active[id] {
             let retained = match &node.processor {
                 Processor::Delay(delay) => delay.retained_samples(),
-                Processor::Biquad(filter) => filter.state.retained_samples(),
+                Processor::Biquad(filter) => filter.state.channels.retained_samples(),
+                Processor::Iir(filter) => filter.state.retained_samples(),
                 _ => 0,
             };
             storage_samples = storage_samples.saturating_add(retained);
@@ -895,7 +926,8 @@ fn prepare(
                 shaper.storage_samples(output)
             }
             Processor::Compressor(_) => output * Compressor::delay_frames(rate),
-            Processor::Biquad(filter) => filter.storage_samples(output),
+            Processor::Biquad(filter) => filter.state.channels.storage_samples(output),
+            Processor::Iir(filter) => filter.state.storage_samples(output),
             Processor::Delay(delay) => {
                 if plan.feedback[id] {
                     feedback_channels = feedback_channels.max(input);
@@ -916,10 +948,6 @@ fn prepare(
                 wave_tables.reserve(oscillator.waveform());
                 0
             }
-            Processor::Iir(filter) => {
-                work_per_frame = work_per_frame.saturating_add(output * filter.work_per_channel());
-                super::IirFilter::storage_samples(output)
-            }
             _ => 0,
         };
         storage_samples = storage_samples.saturating_add(retained);
@@ -929,9 +957,12 @@ fn prepare(
         if matches!(node.processor, Processor::Gain(_) | Processor::Delay(_)) {
             work_per_frame = work_per_frame.saturating_add(output);
         }
-        if matches!(node.processor, Processor::Biquad(_)) {
-            work_per_frame = work_per_frame.saturating_add(32 + 10 * output);
-        }
+        let filter_work = match &node.processor {
+            Processor::Biquad(_) => 32 + 10 * output,
+            Processor::Iir(filter) => filter.work_per_channel().saturating_mul(output),
+            _ => 0,
+        };
+        work_per_frame = work_per_frame.saturating_add(filter_work);
         for param in node.processor.parameters_mut() {
             param.inputs.retain(|input| active[input.source]);
             if param.inputs.is_empty() {

@@ -1,20 +1,19 @@
-use super::render::Block;
+use super::{
+    filter_channels::{FilterChannels, History},
+    render::Block,
+};
 
 pub const MAX_COEFFICIENTS: usize = 20;
 const MAX_HISTORY: usize = MAX_COEFFICIENTS - 1;
 
-#[derive(Clone, Default)]
-struct History {
-    input: [f64; MAX_HISTORY],
-    output: [f64; MAX_HISTORY],
-}
+pub(super) type IirState = FilterChannels<MAX_HISTORY>;
 
 pub struct IirFilter {
     feedforward: Vec<Tap>,
     feedback: Vec<Tap>,
     input_history: usize,
     output_history: usize,
-    histories: Vec<History>,
+    pub(super) state: IirState,
 }
 
 impl IirFilter {
@@ -24,51 +23,67 @@ impl IirFilter {
         let feedback = normalized_taps(feedback.iter().copied().enumerate().skip(1), a0);
         let input_history = feedforward.last().map_or(0, |tap| tap.delay);
         let output_history = feedback.last().map_or(0, |tap| tap.delay);
+        // Do not discard an input sample before a later tap has read it. An
+        // output history rounded to zero stays inaudible with zero input if
+        // the recurrence cannot amplify past samples.
+        let feedback_gain: f64 = feedback.iter().map(|tap| tap.coefficient.magnitude()).sum();
+        let output_floor = if feedback_gain <= 1.0 {
+            f64::from(f32::from_bits(1)) / 2.0
+        } else {
+            0.0
+        };
         Self {
             feedforward,
             feedback,
             input_history,
             output_history,
-            histories: Vec::new(),
+            state: FilterChannels::new(0.0, output_floor),
         }
     }
 
-    pub(super) fn storage_samples(channels: usize) -> usize {
-        channels * size_of::<History>() / size_of::<f32>()
-    }
-
     pub(super) fn work_per_channel(&self) -> usize {
-        self.feedforward.len() + self.feedback.len() + self.input_history + self.output_history
+        // Both running and decaying histories can require a dot product and
+        // an update on each sample while the input width is shrinking.
+        2 * (self.feedforward.len()
+            + self.feedback.len()
+            + self.input_history
+            + self.output_history)
     }
 
-    pub(super) fn render(&mut self, frames: usize, output: &mut [Block]) {
-        self.histories.resize(output.len(), History::default());
-        for (history, channel) in self.histories.iter_mut().zip(output) {
-            for sample in &mut channel[..frames] {
-                let input = f64::from(*sample);
-                let forward: f64 = self
-                    .feedforward
+    pub(super) fn render(&mut self, frames: usize, speakers: bool, output: &mut [Block]) {
+        let Self {
+            feedforward,
+            feedback,
+            input_history,
+            output_history,
+            state,
+        } = self;
+        state.render(
+            0..frames,
+            speakers,
+            output,
+            |history: &mut History<MAX_HISTORY>, input| {
+                let forward: f64 = feedforward
                     .iter()
                     .map(|tap| {
-                        let delayed = if tap.delay == 0 {
+                        let sample = if tap.delay == 0 {
                             input
                         } else {
                             history.input[tap.delay - 1]
                         };
-                        tap.coefficient.apply(delayed)
+                        tap.coefficient.apply(sample)
                     })
                     .sum();
-                let back: f64 = self
-                    .feedback
+                let back: f64 = feedback
                     .iter()
                     .map(|tap| tap.coefficient.apply(history.output[tap.delay - 1]))
                     .sum();
                 let output = forward - back;
-                push_sample(&mut history.input[..self.input_history], input);
-                push_sample(&mut history.output[..self.output_history], output);
-                *sample = output as f32;
-            }
-        }
+                push_sample(&mut history.input[..*input_history], input);
+                push_sample(&mut history.output[..*output_history], output);
+                output
+            },
+        );
     }
 }
 
@@ -125,6 +140,15 @@ impl Coefficient {
                     (sample / denominator) * numerator
                 }
             }
+        }
+    }
+
+    fn magnitude(&self) -> f64 {
+        match *self {
+            Self::Normalized(value) => value.abs(),
+            // Conservatively retain feedback when normalization overflowed
+            // or underflowed before it was applied to the signal.
+            Self::Ratio { .. } => f64::INFINITY,
         }
     }
 }
