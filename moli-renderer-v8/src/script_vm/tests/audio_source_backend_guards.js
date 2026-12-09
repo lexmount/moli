@@ -18,16 +18,18 @@
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);
   assert(bins.some(Number.isFinite)===(kind!=='buffer-cleared'),'analyser receives acquired samples');
  });
- await check('unsupported worklet rejects rendering and allows a retry',async()=>{
-  const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
-  await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
-  const worklet=new AudioWorkletNode(context,'offline-pcm'),analyser=context.createAnalyser();
+ await check('a render over capacity rejects and allows a retry',async()=>{
+  const context=new OfflineAudioContext(1,32768,8000),node=context.createBufferSource();
+  const shaper=new WaveShaperNode(context,{
+   curve:new Float32Array([-1,1]),oversample:'4x',channelCount:32,channelCountMode:'explicit',
+  });
+  const analyser=context.createAnalyser();
   buffer.getChannelData(0).set(pcm);
-  node.buffer=buffer;node.connect(worklet).connect(analyser).connect(context.destination);node.start();
+  node.buffer=buffer;node.connect(shaper).connect(analyser).connect(context.destination);node.start();
   const rendering=context.startRendering();assert(rendering instanceof Promise,'native rejected Promise');let error;try{await rendering;}catch(e){error=e;}
-  assert(error instanceof DOMException&&error.name==='NotSupportedError','unimplemented PCM backend');assert(context.state==='suspended','failed render preserves context');
+  assert(error instanceof DOMException&&error.name==='NotSupportedError','render exceeds the DSP work budget');assert(context.state==='suspended','failed render preserves context');
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);assert(bins.every(x=>x===-Infinity),'failed render does not commit synthetic input');
-  node.disconnect(worklet);node.connect(context.destination);
+  node.disconnect(shaper);node.connect(context.destination);
   const rendered=await context.startRendering();
   assert(rendered.getChannelData(0).every((sample,frame)=>sample===(pcm[frame]??0)),'retry renders the original snapshot');
  });

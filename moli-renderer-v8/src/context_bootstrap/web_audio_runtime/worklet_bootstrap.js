@@ -9,8 +9,10 @@ delete globalThis.__moliAudioWorkletSetConstructor;
 
 const apply = Reflect.apply;
 const AudioWorkletTypeError = TypeError;
-const liveProcessors = [];
-const retainLiveProcessor = liveProcessors.push.bind(liveProcessors);
+const liveProcessors = new Map();
+const retainLiveProcessor = liveProcessors.set.bind(liveProcessors);
+const findLiveProcessor = liveProcessors.get.bind(liveProcessors);
+const forgetLiveProcessor = liveProcessors.delete.bind(liveProcessors);
 let pendingPort = null;
 
 class AudioWorkletProcessor {
@@ -49,7 +51,7 @@ Object.defineProperties(globalThis, {
   currentFrame: { get: () => workletFrame, configurable: true, enumerable: true }
 });
 
-setConstructor((name, options, port, time, frame) => {
+setConstructor((id, name, options, port, time, frame) => {
   const Processor = lookupProcessorEntry(name);
   if (!Processor || !port) {
     throw new AudioWorkletTypeError("AudioWorklet processor or port is unavailable.");
@@ -58,10 +60,23 @@ setConstructor((name, options, port, time, frame) => {
   workletFrame = frame;
   pendingPort = port;
   try {
-    retainLiveProcessor(new Processor(options));
+    retainLiveProcessor(id, new Processor(options));
     port.start();
   } finally {
     pendingPort = null;
+  }
+}, (id, time, frame, inputs, outputs, parameters) => {
+  workletTime = time;
+  workletFrame = frame;
+  const processor = findLiveProcessor(id);
+  if (processor === undefined) {
+    return null;
+  }
+  try {
+    return !!apply(processor.process, processor, [inputs, outputs, parameters]);
+  } catch (error) {
+    forgetLiveProcessor(id);
+    throw error;
   }
 });
 

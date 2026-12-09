@@ -62,7 +62,7 @@ pub(crate) enum RendererDedicatedWorkerMessageEvent {
     Error(WorkerErrorReport),
     AudioWorkletConstructed {
         id: crate::types::MessagePortId,
-        error: Option<crate::worker::audio_worklet::ConstructionError>,
+        error: Option<crate::worker::audio_worklet::ProcessorError>,
     },
 }
 

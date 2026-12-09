@@ -13,6 +13,7 @@ use moli_webapi::web_audio::*;
 pub(crate) mod decode;
 mod media_element_source;
 mod offline_context;
+pub(crate) use offline_context::OfflineWorkletRenderTask;
 #[cfg(feature = "audio-ext")]
 pub(super) mod realtime;
 pub(crate) mod realtime_context;
