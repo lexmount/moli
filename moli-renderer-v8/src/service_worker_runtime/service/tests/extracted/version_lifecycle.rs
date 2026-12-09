@@ -933,10 +933,7 @@ fn resource_store_transient_failure_retries_install_store() {
 }
 #[test]
 fn resource_store_failure_deletes_initial_install_registration() {
-    let failing_store = FailingJsonStorePath::new("install");
-    let resource_store =
-        crate::new_shared_json_service_worker_resource_store(failing_store.store_path())
-            .expect("failing json resource store should open before first write");
+    let resource_store = failing_resource_store();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),

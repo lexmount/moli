@@ -134,13 +134,21 @@ impl StoragePartitionState {
             sqlite_runtime.handle(),
         )
         .context("failed to initialize partition sessionStorage database")?;
+        let service_worker_resource_store =
+            moli_renderer_v8::new_shared_sqlite_service_worker_resource_store(
+                root.join("service-worker-resources.sqlite"),
+                profile
+                    .as_ref()
+                    .map(|_| root.join("service-worker-resources.json")),
+                sqlite_runtime.handle(),
+            )
+            .context("failed to initialize partition Service Worker storage")?;
         let (
             persistence,
             id,
             indexed_db_manager,
             storage_service,
             storage_bucket_store,
-            service_worker_resource_store,
             http_cache_root,
         ) = if let Some(profile) = profile.as_ref() {
             let partition = profile.default_partition();
@@ -183,24 +191,12 @@ impl StoragePartitionState {
                     cache_storage_root.display()
                 )
             })?;
-            let service_worker_resources_path = partition.service_worker_resources_path();
-            let service_worker_resource_store =
-                moli_renderer_v8::new_shared_json_service_worker_resource_store(
-                    service_worker_resources_path,
-                )
-                .with_context(|| {
-                    anyhow!(
-                        "failed to initialize browser profile Service Worker resources `{}`",
-                        service_worker_resources_path.display()
-                    )
-                })?;
             (
                 StoragePartitionPersistence::ProfileBacked,
                 partition.id(),
                 indexed_db_manager,
                 storage_service,
                 storage_bucket_store,
-                service_worker_resource_store,
                 Some(partition.http_cache_root().to_path_buf()),
             )
         } else {
@@ -229,7 +225,6 @@ impl StoragePartitionState {
                 indexed_db_manager,
                 storage_service,
                 storage_bucket_store,
-                moli_renderer_v8::new_shared_service_worker_resource_store(),
                 None,
             )
         };
@@ -396,6 +391,7 @@ impl StoragePartitionState {
         let local = self.local_storage_database.close();
         let buckets = self.storage_bucket_store.lock().close();
         let session = self.session_storage.close();
+        let workers = self.service_worker_resource_store.lock().close();
         let runtime = self
             .sqlite_runtime
             .lock()
@@ -411,6 +407,7 @@ impl StoragePartitionState {
             .and(local)
             .and(buckets)
             .and(session)
+            .and(workers)
             .and(runtime);
         *closed = Some(
             result

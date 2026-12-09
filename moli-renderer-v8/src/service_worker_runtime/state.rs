@@ -53,12 +53,12 @@ use super::{
     },
     jobs::{
         ServiceWorkerJobCoordinator, ServiceWorkerLaunchParams,
-        ServiceWorkerPendingMainScriptUpdateCheck, ServiceWorkerRegistrationKey,
+        ServiceWorkerPendingMainScriptUpdateCheck,
     },
     object_info::{ServiceWorkerObjectInfo, ServiceWorkerObjectObservation},
     owner_wake::ServiceWorkerRuntimeOwnerWake,
     registration::ServiceWorkerRegistration,
-    resource_store::{ServiceWorkerStoredRegistration, SharedServiceWorkerResourceStore},
+    resource_store::SharedServiceWorkerResourceStore,
     run_owner::ServiceWorkerRunOwner,
     script_loading::{LoadedServiceWorkerScript, ServiceWorkerScriptUpdateCheckParams},
     service_lane::ServiceWorkerServiceLane,
@@ -229,9 +229,6 @@ pub(super) struct ServiceWorkerRuntimeState {
     #[cfg(feature = "devtools")]
     pub(super) devtools_related_pause_on_start_policies:
         Vec<ServiceWorkerDevToolsRelatedPauseOnStartPolicy>,
-    pub(super) stored_registration_cache_revision: Option<u64>,
-    pub(super) stored_registration_cache:
-        HashMap<ServiceWorkerRegistrationKey, ServiceWorkerStoredRegistration>,
 }
 
 /// Renderer-owned protocol identity residence for one stable ServiceWorker
@@ -328,8 +325,6 @@ impl ServiceWorkerRuntimeState {
             ),
             #[cfg(feature = "devtools")]
             devtools_related_pause_on_start_policies: Vec::new(),
-            stored_registration_cache_revision: None,
-            stored_registration_cache: HashMap::new(),
         }
     }
 

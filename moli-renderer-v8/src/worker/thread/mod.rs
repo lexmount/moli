@@ -616,6 +616,10 @@ fn start_worker_module_graph_fetch(
     worker_global_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
     worker_global_content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
     completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+    installed: Option<(
+        ServiceWorkerRuntimeService,
+        crate::runtime::ServiceWorkerVersionId,
+    )>,
 ) {
     // Bootstrap module graphs use outside settings, including data: workers.
     // Later dynamic imports belong to the Worker's own execution origin.
@@ -714,7 +718,9 @@ fn start_worker_module_graph_fetch(
     let response_csp_context = csp_context.clone();
     let completion_tx_for_callback = completion_tx.clone();
     let response_started_at = Instant::now();
-    let send_completion = move |result: Result<moli_fetch::Response, anyhow::Error>| {
+    let retain_install_source = installed.is_some();
+    let send_completion = move |result: Result<moli_fetch::Response, anyhow::Error>,
+                                from_installed: bool| {
         let result = result
             .map_err(|error| {
                 format!("failed to fetch module worker dependency `{requested_url}`: {error}")
@@ -749,13 +755,16 @@ fn start_worker_module_graph_fetch(
                 let (head, body_bytes) = response.into_byte_parts();
                 let response_referrer_policy =
                     crate::referrer_policy::response_referrer_policy_from_headers(&head.headers);
-                let resource = WorkerScriptResource::from_response_parts(
+                let mut resource = WorkerScriptResource::from_response_parts(
                     requested_url.clone(),
                     &head,
                     &body_bytes,
                     response_time_ms,
                 )
                 .with_kind(response_kind);
+                if retain_install_source && !from_installed {
+                    resource.install_body = Some(bytes::Bytes::copy_from_slice(&body_bytes));
+                }
                 let source = WorkerModuleSource::from_bytes(response_kind, body_bytes);
                 Ok(WorkerModuleFetchedSource::new(head.final_url, source)
                     .with_resource(resource)
@@ -765,6 +774,19 @@ fn start_worker_module_graph_fetch(
             .with_csp_violations(response_csp_context.take_violations());
         let _ = completion_tx_for_callback.send(completion);
     };
+    if let Some((runtime, version)) = installed {
+        match runtime.load_installed_script_for_run(version, request.url()) {
+            Ok(Some((resource, bytes))) => {
+                send_completion(Ok(resource.into_installed_response(bytes)), true);
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                send_completion(Err(anyhow::anyhow!(error)), true);
+                return;
+            }
+        }
+    }
     let Some(load) = loader.register_load(
         ResourceLoadKind::Script,
         ResourceLoadDisposition::Ordinary,
@@ -788,7 +810,7 @@ fn start_worker_module_graph_fetch(
             load.clone(),
             move |result| {
                 completion_load.finish();
-                send_completion(result);
+                send_completion(result, false);
             },
         )
     {
@@ -860,6 +882,16 @@ fn flush_worker_module_fetches(
     state: &Rc<RefCell<WorkerGlobalState>>,
     module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
 ) {
+    let installed = {
+        let state = state.borrow();
+        match state.global_kind {
+            WorkerGlobalKind::Service { version_id, .. } => state
+                .service_worker_runtime
+                .clone()
+                .map(|runtime| (runtime, version_id)),
+            _ => None,
+        }
+    };
     for request in take_worker_module_graph_fetches(scope) {
         start_worker_module_graph_fetch(
             request,
@@ -882,6 +914,7 @@ fn flush_worker_module_fetches(
             state.borrow().content_security_report_only_policies.clone(),
             state.borrow().content_security_reporting_endpoints.clone(),
             module_graph_fetch_tx.clone(),
+            installed.clone(),
         );
     }
 }

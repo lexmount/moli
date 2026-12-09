@@ -1107,10 +1107,7 @@ fn resource_store_restores_no_fetch_handler_metadata_for_controlled_fetch() {
 }
 #[test]
 fn resource_store_failure_aborts_identical_update_check_register_job() {
-    let failing_store = FailingJsonStorePath::new("update-check");
-    let resource_store =
-        crate::new_shared_json_service_worker_resource_store(failing_store.store_path())
-            .expect("failing json resource store should open before first write");
+    let resource_store = failing_resource_store();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store,
         test_worker_context_runtime(),

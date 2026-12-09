@@ -2504,7 +2504,7 @@ fn registration_lookup_uses_client_url_and_omits_pending_unregistration() {
     );
 }
 #[test]
-fn resource_store_restores_registration_at_service_startup_for_client_observation() {
+fn resource_store_restores_registration_for_matching_client() {
     let resource_store = new_shared_service_worker_resource_store();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
@@ -2541,11 +2541,11 @@ fn resource_store_restores_registration_at_service_startup_for_client_observatio
         resource_store,
         test_worker_context_runtime(),
     );
-    assert_eq!(second_service.diagnostics_snapshot().registration_count, 1);
+    assert_eq!(second_service.diagnostics_snapshot().registration_count, 0);
 
     let restored = second_service
         .matching_registration_for_client(&document_url)
-        .expect("matching client query should see startup-restored registration");
+        .expect("matching client query should restore its registration");
     assert_eq!(restored.scope_url(), &scope_url);
     assert_eq!(second_service.diagnostics_snapshot().registration_count, 1);
 
@@ -2571,7 +2571,7 @@ fn resource_store_restores_registration_at_service_startup_for_client_observatio
     );
 }
 #[test]
-fn startup_restored_registrations_filter_client_observation_by_storage_key() {
+fn on_demand_restore_filters_client_observation_by_storage_key() {
     let resource_store = new_shared_service_worker_resource_store();
     let scope_url = url("https://example.test/app/");
     let document_url = url("https://example.test/app/page.html");
@@ -2616,10 +2616,11 @@ fn startup_restored_registrations_filter_client_observation_by_storage_key() {
         resource_store,
         test_worker_context_runtime(),
     );
-    assert_eq!(service.diagnostics_snapshot().registration_count, 2);
+    assert_eq!(service.diagnostics_snapshot().registration_count, 0);
 
     let registrations = service.all_registrations(&document_url);
     assert_eq!(registrations.len(), 1);
+    assert_eq!(service.diagnostics_snapshot().registration_count, 1);
     assert_eq!(
         registrations[0]
             .active()

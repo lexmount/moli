@@ -50,8 +50,8 @@ pub(super) struct ServiceWorkerScriptUpdateCheckParams {
     pub(super) skip_script_comparison: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ServiceWorkerScriptResource {
+#[derive(Clone, Debug)]
+pub(crate) struct ServiceWorkerScriptResource {
     pub(super) request_url: Url,
     pub(super) final_url: Url,
     pub(super) kind: WorkerScriptResourceKind,
@@ -61,9 +61,57 @@ pub(super) struct ServiceWorkerScriptResource {
     pub(super) body_sha256: String,
     pub(super) response_time_ms: u64,
     pub(super) mime_type: Option<String>,
+    pub(super) install_body: Option<std::sync::Arc<parking_lot::Mutex<Option<bytes::Bytes>>>>,
 }
 
+impl PartialEq for ServiceWorkerScriptResource {
+    fn eq(&self, other: &Self) -> bool {
+        self.request_url == other.request_url
+            && self.final_url == other.final_url
+            && self.kind == other.kind
+            && self.status == other.status
+            && self.headers == other.headers
+            && self.body_len == other.body_len
+            && self.body_sha256 == other.body_sha256
+            && self.response_time_ms == other.response_time_ms
+            && self.mime_type == other.mime_type
+    }
+}
+
+impl Eq for ServiceWorkerScriptResource {}
+
 impl ServiceWorkerScriptResource {
+    pub(crate) fn into_installed_response(self, bytes: bytes::Bytes) -> moli_fetch::Response {
+        let head = ResponseHead {
+            redirected: self.request_url != self.final_url,
+            final_url: self.final_url,
+            status: self.status,
+            status_text: None,
+            headers: self.headers,
+            request_cookie_report: None,
+            cookie_set_reports: Vec::new(),
+            redirect_chain: Vec::new(),
+            from_cache: false,
+            cache_state: Default::default(),
+            negotiated_http_version: None,
+        };
+        moli_fetch::Response::from_head_and_lossy_body_bytes(head, bytes.into())
+    }
+
+    pub(super) fn stage_body(&mut self, body: bytes::Bytes) {
+        self.install_body = Some(std::sync::Arc::new(parking_lot::Mutex::new(Some(body))));
+    }
+
+    pub(super) fn staged_body(&self) -> Option<bytes::Bytes> {
+        self.install_body.as_ref()?.lock().clone()
+    }
+
+    pub(super) fn release_staged_body(&self) {
+        if let Some(body) = &self.install_body {
+            body.lock().take();
+        }
+    }
+
     fn from_response_parts(
         request_url: Url,
         head: &ResponseHead,
@@ -82,6 +130,7 @@ impl ServiceWorkerScriptResource {
             body_sha256,
             response_time_ms,
             mime_type,
+            install_body: None,
         }
     }
 
@@ -98,6 +147,9 @@ impl ServiceWorkerScriptResource {
             body_sha256: resource.body_sha256,
             response_time_ms: resource.response_time_ms,
             mime_type: resource.mime_type,
+            install_body: resource
+                .install_body
+                .map(|body| std::sync::Arc::new(parking_lot::Mutex::new(Some(body)))),
         }
     }
 }
@@ -233,19 +285,6 @@ pub(super) fn load_service_worker_script_source_for_params(
         &response.final_url,
         service_worker_allowed_header.as_deref(),
     )?;
-    let response_referrer_policy =
-        crate::referrer_policy::response_referrer_policy_from_headers(&response.headers);
-    let response_content_security_policies =
-        crate::content_security_policy::content_security_policy_headers(&response.headers);
-    let response_content_security_report_only_policies =
-        crate::content_security_policy::content_security_policy_report_only_headers(
-            &response.headers,
-        );
-    let response_content_security_reporting_endpoints =
-        crate::content_security_policy::content_security_policy_reporting_endpoints_from_headers(
-            &response.headers,
-            &response.final_url,
-        );
     let (head, body, body_bytes) = response.into_parts();
     let mut resource = ServiceWorkerScriptResource::from_response_parts(
         request_url,
@@ -256,14 +295,42 @@ pub(super) fn load_service_worker_script_source_for_params(
     let mut final_url = head.final_url;
     final_url.set_fragment(params.script_url.fragment());
     resource.final_url = final_url;
-    Ok(LoadedServiceWorkerScript {
+    resource.stage_body(body_bytes.into());
+    Ok(loaded_script(resource, body))
+}
+
+pub(super) fn loaded_installed_script(
+    resource: ServiceWorkerScriptResource,
+    bytes: bytes::Bytes,
+) -> LoadedServiceWorkerScript {
+    loaded_script(resource, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn loaded_script(
+    resource: ServiceWorkerScriptResource,
+    source: String,
+) -> LoadedServiceWorkerScript {
+    let response_referrer_policy =
+        crate::referrer_policy::response_referrer_policy_from_headers(&resource.headers);
+    let response_content_security_policies =
+        crate::content_security_policy::content_security_policy_headers(&resource.headers);
+    let response_content_security_report_only_policies =
+        crate::content_security_policy::content_security_policy_report_only_headers(
+            &resource.headers,
+        );
+    let response_content_security_reporting_endpoints =
+        crate::content_security_policy::content_security_policy_reporting_endpoints_from_headers(
+            &resource.headers,
+            &resource.final_url,
+        );
+    LoadedServiceWorkerScript {
         resource,
-        source: body,
+        source,
         response_referrer_policy,
         response_content_security_policies,
         response_content_security_report_only_policies,
         response_content_security_reporting_endpoints,
-    })
+    }
 }
 
 pub(super) fn load_service_worker_script_update_check(

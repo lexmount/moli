@@ -174,7 +174,10 @@ async fn navigator_service_worker_shim_controls_window_fetch() {
     let expected_result = format!(
         r#"{{"containerType":"object","controllerIsNull":true,"readyType":"object","serviceWorkerConstructorType":"function","registrationConstructorType":"function","registerType":"function","registerName":"register","registerLength":1,"getRegistrationType":"function","getRegistrationName":"getRegistration","getRegistrationLength":0,"getRegistrationsType":"function","getRegistrationsName":"getRegistrations","getRegistrationsLength":0,"removeEventListenerType":"function","controllerChangeHandlerType":"object","controllerChangeLog":["listener:controllerchange:true","handler:controllerchange:true"],"registration":true,"registrations":"true|0","afterRegisterController":true,"controllerStable":true,"controllerMatchesActive":true,"controllerBrand":true,"registrationBrand":true,"registrationTag":"[object ServiceWorkerRegistration]","installingBrand":false,"installingScriptURL":null,"installingState":null,"waitingIsNull":true,"activeIsNull":false,"activeBrand":true,"activeScriptURL":"{expected_worker_url}","activeState":"activated","registrationScope":"{expected_scope}","readyMatchesRegister":true,"responseStatusText":"Handled by worker","responseText":"sw:/app/api/data.txt","dataResponseStatusText":"OK","dataResponseContentType":"text/plain","dataResponseText":"data-url","outOfScopeResult":"resolved:Handled by worker:sw:/outside/data.txt","firstUnregister":true,"secondUnregister":false,"controllerRetained":true,"controllerStateAfterUnregister":"activated","registrationRemoved":true,"afterUnregisterText":"sw:/app/after-unregister.txt"}}"#
     );
-    assert_eq!(result, expected_result);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&expected_result).unwrap()
+    );
 
     let records = vm
         .take_network_output()
@@ -2705,18 +2708,12 @@ async fn navigator_service_worker_fetch_restarts_stopped_active_worker() {
           }));
         });
     "#;
-    let (base_url, server) = spawn_service_worker_response_server(vec![
-        (
-            "/app/worker.js",
-            "text/javascript; charset=utf-8",
-            worker_script,
-        ),
-        (
-            "/app/worker.js",
-            "text/javascript; charset=utf-8",
-            worker_script,
-        ),
-    ])
+    // A restart uses the installed script after this one-request server exits.
+    let (base_url, server) = spawn_service_worker_response_server(vec![(
+        "/app/worker.js",
+        "text/javascript; charset=utf-8",
+        worker_script,
+    )])
     .await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let (mut vm, browser_context_runtime) =
@@ -2765,6 +2762,10 @@ async fn navigator_service_worker_fetch_restarts_stopped_active_worker() {
         r#""counter:1:/app/first.txt|counter:2:/app/second.txt|activated""#
     );
 
+    server
+        .await
+        .expect("service worker restart script server should finish");
+
     browser_context_runtime.stop_service_worker_hosts_for_test();
     let diagnostics = browser_context_runtime.moli_memory_diagnostics();
     assert_eq!(diagnostics["serviceWorker"]["runningVersions"], 0);
@@ -2797,10 +2798,6 @@ async fn navigator_service_worker_fetch_restarts_stopped_active_worker() {
             .expect("after-stop probe should be readable"),
         r#""counter:1:/app/third.txt""#
     );
-
-    server
-        .await
-        .expect("service worker restart script server should finish");
 }
 #[tokio::test]
 async fn navigator_service_worker_event_listeners_do_not_drive_lifecycle_state() {

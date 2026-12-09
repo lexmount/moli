@@ -1,11 +1,12 @@
 use std::{
     collections::BTreeMap,
-    fmt, fs,
+    fmt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use moli_sqlite::{Runtime, RuntimeHandle};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -22,28 +23,20 @@ use super::{
     },
 };
 
-const SERVICE_WORKER_RESOURCE_STORE_JSON_VERSION: u32 = 2;
+mod sqlite;
+use sqlite::SqlResourceStore;
+
 const SERVICE_WORKER_RESOURCE_STORE_MUTATION_RETRY_COUNT: usize = 1;
 
 pub struct ServiceWorkerResourceStore {
-    backend: ServiceWorkerResourceStoreBackend,
+    store: SqlResourceStore,
+    #[cfg(test)]
     revision: u64,
-}
-
-pub type SharedServiceWorkerResourceStore = Arc<Mutex<ServiceWorkerResourceStore>>;
-
-enum ServiceWorkerResourceStoreBackend {
-    Memory(BTreeMap<String, ServiceWorkerStoredRegistration>),
-    Json(JsonServiceWorkerResourceStoreBackend),
-}
-
-#[derive(Debug, Clone)]
-struct JsonServiceWorkerResourceStoreBackend {
-    path: PathBuf,
-    registrations: BTreeMap<String, ServiceWorkerStoredRegistration>,
     #[cfg(test)]
     fail_next_persist_attempt_count: usize,
 }
+
+pub type SharedServiceWorkerResourceStore = Arc<Mutex<ServiceWorkerResourceStore>>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ServiceWorkerStoredRegistration {
@@ -61,271 +54,198 @@ pub(super) struct ServiceWorkerStoredRegistration {
     pub(super) imported_script_resources: BTreeMap<String, ServiceWorkerScriptResource>,
 }
 
+fn standalone_runtime() -> RuntimeHandle {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| Runtime::new().expect("Service Worker SQLite runtime"))
+        .handle()
+}
+
 pub fn new_shared_service_worker_resource_store() -> SharedServiceWorkerResourceStore {
     Arc::new(Mutex::new(ServiceWorkerResourceStore::default()))
 }
 
-pub fn new_shared_json_service_worker_resource_store(
-    path: impl AsRef<Path>,
+pub fn new_shared_sqlite_service_worker_resource_store(
+    path: PathBuf,
+    legacy_path: Option<PathBuf>,
+    runtime: RuntimeHandle,
 ) -> Result<SharedServiceWorkerResourceStore> {
-    let backend = JsonServiceWorkerResourceStoreBackend::open(path.as_ref())?;
-    Ok(Arc::new(Mutex::new(ServiceWorkerResourceStore {
-        backend: ServiceWorkerResourceStoreBackend::Json(backend),
-        revision: 0,
-    })))
+    open_store(Some(path), legacy_path, runtime)
+}
+
+/// Opens the new database alongside an older standalone store and imports it
+/// once. Existing embedders may continue to supply the old location.
+pub fn new_shared_json_service_worker_resource_store(
+    legacy: impl AsRef<Path>,
+) -> Result<SharedServiceWorkerResourceStore> {
+    let path = legacy.as_ref();
+    open_store(
+        Some(path.with_extension("sqlite")),
+        Some(path.to_path_buf()),
+        standalone_runtime(),
+    )
+}
+
+fn open_store(
+    path: Option<PathBuf>,
+    legacy: Option<PathBuf>,
+    runtime: RuntimeHandle,
+) -> Result<SharedServiceWorkerResourceStore> {
+    let store = SqlResourceStore::open(path, legacy, runtime)?;
+    Ok(Arc::new(Mutex::new(ServiceWorkerResourceStore::new(store))))
 }
 
 impl Default for ServiceWorkerResourceStore {
     fn default() -> Self {
-        Self {
-            backend: ServiceWorkerResourceStoreBackend::Memory(BTreeMap::new()),
-            revision: 0,
-        }
+        Self::new(
+            SqlResourceStore::open(None, None, standalone_runtime())
+                .expect("in-memory standalone Service Worker store"),
+        )
     }
 }
 
 impl fmt::Debug for ServiceWorkerResourceStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => f
-                .debug_struct("ServiceWorkerResourceStore")
-                .field("backend", &"memory")
-                .field("registrations", &registrations.keys().collect::<Vec<_>>())
-                .finish(),
-            ServiceWorkerResourceStoreBackend::Json(json) => f
-                .debug_struct("ServiceWorkerResourceStore")
-                .field("backend", &"json")
-                .field("path", &json.path)
-                .field(
-                    "registrations",
-                    &json.registrations.keys().collect::<Vec<_>>(),
-                )
-                .finish(),
-        }
+        f.debug_struct("ServiceWorkerResourceStore")
+            .field("path", &self.store.path())
+            .finish_non_exhaustive()
     }
 }
 
 impl ServiceWorkerResourceStore {
+    fn new(store: SqlResourceStore) -> Self {
+        Self {
+            store,
+            #[cfg(test)]
+            revision: 0,
+            #[cfg(test)]
+            fail_next_persist_attempt_count: 0,
+        }
+    }
+
+    pub fn close(&self) -> Result<()> {
+        self.store.close()
+    }
+
     pub(super) fn store_registration(
         &mut self,
         registration: ServiceWorkerStoredRegistration,
     ) -> Result<()> {
-        let mut last_error = None;
-        for _ in 0..=SERVICE_WORKER_RESOURCE_STORE_MUTATION_RETRY_COUNT {
-            match self.store_registration_once(registration.clone()) {
-                Ok(()) => return Ok(()),
-                Err(error) => last_error = Some(error),
-            }
+        self.retry_mutation(|store| store.store_registration(registration.clone()))?;
+        registration.main_script_resource.release_staged_body();
+        for resource in registration.imported_script_resources.values() {
+            resource.release_staged_body();
         }
-        Err(last_error.expect("store registration should attempt at least once"))
-    }
-
-    fn store_registration_once(
-        &mut self,
-        registration: ServiceWorkerStoredRegistration,
-    ) -> Result<()> {
-        match &mut self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => {
-                registrations.insert(
-                    resource_store_key_for_registration(&registration),
-                    registration,
-                );
-            }
-            ServiceWorkerResourceStoreBackend::Json(json) => {
-                let mut next_registrations = json.registrations.clone();
-                next_registrations.insert(
-                    resource_store_key_for_registration(&registration),
-                    registration,
-                );
-                json.persist_registrations(&next_registrations)?;
-                json.registrations = next_registrations;
-            }
-        }
-        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn registration_for_key(
         &self,
         key: &ServiceWorkerRegistrationKey,
     ) -> Option<ServiceWorkerStoredRegistration> {
-        match &self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => {
-                registrations.get(&resource_store_key(key)).cloned()
-            }
-            ServiceWorkerResourceStoreBackend::Json(json) => {
-                json.registrations.get(&resource_store_key(key)).cloned()
-            }
-        }
+        self.store
+            .registrations_for(
+                Some(key.storage_key.clone()),
+                Some(key.scope_url.clone()),
+                true,
+            )
+            .map_err(
+                |error| tracing::warn!(%error, "could not restore Service Worker registration"),
+            )
+            .ok()?
+            .into_iter()
+            .next()
     }
 
+    pub(super) fn registrations_for_context(
+        &self,
+        storage_key: &str,
+        matching: Option<&Url>,
+    ) -> Vec<ServiceWorkerStoredRegistration> {
+        self.store
+            .registrations_for(Some(storage_key.to_owned()), matching.cloned(), false)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not restore Service Worker registrations");
+                Vec::new()
+            })
+    }
+
+    pub(super) fn registrations_for_scope(
+        &self,
+        scope_url: &Url,
+    ) -> Vec<ServiceWorkerStoredRegistration> {
+        self.store
+            .registrations_for(None, Some(scope_url.clone()), true)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not restore Service Worker scope");
+                Vec::new()
+            })
+    }
+
+    #[cfg(test)]
     pub(super) fn registrations(&self) -> Vec<ServiceWorkerStoredRegistration> {
-        match &self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => registrations,
-            ServiceWorkerResourceStoreBackend::Json(json) => &json.registrations,
-        }
-        .values()
-        .cloned()
-        .collect()
+        self.store.registrations_for(None, None, false).unwrap()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        match &self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => registrations.is_empty(),
-            ServiceWorkerResourceStoreBackend::Json(json) => json.registrations.is_empty(),
-        }
+        self.store.is_empty().unwrap_or(false)
+    }
+
+    pub(super) fn read_installed_source(
+        &self,
+        key: &ServiceWorkerRegistrationKey,
+        request_url: &Url,
+        expected_digest: Option<String>,
+    ) -> Result<Option<(ServiceWorkerScriptResource, bytes::Bytes)>> {
+        self.store
+            .read_installed_source(key.clone(), request_url.clone(), expected_digest)
     }
 
     pub(super) fn delete_registration(&mut self, key: &ServiceWorkerRegistrationKey) -> Result<()> {
+        self.retry_mutation(|store| store.delete_registration(key.clone()))
+    }
+
+    fn retry_mutation(
+        &mut self,
+        mut mutate: impl FnMut(&SqlResourceStore) -> Result<()>,
+    ) -> Result<()> {
         let mut last_error = None;
         for _ in 0..=SERVICE_WORKER_RESOURCE_STORE_MUTATION_RETRY_COUNT {
-            match self.delete_registration_once(key) {
-                Ok(()) => return Ok(()),
+            #[cfg(test)]
+            if self.fail_next_persist_attempt_count != 0 {
+                self.fail_next_persist_attempt_count -= 1;
+                last_error = Some(anyhow!("injected Service Worker persistence failure"));
+                continue;
+            }
+            match mutate(&self.store) {
+                Ok(()) => {
+                    #[cfg(test)]
+                    {
+                        self.revision = self.revision.wrapping_add(1);
+                    }
+                    return Ok(());
+                }
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.expect("delete registration should attempt at least once"))
+        Err(last_error.expect("mutations should attempt at least once"))
     }
 
-    fn delete_registration_once(&mut self, key: &ServiceWorkerRegistrationKey) -> Result<()> {
-        match &mut self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => {
-                registrations.remove(&resource_store_key(key));
-            }
-            ServiceWorkerResourceStoreBackend::Json(json) => {
-                let mut next_registrations = json.registrations.clone();
-                next_registrations.remove(&resource_store_key(key));
-                json.persist_registrations(&next_registrations)?;
-                json.registrations = next_registrations;
-            }
-        }
-        self.revision = self.revision.wrapping_add(1);
-        Ok(())
-    }
-
+    #[cfg(test)]
     pub(super) fn revision(&self) -> u64 {
         self.revision
     }
 
     #[cfg(test)]
     pub(super) fn registration_count(&self) -> usize {
-        match &self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(registrations) => registrations.len(),
-            ServiceWorkerResourceStoreBackend::Json(json) => json.registrations.len(),
-        }
+        self.store.count().unwrap()
     }
 
     #[cfg(test)]
     pub(super) fn fail_next_persist_attempts_for_test(&mut self, count: usize) {
-        match &mut self.backend {
-            ServiceWorkerResourceStoreBackend::Memory(_) => {
-                panic!("memory service worker resource store cannot fail persist attempts")
-            }
-            ServiceWorkerResourceStoreBackend::Json(json) => {
-                json.fail_next_persist_attempt_count =
-                    json.fail_next_persist_attempt_count.saturating_add(count);
-            }
-        }
+        self.fail_next_persist_attempt_count =
+            self.fail_next_persist_attempt_count.saturating_add(count);
     }
-}
-
-impl JsonServiceWorkerResourceStoreBackend {
-    fn open(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            return Ok(Self {
-                path: path.to_path_buf(),
-                registrations: BTreeMap::new(),
-                #[cfg(test)]
-                fail_next_persist_attempt_count: 0,
-            });
-        }
-
-        let bytes = fs::read(path).with_context(|| {
-            format!(
-                "failed to read Service Worker resource store `{}`",
-                path.display()
-            )
-        })?;
-        let file: JsonServiceWorkerResourceStoreFile = serde_json::from_slice(&bytes)
-            .with_context(|| {
-                format!(
-                    "failed to parse Service Worker resource store `{}`",
-                    path.display()
-                )
-            })?;
-        if !matches!(file.version, 1 | SERVICE_WORKER_RESOURCE_STORE_JSON_VERSION) {
-            bail!(
-                "unsupported Service Worker resource store version {} in `{}`; this Moli supports version {}",
-                file.version,
-                path.display(),
-                SERVICE_WORKER_RESOURCE_STORE_JSON_VERSION
-            );
-        }
-        let registrations = file
-            .registrations
-            .into_values()
-            .map(|registration| {
-                let registration = registration.into_stored_registration()?;
-                Ok((
-                    resource_store_key_for_registration(&registration),
-                    registration,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            registrations,
-            #[cfg(test)]
-            fail_next_persist_attempt_count: 0,
-        })
-    }
-
-    fn persist_registrations(
-        &mut self,
-        registrations: &BTreeMap<String, ServiceWorkerStoredRegistration>,
-    ) -> Result<()> {
-        #[cfg(test)]
-        if self.fail_next_persist_attempt_count > 0 {
-            self.fail_next_persist_attempt_count -= 1;
-            bail!("transient Service Worker resource store persist failure");
-        }
-        persist_json_service_worker_resource_store(&self.path, registrations)
-    }
-}
-
-fn resource_store_key(key: &ServiceWorkerRegistrationKey) -> String {
-    format!("{} {}", key.storage_key, key.scope_url.as_str())
-}
-
-fn resource_store_key_for_registration(registration: &ServiceWorkerStoredRegistration) -> String {
-    resource_store_key(&ServiceWorkerRegistrationKey {
-        scope_url: registration.scope_url.clone(),
-        storage_key: registration.storage_key.clone(),
-    })
-}
-
-fn persist_json_service_worker_resource_store(
-    path: &Path,
-    registrations: &BTreeMap<String, ServiceWorkerStoredRegistration>,
-) -> Result<()> {
-    let file = JsonServiceWorkerResourceStoreFile {
-        version: SERVICE_WORKER_RESOURCE_STORE_JSON_VERSION,
-        registrations: registrations
-            .iter()
-            .map(|(key, registration)| (key.clone(), JsonStoredRegistration::from(registration)))
-            .collect(),
-    };
-    let bytes = serde_json::to_vec_pretty(&file)
-        .context("failed to serialize Service Worker resource store")?;
-    moli_browser_profile::write_profile_file(path, &bytes, "Service Worker resource store")
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JsonServiceWorkerResourceStoreFile {
-    version: u32,
-    registrations: BTreeMap<String, JsonStoredRegistration>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -425,36 +345,6 @@ fn normalize_json_stored_registration_storage_key(scope_url: &Url, storage_key: 
     storage_key
 }
 
-impl From<&ServiceWorkerStoredRegistration> for JsonStoredRegistration {
-    fn from(registration: &ServiceWorkerStoredRegistration) -> Self {
-        Self {
-            storage_key: Some(registration.storage_key.clone()),
-            scope_url: registration.scope_url.as_str().to_owned(),
-            script_url: registration.script_url.as_str().to_owned(),
-            script_kind: worker_script_kind_to_store_str(registration.script_kind).to_owned(),
-            update_via_cache: registration.update_via_cache.as_str().to_owned(),
-            lifecycle_state: registration.lifecycle_state.as_str().to_owned(),
-            fetch_handler_existence: Some(
-                fetch_handler_existence_to_store_str(registration.fetch_handler_existence)
-                    .to_owned(),
-            ),
-            fetch_handler_type: Some(
-                fetch_handler_type_to_store_str(registration.fetch_handler_type).to_owned(),
-            ),
-            last_update_check_time_ms: registration.last_update_check_time_ms,
-            navigation_preload_state: Some(JsonNavigationPreloadState::from(
-                &registration.navigation_preload_state,
-            )),
-            main_script_resource: JsonScriptResource::from(&registration.main_script_resource),
-            imported_script_resources: registration
-                .imported_script_resources
-                .iter()
-                .map(|(key, resource)| (key.clone(), JsonScriptResource::from(resource)))
-                .collect(),
-        }
-    }
-}
-
 impl From<JsonNavigationPreloadState> for ServiceWorkerNavigationPreloadState {
     fn from(value: JsonNavigationPreloadState) -> Self {
         Self {
@@ -485,6 +375,7 @@ impl JsonScriptResource {
             body_sha256: self.body_sha256,
             response_time_ms: self.response_time_ms,
             mime_type: self.mime_type,
+            install_body: None,
         })
     }
 }
@@ -643,11 +534,12 @@ mod tests {
     impl Drop for TempStorePath {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
+            let _ = fs::remove_file(self.path.with_extension("sqlite"));
         }
     }
 
     #[test]
-    fn json_service_worker_resource_store_persists_and_reopens_registration() {
+    fn sqlite_service_worker_resource_store_persists_and_reopens_registration() {
         let temp = TempStorePath::new("persist");
         let registration = stored_registration();
         let registration_key = ServiceWorkerRegistrationKey {
@@ -657,28 +549,18 @@ mod tests {
 
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
-                .expect("json service worker resource store should open");
+                .expect("SQLite service worker resource store should open");
             store
                 .lock()
                 .store_registration(registration.clone())
                 .expect("stored registration should persist");
         }
 
-        let json = fs::read_to_string(&temp.path).expect("resource store should be written");
-        assert!(json.contains(r#""version": 2"#));
-        assert!(json.contains(
-            r#""storageKey": "storage-key:v1;origin=https://service-worker-resources.test;top-level-site=https://service-worker-resources.test""#
-        ));
-        assert!(json.contains(r#""https://service-worker-resources.test/app/worker.js""#));
-        assert!(json.contains(r#""css-module""#));
-        assert!(json.contains(r#""fetchHandlerExistence": "does-not-exist""#));
-        assert!(json.contains(r#""fetchHandlerType": "no-handler""#));
-        assert!(json.contains(r#""navigationPreloadState""#));
-        assert!(json.contains(r#""enabled": true"#));
-        assert!(json.contains(r#""headerValue": "custom-preload""#));
+        let file = fs::read(temp.path.with_extension("sqlite")).expect("SQLite store should exist");
+        assert!(file.starts_with(b"SQLite format 3\0"));
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should reopen");
+            .expect("SQLite service worker resource store should reopen");
         assert_eq!(
             reopened.lock().registration_for_key(&registration_key),
             Some(registration)
@@ -686,7 +568,52 @@ mod tests {
     }
 
     #[test]
-    fn json_service_worker_resource_store_round_trips_empty_fetch_handler_type() {
+    fn installed_script_bytes_survive_a_profile_reopen() -> anyhow::Result<()> {
+        let temp = TempStorePath::new("source-bytes");
+        let mut registration = stored_registration();
+        let source = bytes::Bytes::from_static(b"self.answer = 42");
+        for resource in std::iter::once(&mut registration.main_script_resource)
+            .chain(registration.imported_script_resources.values_mut())
+        {
+            resource.body_len = source.len();
+            resource.body_sha256 = moli_crypto::sha256_hex(&source);
+            resource.stage_body(source.clone());
+        }
+        let key = registration_key_for(&registration);
+        {
+            let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+            store.lock().store_registration(registration.clone())?;
+            assert!(registration.main_script_resource.staged_body().is_none());
+        }
+        let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+        for resource in std::iter::once(&registration.main_script_resource)
+            .chain(registration.imported_script_resources.values())
+        {
+            let (_, restored) = store
+                .lock()
+                .read_installed_source(
+                    &key,
+                    &resource.request_url,
+                    Some(resource.body_sha256.clone()),
+                )?
+                .expect("installed script");
+            assert_eq!(restored, source);
+            assert!(
+                store
+                    .lock()
+                    .read_installed_source(
+                        &key,
+                        &resource.request_url,
+                        Some("different digest".into()),
+                    )?
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_service_worker_resource_store_round_trips_empty_fetch_handler_type() {
         let temp = TempStorePath::new("empty-fetch-handler");
         let mut registration = stored_registration();
         registration.fetch_handler_existence = ServiceWorkerFetchHandlerExistence::Exists;
@@ -695,19 +622,18 @@ mod tests {
 
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
-                .expect("json service worker resource store should open");
+                .expect("SQLite service worker resource store should open");
             store
                 .lock()
                 .store_registration(registration.clone())
                 .expect("stored registration should persist");
         }
 
-        let json = fs::read_to_string(&temp.path).expect("resource store should be written");
-        assert!(json.contains(r#""fetchHandlerExistence": "exists""#));
-        assert!(json.contains(r#""fetchHandlerType": "empty-fetch-handler""#));
+        let file = fs::read(temp.path.with_extension("sqlite")).expect("SQLite store should exist");
+        assert!(file.starts_with(b"SQLite format 3\0"));
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should reopen");
+            .expect("SQLite service worker resource store should reopen");
         assert_eq!(
             reopened.lock().registration_for_key(&registration_key),
             Some(registration)
@@ -715,14 +641,14 @@ mod tests {
     }
 
     #[test]
-    fn json_service_worker_resource_store_persists_registration_deletion() {
+    fn sqlite_service_worker_resource_store_persists_registration_deletion() {
         let temp = TempStorePath::new("delete");
         let registration = stored_registration();
         let registration_key = registration_key_for(&registration);
 
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
-                .expect("json service worker resource store should open");
+                .expect("SQLite service worker resource store should open");
             store
                 .lock()
                 .store_registration(registration)
@@ -734,7 +660,7 @@ mod tests {
         }
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should reopen");
+            .expect("SQLite service worker resource store should reopen");
         assert_eq!(reopened.lock().registration_count(), 0);
     }
 
@@ -756,12 +682,12 @@ mod tests {
     }
 
     #[test]
-    fn json_service_worker_resource_store_retries_transient_persist_failure() {
+    fn sqlite_service_worker_resource_store_retries_transient_persist_failure() {
         let temp = TempStorePath::new("transient-retry");
         let registration = stored_registration();
         let registration_key = registration_key_for(&registration);
         let store = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should open");
+            .expect("SQLite service worker resource store should open");
         {
             let mut store = store.lock();
             store.fail_next_persist_attempts_for_test(1);
@@ -782,13 +708,14 @@ mod tests {
             assert_eq!(store.registration_count(), 0);
         }
 
+        drop(store);
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should reopen");
+            .expect("SQLite service worker resource store should reopen");
         assert_eq!(reopened.lock().registration_count(), 0);
     }
 
     #[test]
-    fn json_service_worker_resource_store_keys_same_scope_by_storage_key() {
+    fn sqlite_service_worker_resource_store_keys_same_scope_by_storage_key() {
         let temp = TempStorePath::new("storage-key");
         let first = stored_registration();
         let mut second = stored_registration();
@@ -799,7 +726,7 @@ mod tests {
 
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
-                .expect("json service worker resource store should open");
+                .expect("SQLite service worker resource store should open");
             store
                 .lock()
                 .store_registration(first.clone())
@@ -811,31 +738,40 @@ mod tests {
         }
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should reopen");
+            .expect("SQLite service worker resource store should reopen");
         let store = reopened.lock();
         assert_eq!(store.registration_for_key(&first_key), Some(first));
         assert_eq!(store.registration_for_key(&second_key), Some(second));
     }
 
     #[test]
-    fn json_service_worker_resource_store_normalizes_legacy_bare_origin_storage_key() {
+    fn sqlite_service_worker_resource_store_normalizes_legacy_bare_origin_storage_key() {
         let temp = TempStorePath::new("legacy-storage-key");
         let expected = stored_registration();
         let expected_key = registration_key_for(&expected);
-        let mut legacy = expected.clone();
-        legacy.storage_key = "https://service-worker-resources.test".to_owned();
-
-        {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)
-                .expect("json service worker resource store should open");
-            store
-                .lock()
-                .store_registration(legacy)
-                .expect("legacy stored registration should persist");
-        }
+        let contents = serde_json::json!({
+            "version": 2,
+            "registrations": {"legacy": {
+                "storageKey": "https://service-worker-resources.test",
+                "scopeUrl": expected.scope_url.as_str(),
+                "scriptUrl": expected.script_url.as_str(),
+                "scriptKind": "classic",
+                "updateViaCache": "none",
+                "lifecycleState": "activated",
+                "fetchHandlerExistence": "does-not-exist",
+                "fetchHandlerType": "no-handler",
+                "lastUpdateCheckTimeMs": 42,
+                "navigationPreloadState": {"enabled": true, "headerValue": "custom-preload"},
+                "mainScriptResource": super::JsonScriptResource::from(&expected.main_script_resource),
+                "importedScriptResources": expected.imported_script_resources.iter()
+                    .map(|(key, value)| (key, super::JsonScriptResource::from(value)))
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            }}
+        });
+        fs::write(&temp.path, serde_json::to_vec(&contents).unwrap()).unwrap();
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("json service worker resource store should reopen");
+            .expect("SQLite service worker resource store should reopen");
         assert_eq!(
             reopened.lock().registration_for_key(&expected_key),
             Some(expected)
@@ -903,6 +839,7 @@ mod tests {
             body_sha256: "hash".to_owned(),
             response_time_ms: 7,
             mime_type: Some("text/javascript".to_owned()),
+            install_body: None,
         }
     }
 }

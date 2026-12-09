@@ -1417,6 +1417,30 @@ async fn service_worker_retained_window_keeps_objects_and_subscriptions_after_na
     server.await.unwrap();
 }
 
+async fn finish_service_worker_registration_lookup(
+    page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !page
+            ._context_host
+            .borrow()
+            .pending_service_worker_registration_owners_for_test()
+            .is_empty()
+        {
+            if !page
+                .run_one_service_worker_internal_task_executor_turn(loader)
+                .await
+                .unwrap()
+            {
+                assert!(page.wait_for_task_executor_work_arrival().await);
+            }
+        }
+    })
+    .await
+    .expect("registration lookup should deliver a terminal task");
+}
+
 #[tokio::test]
 async fn service_worker_registration_lifecycle_reaches_each_world() {
     let (base_url, server) =
@@ -1447,20 +1471,12 @@ async fn service_worker_registration_lifecycle_reaches_each_world() {
         });
     "#;
     vm.eval(observe).unwrap();
-    while vm
-        .run_one_service_worker_internal_task_executor_turn(&loader)
-        .await
-        .unwrap()
-    {}
+    finish_service_worker_registration_lookup(&mut vm, &loader).await;
     let isolated = vm
         .create_isolated_world("service-worker-registration", false)
         .unwrap();
     vm.eval_in_isolated_context(isolated, observe).unwrap();
-    while vm
-        .run_one_service_worker_internal_task_executor_turn(&loader)
-        .await
-        .unwrap()
-    {}
+    finish_service_worker_registration_lookup(&mut vm, &loader).await;
 
     vm.eval("observedRegistration.testMarker = 'main'").unwrap();
     vm.eval_in_isolated_context(isolated, "observedRegistration.testMarker = 'isolated'")
@@ -1660,11 +1676,7 @@ async fn service_worker_lookup_retires_with_its_isolated_realm() {
             .len(),
         1
     );
-    while vm
-        .run_one_service_worker_internal_task_executor_turn(&loader)
-        .await
-        .unwrap()
-    {}
+    finish_service_worker_registration_lookup(&mut vm, &loader).await;
     assert_eq!(vm.eval("[mainLookupSettled, document.documentElement.hasAttribute('data-retired-lookup')].join('|')").unwrap(), "true|false");
 }
 
@@ -1813,11 +1825,7 @@ async fn service_worker_cache_mode_publication_hides_identical_script_comparison
         "#,
         )
         .unwrap();
-    while reader
-        .run_one_service_worker_internal_task_executor_turn(&loader)
-        .await
-        .unwrap()
-    {}
+    finish_service_worker_registration_lookup(&mut reader, &loader).await;
     assert_eq!(
         reader.eval("observedRegistration.updateViaCache").unwrap(),
         "imports"
@@ -1842,11 +1850,7 @@ async fn service_worker_cache_mode_publication_hides_identical_script_comparison
           globalThis.lookupDuringComparison = [r.installing === null, r.active?.state, r.updateViaCache].join('|');
         });
         "#).unwrap();
-    while late_reader
-        .run_one_service_worker_internal_task_executor_turn(&loader)
-        .await
-        .unwrap()
-    {}
+    finish_service_worker_registration_lookup(&mut late_reader, &loader).await;
     assert_eq!(
         late_reader.eval("lookupDuringComparison").unwrap(),
         "true|activated|none"
@@ -3788,11 +3792,6 @@ async fn service_worker_global_scope_top_level_update_succeeds_after_worker_rest
         });
     "#;
     let (base_url, server) = spawn_service_worker_response_server(vec![
-        (
-            "/app/worker.js",
-            "text/javascript; charset=utf-8",
-            worker_v1,
-        ),
         (
             "/app/worker.js",
             "text/javascript; charset=utf-8",

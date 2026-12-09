@@ -31,43 +31,13 @@ impl ServiceWorkerRuntimeService {
         queued_job: &ServiceWorkerQueuedRegisterJob,
     ) -> Option<ServiceWorkerRegistrationId> {
         let registration_key = queued_job.registration_key();
-        self.sync_stored_registration_cache_locked(state);
-        let stored = state
-            .stored_registration_cache
-            .get(&registration_key)
-            .cloned()?;
+        let stored = self
+            .inner
+            .resource_store
+            .lock()
+            .registration_for_key(&registration_key)?;
         let launch_config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job);
         self.restore_stored_registration_locked(state, stored, launch_config)
-    }
-
-    pub(super) fn restore_all_stored_registrations(&self) -> Vec<ServiceWorkerRegistrationId> {
-        let mut state = self.inner.state.lock();
-        self.restore_all_stored_registrations_locked(&mut state)
-    }
-
-    fn restore_all_stored_registrations_locked(
-        &self,
-        state: &mut ServiceWorkerRuntimeState,
-    ) -> Vec<ServiceWorkerRegistrationId> {
-        self.sync_stored_registration_cache_locked(state);
-        let stored_registrations = state
-            .stored_registration_cache
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        let worker_context_runtime = self.inner.restored_worker_context_runtime.clone();
-        let browser_resource_runtime = self.inner.browser_resource_runtime.clone();
-        stored_registrations
-            .into_iter()
-            .filter_map(|stored| {
-                let launch_config = ServiceWorkerVersionLaunchConfig::restored(
-                    stored.scope_url.clone(),
-                    worker_context_runtime.clone(),
-                    browser_resource_runtime.clone(),
-                );
-                self.restore_stored_registration_locked(state, stored, launch_config)
-            })
-            .collect()
     }
 
     pub(super) fn restore_stored_registrations_for_document_url_locked(
@@ -76,45 +46,98 @@ impl ServiceWorkerRuntimeService {
         document_url: &Url,
         storage_key: &str,
     ) -> Vec<ServiceWorkerRegistrationId> {
-        self.sync_stored_registration_cache_locked(state);
-        let stored_registrations = state
-            .stored_registration_cache
-            .values()
-            .filter(|registration| registration.storage_key == storage_key)
-            .cloned()
-            .collect::<Vec<_>>();
-        let worker_context_runtime = self.inner.restored_worker_context_runtime.clone();
-        let browser_resource_runtime = self.inner.browser_resource_runtime.clone();
-        stored_registrations
+        let stored = self
+            .inner
+            .resource_store
+            .lock()
+            .registrations_for_context(storage_key, Some(document_url));
+        self.restore_loaded_registrations(state, document_url, stored)
+    }
+
+    pub(super) fn restore_stored_registrations_in_context(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        document_url: &Url,
+        storage_key: &str,
+    ) {
+        let stored = self
+            .inner
+            .resource_store
+            .lock()
+            .registrations_for_context(storage_key, None);
+        self.restore_loaded_registrations(state, document_url, stored);
+    }
+
+    pub(super) fn restore_stored_registration_scope(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        scope_url: &Url,
+    ) {
+        let stored = self
+            .inner
+            .resource_store
+            .lock()
+            .registrations_for_scope(scope_url);
+        self.restore_loaded_registrations(state, scope_url, stored);
+    }
+
+    fn restore_loaded_registrations(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        document_url: &Url,
+        stored: Vec<ServiceWorkerStoredRegistration>,
+    ) -> Vec<ServiceWorkerRegistrationId> {
+        stored
             .into_iter()
-            .filter(|stored| service_worker_scope_matches_url(&stored.scope_url, document_url))
             .filter_map(|stored| {
                 let launch_config = ServiceWorkerVersionLaunchConfig::restored(
                     document_url.clone(),
-                    worker_context_runtime.clone(),
-                    browser_resource_runtime.clone(),
+                    self.inner.restored_worker_context_runtime.clone(),
+                    self.inner.browser_resource_runtime.clone(),
                 );
                 self.restore_stored_registration_locked(state, stored, launch_config)
             })
             .collect()
     }
 
-    fn sync_stored_registration_cache_locked(&self, state: &mut ServiceWorkerRuntimeState) {
-        let resource_store = self.inner.resource_store.lock();
-        let revision = resource_store.revision();
-        if state.stored_registration_cache_revision == Some(revision) {
-            return;
-        }
-        let registrations = resource_store.registrations();
-        drop(resource_store);
-
-        state.stored_registration_cache.clear();
-        for stored in registrations {
-            state
-                .stored_registration_cache
-                .insert(stored_registration_key(&stored), stored);
-        }
-        state.stored_registration_cache_revision = Some(revision);
+    pub(crate) fn load_installed_script_for_run(
+        &self,
+        version_id: ServiceWorkerVersionId,
+        request_url: &Url,
+    ) -> Result<Option<(ServiceWorkerScriptResource, bytes::Bytes)>, String> {
+        let mut lookup_url = request_url.clone();
+        lookup_url.set_fragment(None);
+        let exact = {
+            let state = self.inner.state.lock();
+            let Some(version) = state.versions.get(&version_id) else {
+                return Ok(None);
+            };
+            if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing {
+                return Ok(None);
+            }
+            let Some(registration) = state.registrations.get(&version.registration_id) else {
+                return Ok(None);
+            };
+            let resource = version
+                .main_script_resource
+                .as_ref()
+                .filter(|script| script.request_url == lookup_url)
+                .or_else(|| {
+                    version
+                        .imported_script_resources
+                        .values()
+                        .find(|script| script.request_url == lookup_url)
+                });
+            let Some(resource) = resource else {
+                return Ok(None);
+            };
+            (registration.key(), resource.body_sha256.clone())
+        };
+        self.inner
+            .resource_store
+            .lock()
+            .read_installed_source(&exact.0, &lookup_url, Some(exact.1))
+            .map_err(|error| error.to_string())
     }
 
     fn restore_stored_registration_locked(
@@ -311,13 +334,4 @@ fn stored_registration_from_state_locked(
         main_script_resource,
         imported_script_resources: version.imported_script_resources.clone(),
     })
-}
-
-fn stored_registration_key(
-    registration: &ServiceWorkerStoredRegistration,
-) -> ServiceWorkerRegistrationKey {
-    ServiceWorkerRegistrationKey {
-        scope_url: registration.scope_url.clone(),
-        storage_key: registration.storage_key.clone(),
-    }
 }

@@ -57,7 +57,7 @@ impl BrowserProfileManifest {
                 cookies: sqlite_backend(&paths.root, &paths.cookies_path),
                 local_storage: sqlite_backend(&paths.root, &paths.local_storage_path),
                 storage_buckets: sqlite_backend(&paths.root, &paths.storage_buckets_path),
-                service_worker_resources: json_backend(
+                service_worker_resources: sqlite_backend(
                     &paths.root,
                     &paths.service_worker_resources_path,
                 ),

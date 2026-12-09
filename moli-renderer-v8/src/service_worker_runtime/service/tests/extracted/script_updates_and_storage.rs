@@ -355,11 +355,6 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
         observer_service.diagnostics_snapshot().registration_count,
         0
     );
-    {
-        let state = observer_service.inner.state.lock();
-        assert_eq!(state.stored_registration_cache_revision, Some(0));
-        assert_eq!(state.stored_registration_cache.len(), 0);
-    }
 
     let writer_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
@@ -397,12 +392,17 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
         observer_service.diagnostics_snapshot().registration_count,
         0
     );
-    {
-        let state = observer_service.inner.state.lock();
-        assert_eq!(state.stored_registration_cache_revision, Some(0));
-        assert_eq!(state.stored_registration_cache.len(), 0);
-    }
 
+    let unrelated = new_service_worker_runtime_service_with_resource_store(
+        resource_store.clone(),
+        test_worker_context_runtime(),
+    );
+    assert!(
+        unrelated
+            .matching_registration_for_client(&url("https://example.test/other/"))
+            .is_none()
+    );
+    assert_eq!(unrelated.diagnostics_snapshot().registration_count, 0);
     let restored = observer_service
         .matching_registration_for_client(&document_url)
         .expect("matching client query should lazily restore later stored registration");
@@ -411,27 +411,15 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
         observer_service.diagnostics_snapshot().registration_count,
         1
     );
-    {
-        let state = observer_service.inner.state.lock();
-        assert_eq!(
-            state.stored_registration_cache_revision,
-            Some(store_revision_after_write)
-        );
-        assert_eq!(state.stored_registration_cache.len(), 1);
-    }
     assert!(
         observer_service
             .matching_registration_for_client(&document_url)
             .is_some()
     );
-    {
-        let state = observer_service.inner.state.lock();
-        assert_eq!(
-            state.stored_registration_cache_revision,
-            Some(store_revision_after_write)
-        );
-        assert_eq!(state.stored_registration_cache.len(), 1);
-    }
+    assert_eq!(
+        observer_service.diagnostics_snapshot().registration_count,
+        1
+    );
 }
 #[test]
 fn resource_store_deletes_registration_on_unregistration_clear() {
@@ -475,10 +463,7 @@ fn resource_store_deletes_registration_on_unregistration_clear() {
 }
 #[test]
 fn resource_store_failure_starts_next_queued_register_job() {
-    let failing_store = FailingJsonStorePath::new("install-queued");
-    let resource_store =
-        crate::new_shared_json_service_worker_resource_store(failing_store.store_path())
-            .expect("failing json resource store should open before first write");
+    let resource_store = failing_resource_store();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store,
         test_worker_context_runtime(),
@@ -558,10 +543,7 @@ fn resource_store_failure_starts_next_queued_register_job() {
 }
 #[test]
 fn resource_store_failure_preserves_existing_active_registration() {
-    let failing_store = FailingJsonStorePath::new("install-update");
-    let resource_store =
-        crate::new_shared_json_service_worker_resource_store(failing_store.store_path())
-            .expect("failing json resource store should open before first write");
+    let resource_store = failing_resource_store();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store,
         test_worker_context_runtime(),
