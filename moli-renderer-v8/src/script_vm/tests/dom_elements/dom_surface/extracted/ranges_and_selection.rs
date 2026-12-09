@@ -3962,3 +3962,41 @@ fn range_document_type_preflight_preserves_partial_contents_and_live_boundaries(
         "6"
     );
 }
+
+#[test]
+fn editing_history_leaves_author_input_handler_mutations_in_place() {
+    let mut vm = new_storage_html_test_vm("https://editing-history.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+              const editor = document.createElement('div');
+              editor.contentEditable = 'true';
+              editor.textContent = 'abc';
+              document.body.append(editor);
+              const text = editor.firstChild;
+              const sibling = document.createElement('i');
+              sibling.textContent = 'script';
+              const selection = document.getSelection();
+              selection.collapse(text, 3);
+              const events = [];
+              editor.addEventListener('input', event => {
+                events.push(event.inputType);
+                if (event.inputType === 'insertText') editor.append(sibling);
+              });
+              const inserted = document.execCommand('insertText', false, '!');
+              const undone = document.queryCommandEnabled('undo') && document.execCommand('undo');
+              const preserved = editor.firstChild === text && editor.lastChild === sibling
+                && editor.innerHTML === 'abc<i>script</i>'
+                && selection.anchorNode === text && selection.anchorOffset === 3;
+              const redone = document.queryCommandEnabled('redo') && document.execCommand('redo');
+              const restored = editor.innerHTML === 'abc!<i>script</i>'
+                && editor.lastChild === sibling && selection.anchorOffset === 4;
+              return JSON.stringify([inserted, undone, preserved, redone, restored, events]);
+            })()
+            "#,
+        )
+        .unwrap(),
+        r#"[true,true,true,true,true,["insertText","historyUndo","historyRedo"]]"#,
+    );
+}

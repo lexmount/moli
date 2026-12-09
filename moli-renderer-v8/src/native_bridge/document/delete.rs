@@ -50,17 +50,21 @@ pub(crate) fn delete_in_editing_host(
     host: DomHandle,
     forward: bool,
 ) -> bool {
-    let Some(changed) = delete_editable_selection(
-        scope,
-        runtime_ptr,
-        document,
-        host,
-        forward,
-        |runtime, node| {
-            runtime.document_is_fully_active(document)
-                && editing_host_at_boundary(runtime, document, node) == Some(host)
-        },
-    ) else {
+    let Some(changed) =
+        super::editing_history::record_in_host(scope, runtime_ptr, document, host, |scope| {
+            delete_editable_selection(
+                scope,
+                runtime_ptr,
+                document,
+                host,
+                forward,
+                |runtime, node| {
+                    runtime.document_is_fully_active(document)
+                        && editing_host_at_boundary(runtime, document, node) == Some(host)
+                },
+            )
+        })
+    else {
         return false;
     };
     let input_type = if forward {

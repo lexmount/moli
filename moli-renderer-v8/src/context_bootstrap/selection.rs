@@ -21,9 +21,9 @@ pub(crate) use editing::{
     remove_editable_selection_formatting, replace_editable_selection_fragment,
     replace_editable_selection_horizontal_rule, replace_editable_selection_line_break,
     replace_editable_selection_paragraph, replace_editable_selection_text,
-    replace_editable_selection_with_image, set_editable_selection_inline_value,
-    toggle_editable_selection_inline_style, toggle_editable_selection_list,
-    unlink_editable_selection,
+    replace_editable_selection_with_image, restore_editing_selection,
+    set_editable_selection_inline_value, toggle_editable_selection_inline_style,
+    toggle_editable_selection_list, unlink_editable_selection,
 };
 pub(crate) use focus::focus_element_selection;
 pub(super) use text::{first_text_descendant, last_text_descendant, text_length};

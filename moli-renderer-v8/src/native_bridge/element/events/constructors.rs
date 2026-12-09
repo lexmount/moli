@@ -92,6 +92,8 @@ pub(crate) enum TextEditInputType {
     DeleteByCut,
     DeleteContentBackward,
     DeleteContentForward,
+    HistoryUndo,
+    HistoryRedo,
 }
 
 impl TextEditInputType {
@@ -133,6 +135,8 @@ impl TextEditInputType {
             Self::DeleteByCut => "deleteByCut",
             Self::DeleteContentBackward => "deleteContentBackward",
             Self::DeleteContentForward => "deleteContentForward",
+            Self::HistoryUndo => "historyUndo",
+            Self::HistoryRedo => "historyRedo",
         }
     }
 
@@ -171,7 +175,9 @@ impl TextEditInputType {
             | Self::InsertParagraph
             | Self::InsertUnorderedList
             | Self::DeleteContentBackward
-            | Self::DeleteContentForward => None,
+            | Self::DeleteContentForward
+            | Self::HistoryUndo
+            | Self::HistoryRedo => None,
         }
     }
 }

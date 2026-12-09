@@ -88,6 +88,7 @@ impl DomHost {
             hovered_elements: RefCell::new(IndexSet::new()),
             mutation_observer_records_enabled: Cell::new(false),
             devtools_mutation_records_enabled: Cell::new(false),
+            editing_mutation_records_enabled: Cell::new(false),
         };
         host.update_all_document_targets_from_url();
         host.initialize_element_candidates();
@@ -106,8 +107,14 @@ impl DomHost {
         self.devtools_mutation_records_enabled.get()
     }
 
+    pub fn replace_editing_mutation_records_enabled(&self, enabled: bool) -> bool {
+        self.editing_mutation_records_enabled.replace(enabled)
+    }
+
     pub fn mutation_records_enabled(&self) -> bool {
-        self.mutation_observer_records_enabled.get() || self.devtools_mutation_records_enabled.get()
+        self.mutation_observer_records_enabled.get()
+            || self.devtools_mutation_records_enabled.get()
+            || self.editing_mutation_records_enabled.get()
     }
 
     pub fn register_shadow_disabled_custom_element_definition(&self, name: &str) {

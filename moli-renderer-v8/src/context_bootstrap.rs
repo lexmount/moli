@@ -313,8 +313,9 @@ pub(crate) use selection::{
     replace_editable_selection_fragment, replace_editable_selection_horizontal_rule,
     replace_editable_selection_line_break, replace_editable_selection_paragraph,
     replace_editable_selection_text, replace_editable_selection_with_image,
-    set_editable_selection_inline_value, toggle_editable_selection_inline_style,
-    toggle_editable_selection_list, unlink_editable_selection,
+    restore_editing_selection, set_editable_selection_inline_value,
+    toggle_editable_selection_inline_style, toggle_editable_selection_list,
+    unlink_editable_selection,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use selection_surface::window_selection_is_collapsed;
