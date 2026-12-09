@@ -213,6 +213,28 @@ impl ProxyRoute {
         }
     }
 
+    /// The host-resolve entries for the one endpoint libcurl dials on this
+    /// route: the request target for a direct route, or the proxy endpoint.
+    ///
+    /// Remote-DNS proxies resolve the target themselves, so a target entry
+    /// cannot apply to a proxied transfer.
+    pub fn curl_resolve_entries(
+        &self,
+        request_url: &Url,
+        host_resolve: &HostResolveOverrides,
+    ) -> Vec<String> {
+        let endpoint = match self {
+            Self::Direct => request_url
+                .host_str()
+                .zip(request_url.port_or_known_default()),
+            Self::Proxy(proxy) => Some((proxy.endpoint_host(), proxy.endpoint_port())),
+        };
+        endpoint
+            .and_then(|(host, port)| host_resolve.curl_entry_for(host, port))
+            .into_iter()
+            .collect()
+    }
+
     /// Returns the one hostname Moli must resolve locally for this route.
     ///
     /// IP literals and fixed host-resolve entries need no lookup. A direct
@@ -834,5 +856,43 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("would be ignored"), "{error:#}");
+    }
+
+    #[test]
+    fn resolve_entries_cover_only_the_dialed_endpoint() {
+        let overrides = HostResolveOverrides::parse(&[
+            "a.test:80:127.0.0.1".to_owned(),
+            "a.test:8080:127.0.0.2".to_owned(),
+            "b.test:80:127.0.0.3".to_owned(),
+            "proxy.test:3128:127.0.0.4".to_owned(),
+            "*:8443:127.0.0.5".to_owned(),
+        ])
+        .unwrap();
+        let direct = ProxyRoute::Direct;
+        let entries = |route: &ProxyRoute, url: &str| {
+            route.curl_resolve_entries(&Url::parse(url).unwrap(), &overrides)
+        };
+
+        assert_eq!(
+            entries(&direct, "http://a.test/path"),
+            ["a.test:80:127.0.0.1"]
+        );
+        assert_eq!(
+            entries(&direct, "http://A.TEST:8080/path"),
+            ["a.test:8080:127.0.0.2"]
+        );
+        assert_eq!(
+            entries(&direct, "https://c.test:8443/"),
+            ["*:8443:127.0.0.5"]
+        );
+        assert!(entries(&direct, "https://c.test/").is_empty());
+        assert!(entries(&direct, "http://127.0.0.1/").is_empty());
+
+        let proxy = ProxyRoute::from_proxy_url("http://proxy.test:3128").unwrap();
+        assert_eq!(
+            entries(&proxy, "http://a.test/path"),
+            ["proxy.test:3128:127.0.0.4"],
+            "a proxied transfer dials the proxy endpoint, not the target"
+        );
     }
 }

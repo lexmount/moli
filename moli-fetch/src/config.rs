@@ -6,7 +6,7 @@ use std::{
 
 use cidr::AnyIpCidr;
 use moli_browser_profile::{BrowserIdentityProfile, DEFAULT_ACCEPT_LANGUAGE};
-use moli_curl::{CurlTlsConfig, NetworkAddressPolicy};
+use moli_curl::{CurlTlsConfig, HostResolveOverrides, NetworkAddressPolicy};
 use moli_http_cache::HttpCacheStore;
 use moli_url_policy::LocalFilePolicy;
 
@@ -45,7 +45,10 @@ pub struct FetchConfig {
     http_cache: Option<HttpCacheStore>,
     temporary_http_cache: bool,
     http_cache_max_bytes: Option<u64>,
-    http_host_resolve: Vec<String>,
+    // Shared, because every request clones the config.
+    http_host_resolve: Arc<[String]>,
+    // Parsed once when configured; request paths must not re-parse the list.
+    host_resolve: Result<Arc<HostResolveOverrides>, Arc<String>>,
     proxy_bearer_token: Option<String>,
     http_max_concurrent: Option<NonZeroU32>,
     // Scheduler cap for simultaneously active transfers to one origin. This is
@@ -370,7 +373,10 @@ impl FetchConfig {
     }
 
     pub fn set_http_host_resolve(&mut self, entries: Vec<String>) {
-        self.http_host_resolve = entries;
+        self.host_resolve = HostResolveOverrides::parse(&entries)
+            .map(Arc::new)
+            .map_err(|error| Arc::new(format!("{error:#}")));
+        self.http_host_resolve = entries.into();
     }
 
     pub fn set_http_cache_dir(&mut self, http_cache_dir: Option<String>) {
@@ -437,6 +443,13 @@ impl FetchConfig {
 
     pub fn http_host_resolve(&self) -> &[String] {
         &self.http_host_resolve
+    }
+
+    /// Fails with the entry parse error when invalid entries were configured.
+    pub(crate) fn host_resolve(&self) -> anyhow::Result<&HostResolveOverrides> {
+        self.host_resolve
+            .as_deref()
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
     }
 
     pub fn http_cache_dir(&self) -> Option<&str> {
@@ -535,7 +548,8 @@ impl Default for FetchConfig {
             http_cache: None,
             temporary_http_cache: false,
             http_cache_max_bytes: Some(100 * 1024 * 1024),
-            http_host_resolve: Vec::new(),
+            http_host_resolve: Vec::new().into(),
+            host_resolve: Ok(Arc::default()),
             proxy_bearer_token: None,
             http_max_concurrent: None,
             http_max_host_open: None,

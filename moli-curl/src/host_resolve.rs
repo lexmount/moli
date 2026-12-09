@@ -36,7 +36,17 @@ impl HostResolveOverrides {
             .collect()
     }
 
+    /// The normalized curl entry that pins `host:port`, if any.
+    pub fn curl_entry_for(&self, host: &str, port: u16) -> Option<String> {
+        self.entry_for(host, port).map(HostResolveEntry::curl_entry)
+    }
+
     pub fn addresses_for(&self, host: &str, port: u16) -> Option<&[IpAddr]> {
+        self.entry_for(host, port)
+            .map(|entry| entry.addresses.as_slice())
+    }
+
+    fn entry_for(&self, host: &str, port: u16) -> Option<&HostResolveEntry> {
         let mut exact_match = None;
         let mut wildcard_match = None;
         for entry in &self.entries {
@@ -44,9 +54,9 @@ impl HostResolveOverrides {
                 continue;
             }
             if entry.host == "*" {
-                wildcard_match = Some(entry.addresses.as_slice());
+                wildcard_match = Some(entry);
             } else if entry.host.eq_ignore_ascii_case(host) {
-                exact_match = Some(entry.addresses.as_slice());
+                exact_match = Some(entry);
             }
         }
         exact_match.or(wildcard_match)
@@ -176,6 +186,16 @@ mod tests {
             overrides.addresses_for("other.test", 443).unwrap(),
             ["192.0.2.1".parse::<IpAddr>().unwrap()]
         );
+        assert_eq!(
+            overrides.curl_entry_for("example.test", 443).as_deref(),
+            Some("example.test:443:198.51.100.1,[2001:db8::1]")
+        );
+        assert_eq!(
+            overrides.curl_entry_for("Other.TEST", 443).as_deref(),
+            Some("*:443:192.0.2.1"),
+            "a wildcard match keeps the wildcard entry itself"
+        );
+        assert_eq!(overrides.curl_entry_for("example.test", 80), None);
     }
 
     #[test]
