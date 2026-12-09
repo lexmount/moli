@@ -49,11 +49,10 @@ impl PreparedBodySource {
             Self::Bytes(bytes) => Ok(bytes),
             Self::Blob(blob) => {
                 let blob = v8::Local::new(scope, blob);
-                blob::blob_data_from_object(scope, blob)
-                    .ok_or_else(|| webidl::WebIdlError::custom_message("Failed to read Blob body"))?
-                    .read_blocking()
-                    .map(bytes::Bytes::from)
-                    .map_err(|_| webidl::WebIdlError::custom_message("Failed to read Blob body"))
+                let data = blob::blob_data_from_object(scope, blob).ok_or_else(|| {
+                    webidl::WebIdlError::custom_message("Failed to read Blob body")
+                })?;
+                materialize_blob_for_upload(&data)
             }
             Self::Stream(_) => Err(webidl::WebIdlError::custom_message(
                 "Body cannot be buffered synchronously",
@@ -91,6 +90,17 @@ impl PreparedBodyInit {
     }
 }
 
+fn materialize_blob_for_upload(
+    data: &moli_file_api::BlobData,
+) -> Result<bytes::Bytes, webidl::WebIdlError> {
+    if let Some(bytes) = data.memory_bytes() {
+        return Ok(bytes);
+    }
+    data.read_blocking()
+        .map(bytes::Bytes::from)
+        .map_err(|_| webidl::WebIdlError::custom_message("Failed to read Blob body"))
+}
+
 pub(in crate::network_host) fn object_body_init<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -108,12 +118,13 @@ pub(in crate::network_host) fn object_body_init<'s>(
     }
     if let Some(data) = blob::blob_data_from_object(scope, object) {
         // A recognized Blob must never fall through to USVString on I/O failure.
-        let bytes = data
-            .read_blocking()
-            .map_err(|_| webidl::WebIdlError::custom_message("Failed to read Blob body"))?;
+        let bytes = materialize_blob_for_upload(&data)?;
         let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
         let content_type = (!mime_type.is_empty()).then_some(mime_type);
-        return Ok(Some(PreparedBodyInit::new(bytes, content_type)));
+        return Ok(Some(PreparedBodyInit {
+            source: PreparedBodySource::Bytes(bytes),
+            content_type,
+        }));
     }
     Ok(None)
 }

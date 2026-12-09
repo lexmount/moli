@@ -182,6 +182,7 @@ pub struct StreamingRawResponse {
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     body_chunks: RawBodyChunks,
+    body_waker: Option<curl::multi::MultiWaker>,
     cancel_handle: FetchCancelHandle,
     completion: Option<oneshot::Receiver<Result<()>>>,
     lifetime_lease: Option<StreamingResponseLifetimeLease>,
@@ -262,7 +263,7 @@ impl StreamingRawResponse {
     }
 
     /// Create a response from a producer that can wait for body capacity.
-    pub(crate) fn new_with_bounded_body(
+    pub fn new_with_bounded_body(
         head: ResponseHead,
         body_chunks: mpsc::Receiver<Vec<u8>>,
         cancel_handle: FetchCancelHandle,
@@ -296,6 +297,7 @@ impl StreamingRawResponse {
             negotiated_http_version: head.negotiated_http_version,
             network_request_extra_info: None,
             body_chunks,
+            body_waker: None,
             cancel_handle,
             completion: Some(completion),
             lifetime_lease: None,
@@ -315,11 +317,18 @@ impl StreamingRawResponse {
         self
     }
 
+    pub(crate) fn with_body_waker(mut self, waker: curl::multi::MultiWaker) -> Self {
+        self.body_waker = Some(waker);
+        self
+    }
+
     pub async fn next_chunk(&mut self) -> Option<Vec<u8>> {
-        match &mut self.body_chunks {
+        let chunk = match &mut self.body_chunks {
             RawBodyChunks::Unbounded(chunks) => chunks.recv().await,
             RawBodyChunks::Bounded(chunks) => chunks.recv().await,
-        }
+        };
+        self.body_consumed(&chunk);
+        chunk
     }
 
     pub fn with_network_request_extra_info(
@@ -343,9 +352,19 @@ impl StreamingRawResponse {
 
     pub fn try_next_chunk(&mut self) -> Option<Vec<u8>> {
         // See StreamingHtmlResponse::try_next_chunk.
-        match &mut self.body_chunks {
+        let chunk = match &mut self.body_chunks {
             RawBodyChunks::Unbounded(chunks) => chunks.try_recv().ok(),
             RawBodyChunks::Bounded(chunks) => chunks.try_recv().ok(),
+        };
+        self.body_consumed(&chunk);
+        chunk
+    }
+
+    fn body_consumed(&self, chunk: &Option<Vec<u8>>) {
+        if chunk.is_some()
+            && let Some(waker) = &self.body_waker
+        {
+            let _ = waker.wakeup();
         }
     }
 

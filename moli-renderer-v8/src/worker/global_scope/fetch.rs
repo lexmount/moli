@@ -1118,7 +1118,11 @@ pub(in crate::worker) fn drain_worker_fetch_completion(
             start_worker_streaming_fetch(scope, state, started)
         }
         WorkerFetchEvent::StreamingChunk(chunk) => {
-            enqueue_pending_network_body_chunk(scope, chunk.body_source_id, chunk.bytes)
+            crate::network_host::announce_pending_network_body_bytes(
+                scope,
+                chunk.body_source_id,
+                chunk.len,
+            )
         }
         WorkerFetchEvent::StreamingFinished(finished) => {
             finish_worker_streaming_fetch(scope, state, finished)
@@ -1147,6 +1151,11 @@ pub(in crate::worker) fn start_worker_streaming_fetch(
         started.head,
         started.body_source_id,
         &started.metadata,
+    );
+    crate::network_host::bind_pending_network_body_capture(
+        scope,
+        started.body_source_id,
+        started.capture,
     );
     let resolver = v8::Local::new(scope, &resolver);
     let _ = resolver.resolve(scope, response.into());

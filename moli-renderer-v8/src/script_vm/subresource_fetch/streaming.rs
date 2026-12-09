@@ -426,11 +426,14 @@ impl ScriptVm {
             AsyncSubresourceFetchEvent::StreamingStarted(started) => {
                 self.start_streaming_async_subresource_fetch_body(*started)
             }
-            AsyncSubresourceFetchEvent::StreamingChunk(chunk) => Ok(self
-                .append_streaming_async_subresource_fetch_chunk_body(
+            AsyncSubresourceFetchEvent::StreamingChunk(chunk) => {
+                let activity = self.append_streaming_async_subresource_fetch_chunk_body(
                     chunk.body_source_id,
                     chunk.bytes,
-                )),
+                );
+                drop(chunk.capacity);
+                Ok(activity)
+            }
             AsyncSubresourceFetchEvent::StreamingFinished(finished) => self
                 .finish_streaming_async_subresource_fetch_body(
                     finished.internal_id,
@@ -542,7 +545,10 @@ impl ScriptVm {
                 body_source_id: started.body_source_id,
                 head: started.head,
                 network_request_headers: started.network_request_headers,
-                body_capture: crate::types::StreamingSubresourceBody::new(disk_pool, None),
+                body_capture: crate::types::StreamingSubresourceBody::new(
+                    disk_pool,
+                    started.capture,
+                ),
                 event_source_parser: None,
                 xhr_response: None,
             });
@@ -577,6 +583,7 @@ impl ScriptVm {
         reported_redirects: usize,
         native_body: Option<crate::network::ResourceInterceptionBody>,
     ) -> Result<AsyncSubresourceFetchBodyActivity> {
+        let native_body = native_body.or_else(|| started.capture.clone());
         let trace_started = moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
         let trace_fields = AsyncSubresourceTraceFields {
             event_kind: Some("streaming_started"),
@@ -1017,6 +1024,11 @@ impl ScriptVm {
                         started.body_source_id,
                         metadata,
                     );
+                    if let Some(capture) = native_body.clone() {
+                        crate::network_host::bind_pending_network_body_capture(
+                            scope, started.body_source_id, capture,
+                        );
+                    }
                     resolver.resolve(scope, response_obj.into());
                 }
                 PendingSubresourceContinuation::Image {
@@ -1133,7 +1145,7 @@ impl ScriptVm {
                     body_source_id: started.body_source_id,
                     head: started.head.clone(),
                     network_request_headers: started.network_request_headers.clone(),
-                    body_capture: crate::types::StreamingSubresourceBody::new(disk_pool, None),
+                    body_capture: crate::types::StreamingSubresourceBody::new(disk_pool, native_body),
                     event_source_parser,
                     xhr_response: None,
                 },
@@ -1693,10 +1705,15 @@ impl ScriptVm {
                             trace_fields,
                             finish_body_started,
                         );
-                        let xhr_delivery_body = if matches!(
-                            &streaming.pending.continuation,
-                            PendingSubresourceContinuation::Xhr { .. }
-                        ) {
+                        let xhr_delivery_body = if let PendingSubresourceContinuation::Xhr { xhr, .. } =
+                            &streaming.pending.continuation
+                        {
+                            let xhr_object = v8::Local::new(scope, xhr);
+                            if crate::network_host::xhr_response_accepts_lazy_blob(scope, xhr_object)
+                                && let Some(data) = response_body.blob_data()
+                            {
+                                Some(crate::network_host::XhrStreamingBody::Blob(data))
+                            } else {
                             let materialize_started =
                                 moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
                             match response_body.materialize_bytes() {
@@ -1706,7 +1723,7 @@ impl ScriptVm {
                                         trace_fields,
                                         materialize_started,
                                     );
-                                    Some(moli_fetch::ResponseBody::materialized_bytes(bytes))
+                                    Some(crate::network_host::XhrStreamingBody::Materialized(moli_fetch::ResponseBody::materialized_bytes(bytes)))
                                 }
                                 Err(error) => {
                                     let error_text = format!(
@@ -1765,6 +1782,7 @@ impl ScriptVm {
                                         AsyncSubresourceFetchBodyActivity::WindowRealmEntered,
                                     );
                                 }
+                            }
                             }
                         } else {
                             None
@@ -1885,9 +1903,6 @@ impl ScriptVm {
                                         streaming.pending.load.request_client().web_security_disabled(),
                                     );
                             }
-                            // XHR still exposes a complete response at DONE. Keep the
-                            // network transfer and CDP record streaming/spooled, and
-                            // materialize only at this Web-visible completion boundary.
                             crate::network_host::apply_xhr_streaming_response_body_source(
                                 scope,
                                 xhr,

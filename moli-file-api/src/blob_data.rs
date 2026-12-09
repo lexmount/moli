@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+use bytes::Bytes;
 use parking_lot::Mutex;
 
 pub type BlobReadCompletion = Box<dyn FnOnce(io::Result<Vec<u8>>) + Send>;
@@ -30,7 +31,8 @@ pub struct BlobData {
 }
 
 enum Backing {
-    Memory(Arc<[u8]>),
+    Memory(Bytes),
+    Shared(Arc<[u8]>),
     Source(Arc<dyn BlobSource>),
     Parts(Vec<BlobData>),
 }
@@ -63,12 +65,23 @@ impl Eq for BlobData {}
 
 impl From<Vec<u8>> for BlobData {
     fn from(bytes: Vec<u8>) -> Self {
-        Self::from(Arc::<[u8]>::from(bytes))
+        Self::from(Bytes::from(bytes))
     }
 }
 
 impl From<Arc<[u8]>> for BlobData {
     fn from(bytes: Arc<[u8]>) -> Self {
+        let length = bytes.len();
+        Self {
+            backing: Arc::new(Backing::Shared(bytes)),
+            offset: 0,
+            length,
+        }
+    }
+}
+
+impl From<Bytes> for BlobData {
+    fn from(bytes: Bytes) -> Self {
         let length = bytes.len();
         Self {
             backing: Arc::new(Backing::Memory(bytes)),
@@ -102,7 +115,7 @@ impl BlobData {
                 .checked_add(part.len())
                 .ok_or_else(|| io::Error::other("Blob size overflow"))
         })?;
-        if parts.iter().all(|part| part.as_bytes().is_some()) {
+        if length <= 64 * 1024 && parts.iter().all(|part| part.as_bytes().is_some()) {
             let mut bytes = Vec::new();
             bytes
                 .try_reserve_exact(length)
@@ -141,17 +154,28 @@ impl BlobData {
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match &*self.backing {
             Backing::Memory(bytes) => Some(&bytes[self.offset..self.offset + self.length]),
+            Backing::Shared(bytes) => Some(&bytes[self.offset..self.offset + self.length]),
             _ => None,
         }
     }
 
+    /// Share a contiguous in-memory view without materializing a disk range
+    /// or copying a slice into a new allocation.
+    pub fn memory_bytes(&self) -> Option<Bytes> {
+        let bytes = match &*self.backing {
+            Backing::Memory(bytes) => bytes.clone(),
+            Backing::Shared(bytes) => Bytes::from_owner(bytes.clone()),
+            _ => return None,
+        };
+        Some(bytes.slice(self.offset..self.offset + self.length))
+    }
+
     pub fn shared_bytes(&self) -> Option<Arc<[u8]>> {
         match &*self.backing {
-            Backing::Memory(bytes) if self.offset == 0 && self.length == bytes.len() => {
+            Backing::Shared(bytes) if self.offset == 0 && self.length == bytes.len() => {
                 Some(bytes.clone())
             }
-            Backing::Memory(_) => self.as_bytes().map(Arc::from),
-            _ => None,
+            _ => self.as_bytes().map(Arc::from),
         }
     }
 
@@ -183,6 +207,21 @@ impl BlobData {
         }
         if pieces.len() == 1 {
             pieces.pop().unwrap().read_piece(complete);
+            return;
+        }
+        if pieces.iter().all(|piece| piece.as_bytes().is_some()) {
+            let mut output = Vec::new();
+            if output
+                .try_reserve_exact(pieces.iter().map(BlobData::len).sum())
+                .is_err()
+            {
+                complete(Err(io::Error::other("Unable to allocate Blob bytes")));
+                return;
+            }
+            for piece in pieces {
+                output.extend_from_slice(piece.as_bytes().expect("memory part"));
+            }
+            complete(Ok(output));
             return;
         }
         let result = Arc::new(Mutex::new(ReadParts {
@@ -234,6 +273,9 @@ impl BlobData {
     fn read_piece(self, complete: BlobReadCompletion) {
         match &*self.backing {
             Backing::Memory(bytes) => {
+                complete(Ok(bytes[self.offset..self.offset + self.length].to_vec()))
+            }
+            Backing::Shared(bytes) => {
                 complete(Ok(bytes[self.offset..self.offset + self.length].to_vec()))
             }
             Backing::Source(source) => {

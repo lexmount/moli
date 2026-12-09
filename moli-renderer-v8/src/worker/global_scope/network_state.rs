@@ -29,6 +29,7 @@ pub(crate) struct WorkerFetchCompletion {
 }
 
 pub(crate) struct WorkerFetchStreamingStarted {
+    pub(crate) capture: crate::network::ResourceInterceptionBody,
     pub(crate) fetch_id: u32,
     pub(crate) body_source_id: NetworkBodySourceId,
     pub(crate) head: ResponseHead,
@@ -37,7 +38,7 @@ pub(crate) struct WorkerFetchStreamingStarted {
 
 pub(crate) struct WorkerFetchStreamingChunk {
     pub(crate) body_source_id: NetworkBodySourceId,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) len: usize,
 }
 
 pub(crate) struct WorkerFetchStreamingFinished {

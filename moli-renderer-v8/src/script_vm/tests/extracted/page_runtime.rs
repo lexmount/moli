@@ -530,6 +530,7 @@ async fn child_csp_report_keeps_exact_violation_document_without_v8_after_naviga
 
     let body_source_id = 70_000 + internal_id;
     vm.start_streaming_async_subresource_fetch(crate::types::AsyncSubresourceStreamingStarted {
+        capture: None,
         skip_fetch_security_validation: false,
         response_filter: None,
         internal_id,

@@ -170,15 +170,7 @@ impl SubresourceResponseBody {
     #[doc(hidden)]
     pub fn renderer_transport_retained_memory_bytes(&self) -> usize {
         match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Memory { retained, .. } => {
-                retained.saturating_add(std::mem::size_of::<SubresourceResponseBodyInner>())
-            }
-            SubresourceResponseBodyInner::Disk { storage } => storage
-                .chunks
-                .capacity()
-                .saturating_mul(std::mem::size_of::<DiskData>())
-                .saturating_add(storage.trailing_bytes.len())
-                .saturating_add(std::mem::size_of::<SubresourceResponseBodyInner>()),
+            SubresourceResponseBodyInner::Bytes(body) => body.retained_memory_bytes(),
             SubresourceResponseBodyInner::ParkableImage(image) => image
                 .retained_memory_bytes()
                 .saturating_add(std::mem::size_of::<SubresourceResponseBodyInner>()),

@@ -2360,6 +2360,7 @@ fn isolated_realm_destruction_aborts_fetch_and_detaches_keepalive() {
     let request_url = Url::parse("https://fetch-execution-context.test/pending").unwrap();
     let body_source_id = 50_000 + keepalive.0;
     vm.start_streaming_async_subresource_fetch(crate::types::AsyncSubresourceStreamingStarted {
+        capture: None,
         skip_fetch_security_validation: false,
         response_filter: None,
         internal_id: keepalive.0,

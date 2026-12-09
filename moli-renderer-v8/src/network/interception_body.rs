@@ -1,7 +1,8 @@
-use std::sync::Arc;
+use std::{io, ops::Range, sync::Arc};
 
 use anyhow::{Result, anyhow, ensure};
 use moli_fetch::{FetchCancelHandle, StreamingRawResponse};
+use moli_file_api::{BlobData, BlobReadCompletion, BlobSource, body_data::read_body_on_worker};
 use tokio::sync::Mutex;
 
 use crate::types::{SubresourceResponseBody, SubresourceResponseBodyWriter};
@@ -56,12 +57,44 @@ impl BodyCapture {
 
     fn finish(&mut self) -> SubresourceResponseBody {
         if let Self::Receiving(writer) = self {
-            *self = Self::Complete(std::mem::take(writer).finish());
+            *self = Self::Complete(std::mem::take(writer).finish_with_buffered_tail());
         }
         let Self::Complete(body) = self else {
             unreachable!("capture was sealed above")
         };
         body.clone()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CapturedBodySource(Arc<parking_lot::Mutex<BodyCapture>>);
+
+impl BlobSource for CapturedBodySource {
+    fn read(&self, range: Range<usize>, complete: BlobReadCompletion) {
+        let captured = self.0.clone();
+        read_body_on_worker(move || {
+            let result = {
+                let capture = captured.lock();
+                match &*capture {
+                    BodyCapture::Complete(body) => {
+                        let body = body.clone();
+                        drop(capture);
+                        body.read_chunk(range.start, range.len())
+                    }
+                    BodyCapture::Receiving(writer) => writer.read_chunk(range.start, range.len()),
+                }
+            };
+            complete(result.and_then(|bytes| {
+                if bytes.len() == range.len() {
+                    Ok(bytes)
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "captured body is incomplete",
+                    ))
+                }
+            }));
+        });
     }
 }
 
@@ -77,6 +110,20 @@ impl ResourceInterceptionBody {
                 SubresourceResponseBodyWriter::with_disk_pool(disk_pool),
             ))),
         }
+    }
+
+    pub(crate) fn captured_blob(&self, delivered: usize) -> BlobData {
+        if let Some(capture) = self.captured.try_lock()
+            && let BodyCapture::Complete(body) = &*capture
+            && delivered <= body.len()
+            && let Some(data) = body.blob_data()
+        {
+            return data.slice(0..delivered);
+        }
+        BlobData::from_source(
+            Arc::new(CapturedBodySource(self.captured.clone())),
+            delivered,
+        )
     }
 
     pub(crate) fn from_complete(body: SubresourceResponseBody) -> Self {
@@ -214,13 +261,36 @@ impl ResourceInterceptionBody {
         };
         match next {
             Ok(Some(bytes)) => {
-                let mut captured = self.captured.lock();
-                let BodyCapture::Receiving(writer) = &mut *captured else {
-                    *state = BodyState::Failed("net::ERR_ABORTED".into());
-                    return Err(anyhow!("net::ERR_ABORTED"));
+                let append = {
+                    let mut capture = self.captured.lock();
+                    match &mut *capture {
+                        BodyCapture::Receiving(writer) if writer.may_write_to_disk(bytes.len()) => {
+                            true
+                        }
+                        BodyCapture::Receiving(writer) => {
+                            writer.append(&bytes);
+                            return Ok(Some(bytes));
+                        }
+                        BodyCapture::Complete(_) => false,
+                    }
                 };
-                writer.append(&bytes);
-                return Ok(Some(bytes));
+                if append {
+                    let capture = self.captured.clone();
+                    let bytes = tokio::task::spawn_blocking(move || {
+                        if let BodyCapture::Receiving(writer) = &mut *capture.lock() {
+                            writer.append(&bytes);
+                            Some(bytes)
+                        } else {
+                            None
+                        }
+                    })
+                    .await?;
+                    if let Some(bytes) = bytes {
+                        return Ok(Some(bytes));
+                    }
+                }
+                *state = BodyState::Failed("net::ERR_ABORTED".into());
+                return Err(anyhow!("net::ERR_ABORTED"));
             }
             Ok(None) => {
                 self.captured.lock().finish();

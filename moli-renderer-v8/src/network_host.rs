@@ -69,7 +69,8 @@ pub(in crate::network_host) use self::body_source::{
     take_network_body_bytes_from_object, try_network_body_bytes_from_object,
 };
 pub(crate) use self::body_source::{
-    PendingNetworkBodySourceState, close_pending_network_body_stream,
+    PendingNetworkBodySourceState, announce_pending_network_body_bytes,
+    bind_pending_network_body_capture, close_pending_network_body_stream,
     enqueue_pending_network_body_chunk, error_pending_network_body_stream,
     error_pending_network_body_stream_with_reason, new_network_body_source_id,
     pending_network_body_stream, retain_pending_network_body_state_in_retired_realm,
@@ -195,7 +196,7 @@ pub(crate) use self::xhr::{
     PreparedXhrSendBody, XHR_ABORTED_SLOT, XHR_ACTIVE_INTERNAL_ID_SLOT, XHR_ASYNC_SLOT,
     XHR_METHOD_SLOT, XHR_OPEN_GENERATION_SLOT, XHR_SEND_FLAG_SLOT, XHR_TIMEOUT_SLOT,
     XHR_TIMEOUT_START_MS_SLOT, XHR_TIMEOUT_TIMER_SLOT, XHR_URL_SLOT, XHR_WITH_CREDENTIALS_SLOT,
-    apply_xhr_failure, apply_xhr_response, apply_xhr_response_body_source,
+    XhrStreamingBody, apply_xhr_failure, apply_xhr_response, apply_xhr_response_body_source,
     apply_xhr_response_body_source_with_status_text, apply_xhr_streaming_failure,
     apply_xhr_streaming_response_body_source, apply_xhr_streaming_response_chunk,
     apply_xhr_streaming_response_head, apply_xhr_timeout, begin_xhr_send,
@@ -204,8 +205,8 @@ pub(crate) use self::xhr::{
     install_window_xml_http_request_template_bindings, install_xml_http_request_bindings,
     install_xml_http_request_event_target_bindings, progress_event_constructor_callback,
     set_xhr_state_number, throw_synchronous_xhr_failure, xhr_author_request_headers,
-    xhr_constructor_callback, xhr_ensure_send_allowed, xhr_state_bool_property,
-    xhr_state_number_property, xhr_state_string_property,
+    xhr_constructor_callback, xhr_ensure_send_allowed, xhr_response_accepts_lazy_blob,
+    xhr_state_bool_property, xhr_state_number_property, xhr_state_string_property,
 };
 pub(in crate::network_host) const NETWORK_BODY_SLOT: &str = "__lmBody";
 pub(in crate::network_host) const NETWORK_BODY_BYTES_SLOT: &str = "__lmBodyBytes";

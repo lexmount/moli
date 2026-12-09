@@ -81,6 +81,16 @@ impl<H: Handler, C> HttpRegistry<H, C> {
         self.drain_dns_completions();
         self.expire_waiting_jobs();
         self.start_eligible_jobs(multi);
+        let mut failed = Vec::new();
+        for (&id, transfer) in &mut self.active {
+            if let Some(resume) = transfer.resume_write
+                && resume(transfer.handle.get_mut())
+                && let Err(error) = transfer.handle.unpause_write()
+            {
+                failed.push((id, Err(error)));
+            }
+        }
+        self.complete(multi, failed);
     }
 
     pub(crate) fn contains(&self, id: CurlTransferId) -> bool {
@@ -350,6 +360,7 @@ impl<H: Handler, C> HttpRegistry<H, C> {
                     transfer_id,
                     CurlActiveTransfer {
                         handle,
+                        resume_write: job.resume_write,
                         context: job.context,
                         origin: job.origin,
                         priority: job.priority,
@@ -530,6 +541,7 @@ mod tests {
         origin: Option<CurlOriginKey>,
     ) -> CurlMultiJob<TestHandler, String> {
         CurlMultiJob {
+            resume_write: None,
             easy: Easy2::new(TestHandler),
             context: label.to_owned(),
             origin,

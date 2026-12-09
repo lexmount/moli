@@ -630,6 +630,7 @@ async fn child_navigation_keeps_accepted_beacon_network_only_and_rejects_stale_s
     let request_url = Url::parse("https://beacon-execution-context.test/accepted").unwrap();
     let body_source_id = 60_000 + internal_id;
     vm.start_streaming_async_subresource_fetch(crate::types::AsyncSubresourceStreamingStarted {
+        capture: None,
         skip_fetch_security_validation: false,
         response_filter: None,
         internal_id,

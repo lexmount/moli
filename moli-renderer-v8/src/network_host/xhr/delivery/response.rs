@@ -41,24 +41,51 @@ pub(crate) fn apply_xhr_response_body_source_with_status_text(
     );
 }
 
+pub(crate) enum XhrStreamingBody {
+    Blob(moli_file_api::BlobData),
+    Materialized(moli_fetch::ResponseBody),
+}
+
+pub(crate) fn xhr_response_accepts_lazy_blob(
+    scope: &mut v8::PinScope<'_, '_>,
+    xhr: v8::Local<'_, v8::Object>,
+) -> bool {
+    xhr_response_type(scope, xhr) == XmlHttpRequestResponseType::Blob
+}
+
 pub(crate) fn apply_xhr_streaming_response_body_source(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
     head: moli_fetch::ResponseHead,
-    body: moli_fetch::ResponseBody,
+    body: XhrStreamingBody,
     internal_id: u64,
 ) {
     if !super::progress::flush_xhr_streaming_progress(scope, xhr, internal_id) {
         return;
     }
-    apply_xhr_response_body_source_with_mode(
-        scope,
-        xhr,
-        head,
-        body,
-        None,
-        XhrResponseDeliveryMode::Streaming { internal_id },
-    );
+    let mode = XhrResponseDeliveryMode::Streaming { internal_id };
+    match body {
+        XhrStreamingBody::Blob(data) => {
+            let loaded = data.len();
+            let mime_type = xhr_response_blob_mime_type(scope, xhr, &head.headers);
+            let value = blob::build_blob_object_from_data(scope, data, mime_type)
+                .map(Into::into)
+                .unwrap_or_else(|| v8::undefined(scope).into());
+            apply_xhr_response_prebuilt_value(
+                scope,
+                xhr,
+                head,
+                XmlHttpRequestResponseType::Blob,
+                value,
+                loaded,
+                None,
+                mode,
+            );
+        }
+        XhrStreamingBody::Materialized(body) => {
+            apply_xhr_response_body_source_with_mode(scope, xhr, head, body, None, mode);
+        }
+    }
 }
 
 fn apply_xhr_response_body_source_with_mode(

@@ -393,6 +393,7 @@ impl ServiceWorkerRuntimeService {
                 job.completion_tx.clone(),
                 AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                     AsyncSubresourceStreamingStarted {
+                        capture: None,
                         skip_fetch_security_validation: true,
                         response_filter: service_worker_response_type_filter(
                             &started.response_head.metadata,
@@ -512,6 +513,7 @@ impl ServiceWorkerRuntimeService {
         };
         let _ = completion_tx.send_async_subresource_event(
             AsyncSubresourceFetchEvent::StreamingChunk(AsyncSubresourceStreamingChunk {
+                capacity: None,
                 body_source_id: chunk.body_source_id,
                 bytes: chunk.bytes,
             }),
