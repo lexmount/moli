@@ -978,18 +978,6 @@ impl RendererPageOwnedTaskSources {
                     .expect("ready media-element event task must retain its exact owner"),
             }
         });
-        let dedicated_worker_client_event = self
-            .dedicated_worker_client_event
-            .next_ready_metadata()
-            .map(
-                |ready| RendererPageReadyDescriptor::DedicatedWorkerClientEvent {
-                    ready,
-                    owner: self
-                        .dedicated_worker_client_event
-                        .next_ready_owner()
-                        .expect("ready DedicatedWorker client event must retain its exact owner"),
-                },
-            );
         let shared_worker_client_event =
             self.shared_worker_client_event
                 .next_ready_metadata()
@@ -1178,6 +1166,21 @@ impl RendererPageOwnedTaskSources {
                     .next_ready_port_id()
                     .expect("ready MessagePort delivery must retain its port id"),
             });
+        // A Worklet publishes registration to the Worker source before
+        // replying on a MessagePort. Read the port head first so a reply
+        // admitted during this scan cannot hide its earlier registration.
+        let dedicated_worker_client_event = self
+            .dedicated_worker_client_event
+            .next_ready_metadata()
+            .map(
+                |ready| RendererPageReadyDescriptor::DedicatedWorkerClientEvent {
+                    ready,
+                    owner: self
+                        .dedicated_worker_client_event
+                        .next_ready_owner()
+                        .expect("ready DedicatedWorker client event must retain its exact owner"),
+                },
+            );
         let dynamic_import = self
             .dynamic_import_owner_action
             .next_ready_metadata()

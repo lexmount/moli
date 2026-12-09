@@ -1,6 +1,74 @@
 use super::*;
 
 #[tokio::test]
+async fn audio_worklet_dynamic_registrations_precede_the_processor_port_reply() {
+    run_page_vm_async_test(async move {
+        let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
+            r#"
+            class LateProcessor extends AudioWorkletProcessor {
+                static get parameterDescriptors() {
+                    return [{ name: "gain", defaultValue: 0.5 }];
+                }
+            }
+            class Registrar extends AudioWorkletProcessor {
+                constructor() {
+                    super();
+                    this.port.onmessage = () => {
+                        registerProcessor("late-a", LateProcessor);
+                        registerProcessor("late-b", LateProcessor);
+                        this.port.postMessage("registered");
+                    };
+                }
+            }
+            registerProcessor("registrar", Registrar);
+            "#,
+        )
+        .await;
+        let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
+        let mut page_vm = test_page_vm_with_document_url(document_url);
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                    (async function () {
+                        const context = new OfflineAudioContext(1, 128, 48000);
+                        await context.audioWorklet.addModule("/processor.js");
+                        const registrar = new AudioWorkletNode(context, "registrar");
+                        registrar.port.onmessage = () => {
+                            try {
+                                const values = ["late-a", "late-b"].map(name => {
+                                    const node = new AudioWorkletNode(context, name);
+                                    return node.parameters.get("gain").value;
+                                });
+                                globalThis.registrationOrderResult = values.join(",");
+                            } catch (error) {
+                                globalThis.registrationOrderResult = String(error);
+                            }
+                            registrar.port.close();
+                        };
+                        registrar.port.postMessage(null);
+                    })().catch(error => { globalThis.registrationOrderResult = String(error); })
+                    "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page_vm,
+                    "String(typeof globalThis.registrationOrderResult === 'string')",
+                    "dynamic registrations must be visible to the port reply callback",
+                )
+                .await?;
+                page_vm.vm_mut().eval("globalThis.registrationOrderResult")
+            })
+            .await
+            .expect("AudioWorklet registration test should run on owner lane");
+        request_rx.await.expect("worklet module request");
+        server.await.expect("worklet module server");
+        assert_eq!(result, "0.5,0.5");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn audio_worklet_node_binds_parameters_and_clones_constructor_options() {
     run_page_vm_async_test(async move {
         let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
