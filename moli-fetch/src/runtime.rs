@@ -48,7 +48,7 @@ use crate::{
         response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
     },
-    cancellation::{DeferredResponseFailure, ResponseProgress},
+    cancellation::ResponseProgress,
     client_hints::{
         ClientHintResponseAction, ClientHintResponsePolicy, SharedClientHintPreferences,
         SharedNavigationClientHintRestarts, prepare_client_hint_request,
@@ -440,26 +440,24 @@ impl FetchRuntimeHandle {
         &self,
         request: Request,
     ) -> Result<PendingStreamingHtmlResponse> {
-        self.submit_html_stream_with_cancel(request, FetchCancelHandle::new(), None)
+        self.submit_html_stream_with_cancel(request, FetchCancelHandle::new())
     }
 
     pub(crate) fn submit_html_stream_with_cancel(
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
-        deferred_failure: Option<DeferredResponseFailure>,
     ) -> Result<PendingStreamingHtmlResponse> {
         let (started_tx, started_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::unbounded_channel();
         let (completion_tx, completion_rx) = oneshot::channel();
-        let mut job = StreamingRuntimeJob::new(
+        let job = StreamingRuntimeJob::new(
             request,
             started_tx,
             body_tx,
             completion_tx,
             cancel_handle.clone(),
         );
-        job.deferred_failure = deferred_failure;
         self.enqueue_streaming(job)?;
         Ok(PendingStreamingHtmlResponse {
             started_rx,
@@ -473,19 +471,17 @@ impl FetchRuntimeHandle {
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
-        deferred_failure: Option<DeferredResponseFailure>,
     ) -> Result<PendingStreamingRawResponse> {
         let (started_tx, started_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::unbounded_channel();
         let (completion_tx, completion_rx) = oneshot::channel();
-        let mut job = StreamingRawRuntimeJob::new(
+        let job = StreamingRawRuntimeJob::new(
             request,
             started_tx,
             body_tx,
             completion_tx,
             cancel_handle.clone(),
         );
-        job.deferred_failure = deferred_failure;
         self.enqueue_raw_streaming(job)?;
         Ok(PendingStreamingRawResponse {
             started_rx,
@@ -1407,12 +1403,7 @@ impl RuntimeOwner {
                 job.http_version = RequestHttpVersion::Http1Only;
                 return Ok(JobOutcome::Retry(Box::new(job)));
             }
-            let error = network_fetch_failure_for_request(
-                &job.request,
-                &job.current_url,
-                request_cookie_report,
-                error,
-            );
+            let error = network_fetch_failure_for_request(&job.request, &job.current_url, error);
             return Err((job.response_tx, error));
         }
         let Some(mut easy) = easy else {
@@ -1697,12 +1688,6 @@ impl RuntimeOwner {
                     .and_then(StreamingResponseCollector::take_callback_error)
                     .map(anyhow::Error::msg)
                     .unwrap_or(error);
-                let error = network_fetch_failure_for_request(
-                    &job.request,
-                    &job.current_url,
-                    request_cookie_report,
-                    error,
-                );
                 fail_streaming_job_with_easy(job, Some(easy), error);
                 return;
             }
@@ -1992,12 +1977,6 @@ impl RuntimeOwner {
                     .and_then(RawStreamingResponseCollector::take_callback_error)
                     .map(anyhow::Error::msg)
                     .unwrap_or(error);
-                let error = network_fetch_failure_for_request(
-                    &job.request,
-                    &job.current_url,
-                    request_cookie_report,
-                    error,
-                );
                 fail_raw_streaming_job_with_easy(job, Some(easy), error);
                 return;
             }
@@ -2452,7 +2431,6 @@ struct StreamingRuntimeJob {
     completion_tx: RuntimeStreamingCompletionTx,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
-    deferred_failure: Option<DeferredResponseFailure>,
     easy: Option<Easy2<FetchTransferHandler>>,
     http_version: RequestHttpVersion,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
@@ -2479,7 +2457,6 @@ impl StreamingRuntimeJob {
             completion_tx,
             cancel_handle,
             response_progress,
-            deferred_failure: None,
             easy: None,
             http_version: RequestHttpVersion::PreferHttp2,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
@@ -2498,7 +2475,6 @@ struct StreamingRawRuntimeJob {
     completion_tx: RuntimeStreamingCompletionTx,
     cancel_handle: FetchCancelHandle,
     response_progress: ResponseProgress,
-    deferred_failure: Option<DeferredResponseFailure>,
     easy: Option<Easy2<FetchTransferHandler>>,
     http_version: RequestHttpVersion,
     client_hint_navigation_restarts: SharedNavigationClientHintRestarts,
@@ -2525,7 +2501,6 @@ impl StreamingRawRuntimeJob {
             completion_tx,
             cancel_handle,
             response_progress,
-            deferred_failure: None,
             easy: None,
             http_version: RequestHttpVersion::PreferHttp2,
             client_hint_navigation_restarts: Arc::new(Mutex::new(BTreeSet::new())),
@@ -3597,8 +3572,8 @@ fn fail_streaming_job_with_easy(
     } else {
         error
     };
-    let error = network_fetch_failure_for_request(&job.request, &job.current_url, None, error);
-    job.response_progress.finish_failure(job.deferred_failure);
+    let error = network_fetch_failure_for_request(&job.request, &job.current_url, error);
+    job.response_progress.commit();
     if let Some(easy) = easy.as_mut()
         && let Some(streaming) = easy.get_mut().streaming_mut()
     {
@@ -3639,8 +3614,8 @@ fn fail_raw_streaming_job_with_easy(
     } else {
         error
     };
-    let error = network_fetch_failure_for_request(&job.request, &job.current_url, None, error);
-    job.response_progress.finish_failure(job.deferred_failure);
+    let error = network_fetch_failure_for_request(&job.request, &job.current_url, error);
+    job.response_progress.commit();
     if let Some(easy) = easy.as_mut()
         && let Some(streaming) = easy.get_mut().raw_streaming_mut()
     {
@@ -3667,30 +3642,24 @@ fn fail_raw_streaming_job_with_easy(
 fn network_fetch_failure_for_request(
     request: &Request,
     current_url: &Url,
-    request_cookie_report: Option<StoredCookieQueryReport>,
     error: anyhow::Error,
 ) -> anyhow::Error {
     if error.is::<NetworkFetchFailureContext>() {
         return error;
     }
-    let observations = match request.network_observation_recorder() {
-        Some(recorder) => recorder.snapshot(),
-        // A transport failure can be retried by a caller that needs the
-        // effective request URL even when it did not request observations.
-        None if error.is::<curl::Error>() => Default::default(),
-        None => return error,
+    let Some(recorder) = request.network_observation_recorder() else {
+        return error;
     };
     NetworkFetchFailureContext::attach_with_request_context(
         error,
-        observations,
+        recorder.snapshot(),
         NetworkFetchFailureRequestContext::new(
             current_url.clone(),
             request.method.clone(),
             request.body.clone(),
             request.request_headers.clone(),
             request.redirect_chain.clone(),
-        )
-        .with_request_cookie_report(request_cookie_report),
+        ),
     )
 }
 
@@ -3813,8 +3782,10 @@ mod tests {
         let other_error = anyhow::Error::new(curl::Error::new(curl_sys::CURLE_RECV_ERROR));
         let get = Request::get("http://www.example.org/path")?;
         let head = Request::new("HEAD", "http://www.example.org/path", None, Vec::new())?
+            .with_request_mode(crate::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context();
         let post = Request::new("POST", "http://www.example.org/path", None, Vec::new())?
+            .with_request_mode(crate::RequestMode::Navigate)
             .with_top_level_navigation_cookie_context();
         let subresource = Request::new("GET", "http://www.example.org/path", None, Vec::new())?;
 
@@ -3840,6 +3811,30 @@ mod tests {
         assert!(
             get.https_upgrade_after_empty_response(&other_error)
                 .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn https_upgrade_uses_navigation_context_instead_of_cookie_scope() -> Result<()> {
+        let initiator = Url::parse("https://www.example.org/login")?;
+        let request = Request::new("GET", "http://www.example.org/home", None, Vec::new())?
+            .with_initiator_url(&initiator)
+            .with_top_level_navigation_cookie_context();
+        assert!(request.same_host_https_upgrade().is_none());
+        let navigation = request.with_request_mode(crate::RequestMode::Navigate);
+        assert!(
+            navigation
+                .clone()
+                .with_subframe_context(true)
+                .same_host_https_upgrade()
+                .is_none()
+        );
+        assert!(
+            navigation
+                .with_subframe_navigation_cookie_context()
+                .same_host_https_upgrade()
+                .is_some()
         );
         Ok(())
     }

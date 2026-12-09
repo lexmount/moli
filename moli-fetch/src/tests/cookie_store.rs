@@ -423,6 +423,7 @@ fn configured_literal_cookie_scope_is_pinned_and_shared_by_config_clones() {
         automatic("https://tracker.test/early-fetch"),
         Request::get("https://tracker.test/iframe")
             .unwrap()
+            .with_subframe_context(true)
             .with_subframe_navigation_cookie_context(),
         Request::get("data:text/html,initial").unwrap(),
     ] {
@@ -591,6 +592,7 @@ fn generic_request_promoted_to_navigation_uses_navigate_mode_without_origin() {
     let config = FetchConfig::default();
     let request = Request::new("GET", "https://example.com/docs", None, Vec::new())
         .unwrap()
+        .with_request_mode(crate::RequestMode::Navigate)
         .with_top_level_navigation_cookie_context();
 
     let headers = outgoing_request_headers(&config, &request, None);
@@ -1509,10 +1511,11 @@ fn fetch_referrer_inheritance_retains_the_source_client() -> anyhow::Result<()> 
 }
 
 #[test]
-fn fetch_referrer_selection_survives_navigation_default_initialization() -> anyhow::Result<()> {
+fn fetch_referrer_selection_survives_navigation_cookie_context_initialization() -> anyhow::Result<()>
+{
     let document = Url::parse("https://document.test/source")?;
     for (selection, expected) in [
-        ("about:client", None),
+        ("about:client", Some(document.as_str())),
         ("", None),
         (
             "https://selected.test/explicit",
@@ -1527,15 +1530,6 @@ fn fetch_referrer_selection_survives_navigation_default_initialization() -> anyh
             })
             .with_fetch_referrer(selection)?
             .with_top_level_navigation_cookie_context();
-        assert_eq!(
-            request.referrer_header_value(&request.url).as_deref(),
-            expected
-        );
-        let request = request.with_initiator_url(&document);
-        let expected = match selection {
-            "about:client" => Some("https://document.test/source"),
-            _ => expected,
-        };
         assert_eq!(
             request.referrer_header_value(&request.url).as_deref(),
             expected

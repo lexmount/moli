@@ -14,7 +14,7 @@ use moli_core::{
         DownloadBody, content_length_from_headers, download_request, filename_from_headers,
         filename_from_url, sanitize_filename,
     },
-    network::ResourceRequestClient,
+    network::{NavigationInterception, ResourceRequestClient},
     page::RendererPendingDownloadActivation,
 };
 use moli_fetch::FetchCancelHandle;
@@ -268,7 +268,7 @@ impl Downloads {
                     transport_cancel.cancel();
                     anyhow::bail!("Download canceled");
                 }
-                response = self.loader.fetch_raw_stream_with_cancel(request, transport_cancel.clone()) => response?,
+                response = NavigationInterception::fetch_download(&self.loader, request, transport_cancel.clone()) => response?,
             };
             (
                 stream.final_url.clone(),

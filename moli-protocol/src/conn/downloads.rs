@@ -11,7 +11,7 @@ use moli_core::download::{
     content_length_from_headers, download_request, filename_from_headers, filename_from_url,
     non_empty_filename, sanitize_filename,
 };
-use moli_core::network::ResourceRequestClient;
+use moli_core::network::{NavigationInterception, ResourceRequestClient};
 use moli_core::page::RendererPendingDownloadActivation;
 use moli_fetch::{FetchCancelHandle, Request};
 use moli_web_mime::response_headers_indicate_attachment_download;
@@ -743,10 +743,12 @@ async fn complete_download_activation_async(
 ) -> Vec<BackgroundProtocolEvent> {
     // Active downloads can be arbitrarily large, so stream chunks directly into
     // the artifact instead of materializing a RawResponse body in memory.
-    let mut response = match prepared
-        .loader
-        .fetch_raw_stream_with_cancel(prepared.request.clone(), prepared.cancel_handle.clone())
-        .await
+    let mut response = match NavigationInterception::fetch_download(
+        &prepared.loader,
+        prepared.request.clone(),
+        prepared.cancel_handle.clone(),
+    )
+    .await
     {
         Ok(response) => response,
         Err(_) => {

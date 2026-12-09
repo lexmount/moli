@@ -1220,10 +1220,30 @@ async fn unmatched_navigation_redirect_contract() {
     server.abort();
 }
 
-async fn service_worker_redirect_accepts_method_and_body_edits(in_iframe: bool) {
+async fn service_worker_navigation_redirect(
+    in_iframe: bool,
+    opaque: bool,
+    replacement_body: Option<&str>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (observed, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let response = if opaque {
+        "fetch(event.request).then(response => { if (response.type !== 'opaqueredirect') throw Error(response.type); return response; })"
+    } else {
+        "Response.redirect('/outside/target', 302)"
+    };
+    let worker = format!(
+        r#"
+self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', event => event.waitUntil(clients.claim()));
+self.addEventListener('fetch', event => {{
+    if (new URL(event.request.url).pathname === '/sw/source') {{
+        event.respondWith({response});
+    }}
+}});
+"#
+    );
     let router = Router::new()
         .route(
             "/sw/page",
@@ -1231,18 +1251,14 @@ async fn service_worker_redirect_accepts_method_and_body_edits(in_iframe: bool) 
         )
         .route(
             "/sw/worker.js",
+            get(move || async move { ([("content-type", "text/javascript")], worker) }),
+        )
+        .route(
+            "/sw/source",
             get(|| async {
                 (
-                    [("content-type", "text/javascript")],
-                    r#"
-self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
-self.addEventListener('activate', event => event.waitUntil(clients.claim()));
-self.addEventListener('fetch', event => {
-    if (new URL(event.request.url).pathname === '/sw/source') {
-        event.respondWith(Response.redirect('/outside/target', 302));
-    }
-});
-"#,
+                    axum::http::StatusCode::FOUND,
+                    [("location", "/outside/target")],
                 )
             }),
         )
@@ -1277,14 +1293,16 @@ self.addEventListener('fetch', event => {
     assert_eq!(registered["result"]["result"]["value"], true);
 
     let target = format!("http://{addr}/outside/target");
-    session_command(
-        &mut ctx,
-        "SID-1",
-        40_712,
-        "Fetch.enable",
-        json!({"patterns": [{"urlPattern": target, "resourceType": "Document", "requestStage": "Request"}]}),
-    )
-    .await;
+    if replacement_body.is_some() {
+        session_command(
+            &mut ctx,
+            "SID-1",
+            40_712,
+            "Fetch.enable",
+            json!({"patterns": [{"urlPattern": target, "resourceType": "Document", "requestStage": "Request"}]}),
+        )
+        .await;
+    }
     let start_navigation = if in_iframe {
         json!({
             "id": 40_713, "sessionId": "SID-1", "method": "Runtime.evaluate",
@@ -1298,46 +1316,70 @@ self.addEventListener('fetch', event => {
     };
     ctx.process_async(start_navigation).await;
 
-    let paused = wait_for_request_paused_on_session(
-        &mut ctx,
-        "SID-1",
-        &target,
-        Some("Document"),
-        "service worker redirect target pause",
-    )
-    .await;
-    assert!(paused["params"]["responseStatusCode"].is_null());
-    session_command(
-        &mut ctx,
-        "SID-1",
-        40_714,
-        "Fetch.continueRequest",
-        json!({
-            "requestId": paused["params"]["requestId"],
-            "method": "POST", "postData": STANDARD.encode("edit"),
-        }),
-    )
-    .await;
-
-    let network_id = paused["params"]["networkId"].as_str().unwrap();
-    wait_for_network_loading_finished(&mut ctx, "SID-1", network_id, "redirect target terminal")
+    let (expected_method, expected_body) = if let Some(replacement_body) = replacement_body {
+        let paused = wait_for_request_paused_on_session(
+            &mut ctx,
+            "SID-1",
+            &target,
+            Some("Document"),
+            "service worker redirect target pause",
+        )
         .await;
+        assert!(paused["params"]["responseStatusCode"].is_null());
+        assert!(requests.try_recv().is_err(), "destination is still paused");
+        session_command(
+            &mut ctx,
+            "SID-1",
+            40_714,
+            "Fetch.continueRequest",
+            json!({
+                "requestId": paused["params"]["requestId"],
+                "method": "POST", "postData": STANDARD.encode(replacement_body),
+            }),
+        )
+        .await;
+
+        let network_id = paused["params"]["networkId"].as_str().unwrap();
+        wait_for_network_loading_finished(
+            &mut ctx,
+            "SID-1",
+            network_id,
+            "redirect target terminal",
+        )
+        .await;
+        (Method::POST, replacement_body.as_bytes())
+    } else {
+        wait_until_message(&mut ctx, "SID-1", "redirect target commits", |event| {
+            event["method"] == "Page.frameNavigated" && event["params"]["frame"]["url"] == target
+        })
+        .await;
+        (Method::GET, &[][..])
+    };
     let (method, body) = requests
         .try_recv()
         .expect("redirect target request on the wire");
-    assert_eq!(method, Method::POST);
-    assert_eq!(body.as_ref(), b"edit");
+    assert_eq!(method, expected_method);
+    assert_eq!(body.as_ref(), expected_body);
     server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn main_document_service_worker_redirect_accepts_method_and_body_edits() {
-    service_worker_redirect_accepts_method_and_body_edits(false).await;
+    for opaque in [false, true] {
+        service_worker_navigation_redirect(false, opaque, Some("edit")).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_document_service_worker_redirect_accepts_method_and_body_edits() {
-    service_worker_redirect_accepts_method_and_body_edits(true).await;
+    for opaque in [false, true] {
+        service_worker_navigation_redirect(true, opaque, Some("edit")).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_document_service_worker_redirect_follows_without_fetch_interception() {
+    service_worker_navigation_redirect(true, true, None).await;
 }
 
 async fn service_worker_navigation_contract(stage: Option<&str>) {

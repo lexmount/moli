@@ -1194,7 +1194,9 @@ impl NavigationEngine {
             }),
         )
         .map(|request| {
-            let request = request.with_top_level_navigation_cookie_context();
+            let request = request
+                .with_request_mode(moli_fetch::RequestMode::Navigate)
+                .with_top_level_navigation_cookie_context();
             let mut request = request.with_browser_navigation_kind(browser_navigation_kind);
             if !infer_referrer_from_initiator {
                 request = request.without_inferred_referrer();
@@ -1290,6 +1292,7 @@ impl NavigationEngine {
         .map(|request| {
             let request = request
                 .with_body_text(body_text)
+                .with_request_mode(moli_fetch::RequestMode::Navigate)
                 .with_top_level_navigation_cookie_context();
             let mut request = request.with_browser_navigation_kind(browser_navigation_kind);
             if !infer_referrer_from_initiator {

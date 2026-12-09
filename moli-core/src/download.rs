@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use http::HeaderName;
-use moli_fetch::{FetchCancelHandle, Request, StreamingRawResponse};
+use moli_fetch::{FetchCancelHandle, Request, RequestMode, StreamingRawResponse};
 use moli_header_field::{split_outside_quoted_strings, unquote_parameter_value};
 use moli_renderer_v8::RendererDownloadBody;
 use sanitize_filename::Options;
@@ -14,6 +14,7 @@ use url::Url;
 pub fn download_request(url: &str, initiator: Option<&Url>) -> Result<Request> {
     let request = Request::get(url)
         .context("invalid download URL")?
+        .with_request_mode(RequestMode::Navigate)
         .with_top_level_navigation_cookie_context()
         .with_page_network_policy()
         .with_request_origin(

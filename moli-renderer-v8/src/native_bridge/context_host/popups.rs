@@ -2539,6 +2539,7 @@ impl PageScriptHost {
                             task_resource_loader.clone(),
                             request
                                 .with_request_origin(request_origin)
+                                .with_request_mode(moli_fetch::RequestMode::Navigate)
                                 .with_top_level_navigation_cookie_context(),
                         )
                         .fetch_main_resource(&browser_context_runtime)

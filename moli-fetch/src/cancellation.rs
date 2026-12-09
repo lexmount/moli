@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicU8, Ordering},
     },
     time::Instant,
@@ -12,17 +12,6 @@ use tokio_util::sync::CancellationToken;
 const RESPONSE_PENDING: u8 = 0;
 const RESPONSE_COMMITTED: u8 = 1;
 const RESPONSE_CANCELLED: u8 = 2;
-
-/// Holds the failed transfer's writer until the caller decides whether to retry.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct DeferredResponseFailure(Arc<OnceLock<ResponseProgress>>);
-
-impl DeferredResponseFailure {
-    /// Commits a recorded failure. Returns false if pending-only cancellation won.
-    pub(crate) fn commit(&self) -> bool {
-        self.0.get().is_none_or(ResponseProgress::commit_state)
-    }
-}
 
 /// A writer token for one transfer. Replacing a handle's selected progress
 /// never redirects an existing writer to a different transfer.
@@ -63,24 +52,13 @@ impl ResponseProgress {
         self.commit_state();
     }
 
-    pub(crate) fn finish_failure(&self, deferred: Option<DeferredResponseFailure>) {
-        let timing = self.finish_timing();
-        if let Some(deferred) = deferred
-            && timing.response_started_at.is_none()
-        {
-            let _ = deferred.0.set(self.clone());
-        } else {
-            self.commit_state();
-        }
-    }
-
-    fn commit_state(&self) -> bool {
-        self.inner.state.compare_exchange(
+    fn commit_state(&self) {
+        let _ = self.inner.state.compare_exchange(
             RESPONSE_PENDING,
             RESPONSE_COMMITTED,
             Ordering::AcqRel,
             Ordering::Acquire,
-        ) != Err(RESPONSE_CANCELLED)
+        );
     }
 
     pub(crate) fn mark_response_started(&self) {
@@ -91,10 +69,12 @@ impl ResponseProgress {
             .get_or_insert_with(Instant::now);
     }
 
-    fn finish_timing(&self) -> FetchResponseTiming {
-        let mut timing = self.inner.timing.lock();
-        timing.response_end_at.get_or_insert_with(Instant::now);
-        *timing
+    fn finish_timing(&self) {
+        self.inner
+            .timing
+            .lock()
+            .response_end_at
+            .get_or_insert_with(Instant::now);
     }
 
     pub(crate) fn mark_cached_response_available(&self) -> CachedResponseBodyTiming {
@@ -306,7 +286,7 @@ impl FetchCancelHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeferredResponseFailure, FetchCancelHandle};
+    use super::FetchCancelHandle;
     use std::time::Instant;
 
     #[test]
@@ -326,20 +306,6 @@ mod tests {
         assert!(!observer.response_completion_is_committed());
         second.commit();
         assert!(observer.response_completion_is_committed());
-    }
-
-    #[test]
-    fn deferred_failure_commits_only_the_failed_transfer() {
-        let cancel = FetchCancelHandle::new();
-        let failed = cancel.begin_response_progress();
-        let deferred = DeferredResponseFailure::default();
-        failed.finish_failure(Some(deferred.clone()));
-        assert!(!cancel.response_completion_is_committed());
-
-        cancel.begin_response_progress();
-        assert!(deferred.commit());
-        assert!(failed.is_committed());
-        assert!(!cancel.response_completion_is_committed());
     }
 
     #[test]
