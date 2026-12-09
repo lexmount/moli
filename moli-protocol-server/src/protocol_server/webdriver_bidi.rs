@@ -886,13 +886,7 @@ async fn handle_bidi_socket_message(
     };
     let mut context_created_replay = Vec::new();
     let mut admission_event_sources = BidiDevToolsEventSources::default();
-    let (
-        outcome,
-        command_method,
-        command_params,
-        previous_realm_created_contexts,
-        subscribe_hook_plan,
-    ) = match payload {
+    let (outcome, command_method, command_params, subscribe_hook_plan) = match payload {
         Ok(message) => {
             let command_method = message
                 .get("method")
@@ -910,12 +904,9 @@ async fn handle_bidi_socket_message(
                         automation_command: None,
                         input_command: None,
                     };
-                    (outcome, command_method, command_params, None, None)
+                    (outcome, command_method, command_params, None)
                 }
                 Ok(command_channel) => {
-                    let previous_realm_created_contexts = (command_method.as_deref()
-                        == Some("session.subscribe"))
-                    .then(|| bidi.replay_contexts_for_bidi_event("script.realmCreated"));
                     let mut subscribe_hook_plan = None;
                     let outcome = if command_method.as_deref() == Some("session.subscribe")
                         && let Some(validation) = validate_bidi_session_subscribe_targets(
@@ -973,13 +964,7 @@ async fn handle_bidi_socket_message(
                         let mut registry = session_registry.lock();
                         bidi.handle_message_with_session_registry(message, &mut registry)
                     };
-                    (
-                        outcome,
-                        command_method,
-                        command_params,
-                        previous_realm_created_contexts,
-                        subscribe_hook_plan,
-                    )
+                    (outcome, command_method, command_params, subscribe_hook_plan)
                 }
             }
         }
@@ -999,8 +984,22 @@ async fn handle_bidi_socket_message(
             None,
             None,
             None,
-            None,
         ),
+    };
+    let realm_replay = if command_method.as_deref() == Some("session.subscribe")
+        && outcome.response["type"] == "success"
+        && !receivers.renderer_publication_rx.is_closed()
+    {
+        let subscription = outcome.response["result"]["subscription"]
+            .as_str()
+            .expect("accepted subscription has an ID");
+        bidi.realm_replay_contexts_for_bidi_subscription(subscription)
+            .map(|contexts| {
+                bidi.begin_bidi_realm_replay(subscription);
+                (subscription.to_owned(), contexts)
+            })
+    } else {
+        None
     };
     admission_event_sources.extend_protocol_output(apply_bidi_dialog_handler_lifecycle(
         scheduler,
@@ -1181,14 +1180,16 @@ async fn handle_bidi_socket_message(
         {
             return false;
         }
-        if !replay_existing_bidi_realm_created_events(
-            scheduler,
-            receivers,
-            bidi,
-            previous_realm_created_contexts.flatten(),
-            &mut subscription_output,
-        )
-        .await
+        if let Some((subscription, contexts)) = realm_replay
+            && !replay_existing_bidi_realm_created_events(
+                scheduler,
+                receivers,
+                bidi,
+                &subscription,
+                &contexts,
+                &mut subscription_output,
+            )
+            .await
         {
             return false;
         }
@@ -2129,15 +2130,10 @@ async fn replay_existing_bidi_realm_created_events(
     scheduler: &mut CdpScheduler,
     receivers: &mut CdpSchedulerEventReceivers,
     bidi: &mut BidiConnectionState,
-    previous_contexts: Option<Vec<String>>,
+    subscription: &str,
+    contexts: &[String],
     frontend: &mut BidiSubscriptionOutput<'_>,
 ) -> bool {
-    let Some(contexts) = replay_contexts_for_new_subscription(
-        bidi.replay_contexts_for_bidi_event("script.realmCreated"),
-        previous_contexts,
-    ) else {
-        return true;
-    };
     let Some(session_id) = bidi.session_id().map(DevToolsSessionId::from) else {
         return true;
     };
@@ -2149,6 +2145,7 @@ async fn replay_existing_bidi_realm_created_events(
             .map(|context| Some(context.as_str()))
             .collect()
     };
+    let mut inventory = Vec::new();
     for context in contexts {
         let command = AutomationCommand::GetRealms(DevToolsGetRealmsCommand {
             context: AutomationContext {
@@ -2175,41 +2172,18 @@ async fn replay_existing_bidi_realm_created_events(
             return false;
         }
         if let Ok(AutomationResult::Realms(result)) = execution.result {
-            let replay = result
-                .realms
-                .iter()
-                .filter_map(script_realm_created_event)
-                .collect::<Vec<_>>();
-            let replay =
-                bidi.subscribed_bidi_events_from_bidi_events_with_context(&replay, context);
-            if !send_bidi_json_events(frontend.socket, replay).await {
-                return false;
-            }
+            inventory.push((
+                context.map(str::to_owned),
+                result
+                    .realms
+                    .iter()
+                    .filter_map(script_realm_created_event)
+                    .collect(),
+            ));
         }
     }
-    true
-}
-
-fn replay_contexts_for_new_subscription(
-    current_contexts: Option<Vec<String>>,
-    previous_contexts: Option<Vec<String>>,
-) -> Option<Vec<String>> {
-    let current_contexts = current_contexts?;
-    match (current_contexts.is_empty(), previous_contexts) {
-        (_, Some(previous)) if previous.is_empty() => None,
-        (true, _) => Some(Vec::new()),
-        (false, Some(previous)) => {
-            let previous = previous
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>();
-            let contexts = current_contexts
-                .into_iter()
-                .filter(|context| !previous.contains(context))
-                .collect::<Vec<_>>();
-            (!contexts.is_empty()).then_some(contexts)
-        }
-        (false, None) => Some(current_contexts),
-    }
+    let replay = bidi.complete_bidi_realm_replay(subscription, inventory);
+    send_bidi_json_events(frontend.socket, replay).await
 }
 
 async fn start_bidi_automation_command(
@@ -2815,6 +2789,86 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn subscription_replay_and_live_notifications_share_realm_identity_per_channel() {
+        let mut bidi = BidiConnectionState::new();
+        let mut registry = BidiSessionRegistry::new();
+        bidi.handle_message_with_session_registry(
+            json!({"id": 1, "method": "session.new", "params": {}}),
+            &mut registry,
+        );
+        let mut subscribe = |bidi: &mut BidiConnectionState, id, channel| {
+            let outcome = bidi.handle_message_with_session_registry(
+                json!({"id": id, "method": "session.subscribe", "goog:channel": channel,
+                       "params": {"events": ["script.realmCreated"]}}),
+                &mut registry,
+            );
+            outcome.response["result"]["subscription"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let beta = subscribe(&mut bidi, 2, "beta");
+        bidi.begin_bidi_realm_replay(&beta);
+        let created = |id, realm| {
+            json!({
+                "method": "Runtime.executionContextCreated",
+                "params": {"context": {"id": id, "uniqueId": realm, "origin": "https://example.test",
+                                      "auxData": {"frameId": "frame"}}},
+            })
+        };
+        let snapshot = |realm| {
+            json!({
+                "type": "event", "method": "script.realmCreated",
+                "params": {"realm": realm, "origin": "https://example.test",
+                           "type": "window", "context": "frame"},
+            })
+        };
+        assert_eq!(
+            bidi.subscribed_bidi_events_from_protocol_messages([&created(1, "live")])
+                .len(),
+            1
+        );
+        assert_eq!(
+            bidi.subscribed_bidi_events_from_protocol_messages([&created(2, "retired")])
+                .len(),
+            1
+        );
+        let destroyed = json!({
+            "method": "Runtime.executionContextDestroyed",
+            "params": {"executionContextId": 2, "executionContextUniqueId": "retired"},
+        });
+        assert!(
+            bidi.subscribed_bidi_events_from_protocol_messages([&destroyed])
+                .is_empty()
+        );
+
+        let inventory = vec![(
+            None,
+            vec![snapshot("live"), snapshot("retired"), snapshot("existing")],
+        )];
+        let replay = bidi.complete_bidi_realm_replay(&beta, inventory);
+        assert_eq!(
+            replay,
+            [bidi_message_with_channel(
+                snapshot("existing"),
+                Some("beta")
+            )]
+        );
+        assert!(
+            bidi.subscribed_bidi_events_from_protocol_messages([&created(3, "existing")])
+                .is_empty()
+        );
+
+        let alpha = subscribe(&mut bidi, 3, "alpha");
+        bidi.begin_bidi_realm_replay(&alpha);
+        let replay = bidi.complete_bidi_realm_replay(&alpha, vec![(None, vec![snapshot("live")])]);
+        assert_eq!(
+            replay,
+            [bidi_message_with_channel(snapshot("live"), Some("alpha"))]
+        );
+    }
 
     fn bidi_with_prompt_subscription() -> (BidiConnectionState, BidiSessionRegistry) {
         let mut bidi = BidiConnectionState::new();
