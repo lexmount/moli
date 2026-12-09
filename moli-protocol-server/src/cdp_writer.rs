@@ -7,6 +7,8 @@ use moli_bounded_json::{BoundedJsonError, json_string_between_with_limit, to_str
 use serde_json::{Number, Value};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::BrowserInstanceControl;
+
 use self::pending_bytes::{PendingByteBudget, PendingByteReservation};
 
 mod pending_bytes;
@@ -50,9 +52,11 @@ enum SocketCloseSignal {
 
 pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
     socket: S,
+    control: BrowserInstanceControl,
 ) -> (CdpSocketSink, CdpSocketWriterFinishedReceiver) {
     spawn_socket_sink_with_limits(
         socket,
+        control,
         DEFAULT_WRITER_QUEUE_CAPACITY,
         DEFAULT_MAX_PENDING_WRITER_BYTES,
         DEFAULT_MAX_WRITER_MESSAGE_BYTES,
@@ -61,6 +65,7 @@ pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
 
 fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
     socket: S,
+    control: BrowserInstanceControl,
     queue_capacity: usize,
     max_pending_bytes: usize,
     max_message_bytes: usize,
@@ -150,7 +155,12 @@ fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
                 let _ = tokio::time::timeout(WRITER_CLOSE_TIMEOUT, socket.flush()).await;
             }
             SocketCloseSignal::Open | SocketCloseSignal::ImmediateClose => {
-                let _ = tokio::time::timeout(WRITER_CLOSE_TIMEOUT, socket.close()).await;
+                // Chromium ends the CDP stream with EOF when the instance shuts down.
+                tokio::select! {
+                    biased;
+                    _ = control.shutdown_requested() => {}
+                    _ = tokio::time::timeout(WRITER_CLOSE_TIMEOUT, socket.close()) => {}
+                }
             }
         }
         notify_socket_writer_finished(&mut finished_tx);

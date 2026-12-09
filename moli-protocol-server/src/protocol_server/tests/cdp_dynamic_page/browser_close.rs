@@ -60,6 +60,26 @@ async fn closed(socket: &mut TestCdpSocket) {
     .expect("owned socket terminates");
 }
 
+async fn cdp_transport_reaches_eof(socket: &mut TestCdpSocket) {
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(WsMessage::Text(_))) => {}
+                Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))) | None => {
+                    break;
+                }
+                message => {
+                    panic!("expected CDP transport EOF on instance shutdown, got {message:?}")
+                }
+            }
+        }
+    })
+    .await
+    .expect("CDP socket reaches EOF");
+}
+
 async fn close_instance(socket: &mut TestCdpSocket, id: u64) {
     let response = send_cdp_command(socket, id, "Browser.close", None, json!({})).await;
     assert_eq!(
@@ -324,8 +344,8 @@ async fn assert_instance_shutdown(native: bool) {
         close_instance(&mut root, 100).await;
     }
     joined(task).await;
-    closed(&mut root).await;
-    closed(&mut page).await;
+    cdp_transport_reaches_eof(&mut root).await;
+    cdp_transport_reaches_eof(&mut page).await;
     closed(&mut bidi).await;
     closed(&mut attached).await;
     assert!(
