@@ -251,30 +251,34 @@ impl ServiceWorkerRuntimeService {
         else {
             return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
         };
-        let Some(version_id) = state
+        if state
             .registrations
             .get(&registration_id)
             .and_then(|registration| navigation_preload_version_id(&state, registration))
-        else {
+            .is_none()
+        {
             return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
-        };
-        let previous_state = {
-            let Some(registration) = state.registrations.get_mut(&registration_id) else {
-                return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
-            };
-            let previous_state = registration.navigation_preload_state.clone();
-            update(&mut registration.navigation_preload_state);
-            previous_state
-        };
+        }
+        let registration = state
+            .registrations
+            .get_mut(&registration_id)
+            .expect("registration was checked under the runtime lock");
+        let previous_state = registration.navigation_preload_state.clone();
+        update(&mut registration.navigation_preload_state);
         if self
-            .store_registration_resources_locked(&state, registration_id, version_id)
+            .inner
+            .resource_store
+            .update_registration_options(
+                registration.key(),
+                registration.update_via_cache,
+                &registration.navigation_preload_state,
+                registration.last_update_check_time_ms,
+            )
             .is_ok()
         {
             return Ok(());
         }
-        if let Some(registration) = state.registrations.get_mut(&registration_id) {
-            registration.navigation_preload_state = previous_state;
-        }
+        registration.navigation_preload_state = previous_state;
         Err(ServiceWorkerNavigationPreloadStateError::StorageFailure)
     }
 

@@ -1,13 +1,11 @@
 use std::{
     collections::BTreeMap,
-    fmt,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use moli_sqlite::{Runtime, RuntimeHandle};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -25,19 +23,9 @@ use super::{
 };
 
 mod sqlite;
-pub(super) use sqlite::SqlResourceStore;
+pub use sqlite::ServiceWorkerResourceStore;
 
-const SERVICE_WORKER_RESOURCE_STORE_MUTATION_RETRY_COUNT: usize = 1;
-
-pub struct ServiceWorkerResourceStore {
-    store: SqlResourceStore,
-    #[cfg(test)]
-    revision: u64,
-    #[cfg(test)]
-    fail_next_persist_attempt_count: usize,
-}
-
-pub type SharedServiceWorkerResourceStore = Arc<Mutex<ServiceWorkerResourceStore>>;
+pub type SharedServiceWorkerResourceStore = ServiceWorkerResourceStore;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ServiceWorkerStoredRegistration {
@@ -72,7 +60,7 @@ fn standalone_runtime() -> RuntimeHandle {
 }
 
 pub fn new_shared_service_worker_resource_store() -> SharedServiceWorkerResourceStore {
-    Arc::new(Mutex::new(ServiceWorkerResourceStore::default()))
+    ServiceWorkerResourceStore::default()
 }
 
 pub fn new_shared_sqlite_service_worker_resource_store(
@@ -101,164 +89,13 @@ fn open_store(
     legacy: Option<PathBuf>,
     runtime: RuntimeHandle,
 ) -> Result<SharedServiceWorkerResourceStore> {
-    let store = SqlResourceStore::open(path, legacy, runtime)?;
-    Ok(Arc::new(Mutex::new(ServiceWorkerResourceStore::new(store))))
+    ServiceWorkerResourceStore::open(path, legacy, runtime)
 }
 
 impl Default for ServiceWorkerResourceStore {
     fn default() -> Self {
-        Self::new(
-            SqlResourceStore::open(None, None, standalone_runtime())
-                .expect("in-memory standalone Service Worker store"),
-        )
-    }
-}
-
-impl fmt::Debug for ServiceWorkerResourceStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServiceWorkerResourceStore")
-            .field("path", &self.store.path())
-            .finish_non_exhaustive()
-    }
-}
-
-impl ServiceWorkerResourceStore {
-    fn new(store: SqlResourceStore) -> Self {
-        Self {
-            store,
-            #[cfg(test)]
-            revision: 0,
-            #[cfg(test)]
-            fail_next_persist_attempt_count: 0,
-        }
-    }
-
-    pub fn close(&self) -> Result<()> {
-        self.store.close()
-    }
-
-    pub(super) fn store_registration(
-        &mut self,
-        registration: ServiceWorkerStoredRegistration,
-    ) -> Result<()> {
-        self.retry_mutation(|store| store.store_registration(registration.clone()))?;
-        registration.main_script_resource.release_staged_body();
-        for resource in registration.imported_script_resources.values() {
-            resource.release_staged_body();
-        }
-        Ok(())
-    }
-
-    pub(super) fn versions_for_key(
-        &self,
-        key: &ServiceWorkerRegistrationKey,
-    ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.store
-            .registrations_for(
-                Some(key.storage_key.clone()),
-                Some(key.scope_url.clone()),
-                true,
-            )
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not restore Service Worker registration");
-                Vec::new()
-            })
-    }
-
-    #[cfg(test)]
-    pub(super) fn registration_for_key(
-        &self,
-        key: &ServiceWorkerRegistrationKey,
-    ) -> Option<ServiceWorkerStoredRegistration> {
-        self.versions_for_key(key).into_iter().next()
-    }
-
-    pub(super) fn registrations_for_context(
-        &self,
-        storage_key: &str,
-        matching: Option<&Url>,
-    ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.store
-            .registrations_for(Some(storage_key.to_owned()), matching.cloned(), false)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not restore Service Worker registrations");
-                Vec::new()
-            })
-    }
-
-    pub(super) fn registrations_for_scope(
-        &self,
-        scope_url: &Url,
-    ) -> Vec<ServiceWorkerStoredRegistration> {
-        self.store
-            .registrations_for(None, Some(scope_url.clone()), true)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not restore Service Worker scope");
-                Vec::new()
-            })
-    }
-
-    #[cfg(test)]
-    pub(super) fn registrations(&self) -> Vec<ServiceWorkerStoredRegistration> {
-        self.store.registrations_for(None, None, false).unwrap()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.store.is_empty().unwrap_or(false)
-    }
-
-    pub(super) fn script_store(&self) -> SqlResourceStore {
-        self.store.clone()
-    }
-
-    pub(super) fn delete_registration(&mut self, key: &ServiceWorkerRegistrationKey) -> Result<()> {
-        self.retry_mutation(|store| store.delete_registration(key.clone()))
-    }
-
-    pub(super) fn retire_version(&mut self, version_id: ServiceWorkerVersionId) -> Result<()> {
-        self.retry_mutation(|store| store.retire_version(version_id))
-    }
-
-    fn retry_mutation(
-        &mut self,
-        mut mutate: impl FnMut(&SqlResourceStore) -> Result<()>,
-    ) -> Result<()> {
-        let mut last_error = None;
-        for _ in 0..=SERVICE_WORKER_RESOURCE_STORE_MUTATION_RETRY_COUNT {
-            #[cfg(test)]
-            if self.fail_next_persist_attempt_count != 0 {
-                self.fail_next_persist_attempt_count -= 1;
-                last_error = Some(anyhow!("injected Service Worker persistence failure"));
-                continue;
-            }
-            match mutate(&self.store) {
-                Ok(()) => {
-                    #[cfg(test)]
-                    {
-                        self.revision = self.revision.wrapping_add(1);
-                    }
-                    return Ok(());
-                }
-                Err(error) => last_error = Some(error),
-            }
-        }
-        Err(last_error.expect("mutations should attempt at least once"))
-    }
-
-    #[cfg(test)]
-    pub(super) fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    #[cfg(test)]
-    pub(super) fn registration_count(&self) -> usize {
-        self.store.count().unwrap()
-    }
-
-    #[cfg(test)]
-    pub(super) fn fail_next_persist_attempts_for_test(&mut self, count: usize) {
-        self.fail_next_persist_attempt_count =
-            self.fail_next_persist_attempt_count.saturating_add(count);
+        Self::open(None, None, standalone_runtime())
+            .expect("in-memory standalone Service Worker store")
     }
 }
 
@@ -571,7 +408,6 @@ mod tests {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
                 .expect("SQLite service worker resource store should open");
             store
-                .lock()
                 .store_registration(registration.clone())
                 .expect("stored registration should persist");
         }
@@ -582,7 +418,7 @@ mod tests {
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
             .expect("SQLite service worker resource store should reopen");
         assert_eq!(
-            reopened.lock().registration_for_key(&registration_key),
+            reopened.registration_for_key(&registration_key),
             Some(registration)
         );
     }
@@ -601,7 +437,7 @@ mod tests {
         }
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)?;
-            store.lock().store_registration(registration.clone())?;
+            store.store_registration(registration.clone())?;
             assert!(registration.main_script_resource.staged_body().is_none());
         }
         let store = new_shared_json_service_worker_resource_store(&temp.path)?;
@@ -609,8 +445,6 @@ mod tests {
             .chain(registration.imported_script_resources.values())
         {
             let (_, restored) = store
-                .lock()
-                .script_store()
                 .read_installed_source(InstalledScriptLookup {
                     version_id: registration.version_id,
                     request_url: resource.request_url.clone(),
@@ -620,8 +454,6 @@ mod tests {
             assert_eq!(restored, source);
             assert!(
                 store
-                    .lock()
-                    .script_store()
                     .read_installed_source(InstalledScriptLookup {
                         version_id: registration.version_id,
                         request_url: resource.request_url.clone(),
@@ -656,23 +488,27 @@ mod tests {
         }
         {
             let store = new_shared_json_service_worker_resource_store(&temp.path)?;
-            store.lock().store_registration(active.clone())?;
-            store.lock().store_registration(waiting.clone())?;
-            // Metadata updates to the active slot must preserve the waiting slot.
-            store.lock().store_registration(active.clone())?;
+            store.store_registration(active.clone())?;
+            store.store_registration(waiting.clone())?;
         }
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)?;
-        let mut store = reopened.lock();
+        let store = new_shared_json_service_worker_resource_store(&temp.path)?;
         let key = registration_key_for(&active);
+        active.navigation_preload_state.enabled = true;
+        waiting.navigation_preload_state.enabled = true;
+        store.update_registration_options(
+            key.clone(),
+            active.update_via_cache,
+            &active.navigation_preload_state,
+            active.last_update_check_time_ms,
+        )?;
         assert_eq!(
             store.versions_for_key(&key),
             vec![active.clone(), waiting.clone()]
         );
-        let reader = store.script_store();
-        assert_eq!(reader.next_version_id(), ServiceWorkerVersionId(3));
+        assert_eq!(store.next_version_id(), ServiceWorkerVersionId(3));
         let read = |registration: &ServiceWorkerStoredRegistration,
                     script: &ServiceWorkerScriptResource| {
-            reader.read_installed_source(InstalledScriptLookup {
+            store.read_installed_source(InstalledScriptLookup {
                 version_id: registration.version_id,
                 request_url: script.request_url.clone(),
                 digest: script.body_sha256.clone(),
@@ -701,11 +537,10 @@ mod tests {
     #[tokio::test]
     async fn installed_script_lookup_yields_while_storage_is_blocked() -> anyhow::Result<()> {
         let store = new_shared_service_worker_resource_store();
-        let reader = store.lock().script_store();
         let (entered, started) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let (complete, mut completion) = tokio::sync::oneshot::channel();
-        reader.enqueue_installed_source(
+        store.enqueue_installed_source(
             move || {
                 entered.send(()).unwrap();
                 wait.recv().unwrap();
@@ -738,7 +573,6 @@ mod tests {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
                 .expect("SQLite service worker resource store should open");
             store
-                .lock()
                 .store_registration(registration.clone())
                 .expect("stored registration should persist");
         }
@@ -749,7 +583,7 @@ mod tests {
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
             .expect("SQLite service worker resource store should reopen");
         assert_eq!(
-            reopened.lock().registration_for_key(&registration_key),
+            reopened.registration_for_key(&registration_key),
             Some(registration)
         );
     }
@@ -764,23 +598,21 @@ mod tests {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
                 .expect("SQLite service worker resource store should open");
             store
-                .lock()
                 .store_registration(registration)
                 .expect("stored registration should persist");
             store
-                .lock()
                 .delete_registration(&registration_key)
                 .expect("registration deletion should persist");
         }
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
             .expect("SQLite service worker resource store should reopen");
-        assert_eq!(reopened.lock().registration_count(), 0);
+        assert_eq!(reopened.registration_count(), 0);
     }
 
     #[test]
     fn resource_store_revision_advances_after_successful_mutations() {
-        let mut store = ServiceWorkerResourceStore::default();
+        let store = ServiceWorkerResourceStore::default();
         let registration = stored_registration();
         let registration_key = registration_key_for(&registration);
 
@@ -796,36 +628,28 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_service_worker_resource_store_retries_transient_persist_failure() {
-        let temp = TempStorePath::new("transient-retry");
+    fn sqlite_service_worker_resource_store_leaves_failed_mutations_uncommitted()
+    -> anyhow::Result<()> {
+        let temp = TempStorePath::new("failed-mutation");
         let registration = stored_registration();
-        let registration_key = registration_key_for(&registration);
-        let store = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("SQLite service worker resource store should open");
-        {
-            let mut store = store.lock();
-            store.fail_next_persist_attempts_for_test(1);
-            store
-                .store_registration(registration.clone())
-                .expect("transient store failure should retry");
-            assert_eq!(store.revision(), 1);
-            assert_eq!(
-                store.registration_for_key(&registration_key),
-                Some(registration)
-            );
-
-            store.fail_next_persist_attempts_for_test(1);
-            store
-                .delete_registration(&registration_key)
-                .expect("transient delete failure should retry");
-            assert_eq!(store.revision(), 2);
-            assert_eq!(store.registration_count(), 0);
-        }
-
+        let key = registration_key_for(&registration);
+        let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+        store.fail_next_persist_for_test();
+        assert!(store.store_registration(registration.clone()).is_err());
+        assert_eq!(store.revision(), 0);
+        assert!(store.registration_for_key(&key).is_none());
+        store.store_registration(registration.clone())?;
+        store.fail_next_persist_for_test();
+        assert!(store.delete_registration(&key).is_err());
+        assert_eq!(store.revision(), 1);
+        assert_eq!(store.registration_for_key(&key), Some(registration));
+        store.delete_registration(&key)?;
         drop(store);
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)
-            .expect("SQLite service worker resource store should reopen");
-        assert_eq!(reopened.lock().registration_count(), 0);
+        assert_eq!(
+            new_shared_json_service_worker_resource_store(&temp.path)?.registration_count(),
+            0
+        );
+        Ok(())
     }
 
     #[test]
@@ -843,18 +667,16 @@ mod tests {
             let store = new_shared_json_service_worker_resource_store(&temp.path)
                 .expect("SQLite service worker resource store should open");
             store
-                .lock()
                 .store_registration(first.clone())
                 .expect("first stored registration should persist");
             store
-                .lock()
                 .store_registration(second.clone())
                 .expect("second stored registration should persist");
         }
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
             .expect("SQLite service worker resource store should reopen");
-        let store = reopened.lock();
+        let store = reopened;
         assert_eq!(store.registration_for_key(&first_key), Some(first));
         assert_eq!(store.registration_for_key(&second_key), Some(second));
     }
@@ -887,7 +709,7 @@ mod tests {
 
         let reopened = new_shared_json_service_worker_resource_store(&temp.path)
             .expect("SQLite service worker resource store should reopen");
-        let restored = reopened.lock().registration_for_key(&expected_key).unwrap();
+        let restored = reopened.registration_for_key(&expected_key).unwrap();
         assert_eq!(restored, expected);
     }
 

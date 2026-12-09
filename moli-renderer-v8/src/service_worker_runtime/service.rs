@@ -1208,7 +1208,7 @@ mod tests {
 
     fn failing_resource_store() -> SharedServiceWorkerResourceStore {
         let store = new_shared_service_worker_resource_store();
-        store.lock().fail_next_persist_attempts_for_test(2);
+        store.fail_next_persist_for_test();
         store
     }
 

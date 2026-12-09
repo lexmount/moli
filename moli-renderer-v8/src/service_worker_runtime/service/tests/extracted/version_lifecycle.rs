@@ -880,58 +880,6 @@ fn force_update_page_load_install_reports_devtools_warning() {
     service.terminate_all_for_context_shutdown();
 }
 #[test]
-fn resource_store_transient_failure_retries_install_store() {
-    let temp_store = TempJsonStorePath::new("install-transient");
-    let resource_store =
-        crate::new_shared_json_service_worker_resource_store(temp_store.store_path())
-            .expect("json resource store should open");
-    let service = new_service_worker_runtime_service_with_resource_store(
-        resource_store.clone(),
-        test_worker_context_runtime(),
-    );
-    let (registration_id, version_id) = insert_running_installing_version(&service);
-    {
-        let mut state = service.inner.state.lock();
-        let script_url = state
-            .versions
-            .get(&version_id)
-            .expect("installing version should exist")
-            .script_url
-            .clone();
-        state
-            .versions
-            .get_mut(&version_id)
-            .expect("installing version should exist")
-            .main_script_resource = Some(test_script_resource(&script_url));
-    }
-    resource_store.lock().fail_next_persist_attempts_for_test(1);
-    let run = exact_version_run(&service, version_id);
-
-    service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(1),
-        owner: test_run_owner(version_id, &run),
-        kind: ServiceWorkerLifecycleEventKind::Install,
-        result: Ok(()),
-    });
-
-    assert_eq!(resource_store.lock().registration_count(), 1);
-    let state = service.inner.state.lock();
-    let registration = state
-        .registrations
-        .get(&registration_id)
-        .expect("registration should survive transient store failure");
-    assert_eq!(registration.installing_version_id, None);
-    assert_eq!(registration.waiting_version_id, Some(version_id));
-    let version = state
-        .versions
-        .get(&version_id)
-        .expect("version should survive transient store failure");
-    assert_eq!(
-        version.lifecycle_state,
-        ServiceWorkerVersionLifecycleState::Installed
-    );
-}
-#[test]
 fn resource_store_failure_deletes_initial_install_registration() {
     let resource_store = failing_resource_store();
     let service = new_service_worker_runtime_service_with_resource_store(
@@ -959,7 +907,7 @@ fn resource_store_failure_deletes_initial_install_registration() {
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 0);
     assert_eq!(diagnostics.version_count, 0);
-    assert_eq!(resource_store.lock().registration_count(), 0);
+    assert_eq!(resource_store.registration_count(), 0);
     let state = service.inner.state.lock();
     assert!(!state.registrations.contains_key(&registration_id));
     assert!(!state.versions.contains_key(&version_id));

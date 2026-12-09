@@ -119,7 +119,7 @@ fn resource_store_restores_imported_resources_for_update_check() {
             .store_registration_resources_for_test(registration_id, version_id)
             .expect("stored registration resources should persist")
     );
-    assert_eq!(resource_store.lock().registration_count(), 1);
+    assert_eq!(resource_store.registration_count(), 1);
 
     let second_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
@@ -386,7 +386,7 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
             .store_registration_resources_for_test(registration_id, version_id)
             .expect("stored registration resources should persist")
     );
-    let store_revision_after_write = resource_store.lock().revision();
+    let store_revision_after_write = resource_store.revision();
     assert_eq!(store_revision_after_write, 1);
     assert_eq!(
         observer_service.diagnostics_snapshot().registration_count,
@@ -453,11 +453,11 @@ fn resource_store_deletes_registration_on_unregistration_clear() {
             .store_registration_resources_for_test(registration_id, version_id)
             .expect("stored registration resources should persist")
     );
-    assert_eq!(resource_store.lock().registration_count(), 1);
+    assert_eq!(resource_store.registration_count(), 1);
 
     assert!(service.mark_registration_unregistered(&scope_url));
 
-    assert_eq!(resource_store.lock().registration_count(), 0);
+    assert_eq!(resource_store.registration_count(), 0);
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 0);
 }

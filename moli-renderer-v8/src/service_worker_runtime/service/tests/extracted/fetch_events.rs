@@ -559,7 +559,6 @@ fn navigation_preload_state_survives_initial_activation() {
     let stored = service
         .inner
         .resource_store
-        .lock()
         .registrations()
         .into_iter()
         .find(|registration| registration.scope_url == scope_url)
@@ -582,6 +581,11 @@ fn navigation_preload_state_updates_active_registration_and_store() {
         [],
     );
     make_version_persistable(&service, version_id);
+    assert!(
+        service
+            .store_registration_resources_for_test(registration_id, version_id)
+            .unwrap()
+    );
 
     service
         .set_navigation_preload_enabled_for_scope(&scope_url, true)
@@ -609,7 +613,6 @@ fn navigation_preload_state_updates_active_registration_and_store() {
     let stored = service
         .inner
         .resource_store
-        .lock()
         .registration_for_key(&registration_key)
         .expect("navigation preload update should persist active registration");
     assert_eq!(stored.navigation_preload_state, expected);
@@ -636,7 +639,12 @@ fn navigation_preload_state_rolls_back_when_store_fails() {
         [],
     );
     make_version_persistable(&service, version_id);
-    resource_store.lock().fail_next_persist_attempts_for_test(2);
+    assert!(
+        service
+            .store_registration_resources_for_test(registration_id, version_id)
+            .unwrap()
+    );
+    resource_store.fail_next_persist_for_test();
 
     assert_eq!(
         service.set_navigation_preload_enabled_for_scope(&scope_url, true),

@@ -1154,7 +1154,7 @@ fn stored_registration_resources_use_serialized_storage_key() {
             .store_registration_resources_for_test(registration_id, version_id)
             .expect("stored registration resources should persist")
     );
-    let registrations = resource_store.lock().registrations();
+    let registrations = resource_store.registrations();
     assert_eq!(registrations.len(), 1);
     assert_eq!(
         registrations[0].storage_key,
