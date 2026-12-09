@@ -533,17 +533,12 @@ impl LayoutPseudo {
 
 /// Replaced-element inputs known without decoding or querying a paint backend.
 ///
-/// Attribute dimensions remain distinct from intrinsic dimensions because CSS
-/// replaced sizing gives them different precedence. An unavailable HTML image
-/// has no intrinsic dimensions and represents no content, while replaced
-/// categories with a CSS default object size (for example canvas) keep their
-/// category-specific fallback.
+/// Presentation dimensions belong to the resolved CSS style. These values
+/// describe the resource itself, including the bitmap size of a canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReplacedMetrics {
     pub intrinsic_width: Option<f32>,
     pub intrinsic_height: Option<f32>,
-    pub attribute_width: Option<f32>,
-    pub attribute_height: Option<f32>,
     pub intrinsic_ratio: Option<f32>,
 }
 

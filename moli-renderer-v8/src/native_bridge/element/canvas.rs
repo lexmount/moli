@@ -5,6 +5,7 @@ use crate::{
         build_webgl_context_object, build_webgl2_context_object, canvas_like_to_blob,
         canvas_like_to_data_url,
     },
+    dom::native::{Element, Node},
     util::{get_own_static_property, object_own_static_string_property, v8_string, v8str},
     v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction,
     webidl,
@@ -152,10 +153,22 @@ pub(crate) fn canvas_dimension_value<'s>(
     else {
         return default;
     };
-    (unsafe { &*runtime_ptr })
+    let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name)
-        .and_then(|value| parse_unsigned_long_prefix(&value))
+        .get_attribute_ns(handle, None, name);
+    parse_canvas_dimension(value.as_deref(), default)
+}
+
+pub(crate) fn canvas_dimensions(element: &Element) -> (u32, u32) {
+    (
+        parse_canvas_dimension(element.attribute_ns("", "width"), 300),
+        parse_canvas_dimension(element.attribute_ns("", "height"), 150),
+    )
+}
+
+fn parse_canvas_dimension(value: Option<&str>, default: u32) -> u32 {
+    value
+        .and_then(parse_unsigned_long_prefix)
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(default)
 }
@@ -256,18 +269,11 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
         rv.set_null();
         return;
     };
-    let width = (unsafe { &*runtime_ptr })
+    let (width, height) = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "width")
-        .and_then(|value| parse_unsigned_long_prefix(&value))
-        .filter(|value| *value <= i32::MAX as u32)
-        .unwrap_or(300);
-    let height = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute_ns(handle, None, "height")
-        .and_then(|value| parse_unsigned_long_prefix(&value))
-        .filter(|value| *value <= i32::MAX as u32)
-        .unwrap_or(150);
+        .node(handle)
+        .and_then(Node::as_element)
+        .map_or((300, 150), canvas_dimensions);
     let value = build_offscreen_canvas_object(scope, width, height)
         .map(Into::into)
         .unwrap_or_else(|| v8::null(scope).into());

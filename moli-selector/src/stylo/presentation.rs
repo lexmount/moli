@@ -32,7 +32,7 @@ use style_traits::{ParsingMode, ToCss};
 
 use crate::dom::{
     NodeId,
-    forms::parse_html_integer_prefix,
+    forms::{InputType, parse_html_integer_prefix},
     native::{DomHost, Element, Node},
 };
 
@@ -126,7 +126,7 @@ pub fn attribute_affects_presentational_hints(
         return false;
     };
     match element.namespace() {
-        HTML_NAMESPACE => html_presentation_attribute_applies(element.local_name(), name),
+        HTML_NAMESPACE => html_presentation_attribute_applies(element, name),
         SVG_NAMESPACE => {
             svg_presentation_property_name(element, name).is_some()
                 || (matches!(name, "width" | "height") && is_outermost_svg(host, handle, element))
@@ -135,7 +135,8 @@ pub fn attribute_affects_presentational_hints(
     }
 }
 
-fn html_presentation_attribute_applies(local_name: &str, name: &str) -> bool {
+fn html_presentation_attribute_applies(element: &Element, name: &str) -> bool {
+    let local_name = element.local_name();
     match name {
         "hidden" => true,
         "align" => html_block_alignment(local_name).is_some() || is_html_table_row_part(local_name),
@@ -143,12 +144,13 @@ fn html_presentation_attribute_applies(local_name: &str, name: &str) -> bool {
         "frameborder" => local_name == "iframe",
         "cellpadding" | "cellspacing" => local_name == "table",
         "bgcolor" | "valign" => local_name == "table" || is_html_table_row_part(local_name),
+        "type" => local_name == "input",
         "width" => {
-            has_html_embedded_dimensions(local_name)
+            has_html_embedded_dimensions(element)
                 || matches!(local_name, "table" | "td" | "th" | "col" | "colgroup")
         }
         "height" => {
-            has_html_embedded_dimensions(local_name)
+            has_html_embedded_dimensions(element)
                 || matches!(local_name, "table" | "col" | "colgroup")
                 || is_html_table_row_part(local_name)
         }
@@ -160,8 +162,14 @@ fn is_html_table_row_part(local_name: &str) -> bool {
     matches!(local_name, "thead" | "tbody" | "tfoot" | "tr" | "td" | "th")
 }
 
-fn has_html_embedded_dimensions(local_name: &str) -> bool {
-    matches!(local_name, "img" | "object" | "iframe")
+fn html_dimensions_map_aspect_ratio(element: &Element) -> bool {
+    matches!(element.local_name(), "img" | "video")
+        || (element.is_html_input() && element.input_type() == InputType::Image)
+}
+
+fn has_html_embedded_dimensions(element: &Element) -> bool {
+    matches!(element.local_name(), "object" | "iframe" | "embed")
+        || html_dimensions_map_aspect_ratio(element)
 }
 
 fn is_outermost_svg(host: &DomHost, handle: NodeId, element: &Element) -> bool {
@@ -227,14 +235,12 @@ impl QueryElement<'_> {
                     );
                 }
             }
-            if element.local_name() == "img" {
-                append_html_image_size_declarations(element, &mut block);
-            } else if has_html_embedded_dimensions(element.local_name()) {
+            if has_html_embedded_dimensions(element) {
                 append_html_embedded_dimension_declarations(element, &mut block);
             } else {
                 append_html_table_presentation_declarations(*self, &mut block);
             }
-            if html_presentation_attribute_applies(element.local_name(), "frameborder")
+            if html_presentation_attribute_applies(element, "frameborder")
                 && let Some(value) = element.attribute_ns("", "frameborder")
                 && parse_html_integer_prefix(value).unwrap_or(0) == 0
             {
@@ -312,7 +318,10 @@ fn html_block_alignment(local_name: &str) -> Option<bool> {
     }
 }
 
-fn append_html_image_size_declarations(element: &Element, block: &mut PropertyDeclarationBlock) {
+fn append_html_embedded_dimension_declarations(
+    element: &Element,
+    block: &mut PropertyDeclarationBlock,
+) {
     let dimensions = ["width", "height"].map(|attribute| {
         element
             .attribute_ns("", attribute)
@@ -321,10 +330,11 @@ fn append_html_image_size_declarations(element: &Element, block: &mut PropertyDe
     // Both absolute dimension attributes also map to `aspect-ratio: auto w/h`.
     // This survives an author width/height override, including height:auto,
     // while an author aspect-ratio declaration can override the hint itself.
-    if let [
-        Some(LengthPercentage::Length(width)),
-        Some(LengthPercentage::Length(height)),
-    ] = &dimensions
+    if html_dimensions_map_aspect_ratio(element)
+        && let [
+            Some(LengthPercentage::Length(width)),
+            Some(LengthPercentage::Length(height)),
+        ] = &dimensions
         && let Some(width) = width.to_px_if_absolute()
         && let Some(height) = height.to_px_if_absolute()
     {
@@ -335,17 +345,24 @@ fn append_html_image_size_declarations(element: &Element, block: &mut PropertyDe
             Importance::Normal,
         );
     }
-    for (dimension, is_width) in dimensions.into_iter().zip([true, false]) {
-        let Some(size) = dimension else {
-            continue;
-        };
-        let size = style::values::generics::length::Size::LengthPercentage(NonNegative(size));
+    append_html_dimension_declarations(dimensions, block);
+}
+
+fn append_html_dimension_declarations(
+    [width, height]: [Option<LengthPercentage>; 2],
+    block: &mut PropertyDeclarationBlock,
+) {
+    use style::values::generics::length::Size;
+
+    if let Some(width) = width {
         block.push(
-            if is_width {
-                PropertyDeclaration::Width(size)
-            } else {
-                PropertyDeclaration::Height(size)
-            },
+            PropertyDeclaration::Width(Size::LengthPercentage(NonNegative(width))),
+            Importance::Normal,
+        );
+    }
+    if let Some(height) = height {
+        block.push(
+            PropertyDeclaration::Height(Size::LengthPercentage(NonNegative(height))),
             Importance::Normal,
         );
     }
@@ -362,32 +379,17 @@ fn append_html_table_presentation_declarations(
     // Table dimensions are presentation hints, including column-group widths.
     // Keep them in the cascade so author CSS can override them and the table
     // algorithm receives the same constraints as an authored CSS length.
-    // Table/cell widths ignore zero; column widths preserve it.
-    if html_presentation_attribute_applies(local_name, "width")
-        && let Some(width) = native
-            .attribute_ns("", "width")
-            .and_then(|value| parse_html_dimension(value, true, is_column))
-    {
-        use style::values::generics::length::Size;
-        block.push(
-            PropertyDeclaration::Width(Size::LengthPercentage(NonNegative(width))),
-            Importance::Normal,
-        );
-    }
-
-    // Only cell heights ignore zero. Blink also maps height on col/colgroup
-    // through HTMLTablePartElement, observable when their display is changed.
-    if html_presentation_attribute_applies(local_name, "height")
-        && let Some(height) = native
-            .attribute_ns("", "height")
-            .and_then(|value| parse_html_dimension(value, true, !is_cell))
-    {
-        use style::values::generics::length::Size;
-        block.push(
-            PropertyDeclaration::Height(Size::LengthPercentage(NonNegative(height))),
-            Importance::Normal,
-        );
-    }
+    // Table/cell widths and cell heights ignore zero.
+    let dimension = |name, allow_zero| {
+        if !html_presentation_attribute_applies(native, name) {
+            return None;
+        }
+        parse_html_dimension(native.attribute_ns("", name)?, true, allow_zero)
+    };
+    append_html_dimension_declarations(
+        [dimension("width", is_column), dimension("height", !is_cell)],
+        block,
+    );
 
     if local_name == "table" {
         if let Some(spacing) = native
@@ -416,7 +418,7 @@ fn append_html_table_presentation_declarations(
         }
     }
 
-    if html_presentation_attribute_applies(local_name, "bgcolor")
+    if html_presentation_attribute_applies(native, "bgcolor")
         && let Some(color) = native
             .attribute_ns("", "bgcolor")
             .and_then(parse_html_legacy_color)
@@ -820,75 +822,6 @@ fn append_html_table_cell_padding_declarations(
     }
 }
 
-fn append_html_embedded_dimension_declarations(
-    element: &Element,
-    block: &mut PropertyDeclarationBlock,
-) {
-    for (attribute, is_width) in [("width", true), ("height", false)] {
-        let Some(value) = element.attribute_ns("", attribute) else {
-            continue;
-        };
-        let Some(dimension) = parse_html_dimension_attribute(value) else {
-            continue;
-        };
-        use style::values::generics::length::Size;
-        let size = match dimension {
-            HtmlDimension::Pixels(value) => LengthPercentage::Length(NoCalcLength::from_px(value)),
-            HtmlDimension::Percentage(value) => {
-                LengthPercentage::Percentage(NoCalcPercentage::new(value / 100.0))
-            }
-        };
-        let size = Size::LengthPercentage(NonNegative(size));
-        let declaration = if is_width {
-            PropertyDeclaration::Width(size)
-        } else {
-            PropertyDeclaration::Height(size)
-        };
-        block.push(declaration, Importance::Normal);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum HtmlDimension {
-    Pixels(f32),
-    Percentage(f32),
-}
-
-/// Parses an HTML dimension value as a non-negative CSS pixel length or
-/// percentage. HTML's legacy algorithm deliberately accepts trailing junk,
-/// but requires the value itself to start with an ASCII digit after leading
-/// ASCII whitespace.
-fn parse_html_dimension_attribute(value: &str) -> Option<HtmlDimension> {
-    let value = value.trim_start_matches(['\t', '\n', '\u{000C}', '\r', ' ']);
-    let bytes = value.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-
-    let integer_end = bytes
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    let mut number_end = integer_end;
-    if bytes.get(integer_end) == Some(&b'.') {
-        number_end += 1;
-        number_end += bytes[number_end..]
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-    }
-
-    let number = value[..number_end]
-        .parse::<f32>()
-        .ok()
-        .filter(|number| number.is_finite())?;
-    if bytes.get(number_end) == Some(&b'%') {
-        Some(HtmlDimension::Percentage(number))
-    } else {
-        Some(HtmlDimension::Pixels(number))
-    }
-}
-
 /// Mirrors Blink's legacy `cellpadding` state: an absent or exactly empty
 /// attribute keeps the historical 1px default; non-empty values use loose
 /// signed-integer parsing and are clamped to `uint16_t`.
@@ -1042,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn html_table_dimensions_match_blink_legacy_parsing() {
+    fn html_dimensions_match_blink_legacy_parsing() {
         assert_eq!(
             parse_html_dimension("85%", true, false),
             Some(LengthPercentage::Percentage(NoCalcPercentage::new(0.85)))
@@ -1083,46 +1016,44 @@ mod tests {
     }
 
     #[test]
-    fn html_dimension_attribute_uses_legacy_dimension_parsing() {
+    fn html_dimensions_preserve_embedded_element_prefixes() {
         assert_eq!(
-            parse_html_dimension_attribute("  100"),
-            Some(HtmlDimension::Pixels(100.0))
+            parse_html_dimension("  100", true, true),
+            Some(LengthPercentage::Length(NoCalcLength::from_px(100.0)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("12.5px"),
-            Some(HtmlDimension::Pixels(12.5))
+            parse_html_dimension("12.5px", true, true),
+            Some(LengthPercentage::Length(NoCalcLength::from_px(12.5)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("25.5%ignored"),
-            Some(HtmlDimension::Percentage(25.5))
+            parse_html_dimension("25.5%ignored", true, true),
+            Some(LengthPercentage::Percentage(NoCalcPercentage::new(0.255)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("1.%"),
-            Some(HtmlDimension::Percentage(1.0))
+            parse_html_dimension("1.%", true, true),
+            Some(LengthPercentage::Percentage(NoCalcPercentage::new(0.01)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("1."),
-            Some(HtmlDimension::Pixels(1.0))
+            parse_html_dimension("1.", true, true),
+            Some(LengthPercentage::Length(NoCalcLength::from_px(1.0)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("1.%ignored"),
-            Some(HtmlDimension::Percentage(1.0))
+            parse_html_dimension("1.%ignored", true, true),
+            Some(LengthPercentage::Percentage(NoCalcPercentage::new(0.01)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("1.x%"),
-            Some(HtmlDimension::Pixels(1.0))
+            parse_html_dimension("1.x%", true, true),
+            Some(LengthPercentage::Length(NoCalcLength::from_px(1.0)))
         );
         assert_eq!(
-            parse_html_dimension_attribute("1 %"),
-            Some(HtmlDimension::Pixels(1.0))
+            parse_html_dimension("1 %", true, true),
+            Some(LengthPercentage::Length(NoCalcLength::from_px(1.0)))
         );
-        assert_eq!(parse_html_dimension_attribute("\u{a0}10"), None);
+        assert_eq!(parse_html_dimension("\u{a0}10", true, true), None);
         assert_eq!(
-            parse_html_dimension_attribute("0%"),
-            Some(HtmlDimension::Percentage(0.0))
+            parse_html_dimension("0%", true, true),
+            Some(LengthPercentage::Percentage(NoCalcPercentage::new(0.0)))
         );
-        assert_eq!(parse_html_dimension_attribute("+10"), None);
-        assert_eq!(parse_html_dimension_attribute(".5"), None);
-        assert_eq!(parse_html_dimension_attribute("auto"), None);
+        assert_eq!(parse_html_dimension("auto", true, true), None);
     }
 }

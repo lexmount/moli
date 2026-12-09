@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
 
 use super::BoxBuilder;
 use crate::{
@@ -11,7 +14,7 @@ use crate::{
     PaintFillRule, ReplacedMetrics, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
     replaced::ReplacedContext,
     style::ImageFallbackStyles,
-    svg::{SvgBrush, SvgPaintScene, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke},
+    svg::{SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke},
 };
 
 impl<S, R> BoxBuilder<'_, S, R>
@@ -89,11 +92,10 @@ where
                 Some(ReplacedMetrics {
                     intrinsic_width: Some(16.0),
                     intrinsic_height: Some(16.0),
-                    intrinsic_ratio: Some(1.0),
                     ..ReplacedMetrics::default()
                 }),
             ));
-            icon.replaced_image = Some(broken_image_icon());
+            icon.replaced_image = Some(Cow::Borrowed(broken_image_icon()));
             content.push(world.allocate(icon));
         }
         if let Some(text) = fallback.content.alt_text.filter(|text| !text.is_empty()) {
@@ -111,6 +113,7 @@ where
             );
             content.push(world.allocate(text));
         }
+        world.retain_inline_placements_for_paint(&content);
         if let Some(style) = fallback.container {
             let container = world.allocate(LayoutWorld::new_box(
                 None,
@@ -124,6 +127,9 @@ where
                 (*style).clone(),
                 None,
             ));
+            if content.is_empty() {
+                world.retain_inline_placements_for_paint(&[container]);
+            }
             self.attach_children(world, container, owner, &style, content, false)?;
             content = vec![container];
         }
@@ -138,9 +144,9 @@ where
 
 /// Browser-owned artwork, not decoded content of the failed request. Keeping
 /// it immutable and shared avoids allocations proportional to bad images.
-fn broken_image_icon() -> LayoutImageResource {
-    static ICON: OnceLock<Arc<SvgPaintScene>> = OnceLock::new();
-    let scene = ICON.get_or_init(|| {
+fn broken_image_icon() -> &'static LayoutImageResource {
+    static ICON: OnceLock<LayoutImageResource> = OnceLock::new();
+    ICON.get_or_init(|| {
         let color = |rgb: [u8; 3]| {
             let [r, g, b] = rgb.map(|component| f32::from(component) / 255.0);
             PaintColor::new(r, g, b, 1.0)
@@ -190,16 +196,16 @@ fn broken_image_icon() -> LayoutImageResource {
             root_mask: None,
             children,
         };
-        Arc::new(
+        let scene = Arc::new(
             input
                 .project(Some(LayoutSize::new(16.0, 16.0)), false)
                 .0
                 .expect("broken image icon has a native scene"),
-        )
-    });
-    LayoutImageResource {
-        intrinsic_width: 16.0,
-        intrinsic_height: 16.0,
-        content: LayoutImageContent::SvgScene(scene.clone()),
-    }
+        );
+        LayoutImageResource {
+            intrinsic_width: 16.0,
+            intrinsic_height: 16.0,
+            content: LayoutImageContent::SvgScene(scene),
+        }
+    })
 }
