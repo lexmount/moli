@@ -140,7 +140,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         wrapper: v8::Local<'_, v8::Object>,
-        options: WorkerSpawnOptions,
+        mut options: WorkerSpawnOptions,
         owner: super::super::WindowExecutionContextBinding,
         document_url: Url,
         request_url: Url,
@@ -154,6 +154,10 @@ impl PageScriptHost {
         let page_token = self
             .page_dedicated_worker_client_event_sender()
             .page_token();
+        let client_event_producer = self.dedicated_worker_client_event_producer(worker_id, &owner);
+        if options.audio_worklet_fetch_context.is_some() {
+            options.audio_worklet_client_events = Some(client_event_producer.clone());
+        }
         self.publish_live_turn_output_prefix();
         let context = self.dedicated_worker_interception_context_for_instance(renderer_instance_id);
         let mut worker_handle = spawn_worker_with_options(
@@ -170,7 +174,6 @@ impl PageScriptHost {
                 &worker_handle,
                 self.renderer_output_journal(),
             );
-        let client_event_producer = self.dedicated_worker_client_event_producer(worker_id, &owner);
         Self::start_worker_message_relay(
             worker_id,
             client_event_producer.clone(),

@@ -54,6 +54,23 @@ impl WorkerGlobalState {
     pub(crate) fn callback_task_delivery_allowed(&self) -> bool {
         !self.closed && self.callback_invocation_allowed()
     }
+
+    pub(crate) fn send_audio_worklet_message(
+        &self,
+        payload: crate::structured_clone::V8StructuredClonePayload,
+    ) {
+        use crate::page_task_queue::{
+            RendererDedicatedWorkerClientEvent, RendererDedicatedWorkerMessageEvent,
+        };
+
+        if let Some(events) = &self.audio_worklet_client_events {
+            let _ = events.send(RendererDedicatedWorkerClientEvent::Message(
+                RendererDedicatedWorkerMessageEvent::Message(Box::new(payload)),
+            ));
+        } else {
+            let _ = self.parent_tx.send(WorkerToParentMessage::Post(payload));
+        }
+    }
 }
 
 pub(crate) struct WorkerGlobalState {
@@ -184,6 +201,10 @@ pub(crate) struct WorkerGlobalState {
         Option<crate::service_worker_runtime::ServiceWorkerClientId>,
     pub(in crate::worker) audio_worklet_fetch_context:
         Option<crate::worker::AudioWorkletFetchContext>,
+    /// Worklet control messages must enter the Page queue before any following
+    /// processor MessagePort wake. A separate relay can reverse the order.
+    pub(in crate::worker) audio_worklet_client_events:
+        Option<crate::page_task_queue::RendererPageDedicatedWorkerClientEventProducer>,
     /// Owner-scoped MessagePort state shared with page and nested worker contexts.
     pub(in crate::worker) message_port_registry: SharedMessagePortRegistry,
     /// Worker-owned MessagePort wrappers keyed by runtime port id.
