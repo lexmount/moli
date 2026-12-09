@@ -160,6 +160,44 @@ fn css_color_missing_components_survive_style_serialization_and_mixing() {
 }
 
 #[test]
+fn css_relative_colors_preserve_missing_channel_references() {
+    let mut vm = new_parsed_test_vm(
+        "https://relative-color-components.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['rgb(from rgb(255 none 0 / none) r g b / alpha)', 'color(srgb 1 none 0 / none)'],
+    ['hsl(from hsl(none 40% 50%) h s l)', 'hsl(none 40% 50%)'],
+    ['hwb(from hwb(120 none 50%) h w b)', 'hwb(120 none 50%)'],
+    ['alpha(from rgb(0 255 0 / none) / alpha)', 'color(srgb 0 1 0 / none)'],
+    ['color(from color(display-p3 1 none 0 / none) display-p3 r g b / alpha)',
+      'color(display-p3 1 none 0 / none)'],
+    ['rgb(from rgb(255 none 0 / none) r calc(g + 255) b / calc(alpha + 0.25))',
+      'color(srgb 1 1 0 / 0.25)'],
+  ];
+  for (const [source, expected] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      if (actual !== expected) throw new Error(source + ': expected ' + expected + ', got ' + actual);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
