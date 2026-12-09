@@ -1,6 +1,109 @@
 use super::*;
 
 #[tokio::test]
+async fn audio_worklet_node_binds_parameters_and_clones_constructor_options() {
+    run_page_vm_async_test(async move {
+        let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
+            r#"
+            class Processor extends AudioWorkletProcessor {
+                static get parameterDescriptors() {
+                    return [{ name: "\ud800", defaultValue: 0.25, minValue: 0, maxValue: 1,
+                              automationRate: "k-rate" }];
+                }
+
+                constructor(options) {
+                    super();
+                    this.port.postMessage({
+                        options,
+                        sampleRate,
+                        frame: currentFrame,
+                        time: currentTime,
+                        quantum: renderQuantumSize
+                    });
+                }
+            }
+            registerProcessor("test\ud800", Processor);
+            "#,
+        )
+        .await;
+        let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
+        let mut page_vm = test_page_vm_with_document_url(document_url);
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                    (async function () {
+                        const context = new OfflineAudioContext(1, 128, 48000);
+                        const name = "test\ud800";
+                        await context.audioWorklet.addModule("/processor.js");
+                        try {
+                            new AudioWorkletNode(context, name, { processorOptions: { callback() {} } });
+                            throw new Error("Uncloneable options were accepted");
+                        } catch (error) {
+                            if (error.name !== "DataCloneError") throw error;
+                        }
+                        const options = {
+                            numberOfInputs: 2,
+                            numberOfOutputs: 2,
+                            outputChannelCount: new Set([1, 2]),
+                            channelCount: 1,
+                            channelCountMode: "explicit",
+                            channelInterpretation: "discrete",
+                            parameterData: { "\ud800": 4, unknown: 9 },
+                            processorOptions: { nested: { value: 5 } }
+                        };
+                        const node = new AudioWorkletNode(context, name, options);
+                        options.processorOptions.nested.value = 99;
+                        const parameters = node.parameters;
+                        const parameter = parameters.get("\ud800");
+                        if (!(parameters instanceof AudioParamMap) || !(parameter instanceof AudioParam) ||
+                            node.parameters !== parameters || parameters.size !== 1 ||
+                            Array.from(parameters.keys())[0] !== "\ud800" ||
+                            parameters.get("\ufffd") !== undefined || parameters.has("unknown") ||
+                            Reflect.set(node, "parameters", null) ||
+                            Reflect.set(node, "port", null) ||
+                            parameter.defaultValue !== 0.25 || parameter.value !== 1 ||
+                            parameter.automationRate !== "k-rate") {
+                            throw new Error("AudioParamMap was not initialized from the descriptor");
+                        }
+                        if (node.numberOfInputs !== 2 || node.numberOfOutputs !== 2 ||
+                            node.channelCount !== 1 || node.channelCountMode !== "explicit" ||
+                            node.channelInterpretation !== "discrete") {
+                            throw new Error("AudioNode channel options were not applied");
+                        }
+                        const { data } = await new Promise(resolve => { node.port.onmessage = resolve; });
+                        const received = data.options;
+                        if (received.outputChannelCount.join() !== "1,2" ||
+                            received.processorOptions.nested.value !== 5 ||
+                            received.parameterData["\ud800"] !== 4 ||
+                            data.sampleRate !== 48000 || data.frame !== 0 || data.time !== 0 ||
+                            data.quantum !== 128) {
+                            throw new Error("Processor constructor received incorrect options or clock");
+                        }
+                        node.port.close();
+                        globalThis.workletConstructionResult = "ok";
+                    })().catch(error => { globalThis.workletConstructionResult = String(error); })
+                    "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page_vm,
+                    "String(typeof globalThis.workletConstructionResult === 'string')",
+                    "AudioWorklet processor should receive its constructor options",
+                )
+                .await?;
+                page_vm.vm_mut().eval("globalThis.workletConstructionResult")
+            })
+            .await
+            .expect("AudioWorklet constructor test should run on owner lane");
+        request_rx.await.expect("worklet module request");
+        server.await.expect("worklet module server");
+        assert_eq!(result, "ok");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn audio_worklet_joined_add_module_resolves_after_top_level_throw() {
     run_page_vm_async_test(async move {
         let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(

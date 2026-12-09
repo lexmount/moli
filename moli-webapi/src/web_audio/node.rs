@@ -9,12 +9,13 @@ const CHANNEL_MODE: &str = "__moliAudioNodeChannelMode";
 const INTERPRETATION: &str = "__moliAudioNodeChannelInterpretation";
 
 #[derive(Default, webidl::WebIdlDictionary)]
-#[webidl(prefix = "AudioNodeOptions")]
+#[webidl(prefix = "AudioNodeOptions", snapshot)]
 pub struct AudioNodeOptions {
+    #[webidl(snapshot_default = v8::Integer::new_from_unsigned(scope, 2).into())]
     channel_count: Option<u32>,
-    #[webidl(converter = "enum")]
+    #[webidl(converter = "enum", snapshot_default = v8str(scope, "max").into())]
     channel_count_mode: Option<ChannelCountMode>,
-    #[webidl(converter = "enum")]
+    #[webidl(converter = "enum", snapshot_default = v8str(scope, "speakers").into())]
     channel_interpretation: Option<ChannelInterpretation>,
 }
 
@@ -109,15 +110,9 @@ pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::
         || web_api_interfaces::MediaElementAudioSourceNode::is_instance(scope, node);
     let destination = web_api_interfaces::AudioDestinationNode::is_instance(scope, node);
     let clamped = has_stereo_channel_limit(scope, node);
-    set_web_audio_number_slot(scope, node, INPUT_COUNT, if source { 0.0 } else { 1.0 });
     // The existing terminal destination backend has no output port. Capturing
     // its output, as proposed by Web Audio 1.1, needs a separate backend change.
-    set_web_audio_number_slot(
-        scope,
-        node,
-        OUTPUT_COUNT,
-        if destination { 0.0 } else { 1.0 },
-    );
+    set_port_counts(scope, node, u32::from(!source), u32::from(!destination));
     set_web_audio_number_slot(scope, node, CHANNEL_COUNT, 2.0);
     let mode = if destination {
         "explicit"
@@ -145,8 +140,7 @@ pub fn initialize_channel_layout<'s>(
         ChannelLayout::Merger(count) => (count, 1, 1, "speakers"),
         ChannelLayout::Splitter(count) => (1, count, count, "discrete"),
     };
-    set_web_audio_number_slot(scope, node, INPUT_COUNT, f64::from(inputs));
-    set_web_audio_number_slot(scope, node, OUTPUT_COUNT, f64::from(outputs));
+    set_port_counts(scope, node, inputs, outputs);
     set_web_audio_number_slot(scope, node, CHANNEL_COUNT, f64::from(channels));
     set_private_value(scope, node, CHANNEL_MODE, v8str(scope, "explicit").into());
     set_private_value(
@@ -155,6 +149,16 @@ pub fn initialize_channel_layout<'s>(
         INTERPRETATION,
         v8str(scope, interpretation).into(),
     );
+}
+
+pub fn set_port_counts<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    inputs: u32,
+    outputs: u32,
+) {
+    set_web_audio_number_slot(scope, node, INPUT_COUNT, f64::from(inputs));
+    set_web_audio_number_slot(scope, node, OUTPUT_COUNT, f64::from(outputs));
 }
 
 pub fn input_count<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) -> u32 {
@@ -331,7 +335,7 @@ fn set_channel_count<'s>(
         );
         return false;
     }
-    if value > 32 || (has_stereo_channel_limit(scope, node) && value > 2) {
+    if value > format::MAX_CHANNEL_COUNT || (has_stereo_channel_limit(scope, node) && value > 2) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
