@@ -575,9 +575,10 @@ pub(super) fn render_buffer_source<'s>(
             )
         });
     let mut samples = Vec::new();
+    let acquired = web_audio_array_slot(scope, node, ACQUIRED_BUFFER);
     if duration > 0.0
         && schedule.overlaps(frames)
-        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
+        && let Some(channels) = acquired
     {
         samples.reserve_exact(channels.length() as usize);
         for index in 0..channels.length() {
@@ -606,6 +607,7 @@ pub(super) fn render_buffer_source<'s>(
         samples,
         parameters,
         dsp::BufferSourceOptions {
+            has_buffer: acquired.is_some(),
             schedule,
             sample_rate,
             context_rate,

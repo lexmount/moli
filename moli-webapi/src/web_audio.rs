@@ -36,6 +36,7 @@ pub const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
 pub const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
 pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 pub const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
+pub const OFFLINE_AUDIO_CURRENT_TIME_SLOT: &str = "__moliOfflineAudioCurrentTime";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]

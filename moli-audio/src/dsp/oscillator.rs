@@ -23,7 +23,7 @@ pub struct Oscillator {
     start_offset: f64,
     first: usize,
     end: usize,
-    position: f64,
+    pub(super) position: f64,
 }
 
 impl Oscillator {

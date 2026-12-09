@@ -24,6 +24,7 @@ impl BufferSourceSchedule {
 
 pub struct BufferSourceOptions {
     pub schedule: BufferSourceSchedule,
+    pub has_buffer: bool,
     pub sample_rate: f64,
     pub context_rate: f64,
     pub offset: f64,
@@ -33,15 +34,21 @@ pub struct BufferSourceOptions {
 
 pub struct BufferSource {
     samples: Vec<Vec<f32>>,
+    has_buffer: bool,
     length: f64,
     pub(super) parameters: [Param; 2],
     rate_ratio: f64,
     schedule: BufferSourceSchedule,
     loop_points: Option<(f64, f64)>,
+    state: BufferSourceState,
+    step: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BufferSourceState {
     entered_loop: bool,
     position: f64,
     remaining: f64,
-    step: f64,
     finished_at: Option<usize>,
 }
 
@@ -64,20 +71,48 @@ impl BufferSource {
         });
         let remaining = to_frames(options.duration);
         let schedule = options.schedule;
-        let finished_at = (length == 0.0 || remaining == 0.0 || schedule.stop <= schedule.first)
+        let finished_at = ((length == 0.0 && options.has_buffer)
+            || remaining == 0.0
+            || schedule.stop <= schedule.first)
             .then_some(schedule.first.min(schedule.stop));
         Self {
             samples,
+            has_buffer: options.has_buffer,
             length,
             parameters,
             rate_ratio: options.sample_rate / options.context_rate,
             schedule,
             loop_points,
-            entered_loop: false,
-            position: to_frames(options.offset).min(length),
-            remaining,
+            state: BufferSourceState {
+                entered_loop: false,
+                position: to_frames(options.offset).min(length),
+                remaining,
+                finished_at,
+            },
             step: 0.0,
-            finished_at,
+        }
+    }
+
+    pub(super) fn save_state(&self, end: usize) -> Option<BufferSourceState> {
+        (self.schedule.first < end || self.state.finished_at.is_some_and(|frame| frame < end)).then(
+            || BufferSourceState {
+                finished_at: self.ended_at(end),
+                ..self.state
+            },
+        )
+    }
+
+    pub(super) fn restore_state(&mut self, state: BufferSourceState) {
+        self.state = BufferSourceState {
+            finished_at: state.finished_at.or(self.state.finished_at),
+            ..state
+        };
+    }
+
+    pub(super) fn finish_without_buffer(&mut self, frame: usize) {
+        if !self.has_buffer {
+            self.state.finished_at =
+                Some(self.state.finished_at.map_or(frame, |end| end.min(frame)));
         }
     }
 
@@ -90,7 +125,7 @@ impl BufferSource {
     }
 
     pub(super) fn generates_signal(&self) -> bool {
-        self.finished_at.is_none()
+        self.state.finished_at.is_none()
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 2] {
@@ -98,7 +133,7 @@ impl BufferSource {
     }
 
     pub(super) fn ended_at(&self, frames: usize) -> Option<usize> {
-        let end = self.finished_at.unwrap_or(self.schedule.stop);
+        let end = self.state.finished_at.unwrap_or(self.schedule.stop);
         (end <= frames).then_some(end)
     }
 
@@ -106,7 +141,10 @@ impl BufferSource {
         let [playback_rate, detune] = &mut self.parameters;
         playback_rate.begin_quantum(start);
         detune.begin_quantum(start);
-        if self.finished_at.is_some() || self.schedule.first >= end || self.schedule.stop <= start {
+        if self.state.finished_at.is_some()
+            || self.schedule.first >= end
+            || self.schedule.stop <= start
+        {
             return false;
         }
         let rate = f64::from(playback_rate.computed_value());
@@ -118,32 +156,32 @@ impl BufferSource {
         };
         if start <= self.schedule.first {
             if let Some((loop_start, loop_end)) = self.loop_points {
-                if self.step >= 0.0 && self.position >= loop_end {
-                    self.position = loop_start;
+                if self.step >= 0.0 && self.state.position >= loop_end {
+                    self.state.position = loop_start;
                 } else if self.step < 0.0 {
-                    self.position = self.position.max(loop_start);
+                    self.state.position = self.state.position.max(loop_start);
                 }
             }
             // Advance from the requested start time to the first output sample.
             self.advance(self.schedule.start_delay * self.step);
         }
         if !self.can_play() {
-            self.finished_at = Some(start.max(self.schedule.first));
+            self.state.finished_at = Some(start.max(self.schedule.first));
             return false;
         }
         true
     }
 
     pub(super) fn render(&mut self, start: usize, length: usize, output: &mut [impl AsMut<[f32]>]) {
-        if self.finished_at.is_some() {
+        if self.state.finished_at.is_some() {
             return;
         }
         for frame in start.max(self.schedule.first)..(start + length).min(self.schedule.stop) {
-            if self.position < self.length {
-                let index = self.position as usize;
-                let fraction = self.position - index as f64;
+            if self.state.position < self.length {
+                let index = self.state.position as usize;
+                let fraction = self.state.position - index as f64;
                 let next = if fraction == 0.0 {
-                    self.position
+                    self.state.position
                 } else {
                     self.wrap_loop((index + 1) as f64)
                 };
@@ -158,33 +196,34 @@ impl BufferSource {
             }
             self.advance(self.step);
             if !self.can_play() {
-                self.finished_at = Some(frame + 1);
+                self.state.finished_at = Some(frame + 1);
                 break;
             }
         }
     }
 
     fn can_play(&self) -> bool {
-        self.remaining > 0.0
-            && self.position >= 0.0
-            && (self.position < self.length || (self.position == self.length && self.step < 0.0))
+        self.state.remaining > 0.0
+            && self.state.position >= 0.0
+            && (self.state.position < self.length
+                || (self.state.position == self.length && self.step < 0.0))
     }
 
     fn advance(&mut self, movement: f64) {
-        let previous = self.position;
-        self.position += movement;
-        self.remaining -= movement.abs();
+        let previous = self.state.position;
+        self.state.position += movement;
+        self.state.remaining -= movement.abs();
         if let Some((start, end)) = self.loop_points {
             // Enter from the prefix when playing forward or the suffix when
             // playing backward. A step may cross the whole loop at once.
-            self.entered_loop |= (previous < end && self.position >= start)
-                || (previous >= start && self.position < end);
-            self.position = self.wrap_loop(self.position);
+            self.state.entered_loop |= (previous < end && self.state.position >= start)
+                || (previous >= start && self.state.position < end);
+            self.state.position = self.wrap_loop(self.state.position);
         }
     }
 
     fn wrap_loop(&self, position: f64) -> f64 {
-        if self.entered_loop
+        if self.state.entered_loop
             && let Some((start, end)) = self.loop_points
             && (position < start || position >= end)
         {
@@ -237,6 +276,7 @@ mod tests {
                 vec![samples],
                 [Param::constant(1.0, true), Param::constant(0.0, true)],
                 BufferSourceOptions {
+                    has_buffer: true,
                     schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
                     sample_rate: 4000.0,
                     context_rate: 8000.0,

@@ -1,8 +1,9 @@
+use super::buffer_source::BufferSourceState;
 use super::{
     BufferSource, Compressor, ConstantSource, Delay, MAX_FFT_SIZE, Oscillator, Param, Waveform,
     oscillator::WaveTables,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 const BLOCK: usize = 128;
@@ -50,11 +51,13 @@ impl Processor {
         matches!(self, Self::ChannelMerger(_) | Self::Gain(_))
     }
 
-    fn generates_signal(&self) -> bool {
+    fn generates_signal(&self, frame: usize, active_until: usize) -> bool {
         match self {
             Self::Oscillator(_) | Self::ConstantSource(_) => true,
             Self::BufferSource(source) => source.generates_signal(),
             Self::WaveShaper(shaper) => shaper.generates_signal(),
+            Self::Compressor(_) => active_until > frame,
+            Self::Delay(delay) => delay.has_tail(frame),
             _ => false,
         }
     }
@@ -202,6 +205,7 @@ impl Node {
             Processor::ChannelMerger(ports) => Outputs::Bus(*ports),
             Processor::ChannelSplitter => Outputs::MonoPorts(input),
             Processor::Compressor(_) | Processor::StereoPanner(_) => Outputs::Bus(2),
+            Processor::Delay(delay) => Outputs::Bus(input.max(delay.history_width())),
             _ => Outputs::Bus(input),
         };
         ChannelWidths { input, output }
@@ -233,345 +237,545 @@ struct Prepared {
     silent_input_widths: Vec<usize>,
     feedback_channels: usize,
     block_size: usize,
+    work: usize,
 }
 
 pub fn render(
-    mut nodes: Vec<Node>,
+    nodes: Vec<Node>,
     destination: usize,
     frames: RenderFrames,
     rate: f64,
 ) -> Result<Rendered, RenderError> {
-    let plan = GraphPlan::new(&nodes)?;
-    let output_samples = frames
-        .output
-        .saturating_mul(nodes[destination].channels.count);
-    let mut wave_tables = WaveTables::new(rate);
-    let Prepared {
-        active,
-        mut widths,
-        silent_input_widths,
-        feedback_channels,
-        block_size,
-    } = prepare(
-        &mut nodes,
-        &plan,
-        output_samples,
-        &frames,
-        rate,
-        &wave_tables,
-    )?;
-    let byte_length = frames.output * SAMPLE_BYTES;
-    let output_channel_count = widths[destination].output.channel_count();
-    let mut channels = Vec::with_capacity(output_channel_count);
-    for _ in 0..output_channel_count {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(byte_length)
-            .map_err(|_| RenderError::Capacity)?;
-        bytes.resize(byte_length, 0);
-        channels.push(bytes);
-    }
-    let order: Vec<_> = plan.order.into_iter().filter(|&id| active[id]).collect();
-    let feedback: Vec<_> = order
-        .iter()
-        .copied()
-        .filter(|&id| plan.feedback[id])
-        .collect();
-    let track_activity = nodes.iter().any(|node| {
-        node.processor.outputs_mono_when_inactive() || matches!(node.processor, Processor::Delay(_))
-    });
-    let dynamic_channels = track_activity || nodes.iter().any(|node| {
-        matches!(&node.processor, Processor::BufferSource(source) if source.channel_count() > 1)
-    });
-    let mut active_until = vec![0; nodes.len()];
-    let compressor_delay = Compressor::delay_frames(rate);
-    let mut buffers: Vec<Vec<Block>> = active
-        .iter()
-        .zip(&widths)
-        .map(|(&active, width)| {
-            let channels = if active {
-                width.output.channel_count()
-            } else {
-                0
-            };
-            (0..channels).map(|_| vec![0.0; block_size]).collect()
-        })
-        .collect();
-    let mut feedback_input: Vec<_> = (0..feedback_channels)
-        .map(|_| vec![0.0; block_size])
-        .collect();
-    let mut mono = if order
-        .iter()
-        .any(|&id| matches!(nodes[id].processor, Processor::Analyser))
-    {
-        vec![0.0; block_size]
-    } else {
-        Vec::new()
-    };
-    let history_length = frames.processing.min(MAX_FFT_SIZE);
-    let history_start = frames.processing - history_length;
-    let mut history: Vec<_> = nodes
-        .iter()
-        .zip(&active)
-        .map(|(node, &active)| {
-            if active && matches!(node.processor, Processor::Analyser) {
-                vec![0.0; history_length]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
+    let end = frames.processing;
+    let mut renderer = RenderSession::new(frames, rate);
+    let observations = renderer.render_until(nodes, destination, end, &[])?;
+    Ok(Rendered {
+        channels: renderer.channels,
+        observations,
+    })
+}
 
-    let mut start = 0;
-    while start < frames.processing && !order.is_empty() {
-        let quantum = frames.quantum;
-        let quantum_offset = start % quantum;
-        let block_length = block_size.min(quantum - quantum_offset);
-        let end = start + block_length;
-        for &id in &order {
-            let node = &mut nodes[id];
-            let merger = matches!(node.processor, Processor::ChannelMerger(_));
-            let silence_when_inactive = node.processor.outputs_mono_when_inactive();
-            for param in node.processor.parameters_mut() {
-                let count = param.modulation_frames(block_length, quantum_offset);
-                if param.inputs.is_empty() || count == 0 {
-                    continue;
-                }
-                let (inputs, mono) = param.modulation_buffer(start, count);
-                mono.fill(0.0);
-                for input in inputs {
-                    let channels = widths[input.source].output.port(input.output);
-                    mix(
-                        &buffers[input.source][channels],
-                        std::slice::from_mut(mono),
-                        count,
-                        true,
-                    );
-                }
-            }
-            if plan.feedback[id] {
-                let Processor::Delay(delay) = &mut node.processor else {
-                    unreachable!("Only delays break feedback cycles");
-                };
-                let (channels, playing) =
-                    delay.read(start, &mut buffers[id], rate, node.channels.speakers);
-                widths[id].output = Outputs::Bus(channels);
-                active_until[id] = if playing { end } else { start };
+enum NodeState {
+    Oscillator(f64),
+    BufferSource(BufferSourceState),
+    Compressor {
+        processor: Box<Compressor>,
+        end: usize,
+        active_until: usize,
+    },
+    Delay(Box<Delay>),
+    Analyser {
+        end: usize,
+        samples: Vec<f32>,
+    },
+}
+
+impl NodeState {
+    fn retained_samples(&self, rate: f64) -> usize {
+        match self {
+            Self::Compressor { .. } => 2 * Compressor::delay_frames(rate),
+            Self::Delay(delay) => delay.retained_samples(),
+            Self::Analyser { samples, .. } => samples.len(),
+            _ => 0,
+        }
+    }
+}
+
+pub struct RenderSession {
+    frames: RenderFrames,
+    rate: f64,
+    frame: usize,
+    channels: Vec<Vec<u8>>,
+    states: HashMap<u32, NodeState>,
+    remaining_work: usize,
+}
+
+impl RenderSession {
+    pub fn new(frames: RenderFrames, rate: f64) -> Self {
+        Self {
+            frames,
+            rate,
+            frame: 0,
+            channels: Vec::new(),
+            states: HashMap::new(),
+            remaining_work: MAX_SAMPLE_OPERATIONS,
+        }
+    }
+
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    pub fn take_channels(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.channels)
+    }
+
+    pub fn render_until(
+        &mut self,
+        mut nodes: Vec<Node>,
+        destination: usize,
+        end: usize,
+        node_ids: &[u32],
+    ) -> Result<Vec<(usize, Observation)>, RenderError> {
+        let start = self.frame;
+        assert!(
+            start <= end
+                && end <= self.frames.processing
+                && end.is_multiple_of(self.frames.quantum)
+        );
+        assert!(
+            node_ids.len() == nodes.len()
+                || (start == 0 && end == self.frames.processing && node_ids.is_empty())
+        );
+        let mut active_until = vec![0; nodes.len()];
+        let mut prior_history = HashMap::new();
+        for (index, &id) in node_ids.iter().enumerate() {
+            let Some(state) = self.states.remove(&id) else {
                 continue;
-            }
-            let input_active = track_activity && node.input_is_active(&active_until, start);
-            if quantum_offset == 0 {
-                let quantum_end = start + quantum;
-                let processing = match &mut node.processor {
-                    Processor::BufferSource(source) => {
-                        let playing = source.begin_quantum(start, quantum_end);
-                        widths[id].output =
-                            Outputs::Bus(if playing { source.channel_count() } else { 1 });
-                        playing
-                    }
-                    Processor::Oscillator(oscillator) => {
-                        oscillator.begin_quantum(start);
-                        oscillator.is_playing(start, quantum_end)
-                    }
-                    Processor::ConstantSource(source) => {
-                        source.begin_quantum(start);
-                        source.is_playing(start, quantum_end)
-                    }
-                    Processor::Compressor(compressor) => {
-                        compressor.begin_quantum(start);
-                        if input_active {
-                            active_until[id] = quantum_end.saturating_add(compressor_delay);
-                        }
-                        active_until[id] > start
-                    }
-                    Processor::Gain(param) | Processor::StereoPanner(param) => {
-                        param.begin_quantum(start);
-                        input_active
-                    }
-                    Processor::WaveShaper(shaper) => shaper.generates_signal() || input_active,
-                    _ => input_active,
-                };
-                if track_activity && processing {
-                    active_until[id] = active_until[id].max(quantum_end);
+            };
+            match (&mut nodes[index].processor, state) {
+                (Processor::Oscillator(oscillator), NodeState::Oscillator(position)) => {
+                    oscillator.position = position;
                 }
-                if dynamic_channels && !matches!(node.processor, Processor::BufferSource(_)) {
-                    let input_width = node.connected_width(&widths).max(silent_input_widths[id]);
-                    widths[id] = node.channel_widths(input_width);
-                    if silence_when_inactive && !processing {
-                        widths[id].output = Outputs::Bus(1);
-                    }
+                (Processor::BufferSource(source), NodeState::BufferSource(state)) => {
+                    source.restore_state(state);
                 }
-            }
-            let input_width = widths[id].input;
-            let output_width = widths[id].output.channel_count();
-            for channel in &mut buffers[id][..output_width] {
-                channel[..block_length].fill(0.0);
-            }
-            if silence_when_inactive && active_until[id] <= start {
-                continue;
-            }
-            for connection in &node.inputs {
-                let [source, target] = buffers
-                    .get_disjoint_mut([connection.source, id])
-                    .expect("active nodes must form a directed acyclic graph");
-                let source_channels = widths[connection.source].output.port(connection.output);
-                let target_channels = if merger {
-                    connection.input..connection.input + 1
-                } else {
-                    0..input_width
-                };
-                mix(
-                    &source[source_channels],
-                    &mut target[target_channels],
-                    block_length,
-                    node.channels.speakers,
-                );
-            }
-            if let Processor::Delay(delay) = &mut node.processor {
-                delay.write(start, &buffers[id][..input_width], input_active);
-                let (channels, playing) =
-                    delay.read(start, &mut buffers[id], rate, node.channels.speakers);
-                widths[id].output = Outputs::Bus(channels);
-                active_until[id] = if playing { end } else { start };
-                continue;
-            }
-            let buffer = &mut buffers[id][..output_width];
-            match &mut node.processor {
-                Processor::Oscillator(oscillator) => {
-                    oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
+                (
+                    Processor::Compressor(compressor),
+                    NodeState::Compressor {
+                        processor: mut previous,
+                        end,
+                        active_until: until,
+                    },
+                ) if end == start => {
+                    std::mem::swap(&mut previous.parameters, &mut compressor.parameters);
+                    *compressor = previous;
+                    active_until[index] = until;
                 }
-                Processor::ConstantSource(source) => {
-                    source.render(start, &mut buffer[0][..block_length]);
+                (Processor::Delay(delay), NodeState::Delay(mut previous)) => {
+                    std::mem::swap(&mut previous.time, &mut delay.time);
+                    *delay = previous;
                 }
-                Processor::BufferSource(source) => source.render(start, block_length, buffer),
-                Processor::Compressor(compressor) => {
-                    if let (1, [left, right]) = (input_width, &mut *buffer) {
-                        right[..block_length].copy_from_slice(&left[..block_length]);
-                    }
-                    compressor.render(block_length, buffer, rate);
+                (Processor::Analyser, NodeState::Analyser { end, samples }) => {
+                    prior_history.insert(index, (end, samples));
                 }
-                Processor::WaveShaper(shaper) => {
-                    shaper.render(block_length, input_width, buffer);
-                }
-                Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
-                Processor::StereoPanner(pan) => {
-                    apply_stereo_pan(pan, start, end, input_width, buffer)
-                }
-                Processor::Analyser if end > history_start => {
-                    mono.fill(0.0);
-                    mix(buffer, std::slice::from_mut(&mut mono), block_length, true);
-                    let first = history_start.max(start);
-                    history[id][first - history_start..end - history_start]
-                        .copy_from_slice(&mono[first - start..block_length]);
-                }
-                Processor::Destination if start < frames.output => {
-                    let output_end = end.min(frames.output);
-                    for (output, samples) in channels.iter_mut().zip(buffer) {
-                        let (output, _) = output[start * SAMPLE_BYTES..output_end * SAMPLE_BYTES]
-                            .as_chunks_mut::<SAMPLE_BYTES>();
-                        for (bytes, sample) in output.iter_mut().zip(samples) {
-                            *bytes = sample.to_ne_bytes();
-                        }
-                    }
-                }
-                Processor::Iir(filter) => filter.render(block_length, buffer),
                 _ => {}
             }
         }
-        // A feedback delay reads the preceding quanta before the graph renders,
-        // then receives its inputs once all outputs for this quantum are available.
-        for &id in &feedback {
-            let node = &mut nodes[id];
-            let width = node.connected_width(&widths).max(silent_input_widths[id]);
-            let input = &mut feedback_input[..node.channel_widths(width).input];
-            let input_active = node.input_is_active(&active_until, start);
-            for channel in &mut *input {
-                channel.fill(0.0);
+        for node in &mut nodes {
+            if let Processor::BufferSource(source) = &mut node.processor {
+                source.finish_without_buffer(start);
             }
-            for connection in &node.inputs {
-                let channels = widths[connection.source].output.port(connection.output);
-                mix(
-                    &buffers[connection.source][channels],
-                    input,
-                    quantum,
-                    node.channels.speakers,
-                );
-            }
-            let Processor::Delay(delay) = &mut node.processor else {
-                unreachable!("Only delays break feedback cycles");
-            };
-            delay.write(start, input, input_active);
         }
-        start = end;
-    }
+        let signals: Vec<_> = nodes
+            .iter()
+            .zip(&active_until)
+            .map(|(node, &until)| node.processor.generates_signal(start, until))
+            .collect();
+        let plan = GraphPlan::new(&nodes, &signals)?;
+        let output_samples = self
+            .frames
+            .output
+            .saturating_mul(nodes[destination].channels.count);
+        let retained_samples = self
+            .states
+            .values()
+            .fold(output_samples, |sum, state| {
+                sum.saturating_add(state.retained_samples(self.rate))
+            })
+            .saturating_add(
+                prior_history
+                    .values()
+                    .map(|(_, samples)| samples.len())
+                    .sum::<usize>(),
+            );
+        let progress = Progress {
+            range: start..end,
+            retained_samples,
+            remaining_work: self.remaining_work,
+            signals: &signals,
+        };
+        let mut wave_tables = WaveTables::new(self.rate);
+        let frames = &self.frames;
+        let rate = self.rate;
+        let Prepared {
+            active,
+            mut widths,
+            silent_input_widths,
+            feedback_channels,
+            block_size,
+            work,
+        } = prepare(&mut nodes, &plan, &progress, frames, rate, &wave_tables)?;
+        if self.channels.is_empty() {
+            let byte_length = frames.output * SAMPLE_BYTES;
+            let output_channel_count = widths[destination].output.channel_count();
+            let mut channels = Vec::with_capacity(output_channel_count);
+            for _ in 0..output_channel_count {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(byte_length)
+                    .map_err(|_| RenderError::Capacity)?;
+                bytes.resize(byte_length, 0);
+                channels.push(bytes);
+            }
+            self.channels = channels;
+        }
+        let channels = &mut self.channels;
+        let order: Vec<_> = plan.order.into_iter().filter(|&id| active[id]).collect();
+        let feedback: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|&id| plan.feedback[id])
+            .collect();
+        let track_activity = nodes.iter().any(|node| {
+            node.processor.outputs_mono_when_inactive()
+                || matches!(
+                    node.processor,
+                    Processor::Delay(_) | Processor::Compressor(_)
+                )
+        });
+        let dynamic_channels = track_activity || nodes.iter().any(|node| {
+        matches!(&node.processor, Processor::BufferSource(source) if source.channel_count() > 1)
+    });
+        let compressor_delay = Compressor::delay_frames(rate);
+        let mut buffers: Vec<Vec<Block>> = active
+            .iter()
+            .zip(&widths)
+            .map(|(&active, width)| {
+                let channels = if active {
+                    width.output.channel_count()
+                } else {
+                    0
+                };
+                (0..channels).map(|_| vec![0.0; block_size]).collect()
+            })
+            .collect();
+        let mut feedback_input: Vec<_> = (0..feedback_channels)
+            .map(|_| vec![0.0; block_size])
+            .collect();
+        let mut mono = if order
+            .iter()
+            .any(|&id| matches!(nodes[id].processor, Processor::Analyser))
+        {
+            vec![0.0; block_size]
+        } else {
+            Vec::new()
+        };
+        let history_length = end.min(MAX_FFT_SIZE);
+        let history_start = end - history_length;
+        let mut history: Vec<_> = nodes
+            .iter()
+            .enumerate()
+            .map(|(id, node)| {
+                let previous = prior_history.remove(&id);
+                if matches!(node.processor, Processor::Analyser)
+                    && (active[id] || previous.is_some())
+                {
+                    let mut samples = vec![0.0; history_length];
+                    if let Some((previous_end, previous)) = previous {
+                        let previous_start = previous_end - previous.len();
+                        let first = history_start.max(previous_start);
+                        if first < previous_end {
+                            samples[first - history_start..previous_end - history_start]
+                                .copy_from_slice(&previous[first - previous_start..]);
+                        }
+                    }
+                    samples
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
 
-    let observations = nodes
-        .into_iter()
-        .zip(history)
-        .enumerate()
-        .filter_map(|(id, (node, samples))| match node.processor {
-            Processor::Analyser if !samples.is_empty() => {
-                Some((id, Observation::Waveform(samples)))
+        let mut start = start;
+        while start < end && !order.is_empty() {
+            let quantum = frames.quantum;
+            let quantum_offset = start % quantum;
+            let block_length = block_size.min(quantum - quantum_offset);
+            let end = start + block_length;
+            for &id in &order {
+                let node = &mut nodes[id];
+                let merger = matches!(node.processor, Processor::ChannelMerger(_));
+                let silence_when_inactive = node.processor.outputs_mono_when_inactive();
+                for param in node.processor.parameters_mut() {
+                    let count = param.modulation_frames(block_length, quantum_offset);
+                    if param.inputs.is_empty() || count == 0 {
+                        continue;
+                    }
+                    let (inputs, mono) = param.modulation_buffer(start, count);
+                    mono.fill(0.0);
+                    for input in inputs {
+                        let channels = widths[input.source].output.port(input.output);
+                        mix(
+                            &buffers[input.source][channels],
+                            std::slice::from_mut(mono),
+                            count,
+                            true,
+                        );
+                    }
+                }
+                if plan.feedback[id] {
+                    let Processor::Delay(delay) = &mut node.processor else {
+                        unreachable!("Only delays break feedback cycles");
+                    };
+                    let (channels, playing) =
+                        delay.read(start, &mut buffers[id], rate, node.channels.speakers);
+                    widths[id].output = Outputs::Bus(channels);
+                    active_until[id] = if playing { end } else { start };
+                    continue;
+                }
+                let input_active = track_activity && node.input_is_active(&active_until, start);
+                if quantum_offset == 0 {
+                    let quantum_end = start + quantum;
+                    let processing = match &mut node.processor {
+                        Processor::BufferSource(source) => {
+                            let playing = source.begin_quantum(start, quantum_end);
+                            widths[id].output =
+                                Outputs::Bus(if playing { source.channel_count() } else { 1 });
+                            playing
+                        }
+                        Processor::Oscillator(oscillator) => {
+                            oscillator.begin_quantum(start);
+                            oscillator.is_playing(start, quantum_end)
+                        }
+                        Processor::ConstantSource(source) => {
+                            source.begin_quantum(start);
+                            source.is_playing(start, quantum_end)
+                        }
+                        Processor::Compressor(compressor) => {
+                            compressor.begin_quantum(start);
+                            if input_active {
+                                active_until[id] = quantum_end.saturating_add(compressor_delay);
+                            }
+                            active_until[id] > start
+                        }
+                        Processor::Gain(param) | Processor::StereoPanner(param) => {
+                            param.begin_quantum(start);
+                            input_active
+                        }
+                        Processor::WaveShaper(shaper) => shaper.generates_signal() || input_active,
+                        _ => input_active,
+                    };
+                    if track_activity && processing {
+                        active_until[id] = active_until[id].max(quantum_end);
+                    }
+                    if dynamic_channels && !matches!(node.processor, Processor::BufferSource(_)) {
+                        let input_width =
+                            node.connected_width(&widths).max(silent_input_widths[id]);
+                        widths[id] = node.channel_widths(input_width);
+                        if silence_when_inactive && !processing {
+                            widths[id].output = Outputs::Bus(1);
+                        }
+                    }
+                }
+                let input_width = widths[id].input;
+                let output_width = widths[id].output.channel_count();
+                for channel in &mut buffers[id][..output_width] {
+                    channel[..block_length].fill(0.0);
+                }
+                if silence_when_inactive && active_until[id] <= start {
+                    continue;
+                }
+                for connection in &node.inputs {
+                    let [source, target] = buffers
+                        .get_disjoint_mut([connection.source, id])
+                        .expect("active nodes must form a directed acyclic graph");
+                    let source_channels = widths[connection.source].output.port(connection.output);
+                    let target_channels = if merger {
+                        connection.input..connection.input + 1
+                    } else {
+                        0..input_width
+                    };
+                    mix(
+                        &source[source_channels],
+                        &mut target[target_channels],
+                        block_length,
+                        node.channels.speakers,
+                    );
+                }
+                if let Processor::Delay(delay) = &mut node.processor {
+                    delay.write(start, &buffers[id][..input_width], input_active);
+                    let (channels, playing) =
+                        delay.read(start, &mut buffers[id], rate, node.channels.speakers);
+                    widths[id].output = Outputs::Bus(channels);
+                    active_until[id] = if playing { end } else { start };
+                    continue;
+                }
+                let buffer = &mut buffers[id][..output_width];
+                match &mut node.processor {
+                    Processor::Oscillator(oscillator) => {
+                        oscillator.render(start, &mut buffer[0][..block_length], &mut wave_tables);
+                    }
+                    Processor::ConstantSource(source) => {
+                        source.render(start, &mut buffer[0][..block_length]);
+                    }
+                    Processor::BufferSource(source) => source.render(start, block_length, buffer),
+                    Processor::Compressor(compressor) => {
+                        if let (1, [left, right]) = (input_width, &mut *buffer) {
+                            right[..block_length].copy_from_slice(&left[..block_length]);
+                        }
+                        compressor.render(block_length, buffer, rate);
+                    }
+                    Processor::WaveShaper(shaper) => {
+                        shaper.render(block_length, input_width, buffer);
+                    }
+                    Processor::Iir(filter) => filter.render(block_length, buffer),
+                    Processor::Gain(gain) => apply_gain(gain, start, end, buffer),
+                    Processor::StereoPanner(pan) => {
+                        apply_stereo_pan(pan, start, end, input_width, buffer)
+                    }
+                    Processor::Analyser if end > history_start => {
+                        mono.fill(0.0);
+                        mix(buffer, std::slice::from_mut(&mut mono), block_length, true);
+                        let first = history_start.max(start);
+                        history[id][first - history_start..end - history_start]
+                            .copy_from_slice(&mono[first - start..block_length]);
+                    }
+                    Processor::Destination if start < frames.output => {
+                        let output_end = end.min(frames.output);
+                        for (output, samples) in channels.iter_mut().zip(buffer) {
+                            let (output, _) = output
+                                [start * SAMPLE_BYTES..output_end * SAMPLE_BYTES]
+                                .as_chunks_mut::<SAMPLE_BYTES>();
+                            for (bytes, sample) in output.iter_mut().zip(samples) {
+                                *bytes = sample.to_ne_bytes();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
-            Processor::Oscillator(oscillator) if active[id] => Some((
-                id,
-                Observation::OscillatorParameters(oscillator.parameter_values()),
-            )),
-            Processor::ConstantSource(source) if active[id] => {
-                Some((id, Observation::ConstantSourceOffset(source.offset())))
+            // A feedback delay reads the preceding quanta before the graph renders,
+            // then receives its inputs once all outputs for this quantum are available.
+            for &id in &feedback {
+                let node = &mut nodes[id];
+                let width = node.connected_width(&widths).max(silent_input_widths[id]);
+                let input = &mut feedback_input[..node.channel_widths(width).input];
+                let input_active = node.input_is_active(&active_until, start);
+                for channel in &mut *input {
+                    channel.fill(0.0);
+                }
+                for connection in &node.inputs {
+                    let channels = widths[connection.source].output.port(connection.output);
+                    mix(
+                        &buffers[connection.source][channels],
+                        input,
+                        quantum,
+                        node.channels.speakers,
+                    );
+                }
+                let Processor::Delay(delay) = &mut node.processor else {
+                    unreachable!("Only delays break feedback cycles");
+                };
+                delay.write(start, input, input_active);
             }
-            Processor::BufferSource(source) => Some((
-                id,
-                Observation::BufferSource {
+            start = end;
+        }
+
+        let last_quantum = end.saturating_sub(frames.quantum);
+        let mut observations = Vec::new();
+        for (id, (node, samples)) in nodes.iter_mut().zip(&mut history).enumerate() {
+            let observation = match &mut node.processor {
+                Processor::Analyser if !samples.is_empty() => {
+                    let waveform = if end < frames.processing {
+                        samples.clone()
+                    } else {
+                        std::mem::take(samples)
+                    };
+                    Some(Observation::Waveform(waveform))
+                }
+                Processor::Oscillator(oscillator) if active[id] => Some(
+                    Observation::OscillatorParameters(oscillator.parameter_values()),
+                ),
+                Processor::ConstantSource(source) if active[id] => {
+                    Some(Observation::ConstantSourceOffset(source.offset()))
+                }
+                Processor::BufferSource(source) => Some(Observation::BufferSource {
                     parameters: active[id].then(|| source.parameter_values()),
-                    ended_at: source.ended_at(frames.processing),
-                },
-            )),
-            Processor::Gain(mut gain) => {
-                if !active[id] {
-                    gain.begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                    ended_at: source.ended_at(end),
+                }),
+                Processor::Gain(gain) => {
+                    if !active[id] && end != self.frame {
+                        gain.begin_quantum(last_quantum);
+                    }
+                    Some(Observation::Gain(gain.current_value()))
                 }
-                Some((id, Observation::Gain(gain.current_value())))
-            }
-            Processor::Delay(mut delay) => {
-                if !active[id] {
-                    delay
-                        .time
-                        .begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                Processor::Delay(delay) => {
+                    if !active[id] && end != self.frame {
+                        delay.time.begin_quantum(last_quantum);
+                    }
+                    Some(Observation::DelayTime(delay.time.current_value()))
                 }
-                Some((id, Observation::DelayTime(delay.time.current_value())))
-            }
-            Processor::StereoPanner(mut pan) => {
-                if !active[id] {
-                    pan.begin_quantum(frames.processing.saturating_sub(frames.quantum));
+                Processor::StereoPanner(pan) => {
+                    if !active[id] && end != self.frame {
+                        pan.begin_quantum(last_quantum);
+                    }
+                    Some(Observation::StereoPan(pan.current_value()))
                 }
-                Some((id, Observation::StereoPan(pan.current_value())))
-            }
-            Processor::Compressor(compressor) if active[id] => Some((
-                id,
-                Observation::Compressor {
+                Processor::Compressor(compressor) if active[id] => Some(Observation::Compressor {
                     reduction: compressor.reduction(),
                     parameters: compressor.parameter_values(),
-                },
-            )),
-            _ => None,
-        })
-        .collect();
-    Ok(Rendered {
-        channels,
-        observations,
-    })
+                }),
+                _ => None,
+            };
+            if let Some(observation) = observation {
+                observations.push((id, observation));
+            }
+        }
+
+        self.frame = end;
+        self.remaining_work -= work;
+        if end == frames.processing {
+            self.states.clear();
+            return Ok(observations);
+        }
+        for (index, ((node, samples), &id)) in
+            nodes.into_iter().zip(history).zip(node_ids).enumerate()
+        {
+            let state = match node.processor {
+                Processor::Oscillator(oscillator) => {
+                    Some(NodeState::Oscillator(oscillator.position))
+                }
+                Processor::BufferSource(source) => {
+                    source.save_state(end).map(NodeState::BufferSource)
+                }
+                Processor::Compressor(compressor) if active[index] => Some(NodeState::Compressor {
+                    processor: compressor,
+                    end,
+                    active_until: active_until[index],
+                }),
+                Processor::Delay(delay) if delay.history_width() != 0 => {
+                    Some(NodeState::Delay(delay))
+                }
+                Processor::Analyser if !samples.is_empty() => {
+                    Some(NodeState::Analyser { end, samples })
+                }
+                _ => None,
+            };
+            if let Some(state) = state {
+                self.states.insert(id, state);
+            }
+        }
+        Ok(observations)
+    }
+}
+
+struct Progress<'a> {
+    range: Range<usize>,
+    retained_samples: usize,
+    remaining_work: usize,
+    signals: &'a [bool],
 }
 
 fn prepare(
     nodes: &mut [Node],
     plan: &GraphPlan,
-    output_samples: usize,
+    progress: &Progress<'_>,
     frames: &RenderFrames,
     rate: f64,
     wave_tables: &WaveTables,
 ) -> Result<Prepared, RenderError> {
-    let (active, widths) = prepare_channels(nodes, plan);
+    let (active, widths) = prepare_channels(nodes, plan, progress.signals);
     // Delays negotiate their output width across all samples of a quantum.
     // Other graphs can keep using bounded blocks for large render-size hints.
     let block_size = if nodes
@@ -585,7 +789,7 @@ fn prepare(
     };
     let mut silent_input_widths = vec![1; nodes.len()];
     let mut waveforms = [false; Waveform::COUNT];
-    let mut storage_samples = output_samples;
+    let mut storage_samples = progress.retained_samples;
     let mut work_per_frame = 0usize;
     let mut modulation_operations = 0usize;
     let mut feedback_channels = 0usize;
@@ -606,6 +810,9 @@ fn prepare(
             active[connection.source]
         });
         if !active[id] {
+            if let Processor::Delay(delay) = &node.processor {
+                storage_samples = storage_samples.saturating_add(delay.retained_samples());
+            }
             continue;
         }
         let output = output.channel_count();
@@ -613,7 +820,7 @@ fn prepare(
         let retained = match &node.processor {
             Processor::Analyser => {
                 analysing = true;
-                frames.processing.min(MAX_FFT_SIZE)
+                progress.range.end.min(MAX_FFT_SIZE)
             }
             Processor::WaveShaper(shaper) => {
                 work_per_frame = work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
@@ -625,7 +832,7 @@ fn prepare(
                     feedback_channels = feedback_channels.max(input);
                 }
                 delay.storage_samples(
-                    input,
+                    output,
                     frames.processing,
                     frames.quantum,
                     rate,
@@ -663,8 +870,8 @@ fn prepare(
             let operations = param.inputs.iter().fold(1usize, |total, input| {
                 total.saturating_add(widths[input.source].output.port(input.output).len())
             });
-            let samples =
-                param.modulation_frames(frames.quantum, 0) * (frames.processing / frames.quantum);
+            let samples = param.modulation_frames(frames.quantum, 0)
+                * (progress.range.len() / frames.quantum);
             modulation_operations =
                 modulation_operations.saturating_add(samples.saturating_mul(operations));
         }
@@ -672,13 +879,12 @@ fn prepare(
     storage_samples = storage_samples
         .saturating_add(wave_tables.max_samples(waveforms))
         .saturating_add((feedback_channels + usize::from(analysing)).saturating_mul(block_size));
-    if storage_samples > MAX_PCM_SAMPLES
-        || frames
-            .processing
-            .saturating_mul(work_per_frame)
-            .saturating_add(modulation_operations)
-            > MAX_SAMPLE_OPERATIONS
-    {
+    let work = progress
+        .range
+        .len()
+        .saturating_mul(work_per_frame)
+        .saturating_add(modulation_operations);
+    if storage_samples > MAX_PCM_SAMPLES || work > progress.remaining_work {
         return Err(RenderError::Capacity);
     }
     for (id, node) in nodes.iter_mut().enumerate() {
@@ -700,19 +906,22 @@ fn prepare(
         silent_input_widths,
         feedback_channels,
         block_size,
+        work,
     })
 }
 
-fn prepare_channels(nodes: &[Node], plan: &GraphPlan) -> (Vec<bool>, Vec<ChannelWidths>) {
+fn prepare_channels(
+    nodes: &[Node],
+    plan: &GraphPlan,
+    signals: &[bool],
+) -> (Vec<bool>, Vec<ChannelWidths>) {
     let mut consumers = vec![Vec::new(); nodes.len()];
     for (id, node) in nodes.iter().enumerate() {
         for connection in &node.inputs {
             consumers[connection.source].push(id);
         }
     }
-    let mut frontier: Vec<_> = (0..nodes.len())
-        .filter(|&id| nodes[id].processor.generates_signal())
-        .collect();
+    let mut frontier: Vec<_> = (0..nodes.len()).filter(|&id| signals[id]).collect();
     let mut active = vec![false; nodes.len()];
     while let Some(id) = frontier.pop() {
         if active[id]
@@ -768,10 +977,10 @@ struct GraphPlan {
 }
 
 impl GraphPlan {
-    fn new(nodes: &[Node]) -> Result<Self, RenderError> {
+    fn new(nodes: &[Node], signals: &[bool]) -> Result<Self, RenderError> {
         let mut feedback = vec![false; nodes.len()];
         let (mut order, outputs) = dependency_order(nodes, &feedback);
-        validate_processors(nodes, &outputs)?;
+        validate_processors(nodes, &outputs, signals)?;
         let mut muted = cyclic_nodes(&order, &outputs);
         for (id, node) in nodes.iter().enumerate() {
             feedback[id] = muted[id] && matches!(node.processor, Processor::Delay(_));
@@ -819,9 +1028,12 @@ fn dependency_order(nodes: &[Node], feedback: &[bool]) -> (Vec<usize>, Vec<Vec<u
     (order, outputs)
 }
 
-fn validate_processors(nodes: &[Node], outputs: &[Vec<usize>]) -> Result<(), RenderError> {
-    let mut signals = Vec::new();
-    for (id, node) in nodes.iter().enumerate() {
+fn validate_processors(
+    nodes: &[Node],
+    outputs: &[Vec<usize>],
+    signals: &[bool],
+) -> Result<(), RenderError> {
+    for node in nodes {
         if matches!(
             node.processor,
             Processor::Unsupported {
@@ -830,19 +1042,17 @@ fn validate_processors(nodes: &[Node], outputs: &[Vec<usize>]) -> Result<(), Ren
         ) {
             return Err(RenderError::Unsupported);
         }
-        if node.processor.generates_signal() {
-            signals.push(id);
-        }
     }
     // Validate on the original edges so a cycle with an unsupported processor
     // cannot silently render a graph that requires a processing backend.
     let mut seen = vec![false; nodes.len()];
-    while let Some(id) = signals.pop() {
+    let mut frontier: Vec<_> = (0..nodes.len()).filter(|&id| signals[id]).collect();
+    while let Some(id) = frontier.pop() {
         if !std::mem::replace(&mut seen[id], true) {
             if matches!(nodes[id].processor, Processor::Unsupported { .. }) {
                 return Err(RenderError::Unsupported);
             }
-            signals.extend_from_slice(&outputs[id]);
+            frontier.extend_from_slice(&outputs[id]);
         }
     }
     Ok(())
@@ -1043,11 +1253,21 @@ mod tests {
             node(Processor::Silent, vec![], 4, ChannelMode::Explicit),
             node(Processor::Analyser, vec![], 2, ChannelMode::Explicit),
         ];
-        let plan = GraphPlan::new(&nodes).ok().expect("supported graph");
+        let signals = nodes
+            .each_ref()
+            .map(|node| node.processor.generates_signal(0, 0));
+        let plan = GraphPlan::new(&nodes, &signals)
+            .ok()
+            .expect("supported graph");
         let Prepared { active, widths, .. } = prepare(
             &mut nodes,
             &plan,
-            0,
+            &Progress {
+                range: 0..128,
+                retained_samples: 0,
+                remaining_work: MAX_SAMPLE_OPERATIONS,
+                signals: &signals,
+            },
             &RenderFrames::new(128, 128).unwrap(),
             8192.0,
             &WaveTables::new(8192.0),
@@ -1085,6 +1305,7 @@ mod tests {
             vec![vec![2.0; length], right_channel],
             [Param::constant(1.0, true), Param::constant(0.0, true)],
             BufferSourceOptions {
+                has_buffer: true,
                 schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, rate),
                 sample_rate: rate,
                 context_rate: rate,

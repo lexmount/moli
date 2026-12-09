@@ -1,9 +1,11 @@
-//! Bounded OfflineAudioContext constructor overloads and render-size metadata.
+//! OfflineAudioContext construction and rendering.
 
 use super::*;
 use moli_webapi::web_audio::offline_context_options::{
     RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
 };
+mod rendering;
+pub(super) use rendering::{resume, start_rendering, suspend};
 
 const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";
 const DEFAULT_QUANTUM: u32 = 128;
@@ -69,7 +71,6 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     let length = f64::from(options.length);
     let sample_rate = f64::from(options.sample_rate);
     OfflineAudioContextObjectDeclaration::new(
-        0.0,
         length,
         sample_rate,
         length,
@@ -81,6 +82,16 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     .initialize(scope, context)
     .expect("OfflineAudioContext declaration should initialize object");
     rv.set(context.into());
+}
+
+pub(super) fn current_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    rv.set_double(
+        web_audio_number_slot(scope, args.this(), OFFLINE_AUDIO_CURRENT_TIME_SLOT).unwrap_or(0.0),
+    );
 }
 
 pub(super) fn render_quantum_size_getter<'s>(
