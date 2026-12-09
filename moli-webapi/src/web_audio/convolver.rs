@@ -7,6 +7,7 @@ const BUFFER: &str = "__moliConvolverBuffer";
 const NORMALIZE: &str = "__moliConvolverNormalize";
 const ACQUIRED_CONTENT: &str = "__moliConvolverAcquiredContent";
 const ACQUIRED_NORMALIZE: &str = "__moliConvolverAcquiredNormalize";
+const RESPONSE_REVISION: &str = "__moliConvolverResponseRevision";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ConvolverNode, enumerable)]
@@ -86,6 +87,8 @@ fn set_buffer<'s>(
         .expect("ConvolverNode should have normalization state");
     set_private_value(scope, node, ACQUIRED_NORMALIZE, normalize);
     set_private_value(scope, node, ACQUIRED_CONTENT, content);
+    let revision = web_audio_number_slot(scope, node, RESPONSE_REVISION).unwrap_or(0.0);
+    set_web_audio_number_slot(scope, node, RESPONSE_REVISION, revision + 1.0);
     let value = value.map_or_else(|| v8::null(scope).into(), Into::into);
     set_private_value(scope, node, BUFFER, value);
     true
@@ -101,7 +104,6 @@ fn initialize<'s>(
     if !node::apply_options(scope, node, options.node) {
         return false;
     }
-    graph::mark_unsupported_processor(scope, node);
     // Construction applies normalization before acquiring the response.
     set_private_value(
         scope,
@@ -110,6 +112,26 @@ fn initialize<'s>(
         v8::Boolean::new(scope, !options.disable_normalization).into(),
     );
     set_buffer(scope, node, options.buffer)
+}
+
+pub(super) fn render_convolver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    remaining_samples: &mut usize,
+) -> Result<dsp::Processor, dsp::RenderError> {
+    let Some(acquired) = web_audio_array_slot(scope, node, ACQUIRED_CONTENT)
+        .filter(|acquired| acquired.length() != 0)
+    else {
+        return Ok(dsp::Processor::Silent);
+    };
+    let impulse = buffer::render_channels(scope, acquired, remaining_samples)?;
+    let normalize = get_private_value(scope, node, ACQUIRED_NORMALIZE)
+        .is_some_and(|value| value.boolean_value(scope));
+    let revision = web_audio_number_slot(scope, node, RESPONSE_REVISION)
+        .expect("Acquired impulse response revision") as u64;
+    Ok(dsp::Processor::Convolver(Box::new(dsp::Convolver::new(
+        impulse, normalize, revision,
+    ))))
 }
 
 pub fn constructor<'s>(
