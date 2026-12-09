@@ -1,3 +1,4 @@
+use crate::worker::WorkerScriptResource;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -20,7 +21,6 @@ use super::{
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     jobs::ServiceWorkerVersionLaunchConfig,
     run_owner::ServiceWorkerRunOwner,
-    script_loading::ServiceWorkerScriptResource,
 };
 
 #[derive(Clone, Debug)]
@@ -52,8 +52,8 @@ pub(super) struct ServiceWorkerVersion {
     pub(super) registration_id: ServiceWorkerRegistrationId,
     pub(super) script_url: Url,
     pub(super) final_script_url: Option<Url>,
-    pub(super) main_script_resource: Option<ServiceWorkerScriptResource>,
-    pub(super) imported_script_resources: BTreeMap<String, ServiceWorkerScriptResource>,
+    pub(super) main_script_resource: Option<WorkerScriptResource>,
+    pub(super) imported_script_resources: BTreeMap<String, WorkerScriptResource>,
     pub(super) allow_identical_script_update: bool,
     pub(super) should_pause_on_start_for_devtools: bool,
     pub(super) script_kind: WorkerScriptKind,
@@ -104,14 +104,16 @@ pub(crate) enum ServiceWorkerVersionLifecycleState {
     Redundant,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(super) enum ServiceWorkerFetchHandlerExistence {
     Unknown,
     Exists,
     DoesNotExist,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(super) enum ServiceWorkerFetchHandlerType {
     NoHandler,
     NotSkippable,

@@ -53,7 +53,7 @@ impl ServiceWorkerRuntimeService {
                                         .and_then(|registration| {
                                             registration.waiting_version_id.replace(version_id)
                                         });
-                                    let stored = self.store_registration_resources_locked(
+                                    let stored = self.store_installed_version_locked(
                                         state,
                                         registration_id,
                                         version_id,
@@ -162,6 +162,8 @@ impl ServiceWorkerRuntimeService {
                             );
                             activated_pending_fetch_events =
                                 version.pending_activation_fetch_events.drain(..).collect();
+                            let fetch_handler_existence = version.fetch_handler_existence;
+                            let fetch_handler_type = version.fetch_handler_type;
                             state.record_target_version_updated(version_id);
                             let registration =
                                 state.registrations.get_mut(&registration_id).unwrap();
@@ -173,11 +175,16 @@ impl ServiceWorkerRuntimeService {
                             }
                             let previous_active_version_id =
                                 registration.active_version_id.replace(version_id);
-                            let _ = self.store_registration_resources_locked(
-                                state,
-                                registration_id,
-                                version_id,
-                            );
+                            if !registration.pending_unregistration
+                                && let Err(error) = self.inner.resource_store.promote_version(
+                                    registration.key(),
+                                    version_id,
+                                    fetch_handler_existence,
+                                    fetch_handler_type,
+                                )
+                            {
+                                tracing::warn!(%error, ?version_id, "could not promote persisted Service Worker version");
+                            }
                             let mut progress = Vec::new();
                             let mut previous_target_cleanup = None;
                             if let Some(previous_active_version_id) = previous_active_version_id

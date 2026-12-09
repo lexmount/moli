@@ -1,5 +1,6 @@
 #[cfg(feature = "devtools")]
 use crate::runtime::WorkerInspectorError;
+use crate::worker::WorkerScriptResource;
 #[cfg(feature = "devtools")]
 use anyhow::Context as _;
 use anyhow::Result;
@@ -29,8 +30,7 @@ use super::{
     jobs::ServiceWorkerLaunchParams,
     run_owner::ServiceWorkerRunOwner,
     script_loading::{
-        LoadedServiceWorkerScript, ServiceWorkerScriptResource, load_service_worker_script_source,
-        loaded_installed_script,
+        LoadedServiceWorkerScript, load_service_worker_script_source, loaded_installed_script,
     },
     service::ServiceWorkerRuntimeService,
     version::{ServiceWorkerFetchHandlerType, ServiceWorkerVersionStartFailure},
@@ -708,7 +708,7 @@ impl RendererServiceWorkerHost {
             }
         };
         let script_resource = script.resource.clone();
-        let final_script_url = script_resource.final_url.to_string();
+        let final_script_url = script_resource.metadata.final_url.to_string();
         if service.finish_worker_start_identical_script_update(
             params.run_owner.version_id(),
             params.run_owner.cloned_run_identity(),
@@ -947,7 +947,7 @@ fn report_bootstrap_completion(
     service: ServiceWorkerRuntimeService,
     owner: ServiceWorkerRunOwner,
     final_script_url: String,
-    script_resource: ServiceWorkerScriptResource,
+    script_resource: WorkerScriptResource,
     mut receiver: mpsc::UnboundedReceiver<WorkerBootstrapCompletion>,
 ) {
     match receiver.blocking_recv() {
@@ -998,12 +998,14 @@ fn spawn_service_worker(
 ) -> WorkerHandle {
     let storage_key = moli_storage_key::deserialize_serialized_storage_key(&params.storage_key)
         .unwrap_or_else(|| MoliStorageKey::first_party_from_url(&params.scope_url, None));
-    let policy_context =
-        service_worker_script_policy_context(&script.resource.final_url, &script.resource.headers);
+    let policy_context = service_worker_script_policy_context(
+        &script.resource.metadata.final_url,
+        &script.resource.metadata.headers,
+    );
     crate::worker::spawn_worker_with_options(
         WorkerSpawnOptions::new_with_request_client(
             script.source,
-            script.resource.final_url.to_string(),
+            script.resource.metadata.final_url.to_string(),
             params.request_client.clone(),
         )
         .with_script_kind(params.script_kind)

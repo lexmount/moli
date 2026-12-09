@@ -410,9 +410,15 @@ async fn service_worker_source_import_records_the_actual_wasm_resource_kind() {
         }
     }
     let resource = resource.unwrap();
-    assert_eq!(resource.kind, WorkerScriptResourceKind::WebAssemblyModule);
-    assert_eq!(resource.body_len, WASM_WITH_NON_UTF8_SECTION.len());
-    assert_eq!(resource.body_sha256, sha256_hex(WASM_WITH_NON_UTF8_SECTION));
+    assert_eq!(
+        resource.metadata.kind,
+        WorkerScriptResourceKind::WebAssemblyModule
+    );
+    assert_eq!(resource.metadata.body_len, WASM_WITH_NON_UTF8_SECTION.len());
+    assert_eq!(
+        resource.metadata.body_sha256,
+        sha256_hex(WASM_WITH_NON_UTF8_SECTION)
+    );
     handle.terminate_and_join();
     server.assert_no_more_requests();
 }

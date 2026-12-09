@@ -22,7 +22,7 @@ impl ServiceWorkerRuntimeService {
         version_id: ServiceWorkerVersionId,
         run: RendererServiceWorkerRunIdentity,
         final_script_url: String,
-        script_resource: Option<ServiceWorkerScriptResource>,
+        script_resource: Option<WorkerScriptResource>,
         fetch_handler_type: ServiceWorkerFetchHandlerType,
     ) {
         let Ok(final_script_url) = Url::parse(&final_script_url) else {
@@ -394,7 +394,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         version_id: ServiceWorkerVersionId,
         run: RendererServiceWorkerRunIdentity,
-        loaded_script_resource: &ServiceWorkerScriptResource,
+        loaded_script_resource: &WorkerScriptResource,
     ) -> bool {
         let (queue_progress, force_update_page_load_waiters) = {
             let mut state = self.inner.state.lock();
@@ -414,9 +414,9 @@ impl ServiceWorkerRuntimeService {
                 return false;
             }
             let registration_id = version.registration_id;
-            if comparison_resource_for_starting_version(&state, version)
-                .is_none_or(|resource| resource.body_sha256 != loaded_script_resource.body_sha256)
-            {
+            if comparison_resource_for_starting_version(&state, version).is_none_or(|resource| {
+                resource.metadata.body_sha256 != loaded_script_resource.metadata.body_sha256
+            }) {
                 return false;
             }
 
@@ -528,7 +528,9 @@ impl ServiceWorkerRuntimeService {
                 .versions
                 .get(&pending_check.newest_version_id)
                 .and_then(|version| version.main_script_resource.as_ref())
-                .is_some_and(|resource| resource.body_sha256 == pending_check.newest_body_sha256);
+                .is_some_and(|resource| {
+                    resource.metadata.body_sha256 == pending_check.newest_body_sha256
+                });
             if !registration_is_current || !newest_resource_is_current {
                 let failure = stale_error();
                 let message = failure.message.clone();
@@ -569,10 +571,8 @@ impl ServiceWorkerRuntimeService {
                                     &mut state,
                                     registration_id,
                                 );
-                                match self.store_registration_resources_locked(
-                                    &state,
-                                    registration_id,
-                                    pending_check.newest_version_id,
+                                match self.persist_registration_options_locked(
+                                    &state.registrations[&registration_id],
                                 ) {
                                     Err(register_error) => {
                                         let message = register_error.message.clone();
@@ -649,10 +649,8 @@ impl ServiceWorkerRuntimeService {
                                     &mut state,
                                     registration_id,
                                 );
-                                match self.store_registration_resources_locked(
-                                    &state,
-                                    registration_id,
-                                    pending_check.newest_version_id,
+                                match self.persist_registration_options_locked(
+                                    &state.registrations[&registration_id],
                                 ) {
                                     Err(register_error) => {
                                         let message = register_error.message.clone();
@@ -729,27 +727,19 @@ impl ServiceWorkerRuntimeService {
         run: RendererServiceWorkerRunIdentity,
         resource: WorkerScriptResource,
     ) {
-        let resource = ServiceWorkerScriptResource::from_worker_script_resource(resource);
         let mut state = self.inner.state.lock();
-        let should_store = {
-            let Some(version) = state.versions.get_mut(&version_id) else {
-                return;
-            };
-            if version.registration_id != registration_id || version.run != run {
-                return;
-            }
-            version
-                .imported_script_resources
-                .insert(resource.request_url.to_string(), resource);
-            matches!(
-                version.lifecycle_state,
-                ServiceWorkerVersionLifecycleState::Installed
-                    | ServiceWorkerVersionLifecycleState::Activated
-            )
+        let Some(version) = state.versions.get_mut(&version_id) else {
+            return;
         };
-        if should_store {
-            let _ = self.store_registration_resources_locked(&state, registration_id, version_id);
+        if version.registration_id != registration_id
+            || version.run != run
+            || version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing
+        {
+            return;
         }
+        version
+            .imported_script_resources
+            .insert(resource.metadata.request_url.to_string(), resource);
     }
 
     pub(super) fn finish_worker_start_failed(

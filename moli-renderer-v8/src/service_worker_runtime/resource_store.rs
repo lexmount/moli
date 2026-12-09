@@ -4,24 +4,23 @@ use std::{
     sync::OnceLock,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::Result;
 use moli_sqlite::{Runtime, RuntimeHandle};
-use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::worker::{WorkerScriptKind, WorkerScriptResourceKind};
+use crate::worker::{WorkerScriptKind, WorkerScriptResource};
 
 use super::{
     ids::ServiceWorkerVersionId,
     jobs::ServiceWorkerRegistrationKey,
     registration::{ServiceWorkerNavigationPreloadState, ServiceWorkerUpdateViaCache},
-    script_loading::ServiceWorkerScriptResource,
     version::{
         ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType,
         ServiceWorkerVersionLifecycleState,
     },
 };
 
+mod migration;
 mod sqlite;
 pub use sqlite::ServiceWorkerResourceStore;
 
@@ -40,11 +39,11 @@ pub(super) struct ServiceWorkerStoredRegistration {
     pub(super) fetch_handler_existence: ServiceWorkerFetchHandlerExistence,
     pub(super) fetch_handler_type: ServiceWorkerFetchHandlerType,
     pub(super) last_update_check_time_ms: Option<u64>,
-    pub(super) main_script_resource: ServiceWorkerScriptResource,
-    pub(super) imported_script_resources: BTreeMap<String, ServiceWorkerScriptResource>,
+    pub(super) main_script_resource: WorkerScriptResource,
+    pub(super) imported_script_resources: BTreeMap<String, WorkerScriptResource>,
 }
 
-pub(crate) type InstalledScript = (ServiceWorkerScriptResource, bytes::Bytes);
+pub(crate) type InstalledScript = (WorkerScriptResource, bytes::Bytes);
 
 pub(super) struct InstalledScriptLookup {
     pub(super) version_id: ServiceWorkerVersionId,
@@ -63,287 +62,23 @@ pub fn new_shared_service_worker_resource_store() -> SharedServiceWorkerResource
     ServiceWorkerResourceStore::default()
 }
 
-pub fn new_shared_sqlite_service_worker_resource_store(
-    path: PathBuf,
-    legacy_path: Option<PathBuf>,
-    runtime: RuntimeHandle,
-) -> Result<SharedServiceWorkerResourceStore> {
-    open_store(Some(path), legacy_path, runtime)
-}
-
 /// Opens the new database alongside an older standalone store and imports it
 /// once. Existing embedders may continue to supply the old location.
 pub fn new_shared_json_service_worker_resource_store(
     legacy: impl AsRef<Path>,
 ) -> Result<SharedServiceWorkerResourceStore> {
     let path = legacy.as_ref();
-    open_store(
+    ServiceWorkerResourceStore::open(
         Some(path.with_extension("sqlite")),
         Some(path.to_path_buf()),
         standalone_runtime(),
     )
 }
 
-fn open_store(
-    path: Option<PathBuf>,
-    legacy: Option<PathBuf>,
-    runtime: RuntimeHandle,
-) -> Result<SharedServiceWorkerResourceStore> {
-    ServiceWorkerResourceStore::open(path, legacy, runtime)
-}
-
 impl Default for ServiceWorkerResourceStore {
     fn default() -> Self {
         Self::open(None, None, standalone_runtime())
             .expect("in-memory standalone Service Worker store")
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JsonStoredRegistration {
-    storage_key: Option<String>,
-    scope_url: String,
-    script_url: String,
-    script_kind: String,
-    update_via_cache: String,
-    lifecycle_state: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fetch_handler_existence: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fetch_handler_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_update_check_time_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    navigation_preload_state: Option<JsonNavigationPreloadState>,
-    main_script_resource: JsonScriptResource,
-    imported_script_resources: BTreeMap<String, JsonScriptResource>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JsonNavigationPreloadState {
-    enabled: bool,
-    header_value: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JsonScriptResource {
-    request_url: String,
-    final_url: String,
-    kind: String,
-    status: u16,
-    #[serde(deserialize_with = "moli_fetch::deserialize_headers")]
-    headers: Vec<(String, Vec<u8>)>,
-    body_len: usize,
-    body_sha256: String,
-    response_time_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mime_type: Option<String>,
-}
-
-impl JsonStoredRegistration {
-    fn into_stored_registration(
-        self,
-        version_id: ServiceWorkerVersionId,
-    ) -> Result<ServiceWorkerStoredRegistration> {
-        let scope_url = parse_url_field("scopeUrl", &self.scope_url)?;
-        let storage_key = self
-            .storage_key
-            .map(|storage_key| {
-                normalize_json_stored_registration_storage_key(&scope_url, storage_key)
-            })
-            .unwrap_or_else(|| ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url));
-        Ok(ServiceWorkerStoredRegistration {
-            version_id,
-            storage_key,
-            scope_url,
-            script_url: parse_url_field("scriptUrl", &self.script_url)?,
-            script_kind: worker_script_kind_from_store_str(&self.script_kind)?,
-            update_via_cache: ServiceWorkerUpdateViaCache::parse_webidl_token(
-                &self.update_via_cache,
-            )
-            .ok_or_else(|| {
-                anyhow!(
-                    "unsupported Service Worker updateViaCache `{}` in resource store",
-                    self.update_via_cache
-                )
-            })?,
-            lifecycle_state: lifecycle_state_from_store_str(&self.lifecycle_state)?,
-            fetch_handler_existence: fetch_handler_existence_from_optional_store_str(
-                self.fetch_handler_existence.as_deref(),
-            )?,
-            fetch_handler_type: fetch_handler_type_from_optional_store_str(
-                self.fetch_handler_type.as_deref(),
-                self.fetch_handler_existence.as_deref(),
-            )?,
-            last_update_check_time_ms: self.last_update_check_time_ms,
-            navigation_preload_state: self
-                .navigation_preload_state
-                .map(ServiceWorkerNavigationPreloadState::from)
-                .unwrap_or_default(),
-            main_script_resource: self.main_script_resource.into_script_resource()?,
-            imported_script_resources: self
-                .imported_script_resources
-                .into_iter()
-                .map(|(key, resource)| Ok((key, resource.into_script_resource()?)))
-                .collect::<Result<BTreeMap<_, _>>>()?,
-        })
-    }
-}
-
-fn normalize_json_stored_registration_storage_key(scope_url: &Url, storage_key: String) -> String {
-    if storage_key == moli_url::origin_ascii_serialization(scope_url) {
-        return ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url);
-    }
-    storage_key
-}
-
-impl From<JsonNavigationPreloadState> for ServiceWorkerNavigationPreloadState {
-    fn from(value: JsonNavigationPreloadState) -> Self {
-        Self {
-            enabled: value.enabled,
-            header_value: value.header_value,
-        }
-    }
-}
-
-impl From<&ServiceWorkerNavigationPreloadState> for JsonNavigationPreloadState {
-    fn from(value: &ServiceWorkerNavigationPreloadState) -> Self {
-        Self {
-            enabled: value.enabled,
-            header_value: value.header_value.clone(),
-        }
-    }
-}
-
-impl JsonScriptResource {
-    fn into_script_resource(self) -> Result<ServiceWorkerScriptResource> {
-        Ok(ServiceWorkerScriptResource {
-            request_url: parse_url_field("requestUrl", &self.request_url)?,
-            final_url: parse_url_field("finalUrl", &self.final_url)?,
-            kind: resource_kind_from_store_str(&self.kind)?,
-            status: self.status,
-            headers: self.headers,
-            body_len: self.body_len,
-            body_sha256: self.body_sha256,
-            response_time_ms: self.response_time_ms,
-            mime_type: self.mime_type,
-            install_body: None,
-        })
-    }
-}
-
-impl From<&ServiceWorkerScriptResource> for JsonScriptResource {
-    fn from(resource: &ServiceWorkerScriptResource) -> Self {
-        Self {
-            request_url: resource.request_url.as_str().to_owned(),
-            final_url: resource.final_url.as_str().to_owned(),
-            kind: resource.kind.as_str().to_owned(),
-            status: resource.status,
-            headers: resource.headers.clone(),
-            body_len: resource.body_len,
-            body_sha256: resource.body_sha256.clone(),
-            response_time_ms: resource.response_time_ms,
-            mime_type: resource.mime_type.clone(),
-        }
-    }
-}
-
-fn parse_url_field(field: &str, value: &str) -> Result<Url> {
-    Url::parse(value).with_context(|| {
-        format!("failed to parse Service Worker resource store URL field `{field}`: `{value}`")
-    })
-}
-
-fn worker_script_kind_to_store_str(kind: WorkerScriptKind) -> &'static str {
-    match kind {
-        WorkerScriptKind::Classic => "classic",
-        WorkerScriptKind::Module => "module",
-    }
-}
-
-fn worker_script_kind_from_store_str(value: &str) -> Result<WorkerScriptKind> {
-    match value {
-        "classic" => Ok(WorkerScriptKind::Classic),
-        "module" => Ok(WorkerScriptKind::Module),
-        _ => bail!("unsupported Service Worker script kind `{value}` in resource store"),
-    }
-}
-
-fn lifecycle_state_from_store_str(value: &str) -> Result<ServiceWorkerVersionLifecycleState> {
-    match value {
-        "installed" => Ok(ServiceWorkerVersionLifecycleState::Installed),
-        "activated" => Ok(ServiceWorkerVersionLifecycleState::Activated),
-        _ => bail!("unsupported Service Worker lifecycle state `{value}` in resource store"),
-    }
-}
-
-fn fetch_handler_existence_to_store_str(
-    existence: ServiceWorkerFetchHandlerExistence,
-) -> &'static str {
-    match existence {
-        ServiceWorkerFetchHandlerExistence::Unknown => "unknown",
-        ServiceWorkerFetchHandlerExistence::Exists => "exists",
-        ServiceWorkerFetchHandlerExistence::DoesNotExist => "does-not-exist",
-    }
-}
-
-fn fetch_handler_existence_from_optional_store_str(
-    value: Option<&str>,
-) -> Result<ServiceWorkerFetchHandlerExistence> {
-    match value {
-        None | Some("unknown") => Ok(ServiceWorkerFetchHandlerExistence::Unknown),
-        Some("exists") => Ok(ServiceWorkerFetchHandlerExistence::Exists),
-        Some("does-not-exist") => Ok(ServiceWorkerFetchHandlerExistence::DoesNotExist),
-        Some(value) => {
-            bail!("unsupported Service Worker fetch handler existence `{value}` in resource store")
-        }
-    }
-}
-
-fn fetch_handler_type_to_store_str(
-    fetch_handler_type: ServiceWorkerFetchHandlerType,
-) -> &'static str {
-    match fetch_handler_type {
-        ServiceWorkerFetchHandlerType::NoHandler => "no-handler",
-        ServiceWorkerFetchHandlerType::NotSkippable => "not-skippable",
-        ServiceWorkerFetchHandlerType::EmptyFetchHandler => "empty-fetch-handler",
-    }
-}
-
-fn fetch_handler_type_from_optional_store_str(
-    value: Option<&str>,
-    existence_value: Option<&str>,
-) -> Result<ServiceWorkerFetchHandlerType> {
-    match value {
-        Some("no-handler") => Ok(ServiceWorkerFetchHandlerType::NoHandler),
-        Some("not-skippable") => Ok(ServiceWorkerFetchHandlerType::NotSkippable),
-        Some("empty-fetch-handler") => Ok(ServiceWorkerFetchHandlerType::EmptyFetchHandler),
-        Some(value) => {
-            bail!("unsupported Service Worker fetch handler type `{value}` in resource store")
-        }
-        None => match fetch_handler_existence_from_optional_store_str(existence_value)? {
-            ServiceWorkerFetchHandlerExistence::Exists => {
-                Ok(ServiceWorkerFetchHandlerType::NotSkippable)
-            }
-            ServiceWorkerFetchHandlerExistence::Unknown
-            | ServiceWorkerFetchHandlerExistence::DoesNotExist => {
-                Ok(ServiceWorkerFetchHandlerType::NoHandler)
-            }
-        },
-    }
-}
-
-fn resource_kind_from_store_str(value: &str) -> Result<WorkerScriptResourceKind> {
-    match value {
-        "javascript" => Ok(WorkerScriptResourceKind::JavaScript),
-        "css-module" => Ok(WorkerScriptResourceKind::CssModule),
-        "json-module" => Ok(WorkerScriptResourceKind::JsonModule),
-        "text-module" => Ok(WorkerScriptResourceKind::TextModule),
-        "webassembly-module" => Ok(WorkerScriptResourceKind::WebAssemblyModule),
-        _ => bail!("unsupported Service Worker script resource kind `{value}` in resource store"),
     }
 }
 
@@ -358,10 +93,9 @@ mod tests {
     use url::Url;
 
     use super::{
-        InstalledScriptLookup, ServiceWorkerResourceStore, ServiceWorkerScriptResource,
-        ServiceWorkerStoredRegistration, ServiceWorkerUpdateViaCache,
-        ServiceWorkerVersionLifecycleState, WorkerScriptKind, WorkerScriptResourceKind,
-        new_shared_json_service_worker_resource_store, new_shared_service_worker_resource_store,
+        InstalledScriptLookup, ServiceWorkerResourceStore, ServiceWorkerStoredRegistration,
+        ServiceWorkerUpdateViaCache, ServiceWorkerVersionLifecycleState, WorkerScriptKind,
+        WorkerScriptResource, new_shared_json_service_worker_resource_store,
     };
     use crate::service_worker_runtime::{
         ServiceWorkerNavigationPreloadState,
@@ -369,6 +103,7 @@ mod tests {
         jobs::ServiceWorkerRegistrationKey,
         version::{ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType},
     };
+    use crate::worker::{WorkerScriptMetadata, WorkerScriptResourceKind};
 
     struct TempStorePath {
         path: PathBuf,
@@ -385,6 +120,14 @@ mod tests {
                 std::process::id()
             ));
             Self { path }
+        }
+
+        fn open(&self) -> anyhow::Result<ServiceWorkerResourceStore> {
+            ServiceWorkerResourceStore::open(
+                Some(self.path.with_extension("sqlite")),
+                Some(self.path.clone()),
+                super::standalone_runtime(),
+            )
         }
     }
 
@@ -405,17 +148,19 @@ mod tests {
         };
 
         {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)
+            let store = temp
+                .open()
                 .expect("SQLite service worker resource store should open");
             store
-                .store_registration(registration.clone())
+                .store_installed_version(registration.clone())
                 .expect("stored registration should persist");
         }
 
         let file = fs::read(temp.path.with_extension("sqlite")).expect("SQLite store should exist");
         assert!(file.starts_with(b"SQLite format 3\0"));
 
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)
+        let reopened = temp
+            .open()
             .expect("SQLite service worker resource store should reopen");
         assert_eq!(
             reopened.registration_for_key(&registration_key),
@@ -431,24 +176,24 @@ mod tests {
         for resource in std::iter::once(&mut registration.main_script_resource)
             .chain(registration.imported_script_resources.values_mut())
         {
-            resource.body_len = source.len();
-            resource.body_sha256 = moli_crypto::sha256_hex(&source);
+            resource.metadata.body_len = source.len();
+            resource.metadata.body_sha256 = moli_crypto::sha256_hex(&source);
             resource.stage_body(source.clone());
         }
         {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)?;
-            store.store_registration(registration.clone())?;
+            let store = temp.open()?;
+            store.store_installed_version(registration.clone())?;
             assert!(registration.main_script_resource.staged_body().is_none());
         }
-        let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+        let store = temp.open()?;
         for resource in std::iter::once(&registration.main_script_resource)
             .chain(registration.imported_script_resources.values())
         {
             let (_, restored) = store
                 .read_installed_source(InstalledScriptLookup {
                     version_id: registration.version_id,
-                    request_url: resource.request_url.clone(),
-                    digest: resource.body_sha256.clone(),
+                    request_url: resource.metadata.request_url.clone(),
+                    digest: resource.metadata.body_sha256.clone(),
                 })?
                 .expect("installed script");
             assert_eq!(restored, source);
@@ -456,12 +201,32 @@ mod tests {
                 store
                     .read_installed_source(InstalledScriptLookup {
                         version_id: registration.version_id,
-                        request_url: resource.request_url.clone(),
+                        request_url: resource.metadata.request_url.clone(),
                         digest: "different digest".into(),
-                    })?
-                    .is_none()
+                    })
+                    .is_err()
             );
         }
+        store.close()?;
+        rusqlite::Connection::open(temp.path.with_extension("sqlite"))?
+            .execute("UPDATE script_resources SET body=NULL WHERE name=''", [])?;
+        let store = temp.open()?;
+        let error = store
+            .read_installed_source(InstalledScriptLookup {
+                version_id: registration.version_id,
+                request_url: registration
+                    .main_script_resource
+                    .metadata
+                    .request_url
+                    .clone(),
+                digest: registration
+                    .main_script_resource
+                    .metadata
+                    .body_sha256
+                    .clone(),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("has no body"));
         Ok(())
     }
 
@@ -481,17 +246,25 @@ mod tests {
             for resource in std::iter::once(&mut registration.main_script_resource)
                 .chain(registration.imported_script_resources.values_mut())
             {
-                resource.body_len = text.len();
-                resource.body_sha256 = moli_crypto::sha256_hex(text);
+                resource.metadata.body_len = text.len();
+                resource.metadata.body_sha256 = moli_crypto::sha256_hex(text);
                 resource.stage_body(bytes::Bytes::from_static(text));
             }
         }
         {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)?;
-            store.store_registration(active.clone())?;
-            store.store_registration(waiting.clone())?;
+            let store = temp.open()?;
+            store.store_installed_version(active.clone())?;
+            store.store_installed_version(waiting.clone())?;
         }
-        let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+        rusqlite::Connection::open(temp.path.with_extension("sqlite"))?.execute_batch(
+            "CREATE TRIGGER forbid_promotion_script_insert BEFORE INSERT ON script_resources
+                WHEN NEW.version_id = 2
+                BEGIN SELECT RAISE(ABORT, 'promotion rewrote a script'); END;
+             CREATE TRIGGER forbid_promotion_script_update BEFORE UPDATE ON script_resources
+                WHEN OLD.version_id = 2
+                BEGIN SELECT RAISE(ABORT, 'promotion rewrote a script'); END;",
+        )?;
+        let store = temp.open()?;
         let key = registration_key_for(&active);
         active.navigation_preload_state.enabled = true;
         waiting.navigation_preload_state.enabled = true;
@@ -507,11 +280,11 @@ mod tests {
         );
         assert_eq!(store.next_version_id(), ServiceWorkerVersionId(3));
         let read = |registration: &ServiceWorkerStoredRegistration,
-                    script: &ServiceWorkerScriptResource| {
+                    script: &WorkerScriptResource| {
             store.read_installed_source(InstalledScriptLookup {
                 version_id: registration.version_id,
-                request_url: script.request_url.clone(),
-                digest: script.body_sha256.clone(),
+                request_url: script.metadata.request_url.clone(),
+                digest: script.metadata.body_sha256.clone(),
             })
         };
         let active_import = active.imported_script_resources.values().next().unwrap();
@@ -523,10 +296,25 @@ mod tests {
             read(&waiting, &waiting.main_script_resource)?.unwrap().1,
             b"waiting".as_slice()
         );
+        // A later installation can take the waiting slot while this version
+        // is activating. Promotion must still find the original version.
+        let mut newer = stored_registration();
+        newer.version_id = store.next_version_id();
+        newer.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
+        store.store_installed_version(newer.clone())?;
+        assert_eq!(
+            store.versions_for_key(&key),
+            vec![active.clone(), newer.clone()]
+        );
         waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Activated;
-        store.store_registration(waiting.clone())?;
-        assert_eq!(store.versions_for_key(&key), vec![waiting.clone()]);
-        assert!(read(&active, active_import)?.is_none());
+        store.promote_version(
+            key.clone(),
+            waiting.version_id,
+            waiting.fetch_handler_existence,
+            waiting.fetch_handler_type,
+        )?;
+        assert_eq!(store.versions_for_key(&key), vec![waiting.clone(), newer]);
+        assert!(read(&active, active_import).is_err());
         assert_eq!(
             read(&waiting, &waiting.main_script_resource)?.unwrap().1,
             b"waiting".as_slice()
@@ -536,7 +324,7 @@ mod tests {
 
     #[tokio::test]
     async fn installed_script_lookup_yields_while_storage_is_blocked() -> anyhow::Result<()> {
-        let store = new_shared_service_worker_resource_store();
+        let store = ServiceWorkerResourceStore::default();
         let (entered, started) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let (complete, mut completion) = tokio::sync::oneshot::channel();
@@ -544,7 +332,7 @@ mod tests {
             move || {
                 entered.send(()).unwrap();
                 wait.recv().unwrap();
-                None
+                Ok(None)
             },
             move |result| {
                 let _ = complete.send(result);
@@ -570,17 +358,19 @@ mod tests {
         let registration_key = registration_key_for(&registration);
 
         {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)
+            let store = temp
+                .open()
                 .expect("SQLite service worker resource store should open");
             store
-                .store_registration(registration.clone())
+                .store_installed_version(registration.clone())
                 .expect("stored registration should persist");
         }
 
         let file = fs::read(temp.path.with_extension("sqlite")).expect("SQLite store should exist");
         assert!(file.starts_with(b"SQLite format 3\0"));
 
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)
+        let reopened = temp
+            .open()
             .expect("SQLite service worker resource store should reopen");
         assert_eq!(
             reopened.registration_for_key(&registration_key),
@@ -595,17 +385,19 @@ mod tests {
         let registration_key = registration_key_for(&registration);
 
         {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)
+            let store = temp
+                .open()
                 .expect("SQLite service worker resource store should open");
             store
-                .store_registration(registration)
+                .store_installed_version(registration)
                 .expect("stored registration should persist");
             store
                 .delete_registration(&registration_key)
                 .expect("registration deletion should persist");
         }
 
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)
+        let reopened = temp
+            .open()
             .expect("SQLite service worker resource store should reopen");
         assert_eq!(reopened.registration_count(), 0);
     }
@@ -618,7 +410,7 @@ mod tests {
 
         assert_eq!(store.revision(), 0);
         store
-            .store_registration(registration)
+            .store_installed_version(registration)
             .expect("stored registration should persist");
         assert_eq!(store.revision(), 1);
         store
@@ -633,22 +425,19 @@ mod tests {
         let temp = TempStorePath::new("failed-mutation");
         let registration = stored_registration();
         let key = registration_key_for(&registration);
-        let store = new_shared_json_service_worker_resource_store(&temp.path)?;
+        let store = temp.open()?;
         store.fail_next_persist_for_test();
-        assert!(store.store_registration(registration.clone()).is_err());
+        assert!(store.store_installed_version(registration.clone()).is_err());
         assert_eq!(store.revision(), 0);
         assert!(store.registration_for_key(&key).is_none());
-        store.store_registration(registration.clone())?;
+        store.store_installed_version(registration.clone())?;
         store.fail_next_persist_for_test();
         assert!(store.delete_registration(&key).is_err());
         assert_eq!(store.revision(), 1);
         assert_eq!(store.registration_for_key(&key), Some(registration));
         store.delete_registration(&key)?;
         drop(store);
-        assert_eq!(
-            new_shared_json_service_worker_resource_store(&temp.path)?.registration_count(),
-            0
-        );
+        assert_eq!(temp.open()?.registration_count(), 0);
         Ok(())
     }
 
@@ -664,17 +453,19 @@ mod tests {
         let second_key = registration_key_for(&second);
 
         {
-            let store = new_shared_json_service_worker_resource_store(&temp.path)
+            let store = temp
+                .open()
                 .expect("SQLite service worker resource store should open");
             store
-                .store_registration(first.clone())
+                .store_installed_version(first.clone())
                 .expect("first stored registration should persist");
             store
-                .store_registration(second.clone())
+                .store_installed_version(second.clone())
                 .expect("second stored registration should persist");
         }
 
-        let reopened = new_shared_json_service_worker_resource_store(&temp.path)
+        let reopened = temp
+            .open()
             .expect("SQLite service worker resource store should reopen");
         let store = reopened;
         assert_eq!(store.registration_for_key(&first_key), Some(first));
@@ -699,9 +490,9 @@ mod tests {
                 "fetchHandlerType": "no-handler",
                 "lastUpdateCheckTimeMs": 42,
                 "navigationPreloadState": {"enabled": true, "headerValue": "custom-preload"},
-                "mainScriptResource": super::JsonScriptResource::from(&expected.main_script_resource),
+                "mainScriptResource": expected.main_script_resource.metadata,
                 "importedScriptResources": expected.imported_script_resources.iter()
-                    .map(|(key, value)| (key, super::JsonScriptResource::from(value)))
+                    .map(|(key, value)| (key, &value.metadata))
                     .collect::<std::collections::BTreeMap<_, _>>()
             }}
         });
@@ -711,6 +502,30 @@ mod tests {
             .expect("SQLite service worker resource store should reopen");
         let restored = reopened.registration_for_key(&expected_key).unwrap();
         assert_eq!(restored, expected);
+        for resource in std::iter::once(&restored.main_script_resource)
+            .chain(restored.imported_script_resources.values())
+        {
+            assert!(
+                reopened
+                    .read_installed_source(InstalledScriptLookup {
+                        version_id: restored.version_id,
+                        request_url: resource.metadata.request_url.clone(),
+                        digest: resource.metadata.body_sha256.clone(),
+                    })
+                    .unwrap()
+                    .is_none(),
+                "known legacy script can be fetched when its saved body is missing"
+            );
+        }
+        assert!(
+            reopened
+                .read_installed_source(InstalledScriptLookup {
+                    version_id: restored.version_id,
+                    request_url: restored.scope_url.join("unknown.js").unwrap(),
+                    digest: restored.main_script_resource.metadata.body_sha256,
+                })
+                .is_err()
+        );
     }
 
     fn registration_key_for(
@@ -761,21 +576,20 @@ mod tests {
         }
     }
 
-    fn script_resource(
-        raw_url: &str,
-        kind: WorkerScriptResourceKind,
-    ) -> ServiceWorkerScriptResource {
-        ServiceWorkerScriptResource {
+    fn script_resource(raw_url: &str, kind: WorkerScriptResourceKind) -> WorkerScriptResource {
+        let body = b"hello world";
+        let mut resource = WorkerScriptResource::new(WorkerScriptMetadata {
             request_url: raw_url.parse().expect("request URL should parse"),
             final_url: raw_url.parse().expect("final URL should parse"),
             kind,
             status: 200,
             headers: vec![("content-type".to_owned(), b"text/javascript".to_vec())],
-            body_len: 11,
-            body_sha256: "hash".to_owned(),
+            body_len: body.len(),
+            body_sha256: moli_crypto::sha256_hex(body),
             response_time_ms: 7,
             mime_type: Some("text/javascript".to_owned()),
-            install_body: None,
-        }
+        });
+        resource.stage_body(bytes::Bytes::from_static(body));
+        resource
     }
 }

@@ -66,16 +66,15 @@ async fn navigator_service_worker_shim_controls_window_fetch() {
                   "handler:" + event.type + ":" + (sw.controller !== null)
                 );
               };
-              sw.getRegistration("scope").then((registration) => {
-                globalThis.__serviceWorkerProbe.registration = registration === undefined;
-              });
-              sw.getRegistrations().then((registrations) => {
-                globalThis.__serviceWorkerProbe.registrations = [
-                  Array.isArray(registrations),
-                  registrations.length
-                ].join("|");
-              });
-              sw.register("worker.js#script-fragment", { scope: "./#scope-fragment" })
+              Promise.all([sw.getRegistration("scope"), sw.getRegistrations()])
+                .then(([registration, registrations]) => {
+                  globalThis.__serviceWorkerProbe.registration = registration === undefined;
+                  globalThis.__serviceWorkerProbe.registrations = [
+                    Array.isArray(registrations),
+                    registrations.length
+                  ].join("|");
+                  return sw.register("worker.js#script-fragment", { scope: "./#scope-fragment" });
+                })
                 .then(async (registration) => {
                   const readyRegistration = await sw.ready;
                   const response = await fetch("api/data.txt");

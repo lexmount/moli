@@ -49,7 +49,7 @@ fn imported_script_loaded_records_resource_metadata() {
         registration_id,
         version_id,
         RendererServiceWorkerRunIdentity::fresh(),
-        test_worker_script_resource(&import_url),
+        test_script_resource(&import_url),
     );
     assert_eq!(
         service.diagnostics_snapshot().versions[0].imported_script_count,
@@ -60,7 +60,7 @@ fn imported_script_loaded_records_resource_metadata() {
         registration_id,
         version_id,
         run,
-        test_worker_script_resource(&import_url),
+        test_script_resource(&import_url),
     );
 
     let diagnostics = service.diagnostics_snapshot();
@@ -80,7 +80,7 @@ fn imported_script_loaded_records_resource_metadata() {
 }
 #[test]
 fn resource_store_restores_imported_resources_for_update_check() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let first_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -148,15 +148,15 @@ fn resource_store_restores_imported_resources_for_update_check() {
 
     assert_eq!(
         update_check_params.newest_main_body_sha256,
-        test_script_resource(&script_url).body_sha256
+        test_script_resource(&script_url).metadata.body_sha256
     );
     assert_eq!(update_check_params.imported_scripts.len(), 1);
     let imported_script = &update_check_params.imported_scripts[0];
-    assert_eq!(imported_script.request_url, dep_url);
-    assert_eq!(imported_script.final_url, dep_url);
+    assert_eq!(imported_script.metadata.request_url, dep_url);
+    assert_eq!(imported_script.metadata.final_url, dep_url);
     assert_eq!(
-        imported_script.body_sha256,
-        test_script_resource(&dep_url).body_sha256
+        imported_script.metadata.body_sha256,
+        test_script_resource(&dep_url).metadata.body_sha256
     );
 
     let diagnostics = second_service.diagnostics_snapshot();
@@ -179,7 +179,7 @@ fn resource_store_restores_imported_resources_for_update_check() {
 #[test]
 fn devtools_pause_on_start_defers_main_script_update_check_after_target_creation() {
     let service = new_service_worker_runtime_service_with_resource_store(
-        new_shared_service_worker_resource_store(),
+        ServiceWorkerResourceStore::default(),
         test_worker_context_runtime(),
     );
     service.set_pause_new_workers_on_start_for_devtools(true);
@@ -234,7 +234,7 @@ fn devtools_pause_on_start_defers_main_script_update_check_after_target_creation
 #[test]
 fn devtools_related_pause_on_start_defers_matching_update_check() {
     let service = new_service_worker_runtime_service_with_resource_store(
-        new_shared_service_worker_resource_store(),
+        ServiceWorkerResourceStore::default(),
         test_worker_context_runtime(),
     );
     let registration_id = ServiceWorkerRegistrationId(1);
@@ -346,7 +346,7 @@ fn forced_update_check_uses_validate_cache_and_skips_script_comparison() {
 }
 #[test]
 fn resource_store_lazily_restores_registration_added_after_startup() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let observer_service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -423,7 +423,7 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
 }
 #[test]
 fn resource_store_deletes_registration_on_unregistration_clear() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::default();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -712,7 +712,7 @@ fn stale_main_script_update_check_records_diagnostics_and_rejects_register_job()
             .expect("active version should exist")
             .main_script_resource
             .get_or_insert_with(|| test_script_resource(&script_url));
-        resource.body_sha256 = "changed-after-check-started".to_owned();
+        resource.metadata.body_sha256 = "changed-after-check-started".to_owned();
     }
     let mut completion_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
     insert_pending_main_script_update_check(
@@ -797,7 +797,7 @@ fn identical_main_script_update_resolves_existing_registration_without_starting_
     let installing_run = exact_version_run(&service, installing_version_id);
 
     let mut different_resource = test_script_resource(&script_url);
-    different_resource.body_sha256 = "different".to_owned();
+    different_resource.metadata.body_sha256 = "different".to_owned();
     assert!(!service.finish_worker_start_identical_script_update(
         installing_version_id,
         installing_run.clone(),

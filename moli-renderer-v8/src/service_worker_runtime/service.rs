@@ -95,14 +95,13 @@ use super::registration::{
     ServiceWorkerNavigationPreloadState, ServiceWorkerNavigationPreloadStateError,
     ServiceWorkerRegistration, ServiceWorkerUpdateViaCache,
 };
-use super::resource_store::SharedServiceWorkerResourceStore;
+use super::resource_store::ServiceWorkerResourceStore;
 use super::run_owner::ServiceWorkerRunOwner;
 use super::script_loading::{
-    LoadedServiceWorkerScript, ServiceWorkerScriptLoadParams, ServiceWorkerScriptResource,
-    ServiceWorkerScriptUpdateCheckChange, ServiceWorkerScriptUpdateCheckCompletion,
-    ServiceWorkerScriptUpdateCheckFailure, ServiceWorkerScriptUpdateCheckFailureStatus,
-    ServiceWorkerScriptUpdateCheckParams, ServiceWorkerScriptUpdateCheckResult,
-    load_service_worker_script_update_check,
+    LoadedServiceWorkerScript, ServiceWorkerScriptLoadParams, ServiceWorkerScriptUpdateCheckChange,
+    ServiceWorkerScriptUpdateCheckCompletion, ServiceWorkerScriptUpdateCheckFailure,
+    ServiceWorkerScriptUpdateCheckFailureStatus, ServiceWorkerScriptUpdateCheckParams,
+    ServiceWorkerScriptUpdateCheckResult, load_service_worker_script_update_check,
 };
 use super::service_lane::ServiceWorkerServiceLane;
 use super::snapshots::{
@@ -165,9 +164,7 @@ use std::time::Duration;
 #[cfg(test)]
 use super::functional_events::ServiceWorkerTagDispatchState;
 #[cfg(test)]
-use super::resource_store::{
-    ServiceWorkerStoredRegistration, new_shared_service_worker_resource_store,
-};
+use super::resource_store::ServiceWorkerStoredRegistration;
 #[cfg(test)]
 use crate::types::AsyncSubresourceNetworkContext;
 
@@ -200,7 +197,7 @@ fn service_worker_version_snapshot(
 fn comparison_resource_for_starting_version<'a>(
     state: &'a ServiceWorkerRuntimeState,
     version: &ServiceWorkerVersion,
-) -> Option<&'a ServiceWorkerScriptResource> {
+) -> Option<&'a WorkerScriptResource> {
     if !version.allow_identical_script_update
         || !matches!(
             version.running_state,
@@ -307,7 +304,7 @@ impl std::ops::Deref for ServiceWorkerRuntimeServiceOwner {
 #[cfg(test)]
 pub(crate) fn new_service_worker_runtime_service() -> ServiceWorkerRuntimeServiceOwner {
     new_service_worker_runtime_service_with_resource_store(
-        new_shared_service_worker_resource_store(),
+        ServiceWorkerResourceStore::default(),
         RendererWorkerContextRuntime::new(
             crate::message_port_runtime::new_message_port_registry(),
             crate::broadcast_channel_runtime::new_broadcast_channel_registry(),
@@ -317,7 +314,7 @@ pub(crate) fn new_service_worker_runtime_service() -> ServiceWorkerRuntimeServic
 
 #[cfg(test)]
 pub(crate) fn new_service_worker_runtime_service_with_resource_store(
-    resource_store: SharedServiceWorkerResourceStore,
+    resource_store: ServiceWorkerResourceStore,
     restored_worker_context_runtime: RendererWorkerContextRuntime,
 ) -> ServiceWorkerRuntimeServiceOwner {
     let browser_context_owner =
@@ -336,7 +333,7 @@ pub(crate) fn new_service_worker_runtime_service_with_resource_store(
 }
 
 pub(crate) fn new_service_worker_runtime_service_with_resource_store_and_browser_resource_runtime_binding(
-    resource_store: SharedServiceWorkerResourceStore,
+    resource_store: ServiceWorkerResourceStore,
     restored_worker_context_runtime: RendererWorkerContextRuntime,
     browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     client_id_allocator: super::ids::ServiceWorkerClientIdAllocator,
@@ -1206,8 +1203,8 @@ mod tests {
         )
     }
 
-    fn failing_resource_store() -> SharedServiceWorkerResourceStore {
-        let store = new_shared_service_worker_resource_store();
+    fn failing_resource_store() -> ServiceWorkerResourceStore {
+        let store = ServiceWorkerResourceStore::default();
         store.fail_next_persist_for_test();
         store
     }
@@ -1241,36 +1238,20 @@ mod tests {
         }
     }
 
-    fn test_script_resource(script_url: &Url) -> ServiceWorkerScriptResource {
-        ServiceWorkerScriptResource {
+    fn test_script_resource(script_url: &Url) -> WorkerScriptResource {
+        let mut resource = WorkerScriptResource::new(crate::worker::WorkerScriptMetadata {
             request_url: script_url.clone(),
             final_url: script_url.clone(),
             kind: crate::worker::WorkerScriptResourceKind::JavaScript,
             status: 200,
             headers: vec![("Content-Type".to_owned(), b"text/javascript".to_vec())],
             body_len: 3,
-            body_sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-                .to_owned(),
+            body_sha256: moli_crypto::sha256_hex(b"abc"),
             response_time_ms: 7,
             mime_type: Some("text/javascript".to_owned()),
-            install_body: None,
-        }
-    }
-
-    fn test_worker_script_resource(script_url: &Url) -> WorkerScriptResource {
-        WorkerScriptResource {
-            request_url: script_url.clone(),
-            final_url: script_url.clone(),
-            kind: crate::worker::WorkerScriptResourceKind::JavaScript,
-            status: 200,
-            headers: vec![("Content-Type".to_owned(), b"text/javascript".to_vec())],
-            body_len: 3,
-            body_sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-                .to_owned(),
-            response_time_ms: 7,
-            mime_type: Some("text/javascript".to_owned()),
-            install_body: None,
-        }
+        });
+        resource.stage_body(bytes::Bytes::from_static(b"abc"));
+        resource
     }
 
     fn test_loaded_script(script_url: &Url, source: &str) -> LoadedServiceWorkerScript {
@@ -1378,7 +1359,7 @@ mod tests {
             ServiceWorkerPendingMainScriptUpdateCheck::new(
                 queued_job,
                 newest_version_id,
-                test_script_resource(&script_url).body_sha256,
+                test_script_resource(&script_url).metadata.body_sha256,
                 new_version_id,
             ),
         );

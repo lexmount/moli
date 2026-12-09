@@ -58,7 +58,7 @@ use super::{
     object_info::{ServiceWorkerObjectInfo, ServiceWorkerObjectObservation},
     owner_wake::ServiceWorkerRuntimeOwnerWake,
     registration::ServiceWorkerRegistration,
-    resource_store::SharedServiceWorkerResourceStore,
+    resource_store::ServiceWorkerResourceStore,
     run_owner::ServiceWorkerRunOwner,
     script_loading::{LoadedServiceWorkerScript, ServiceWorkerScriptUpdateCheckParams},
     service_lane::ServiceWorkerServiceLane,
@@ -151,7 +151,7 @@ pub(super) struct ServiceWorkerRuntimeInner {
     pub(super) state: Mutex<ServiceWorkerRuntimeState>,
     pub(super) service_lane: ServiceWorkerServiceLane,
     pub(super) owner_wake: Mutex<WorkerOwnerWakeRoutes<ServiceWorkerRuntimeOwnerWake>>,
-    pub(super) resource_store: SharedServiceWorkerResourceStore,
+    pub(super) resource_store: ServiceWorkerResourceStore,
     pub(super) restored_worker_context_runtime: RendererWorkerContextRuntime,
     pub(super) browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     #[cfg(test)]
@@ -162,7 +162,7 @@ pub(super) struct ServiceWorkerRuntimeInner {
 impl ServiceWorkerRuntimeInner {
     pub(super) fn new(
         default_idle_delay_ms: u64,
-        resource_store: SharedServiceWorkerResourceStore,
+        resource_store: ServiceWorkerResourceStore,
         restored_worker_context_runtime: RendererWorkerContextRuntime,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
         client_id_allocator: super::ids::ServiceWorkerClientIdAllocator,

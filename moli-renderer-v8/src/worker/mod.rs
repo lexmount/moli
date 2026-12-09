@@ -65,8 +65,8 @@ pub(crate) use handle::{
     WorkerBootstrapCompletion, WorkerBootstrapFailure, WorkerBootstrapSuccess,
     WorkerConsoleMessage, WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource,
     WorkerFetchHandlerType, WorkerParentErrorEventKind, WorkerRuntimeEvent,
-    WorkerRuntimeInspectorMessageBatch, WorkerScriptResource, WorkerScriptResourceKind,
-    WorkerToParentMessage,
+    WorkerRuntimeInspectorMessageBatch, WorkerScriptMetadata, WorkerScriptResource,
+    WorkerScriptResourceKind, WorkerToParentMessage,
 };
 pub(crate) use handle::{
     WorkerControlHandle, WorkerHandle, WorkerNetworkPolicy, WorkerSecureContextPolicy,

@@ -763,7 +763,7 @@ fn start_worker_module_graph_fetch(
                 )
                 .with_kind(response_kind);
                 if retain_install_source && !from_installed {
-                    resource.install_body = Some(bytes::Bytes::copy_from_slice(&body_bytes));
+                    resource.stage_body(bytes::Bytes::copy_from_slice(&body_bytes));
                 }
                 let source = WorkerModuleSource::from_bytes(response_kind, body_bytes);
                 Ok(WorkerModuleFetchedSource::new(head.final_url, source)

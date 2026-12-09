@@ -109,35 +109,44 @@ impl ServiceWorkerRuntimeService {
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
-    ) -> Option<InstalledScriptLookup> {
+    ) -> anyhow::Result<Option<InstalledScriptLookup>> {
         let state = self.inner.state.lock();
-        let version = state.versions.get(&version_id)?;
-        if matches!(
-            version.lifecycle_state,
-            ServiceWorkerVersionLifecycleState::Installing
-                | ServiceWorkerVersionLifecycleState::Redundant
-        ) {
-            return None;
+        let version = state
+            .versions
+            .get(&version_id)
+            .filter(|version| {
+                version.lifecycle_state != ServiceWorkerVersionLifecycleState::Redundant
+            })
+            .ok_or_else(|| anyhow::anyhow!("Service Worker version is no longer available"))?;
+        if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing {
+            return Ok(None);
         }
-        state.registrations.get(&version.registration_id)?;
         let resource = version
             .main_script_resource
             .iter()
             .chain(version.imported_script_resources.values())
-            .find(|script| script.request_url == *request_url)?;
-        Some(InstalledScriptLookup {
+            .find(|script| script.metadata.request_url == *request_url)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Service Worker script `{request_url}` was not installed")
+            })?;
+        Ok(Some(InstalledScriptLookup {
             version_id,
-            request_url: resource.request_url.clone(),
-            digest: resource.body_sha256.clone(),
-        })
+            request_url: resource.metadata.request_url.clone(),
+            digest: resource.metadata.body_sha256.clone(),
+        }))
     }
 
+    // A network load is allowed during installation, or when importing a
+    // known script from a legacy JSON registration that had no saved body.
     pub(crate) fn load_installed_script_for_run(
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
     ) -> Result<Option<InstalledScript>, String> {
-        let Some(lookup) = self.installed_script_lookup(version_id, request_url) else {
+        let lookup = self
+            .installed_script_lookup(version_id, request_url)
+            .map_err(|error| error.to_string())?;
+        let Some(lookup) = lookup else {
             return Ok(None);
         };
         self.inner
@@ -231,7 +240,7 @@ impl ServiceWorkerRuntimeService {
                     id: version_id,
                     registration_id,
                     script_url: stored.script_url.clone(),
-                    final_script_url: Some(stored.main_script_resource.final_url.clone()),
+                    final_script_url: Some(stored.main_script_resource.metadata.final_url.clone()),
                     main_script_resource: Some(stored.main_script_resource),
                     imported_script_resources: stored.imported_script_resources,
                     allow_identical_script_update: true,
@@ -290,7 +299,7 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    pub(super) fn store_registration_resources_locked(
+    pub(super) fn store_installed_version_locked(
         &self,
         state: &ServiceWorkerRuntimeState,
         registration_id: ServiceWorkerRegistrationId,
@@ -303,8 +312,26 @@ impl ServiceWorkerRuntimeService {
         };
         self.inner
             .resource_store
-            .store_registration(record)
+            .store_installed_version(record)
             .map(|()| true)
+            .map_err(registration_error_for_resource_store_failure)
+    }
+
+    pub(super) fn persist_registration_options_locked(
+        &self,
+        registration: &ServiceWorkerRegistration,
+    ) -> Result<(), ServiceWorkerRegistrationError> {
+        if registration.pending_unregistration {
+            return Ok(());
+        }
+        self.inner
+            .resource_store
+            .update_registration_options(
+                registration.key(),
+                registration.update_via_cache,
+                &registration.navigation_preload_state,
+                registration.last_update_check_time_ms,
+            )
             .map_err(registration_error_for_resource_store_failure)
     }
 

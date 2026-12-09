@@ -598,7 +598,7 @@ impl ServiceWorkerRuntimeService {
         version_id: ServiceWorkerVersionId,
     ) -> Result<bool, ServiceWorkerRegistrationError> {
         let state = self.inner.state.lock();
-        self.store_registration_resources_locked(&state, registration_id, version_id)
+        self.store_installed_version_locked(&state, registration_id, version_id)
     }
 
     pub(super) fn start_main_script_update_check_locked(
@@ -625,7 +625,7 @@ impl ServiceWorkerRuntimeService {
         {
             return None;
         }
-        let newest_body_sha256 = newest_resource.body_sha256.clone();
+        let newest_body_sha256 = newest_resource.metadata.body_sha256.clone();
         let imported_scripts = newest_version
             .imported_script_resources
             .values()

@@ -281,13 +281,13 @@ impl RendererBrowserContextRuntime {
 
     pub fn new_with_debugger_enabled(debugger_enabled: bool) -> RendererBrowserContextRuntimeOwner {
         Self::new_with_service_worker_resource_store(
-            crate::new_shared_service_worker_resource_store(),
+            crate::ServiceWorkerResourceStore::default(),
             debugger_enabled,
         )
     }
 
     pub fn new_with_service_worker_resource_store(
-        service_worker_resource_store: crate::SharedServiceWorkerResourceStore,
+        service_worker_resource_store: crate::ServiceWorkerResourceStore,
         debugger_enabled: bool,
     ) -> RendererBrowserContextRuntimeOwner {
         let browser_resource_runtime_owner = crate::network::BrowserResourceRuntimeOwner::new(
@@ -302,7 +302,7 @@ impl RendererBrowserContextRuntime {
     }
 
     pub fn new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-        service_worker_resource_store: crate::SharedServiceWorkerResourceStore,
+        service_worker_resource_store: crate::ServiceWorkerResourceStore,
         browser_resource_runtime_owner: crate::network::BrowserResourceRuntimeOwnerRegistration,
         debugger_enabled: bool,
     ) -> RendererBrowserContextRuntimeOwner {
@@ -322,7 +322,7 @@ impl RendererBrowserContextRuntime {
     }
 
     fn new_with_service_worker_resource_store_and_browser_resource_runtime_binding(
-        service_worker_resource_store: crate::SharedServiceWorkerResourceStore,
+        service_worker_resource_store: crate::ServiceWorkerResourceStore,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
         debugger_enabled: bool,
     ) -> Self {
@@ -354,7 +354,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             None,
-            crate::new_shared_service_worker_resource_store(),
+            crate::ServiceWorkerResourceStore::default(),
             browser_resource_runtime,
             false,
         );
@@ -381,7 +381,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             Some(shared_worker_runtime),
-            crate::new_shared_service_worker_resource_store(),
+            crate::ServiceWorkerResourceStore::default(),
             browser_resource_runtime,
             false,
         );
@@ -395,7 +395,7 @@ impl RendererBrowserContextRuntime {
     #[cfg(test)]
     pub(crate) fn new_with_worker_context_and_service_worker_store_for_test(
         restored_worker_context_runtime: RendererWorkerContextRuntime,
-        service_worker_resource_store: crate::SharedServiceWorkerResourceStore,
+        service_worker_resource_store: crate::ServiceWorkerResourceStore,
     ) -> RendererBrowserContextRuntimeOwner {
         let browser_resource_runtime_owner = crate::network::BrowserResourceRuntimeOwner::new(
             &moli_fetch::FetchConfig::default(),
@@ -420,7 +420,7 @@ impl RendererBrowserContextRuntime {
         message_port_registry: crate::message_port_runtime::SharedMessagePortRegistry,
         broadcast_channel_registry: crate::broadcast_channel_runtime::SharedBroadcastChannelRegistry,
         shared_worker_runtime: Option<crate::shared_worker_runtime::SharedWorkerRuntimeService>,
-        service_worker_resource_store: crate::SharedServiceWorkerResourceStore,
+        service_worker_resource_store: crate::ServiceWorkerResourceStore,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
         debugger_enabled: bool,
     ) -> Self {
@@ -442,7 +442,7 @@ impl RendererBrowserContextRuntime {
     fn from_parts_with_worker_context_runtime(
         service_worker_context_runtime: RendererWorkerContextRuntime,
         shared_worker_runtime: Option<crate::shared_worker_runtime::SharedWorkerRuntimeService>,
-        service_worker_resource_store: crate::SharedServiceWorkerResourceStore,
+        service_worker_resource_store: crate::ServiceWorkerResourceStore,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     ) -> Self {
         let message_port_registry = service_worker_context_runtime.message_port_registry();
@@ -1249,7 +1249,7 @@ mod tests {
         );
         let owner = RendererBrowserContextRuntime::new_with_worker_context_and_service_worker_store_for_test(
             restored.clone(),
-            crate::new_shared_service_worker_resource_store(),
+            crate::ServiceWorkerResourceStore::default(),
         );
 
         let page_worker_id = owner.handle().allocate_dedicated_worker_instance_id();

@@ -7,7 +7,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         owner: ServiceWorkerRunOwner,
         final_script_url: String,
-        script_resource: ServiceWorkerScriptResource,
+        script_resource: WorkerScriptResource,
         fetch_handler_type: ServiceWorkerFetchHandlerType,
     ) {
         self.enqueue_service_lane_completion(
@@ -501,7 +501,7 @@ impl WeakServiceWorkerRuntimeService {
         version_id: ServiceWorkerVersionId,
         run: RendererServiceWorkerRunIdentity,
         final_script_url: String,
-        script_resource: Option<ServiceWorkerScriptResource>,
+        script_resource: Option<WorkerScriptResource>,
         fetch_handler_type: ServiceWorkerFetchHandlerType,
     ) {
         let Some(service) = self.upgrade() else {

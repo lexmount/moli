@@ -5462,14 +5462,14 @@ async fn service_worker_importscripts_reports_imported_script_resource() {
     }
 
     let resource = imported_resource.expect("importScripts should report a resource");
-    assert_eq!(resource.request_url.as_str(), expected_import_url);
-    assert_eq!(resource.final_url.as_str(), expected_import_url);
-    assert_eq!(resource.kind, WorkerScriptResourceKind::JavaScript);
-    assert_eq!(resource.status, 200);
-    assert_eq!(resource.body_len, dep_body.len());
-    assert_eq!(resource.body_sha256, expected_hash);
+    assert_eq!(resource.metadata.request_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.final_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.kind, WorkerScriptResourceKind::JavaScript);
+    assert_eq!(resource.metadata.status, 200);
+    assert_eq!(resource.metadata.body_len, dep_body.len());
+    assert_eq!(resource.metadata.body_sha256, expected_hash);
     assert_eq!(
-        resource.mime_type.as_deref(),
+        resource.metadata.mime_type.as_deref(),
         Some("application/javascript")
     );
     handle.terminate_and_join();
@@ -5554,13 +5554,13 @@ async fn service_worker_module_static_import_reports_imported_script_resource() 
     }
 
     let resource = imported_resource.expect("module static import should report a resource");
-    assert_eq!(resource.request_url.as_str(), expected_import_url);
-    assert_eq!(resource.final_url.as_str(), expected_import_url);
-    assert_eq!(resource.status, 200);
-    assert_eq!(resource.body_len, dep_body.len());
-    assert_eq!(resource.body_sha256, expected_hash);
+    assert_eq!(resource.metadata.request_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.final_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.status, 200);
+    assert_eq!(resource.metadata.body_len, dep_body.len());
+    assert_eq!(resource.metadata.body_sha256, expected_hash);
     assert_eq!(
-        resource.mime_type.as_deref(),
+        resource.metadata.mime_type.as_deref(),
         Some("application/javascript")
     );
     handle.terminate_and_join();
@@ -5645,14 +5645,14 @@ async fn service_worker_module_static_json_import_reports_json_resource_kind() {
     }
 
     let resource = imported_resource.expect("module static JSON import should report a resource");
-    assert_eq!(resource.request_url.as_str(), expected_import_url);
-    assert_eq!(resource.final_url.as_str(), expected_import_url);
-    assert_eq!(resource.kind, WorkerScriptResourceKind::JsonModule);
-    assert_eq!(resource.status, 200);
-    assert_eq!(resource.body_len, dep_body.len());
-    assert_eq!(resource.body_sha256, expected_hash);
+    assert_eq!(resource.metadata.request_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.final_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.kind, WorkerScriptResourceKind::JsonModule);
+    assert_eq!(resource.metadata.status, 200);
+    assert_eq!(resource.metadata.body_len, dep_body.len());
+    assert_eq!(resource.metadata.body_sha256, expected_hash);
     assert_eq!(
-        resource.mime_type.as_deref(),
+        resource.metadata.mime_type.as_deref(),
         Some("application/manifest+json; charset=utf-8")
     );
     handle.terminate_and_join();
@@ -5737,14 +5737,14 @@ async fn service_worker_module_static_text_import_reports_text_resource_kind() {
     }
 
     let resource = imported_resource.expect("module static text import should report a resource");
-    assert_eq!(resource.request_url.as_str(), expected_import_url);
-    assert_eq!(resource.final_url.as_str(), expected_import_url);
-    assert_eq!(resource.kind, WorkerScriptResourceKind::TextModule);
-    assert_eq!(resource.status, 200);
-    assert_eq!(resource.body_len, dep_body.len());
-    assert_eq!(resource.body_sha256, expected_hash);
+    assert_eq!(resource.metadata.request_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.final_url.as_str(), expected_import_url);
+    assert_eq!(resource.metadata.kind, WorkerScriptResourceKind::TextModule);
+    assert_eq!(resource.metadata.status, 200);
+    assert_eq!(resource.metadata.body_len, dep_body.len());
+    assert_eq!(resource.metadata.body_sha256, expected_hash);
     assert_eq!(
-        resource.mime_type.as_deref(),
+        resource.metadata.mime_type.as_deref(),
         Some("application/octet-stream; charset=windows-1252")
     );
     handle.terminate_and_join();

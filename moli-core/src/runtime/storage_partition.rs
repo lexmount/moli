@@ -10,7 +10,7 @@ use moli_browser_profile::{
 };
 use moli_cookie_jar::{CookieSource, SharedBrowserCookieStore, StoredCookie};
 use moli_renderer_v8::{
-    SharedIndexedDbManager, SharedServiceWorkerResourceStore, downgrade_indexed_db_manager,
+    ServiceWorkerResourceStore, SharedIndexedDbManager, downgrade_indexed_db_manager,
 };
 use moli_storage_service::{
     SharedStorageBucketStore, SharedStorageService, StorageService,
@@ -37,7 +37,7 @@ pub struct StoragePartitionState {
     indexed_db_manager: SharedIndexedDbManager,
     storage_service: SharedStorageService,
     storage_bucket_store: SharedStorageBucketStore,
-    service_worker_resource_store: SharedServiceWorkerResourceStore,
+    service_worker_resource_store: ServiceWorkerResourceStore,
     http_cache_root: PathBuf,
     profile: Option<Arc<BrowserProfile>>,
     sqlite_runtime: parking_lot::Mutex<Option<moli_sqlite::Runtime>>,
@@ -52,7 +52,7 @@ pub struct StoragePartitionSharedStorageHandles {
     web_storage_store: SharedWebStorageStore,
     indexed_db_manager: SharedIndexedDbManager,
     storage_bucket_store: SharedStorageBucketStore,
-    service_worker_resource_store: SharedServiceWorkerResourceStore,
+    service_worker_resource_store: ServiceWorkerResourceStore,
 }
 
 impl StoragePartitionSharedStorageHandles {
@@ -71,7 +71,7 @@ impl StoragePartitionSharedStorageHandles {
         self.storage_bucket_store.clone()
     }
 
-    pub fn service_worker_resource_store(&self) -> SharedServiceWorkerResourceStore {
+    pub fn service_worker_resource_store(&self) -> ServiceWorkerResourceStore {
         self.service_worker_resource_store.clone()
     }
 }
@@ -134,15 +134,14 @@ impl StoragePartitionState {
             sqlite_runtime.handle(),
         )
         .context("failed to initialize partition sessionStorage database")?;
-        let service_worker_resource_store =
-            moli_renderer_v8::new_shared_sqlite_service_worker_resource_store(
-                root.join("service-worker-resources.sqlite"),
-                profile
-                    .as_ref()
-                    .map(|_| root.join("service-worker-resources.json")),
-                sqlite_runtime.handle(),
-            )
-            .context("failed to initialize partition Service Worker storage")?;
+        let service_worker_resource_store = ServiceWorkerResourceStore::open(
+            Some(root.join("service-worker-resources.sqlite")),
+            profile
+                .as_ref()
+                .map(|_| root.join("service-worker-resources.json")),
+            sqlite_runtime.handle(),
+        )
+        .context("failed to initialize partition Service Worker storage")?;
         let (
             persistence,
             id,
@@ -291,7 +290,7 @@ impl StoragePartitionState {
         self.storage_bucket_store.clone()
     }
 
-    pub(crate) fn service_worker_resource_store(&self) -> SharedServiceWorkerResourceStore {
+    pub(crate) fn service_worker_resource_store(&self) -> ServiceWorkerResourceStore {
         self.service_worker_resource_store.clone()
     }
 
