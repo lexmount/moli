@@ -2427,24 +2427,21 @@ fn storage_bucket_handle_is_current<'s>(
     stale_error: StorageBucketStaleError,
 ) -> bool {
     let now_ms = storage_bucket_now_ms();
-    let current = with_storage_bucket_store_entry(scope, |store| {
-        store
-            .bucket_identity(handle.identity.storage_key(), handle.identity.name())
-            .as_ref()
-            == Some(&handle.identity)
-    });
-    if current == Some(false) {
+    let Some(expiration) = with_storage_bucket_store_entry(scope, |store| {
+        store.bucket_expires_for_identity(&handle.identity)
+    }) else {
+        let message = format!("StorageBucket.{method} storage bucket store is unavailable.");
+        reject_type_error(scope, resolver, &message);
+        return false;
+    };
+    let Some(expiration) = expiration else {
         reject_storage_bucket_stale_error(scope, resolver, method, stale_error);
         return false;
+    };
+    if expiration.is_none_or(|expires| expires > now_ms) {
+        return true;
     }
-    let expired = with_storage_bucket_store_entry(scope, |store| {
-        store
-            .bucket_expires_for_identity(&handle.identity)
-            .flatten()
-            .is_some_and(|expires| expires <= now_ms)
-    })
-    .unwrap_or(false);
-    if expired && dispatch_sql_expired_bucket_cleanup(scope, &handle.identity) {
+    if dispatch_sql_expired_bucket_cleanup(scope, &handle.identity) {
         reject_storage_bucket_stale_error(scope, resolver, method, stale_error);
         return false;
     }

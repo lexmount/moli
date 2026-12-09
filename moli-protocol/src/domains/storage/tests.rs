@@ -2708,13 +2708,13 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
     let partitioned_storage_key =
         moli_storage_key::partitioned_storage_key(&origin, "https://top.example");
     let cache_root = HttpCacheTestRoot::new("storage-bucket-cache-usage");
-    let storage_buckets_path = cache_root.path.join("storage-buckets.json");
+    let storage_buckets_path = cache_root.path.join("storage-buckets.sqlite");
     let cache_storage_root = cache_root.path.join("cache-storage");
     let cache_usage = 83u64;
     let partitioned_cache_usage = 997u64;
 
     let storage_bucket_store = {
-        let store = moli_core::storage::new_shared_json_storage_bucket_store_with_cache_root_and_indexed_db_manager(
+        let store = moli_core::storage::new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager(
             &storage_buckets_path,
             &cache_storage_root,
             &indexed_db_manager,
@@ -2764,7 +2764,8 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
             b"partitioned cache",
             partitioned_cache_usage,
         );
-        moli_core::storage::new_shared_json_storage_bucket_store_with_cache_root_and_indexed_db_manager(
+        drop(store);
+        moli_core::storage::new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager(
             &storage_buckets_path,
             &cache_storage_root,
             &indexed_db_manager,

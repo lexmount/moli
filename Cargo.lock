@@ -5862,9 +5862,11 @@ dependencies = [
  "moli-header-field",
  "moli-indexeddb",
  "moli-opfs",
+ "moli-sqlite",
  "moli-storage-key",
  "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

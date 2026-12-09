@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{BrowserProfilePaths, DEFAULT_PROFILE_PARTITION_ID, write_profile_file_durable};
 
-pub const PROFILE_MANIFEST_VERSION: u32 = 7;
+pub const PROFILE_MANIFEST_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +62,7 @@ impl BrowserProfileManifest {
                     backend: ProfileBackendKind::Memory,
                     path: None,
                 },
-                storage_buckets: json_backend(&paths.root, &paths.storage_buckets_path),
+                storage_buckets: sqlite_backend(&paths.root, &paths.storage_buckets_path),
                 service_worker_resources: json_backend(
                     &paths.root,
                     &paths.service_worker_resources_path,
@@ -152,11 +152,11 @@ fn migrate_profile_manifest(
 ) -> Result<BrowserProfileManifest> {
     match version {
         0..=4 => Ok(BrowserProfileManifest::default_for_paths(paths)),
-        5 | 6 => {
+        5..=7 => {
             let mut manifest: BrowserProfileManifest = serde_json::from_value(value)
                 .with_context(|| format!("failed to parse version {version} profile manifest"))?;
-            // Switch namespace metadata only. Old JSON and IndexedDB files
-            // are neither read nor copied into the new SQLite directories.
+            // Cookie, localStorage and IndexedDB keep their current SQLite
+            // namespaces. The bucket registry imports its legacy metadata.
             let expected = BrowserProfileManifest::default_for_paths(paths);
             manifest.version = PROFILE_MANIFEST_VERSION;
             let partition = manifest
@@ -167,8 +167,11 @@ fn migrate_profile_manifest(
             if version == 5 {
                 partition.indexed_db = expected.partitions[0].indexed_db.clone();
             }
-            partition.cookies = expected.partitions[0].cookies.clone();
-            partition.local_storage = expected.partitions[0].local_storage.clone();
+            if version <= 6 {
+                partition.cookies = expected.partitions[0].cookies.clone();
+                partition.local_storage = expected.partitions[0].local_storage.clone();
+            }
+            partition.storage_buckets = expected.partitions[0].storage_buckets.clone();
             Ok(manifest)
         }
         _ => bail!("unsupported profile manifest version {version}"),
@@ -442,7 +445,7 @@ mod tests {
         );
         assert_eq!(
             persisted["partitions"][0]["storageBuckets"]["path"],
-            serde_json::json!("partitions/default/storage-buckets.json")
+            serde_json::json!("partitions/default/storage-buckets.sqlite")
         );
         assert_eq!(
             persisted["partitions"][0]["serviceWorkerResources"]["path"],
@@ -505,7 +508,7 @@ mod tests {
         );
         assert_eq!(
             persisted["partitions"][0]["storageBuckets"]["path"],
-            serde_json::json!("partitions/default/storage-buckets.json")
+            serde_json::json!("partitions/default/storage-buckets.sqlite")
         );
         assert_eq!(
             persisted["partitions"][0]["serviceWorkerResources"]["path"],
