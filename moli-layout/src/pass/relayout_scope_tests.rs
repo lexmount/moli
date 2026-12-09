@@ -237,6 +237,49 @@ fn request(scrollbars_hidden: bool) -> LayoutPassRequest {
         .with_environment(crate::LayoutEnvironment { scrollbars_hidden })
 }
 
+#[test]
+fn published_paint_keeps_inline_text_independently_of_numeric_reuse() {
+    let atomic = (
+        LayoutDisplay::InlineBlock,
+        Style {
+            size: size(30.0, 10.0),
+            ..Style::default()
+        },
+    );
+    let fixture = Fixture {
+        children: BTreeMap::from([(0, vec![1, 2]), (1, vec![3, 4]), (2, vec![5])]),
+        styles: BTreeMap::from([(3, atomic.clone()), (5, atomic)]),
+        text: BTreeMap::from([(4, "Mixed inline content")]),
+        ..Fixture::default()
+    };
+    let mut services =
+        DocumentLayoutServices::with_system_font_policy(crate::SystemFontPolicy::Disabled);
+    let mut retained = fixture
+        .cold(&mut services, request(true).with_published_paint(true))
+        .take_retained_layout()
+        .expect("reusable layout");
+    let mixed = retained.world.source_box(1).unwrap();
+    let atomic_only = retained.world.source_box(2).unwrap();
+    let numeric = retained.world.inline_numeric_reuse.as_ref().unwrap();
+    assert!(!numeric.contains(mixed));
+    assert!(!numeric.contains(atomic_only));
+    assert!(retained.has_paint());
+
+    let accepted_lines = |retained: &RetainedLayoutWorld<u8>, id: crate::LayoutBoxId| {
+        retained.world.boxes[id]
+            .inline_layout
+            .as_ref()
+            .unwrap()
+            .laid_out
+            .is_some()
+    };
+    assert!(accepted_lines(&retained, mixed));
+    assert!(!accepted_lines(&retained, atomic_only));
+
+    retained.discard_paint();
+    assert!(!accepted_lines(&retained, mixed));
+}
+
 enum ExpectedLayout {
     Document,
     Subtree(u8),

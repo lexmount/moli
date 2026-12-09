@@ -422,16 +422,18 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
     /// Release the old publication's paint inputs while retaining layout caches.
     pub fn discard_paint(&mut self) {
-        if let Some(paint) = self.paint.take()
-            && paint.retains_resources()
-        {
+        if let Some(paint) = self.paint.take() {
             self.world.release_paint_storage(false);
-            self.world.inline_svg_layouts.get_mut().discard_paint();
+            if paint.retains_resources() {
+                self.world.inline_svg_layouts.get_mut().discard_paint();
+            }
         }
     }
 
     fn into_layout_world(mut self) -> LayoutWorld<N> {
-        self.discard_paint();
+        if self.has_full_paint() {
+            self.discard_paint();
+        }
         self.world
     }
 }

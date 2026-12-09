@@ -9,12 +9,9 @@ use super::BoxBuilder;
 use crate::{
     LayoutAnonymousReason, LayoutAnonymousStyleContext, LayoutBoxId, LayoutBoxKind, LayoutDisplay,
     LayoutElementCategory, LayoutElementSemantics, LayoutError, LayoutImageContent,
-    LayoutImageResource, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSize,
-    LayoutSource, LayoutStyleResolver, LayoutTransform2D, LayoutWorld, PaintBlendMode, PaintColor,
-    PaintFillRule, ReplacedMetrics, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
-    replaced::ReplacedContext,
-    style::ImageFallbackStyles,
-    svg::{SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke},
+    LayoutImageResource, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSource,
+    LayoutStyleResolver, LayoutWorld, ReplacedMetrics, ResolvedLayoutPseudoStyle,
+    ResolvedLayoutStyle, replaced::ReplacedContext, style::ImageFallbackStyles,
 };
 
 impl<S, R> BoxBuilder<'_, S, R>
@@ -113,7 +110,6 @@ where
             );
             content.push(world.allocate(text));
         }
-        world.retain_inline_placements_for_paint(&content);
         if let Some(style) = fallback.container {
             let container = world.allocate(LayoutWorld::new_box(
                 None,
@@ -127,9 +123,6 @@ where
                 (*style).clone(),
                 None,
             ));
-            if content.is_empty() {
-                world.retain_inline_placements_for_paint(&[container]);
-            }
             self.attach_children(world, container, owner, &style, content, false)?;
             content = vec![container];
         }
@@ -142,70 +135,16 @@ where
     }
 }
 
-/// Browser-owned artwork, not decoded content of the failed request. Keeping
-/// it immutable and shared avoids allocations proportional to bad images.
+/// A shared 2x bitmap of the built-in artwork. Its layout size is 16 CSS pixels.
 fn broken_image_icon() -> &'static LayoutImageResource {
     static ICON: OnceLock<LayoutImageResource> = OnceLock::new();
     ICON.get_or_init(|| {
-        let color = |rgb: [u8; 3]| {
-            let [r, g, b] = rgb.map(|component| f32::from(component) / 255.0);
-            PaintColor::new(r, g, b, 1.0)
-        };
-        let outline = Some((color([153; 3]), 1.0));
-        let paths = [
-            ("M1.5 1.5h9l4 4v9h-13z", PaintColor::WHITE, outline),
-            ("M10.5 1.5v4h4", color([221; 3]), outline),
-            ("M3 7h9v6H3z", color([109, 152, 187]), None),
-            ("m3 12 3-4 2 2 2-1 2 4H3z", color([84, 134, 71]), None),
-            (
-                "m8 6-2 3 3 1-2 4",
-                PaintColor::TRANSPARENT,
-                Some((PaintColor::WHITE, 1.5)),
-            ),
-        ];
-        let children = paths
-            .into_iter()
-            .enumerate()
-            .map(|(index, (path, fill, stroke))| {
-                SvgSceneNode::Shape(SvgShapeInput {
-                    element_index: index,
-                    geometry: moli_svg::SvgGeometryElement::from_path_data(path),
-                    transform: LayoutTransform2D::IDENTITY,
-                    fill: SvgBrush::Solid(fill),
-                    fill_rule: PaintFillRule::NonZero,
-                    hit_stroke: None,
-                    opacity: 1.0,
-                    blend: PaintBlendMode::Normal,
-                    crisp_edges: false,
-                    stroke: stroke.map(|(color, width)| {
-                        Box::new(SvgShapeStroke {
-                            style: kurbo::Stroke::new(width),
-                            brush: SvgBrush::Solid(color),
-                            paint_first: false,
-                            non_scaling: false,
-                        })
-                    }),
-                    effects: None,
-                    markers: None,
-                })
-            })
-            .collect();
-        let input = SvgSceneInput {
-            transform: LayoutTransform2D::IDENTITY,
-            clips_overflow: true,
-            root_mask: None,
-            children,
-        };
-        let scene = Arc::new(
-            input
-                .project(Some(LayoutSize::new(16.0, 16.0)), false)
-                .0
-                .expect("broken image icon has a native scene"),
-        );
+        let pixels = moli_image::decode_png(include_bytes!("broken-image.png"))
+            .expect("built-in broken image icon is a valid PNG");
         LayoutImageResource {
             intrinsic_width: 16.0,
             intrinsic_height: 16.0,
-            content: LayoutImageContent::SvgScene(scene),
+            content: LayoutImageContent::Raster(Arc::new(pixels)),
         }
     })
 }

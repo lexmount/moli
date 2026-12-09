@@ -621,9 +621,6 @@ where
     pub(crate) fixed_viewport_layout: Option<Box<ViewportLayoutState>>,
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
-    /// Generated paint content whose containing lines must survive lightweight
-    /// screen publication, even when they cannot be reused for another layout.
-    published_inline_placement: Vec<LayoutBoxId>,
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
     pub(crate) inline_svg_layouts: RefCell<InlineSvgLayouts<N>>,
     /// Full numeric measurement retains baselines without publishing layouts.
@@ -940,7 +937,6 @@ where
             fixed_viewport_layout: None,
             css_image_references: Vec::new(),
             inline_numeric_reuse: None,
-            published_inline_placement: Vec::new(),
             retained_inline_fonts: None,
             inline_svg_layouts: RefCell::default(),
             measure_baselines: false,
@@ -1030,12 +1026,8 @@ where
         }
     }
 
-    pub(crate) fn retain_inline_placements_for_paint(&mut self, boxes: &[LayoutBoxId]) {
-        self.published_inline_placement.extend_from_slice(boxes);
-    }
-
-    /// Drop inputs that are only needed for painting and report whether the
-    /// publication can still paint using its retained layout and live assets.
+    /// Release pass-local paint resources. A lightweight publication keeps the
+    /// accepted lines it needs for repaint independently of the numeric cache.
     pub(crate) fn release_paint_storage(&mut self, retain_published_paint: bool) -> bool {
         let mut paint_inputs_survive = self.collapsed_table_borders.is_empty();
         self.collapsed_table_borders = HashMap::new();
@@ -1054,41 +1046,23 @@ where
             .relayout_boundaries
             .as_ref()
             .is_some_and(|layouts| !layouts.is_empty());
-        let mut placed_for_paint = HashSet::new();
-        if retain_published_paint && paint_inputs_survive && !preserve_accepted_geometry {
-            // A generated item may sit inside more than one inline formatting
-            // context, so follow its normalized ancestors to keep each placement.
-            for &id in &self.published_inline_placement {
-                let mut ancestor = Some(id);
-                while let Some(id) = ancestor {
-                    if !placed_for_paint.insert(id) {
-                        break;
-                    }
-                    ancestor = self.boxes[id].parent;
-                }
-            }
-        }
+        let retain_published_paint = retain_published_paint && paint_inputs_survive;
         for (id, layout_box) in self.boxes.keyed_mut() {
-            let had_final_lines = layout_box
-                .inline_layout
-                .as_ref()
-                .is_some_and(|context| context.laid_out.is_some());
-            if self.retained_inline_fonts.is_none() {
+            let preserve_paint_lines = retain_published_paint
+                && layout_box
+                    .inline_layout
+                    .as_deref()
+                    .is_some_and(InlineFormattingContext::needs_line_layout_for_paint);
+            if self.retained_inline_fonts.is_none() && !preserve_paint_lines {
                 layout_box.inline_layout = None;
             } else if let Some(context) = &mut layout_box.inline_layout {
-                let preserve_lines = preserve_accepted_geometry
-                    || placed_for_paint.contains(&id)
+                let preserve_lines = preserve_paint_lines
+                    || preserve_accepted_geometry
                     || self
                         .inline_numeric_reuse
                         .as_ref()
                         .is_some_and(|numeric| numeric.contains(id));
                 context.prepare_for_retention(preserve_lines);
-            }
-            if had_final_lines {
-                paint_inputs_survive &= layout_box
-                    .inline_layout
-                    .as_ref()
-                    .is_some_and(|context| context.laid_out.is_some());
             }
             layout_box.table_measure_cache = None;
             if layout_box.release_pass_local_replaced_image() {
@@ -1402,8 +1376,6 @@ where
         self.numeric_tree = None;
         self.boxes.retain(|id| live.contains_key(id));
         assert_eq!(self.boxes.len(), live.len());
-        self.published_inline_placement
-            .retain(|id| live.contains_key(*id));
         if let Some(layouts) = self.relayout_boundaries.as_mut() {
             layouts.retain(|id| live.contains_key(id));
         }

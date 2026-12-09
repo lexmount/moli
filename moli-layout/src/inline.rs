@@ -563,11 +563,18 @@ impl InlineFormattingContext {
             })
     }
 
-    /// Retain one paragraph and its source mapping. A validated final numeric
-    /// entry can also keep its accepted lines and local fragments; all other
-    /// IFCs retain preparation alone.
-    pub(crate) fn prepare_for_retention(&mut self, preserve_numeric: bool) {
-        if preserve_numeric && self.laid_out.is_some() {
+    /// Once the boxes have been positioned, paint still reads text, inline
+    /// decorations, and selection from the accepted line layout.
+    pub(crate) fn needs_line_layout_for_paint(&self) -> bool {
+        !self.fragments.boxes.is_empty()
+            || (self.laid_out.is_some()
+                && (!self.text.is_empty() || self.selection.is_some() || self.line_clamp.is_some()))
+    }
+
+    /// Retain the shaped paragraph. Numeric reuse and repaint can each require
+    /// the accepted lines, which already hold the same shaped runs.
+    pub(crate) fn prepare_for_retention(&mut self, preserve_lines: bool) {
+        if preserve_lines && self.laid_out.is_some() {
             // Intrinsic probes clone lazily when required. Do not retain both
             // that scratch paragraph and the accepted final output by default.
             self.measurement_layout = None;
