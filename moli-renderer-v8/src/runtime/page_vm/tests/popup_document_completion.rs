@@ -151,7 +151,7 @@ async fn production_popup_fetch_reaches_stable_typed_turn_and_commits() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn popup_document_completion_body_does_not_own_the_outer_task_checkpoint() {
+async fn popup_classic_script_cleanup_precedes_the_next_script_in_the_resource_body() {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(
             "/body-only-popup.html",
@@ -159,6 +159,8 @@ async fn popup_document_completion_body_does_not_own_the_outer_task_checkpoint()
             r#"<!doctype html><script>
 opener.__popupResourceBodyEvents = ["script"];
 Promise.resolve().then(() => opener.__popupResourceBodyEvents.push("microtask"));
+</script><script>
+opener.__popupResourceBodyEvents.push("next script");
 </script>"#
                 .to_owned(),
             Duration::ZERO,
@@ -189,8 +191,8 @@ Promise.resolve().then(() => opener.__popupResourceBodyEvents.push("microtask"))
                 .eval_without_microtask_checkpoint_for_test(
                     "JSON.stringify(globalThis.__popupResourceBodyEvents)",
                 )?,
-            r#"["script"]"#,
-            "resource application must leave the enclosing task-end checkpoint to the selected dispatcher",
+            r#"["script","microtask","next script"]"#,
+            "classic script cleanup must run even when the resource task's outer checkpoint is not performed",
         );
 
         server
@@ -250,7 +252,7 @@ Promise.resolve().then(() => opener.__selectedPopupEvents.push("microtask"));
                     "JSON.stringify(globalThis.__selectedPopupEvents)",
                 )?,
             r#"["script","microtask"]"#,
-            "the popup script reaction must run at the enclosing resource-task boundary"
+            "the popup script reaction must have run before the selected task returns"
         );
         assert_eq!(
             page_vm

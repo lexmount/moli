@@ -619,6 +619,7 @@ impl PageScriptHost {
             lightweight_popup_document_handles: HashMap::new(),
             pending_lightweight_popup_document_loads: HashMap::new(),
             pending_lightweight_popup_classic_script_loads: HashMap::new(),
+            lightweight_popup_classic_script_executions: Vec::new(),
             #[cfg(test)]
             pending_javascript_dialogs: Vec::new(),
             javascript_dialog_runtime,
@@ -694,7 +695,10 @@ impl PageScriptHost {
             .map(RendererDocumentLifecycleJournalHandle::identity)
     }
 
-    pub(crate) fn open_root_document(scope: &mut v8::PinScope<'_, '_>, host_ptr: *mut Self) {
+    pub(crate) fn open_root_document(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+    ) -> bool {
         let (owner, descendant_count_before, document) = {
             let host = unsafe { &*host_ptr };
             (
@@ -704,9 +708,11 @@ impl PageScriptHost {
             )
         };
         Self::drop_child_browsing_context_subtree_with_window_realm(scope, host_ptr, document);
-        if unsafe { &*host_ptr }.current_main_document_task_owner() == owner {
-            unsafe { &mut *host_ptr }.commit_root_document_open(scope, descendant_count_before);
+        if unsafe { &*host_ptr }.current_main_document_task_owner() != owner {
+            return false;
         }
+        unsafe { &mut *host_ptr }.commit_root_document_open(scope, descendant_count_before);
+        true
     }
 
     fn commit_root_document_open(

@@ -1316,18 +1316,30 @@ fn document_open_retires_window_document_and_descendant_event_callbacks() {
               window.onclick = () => calls.push("window-handler");
               oldDocument.addEventListener("click", () => calls.push("document-listener"));
               oldBody.addEventListener("click", () => calls.push("body-listener"));
+              const button = oldBody.appendChild(document.createElement("button"));
+              const source = 'this.setAttribute("data-fired", "old")';
+              button.setAttribute("onclick", source);
 
               document.open();
               window.dispatchEvent(new Event("click"));
               oldDocument.dispatchEvent(new Event("click"));
               oldBody.dispatchEvent(new Event("click"));
-              return JSON.stringify({ calls, windowOnclick: window.onclick });
+              button.dispatchEvent(new Event("click"));
+              const retired = button.onclick === null && !button.hasAttribute("data-fired") &&
+                button.getAttribute("onclick") === source;
+              button.setAttribute("onclick", 'this.setAttribute("data-fired", "new")');
+              button.dispatchEvent(new Event("click"));
+              return JSON.stringify({ calls, windowOnclick: window.onclick, retired,
+                reactivated: button.getAttribute("data-fired") === "new" });
             })()
             "#,
         )
         .expect("document.open event callback retirement probe should evaluate");
 
-    assert_eq!(result, r#"{"calls":[],"windowOnclick":null}"#);
+    assert_eq!(
+        result,
+        r#"{"calls":[],"windowOnclick":null,"retired":true,"reactivated":true}"#,
+    );
 }
 
 #[test]

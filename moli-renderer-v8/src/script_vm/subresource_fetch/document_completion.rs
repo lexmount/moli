@@ -249,10 +249,9 @@ impl ScriptVm {
         &mut self,
         completion: PopupDocumentLoadCompletion,
     ) -> Result<crate::native_bridge::PopupDocumentLoadApplication> {
-        let context_host = self._context_host.clone();
-        self.with_default_context_scope(move |scope, _host_ptr| {
-            let application = context_host
-                .borrow_mut()
+        self.with_default_context_scope(move |scope, host_ptr| {
+            // The context keeps the host alive while author code can reenter it.
+            let application = unsafe { &mut *host_ptr }
                 .apply_lightweight_popup_document_load_completion(scope, completion);
             Ok(application)
         })
@@ -278,10 +277,8 @@ impl ScriptVm {
         authorization: AuthorizedCurrentPopupClassicScriptLoadCompletion,
     ) -> Result<crate::native_bridge::PopupClassicScriptLoadApplication> {
         let completion: PopupClassicScriptLoadCompletion = authorization.into_completion();
-        let context_host = self._context_host.clone();
-        self.with_default_context_scope(move |scope, _host_ptr| {
-            Ok(context_host
-                .borrow_mut()
+        self.with_default_context_scope(move |scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }
                 .apply_lightweight_popup_classic_script_load_completion(scope, completion))
         })
     }

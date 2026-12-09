@@ -702,6 +702,45 @@ pub(crate) fn simple_object_event_remove_listener_value_for_type<'s>(
     );
 }
 
+pub(crate) fn clear_simple_event_target_listeners<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) {
+    let Some(SimpleEventListenerRegistry(registry, owner)) =
+        simple_object_event_listener_registry(scope, target)
+    else {
+        return;
+    };
+    let Some(keys) = registry.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+    else {
+        return;
+    };
+    // Calls in progress hold this registry and consult it again after reentry.
+    for index in 0..keys.length() {
+        let Some(key) = keys.get_index(scope, index) else {
+            continue;
+        };
+        if let Some(listeners) = registry
+            .get(scope, key)
+            .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        {
+            for index in 0..listeners.length() {
+                if let Some(entry) = listeners.get_index(scope, index) {
+                    unregister_simple_object_event_listener_abort_algorithm(scope, entry);
+                }
+            }
+        }
+        let _ = registry.delete(scope, key);
+    }
+    set_private_value(
+        scope,
+        registry,
+        SIMPLE_EVENT_TARGET_LISTENER_TYPE_ORDER_SLOT,
+        v8::undefined(scope).into(),
+    );
+    crate::context_bootstrap::media_queries::media_query_listeners_changed(scope, owner, "change");
+}
+
 fn simple_object_event_remove_listener_from_registry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     registry: SimpleEventListenerRegistry<'s>,

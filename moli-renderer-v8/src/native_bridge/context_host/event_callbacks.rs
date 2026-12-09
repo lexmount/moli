@@ -1,4 +1,6 @@
-use super::{PageScriptHost, WindowExecutionContextIdentity, WindowExecutionContextOwner};
+use super::{
+    OwnerDispatchScope, PageScriptHost, WindowExecutionContextIdentity, WindowExecutionContextOwner,
+};
 use moli_webidl_callback::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
 use std::collections::{HashMap, HashSet};
 
@@ -341,11 +343,24 @@ impl PageScriptHost {
 
     pub(in crate::native_bridge) fn clear_event_callbacks_for_document_replacement(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         document_handle: crate::document_runtime::DomHandle,
-        clear_window: bool,
+        owner: Option<OwnerDispatchScope>,
     ) {
-        let retired =
-            self.clear_event_state_for_document_replacement(document_handle, clear_window);
+        match owner {
+            Some(OwnerDispatchScope::Child(child)) => {
+                self.clear_child_window_event_listeners(child);
+            }
+            Some(OwnerDispatchScope::LightweightPopup(popup)) => {
+                if let Some(window) = self.lightweight_popup_window(scope, popup) {
+                    super::popups::clear_lightweight_popup_window_document_event_state(
+                        scope, window,
+                    );
+                }
+            }
+            Some(OwnerDispatchScope::Top) | None => {}
+        }
+        let retired = self.clear_event_state_for_document_replacement(document_handle, owner);
         self.release_retired_event_callbacks(retired);
     }
 
