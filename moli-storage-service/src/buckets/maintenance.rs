@@ -116,7 +116,7 @@ impl SqlBucketOperation {
                 }
                 let store = store.lock();
                 Ok(SqlBucketOperationValue::Keys {
-                    names: store.keys(&storage_key),
+                    names: store.keys_checked(&storage_key)?,
                 })
             }
             Self::Delete { storage_key, name } => {
@@ -147,7 +147,7 @@ impl SqlBucketOperation {
                         .bucket_identity(identity.storage_key(), identity.name())
                         .as_ref()
                         != Some(&identity)
-                        && !store.memory().pending_deletions.contains(&identity)
+                        && !store.bucket_deletion_is_pending(&identity)?
                     {
                         return Ok(SqlBucketOperationValue::Complete);
                     }

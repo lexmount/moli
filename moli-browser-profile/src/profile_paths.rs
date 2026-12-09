@@ -71,7 +71,7 @@ impl BrowserProfilePartitionPaths {
         Self {
             cookies_path: partition_root.join(COOKIE_DATABASE_RELATIVE_PATH),
             local_storage_path: partition_root.join(LOCAL_STORAGE_DATABASE_RELATIVE_PATH),
-            storage_buckets_path: partition_root.join("storage-buckets.json"),
+            storage_buckets_path: partition_root.join("storage-buckets.sqlite"),
             service_worker_resources_path: partition_root.join("service-worker-resources.json"),
             cache_storage_root: partition_root.join("cache-storage"),
             opfs_root: partition_root.join("opfs"),
@@ -115,7 +115,7 @@ mod tests {
         );
         assert_eq!(
             paths.storage_buckets_path,
-            PathBuf::from("/tmp/moli-profile/partitions/default/storage-buckets.json")
+            PathBuf::from("/tmp/moli-profile/partitions/default/storage-buckets.sqlite")
         );
         assert_eq!(
             paths.service_worker_resources_path,
@@ -160,7 +160,7 @@ mod tests {
         );
         assert_eq!(
             partition.storage_buckets_path,
-            PathBuf::from("/tmp/moli-profile/partitions/tenant-a/storage-buckets.json")
+            PathBuf::from("/tmp/moli-profile/partitions/tenant-a/storage-buckets.sqlite")
         );
         assert_eq!(
             partition.service_worker_resources_path,

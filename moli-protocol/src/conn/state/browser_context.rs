@@ -775,7 +775,9 @@ impl BrowserContext {
         let (bucket_identities, cache_storage_usage, storage_service) = {
             let store = self.storage_partition.storage_bucket_store().lock();
             (
-                store.bucket_identities(&storage_key),
+                store
+                    .bucket_identities_checked(&storage_key)
+                    .map_err(|error| error.to_string())?,
                 store.cache_usage_for_origin(&storage_key),
                 store.storage_service(),
             )

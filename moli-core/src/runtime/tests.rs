@@ -1236,19 +1236,26 @@ async fn browser_profile_dir_persists_storage_bucket_names() -> Result<()> {
     }
 
     let profile_paths = BrowserProfilePaths::new(&profile.path);
-    let bucket_json = fs::read_to_string(&profile_paths.storage_buckets_path)
-        .context("expected Storage Buckets profile json to be written")?;
-    let persisted: serde_json::Value = serde_json::from_str(&bucket_json)?;
-    assert_eq!(persisted["version"], serde_json::json!(5));
-    assert_eq!(persisted["nextBucketId"], serde_json::json!(3));
-    let bucket_a_id = persisted["origins"][storage_key.as_str()]["bucket-a"]["bucketId"]
-        .as_u64()
-        .context("expected bucket-a to have a persistent bucket ID")?;
-    let bucket_b_id = persisted["origins"][storage_key.as_str()]["bucket-b"]["bucketId"]
-        .as_u64()
-        .context("expected bucket-b to have a persistent bucket ID")?;
-    assert_ne!(bucket_a_id, 0);
-    assert_ne!(bucket_b_id, 0);
+    let (bucket_a_id, bucket_b_id) = {
+        assert!(
+            !profile_paths
+                .storage_buckets_path
+                .with_extension("json")
+                .exists()
+        );
+        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
+            &profile_paths.storage_buckets_path,
+        )?;
+        let registry = registry.lock();
+        (
+            registry
+                .bucket_id(&storage_key, "bucket-a")
+                .context("missing bucket-a ID")?,
+            registry
+                .bucket_id(&storage_key, "bucket-b")
+                .context("missing bucket-b ID")?,
+        )
+    };
     assert_ne!(bucket_a_id, bucket_b_id);
 
     let browser = Browser::new(config)?;
@@ -1263,15 +1270,14 @@ async fn browser_profile_dir_persists_storage_bucket_names() -> Result<()> {
         .await?;
     assert_eq!(read["value"], serde_json::json!("bucket-a|bucket-b"));
 
-    let reopened: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&profile_paths.storage_buckets_path)?)?;
+    let registry = browser.partition.storage_bucket_store();
     assert_eq!(
-        reopened["origins"][storage_key.as_str()]["bucket-a"]["bucketId"],
-        serde_json::json!(bucket_a_id)
+        registry.lock().bucket_id(&storage_key, "bucket-a"),
+        Some(bucket_a_id)
     );
     assert_eq!(
-        reopened["origins"][storage_key.as_str()]["bucket-b"]["bucketId"],
-        serde_json::json!(bucket_b_id)
+        registry.lock().bucket_id(&storage_key, "bucket-b"),
+        Some(bucket_b_id)
     );
 
     server.shutdown().await;
@@ -1322,12 +1328,15 @@ async fn browser_profile_dir_persists_storage_bucket_indexeddb_separately() -> R
     }
 
     let profile_paths = BrowserProfilePaths::new(&profile.path);
-    let bucket_json: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&profile_paths.storage_buckets_path)?)?;
-    let bucket_id = bucket_json["origins"][storage_key.as_str()]["idbbucket"]["bucketId"]
-        .as_u64()
-        .and_then(moli_storage_service::StorageBucketId::new)
-        .context("expected idbbucket to have a persistent bucket ID")?;
+    let bucket_id = {
+        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
+            &profile_paths.storage_buckets_path,
+        )?;
+        registry
+            .lock()
+            .bucket_id(&storage_key, "idbbucket")
+            .context("missing idbbucket ID")?
+    };
     let bucket_storage_key =
         crate::storage::storage_bucket_indexed_db_storage_key(&storage_key, bucket_id);
     assert!(
@@ -1433,24 +1442,29 @@ async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -
     }
 
     let profile_paths = BrowserProfilePaths::new(&profile.path);
-    let mut bucket_json: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&profile_paths.storage_buckets_path)?)?;
-    let bucket_id = bucket_json["origins"][storage_key.as_str()][bucket_name]["bucketId"]
-        .as_u64()
-        .and_then(moli_storage_service::StorageBucketId::new)
-        .context("expected expired bucket to have a persistent bucket ID")?;
+    let bucket_id = {
+        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
+            &profile_paths.storage_buckets_path,
+        )?;
+        registry
+            .lock()
+            .bucket_id(&storage_key, bucket_name)
+            .context("missing expired bucket ID")?
+    };
     let bucket_storage_key =
         crate::storage::storage_bucket_indexed_db_storage_key(&storage_key, bucket_id);
     assert!(
         indexed_db_origin_exists(&profile.path, &bucket_storage_key),
         "bucket IndexedDB should exist before profile-open pruning"
     );
-
-    bucket_json["origins"][storage_key.as_str()][bucket_name]["expires"] = serde_json::json!(0.0);
-    fs::write(
-        &profile_paths.storage_buckets_path,
-        serde_json::to_vec_pretty(&bucket_json)?,
-    )?;
+    {
+        let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
+            &profile_paths.storage_buckets_path,
+        )?;
+        registry
+            .lock()
+            .set_bucket_expires(&storage_key, bucket_name, 0.0)?;
+    }
 
     {
         let browser = Browser::new(config)?;
@@ -1461,15 +1475,16 @@ async fn browser_profile_dir_prunes_expired_storage_bucket_indexeddb_on_open() -
         !indexed_db_origin_exists(&profile.path, &bucket_storage_key),
         "profile-open pruning should remove expired bucket IndexedDB backing"
     );
-    let pruned_json: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&profile_paths.storage_buckets_path)?)?;
+    let registry = crate::storage::new_shared_sqlite_storage_bucket_store(
+        &profile_paths.storage_buckets_path,
+    )?;
     assert!(
-        pruned_json["origins"]
-            .get(storage_key.as_str())
-            .and_then(|buckets| buckets.get(bucket_name))
-            .is_none(),
-        "profile-open pruning should remove expired bucket metadata"
+        registry
+            .lock()
+            .bucket_id(&storage_key, bucket_name)
+            .is_none()
     );
+    assert!(registry.lock().pending_deletions().is_empty());
 
     server.shutdown().await;
     Ok(())
@@ -1584,7 +1599,7 @@ async fn browser_profile_dir_initializes_profile_manifest() -> Result<()> {
     assert_eq!(partition.session_storage.path, None);
     assert_eq!(
         partition.storage_buckets.path.as_deref(),
-        Some("partitions/default/storage-buckets.json")
+        Some("partitions/default/storage-buckets.sqlite")
     );
     assert_eq!(
         partition.service_worker_resources.path.as_deref(),

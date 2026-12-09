@@ -49,7 +49,7 @@ impl Fixture {
         root: &Path,
         manager: &SharedStorageBucketIndexedDbManager,
     ) -> SharedStorageBucketStore {
-        new_shared_json_storage_bucket_store_with_storage_service(
+        new_shared_sqlite_storage_bucket_store_with_storage_service(
             root.join("buckets.json"),
             root.join("cache"),
             manager,
@@ -209,7 +209,7 @@ fn bucket_creation_is_queued_before_identity_publication_and_leaves_sql_availabl
         fixture.store.lock().bucket_identity(OWNER, "new").as_ref(),
         Some(identity)
     );
-    assert!(fixture.root.join("buckets.json").exists());
+    assert!(fixture.root.join("buckets.sqlite").exists());
     drop(reply);
     assert_eq!(unrelated.committed().unwrap().version, 1);
 }
@@ -225,6 +225,7 @@ fn long_sql_paths_survive_restart_and_expired_bucket_cleanup() {
     assert!(root.as_os_str().len() > 260);
     fixture.manager.lock().shutdown_sqlite().unwrap();
     fixture.manager = Fixture::manager(&root);
+    fixture.store.lock().close().unwrap();
     fixture.store = Fixture::open_store(&fixture.root, &fixture.manager);
 
     let old = fixture.open("long-path");
@@ -232,8 +233,10 @@ fn long_sql_paths_survive_restart_and_expired_bucket_cleanup() {
     fixture.seed(b"unrelated");
     fixture.manager.lock().shutdown_sqlite().unwrap();
     fixture.manager = Fixture::manager(&root);
+    fixture.store.lock().close().unwrap();
     fixture.store = Fixture::open_store(&fixture.root, &fixture.manager);
 
+    assert_eq!(fixture.open("long-path"), old);
     let databases = fixture
         .sql()
         .databases(old.indexed_db_storage_key().as_bytes())
@@ -322,6 +325,7 @@ fn sql_bucket_startup_replays_durable_tombstones_before_reusing_a_name() {
     fixture.manager.lock().shutdown_sqlite().unwrap();
     assert!(client.is_retired());
     fixture.manager = Fixture::manager(&fixture.root);
+    fixture.store.lock().close().unwrap();
     fixture.store = Fixture::open_store(&fixture.root, &fixture.manager);
     assert!(fixture.store.lock().pending_deletions().is_empty());
     assert_eq!(
@@ -338,6 +342,8 @@ fn sql_bucket_startup_replays_durable_tombstones_before_reusing_a_name() {
 #[test]
 fn old_bucket_metadata_can_open_sql_without_importing_old_indexeddb_json() {
     let fixture = Fixture::new();
+    fixture.store.lock().close().unwrap();
+    fs::remove_file(fixture.root.join("buckets.sqlite")).unwrap();
     fs::write(
         fixture.root.join("indexeddb"),
         b"unreadable legacy IndexedDB format",

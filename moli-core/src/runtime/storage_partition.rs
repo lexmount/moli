@@ -14,8 +14,7 @@ use moli_renderer_v8::{
 };
 use moli_storage_service::{
     SharedStorageBucketStore, SharedStorageService, StorageService,
-    new_shared_json_storage_bucket_store_with_storage_service,
-    new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager,
+    new_partition_storage_bucket_store,
 };
 
 use crate::{
@@ -186,11 +185,12 @@ impl StoragePartitionState {
                         opfs_root.display()
                     )
                 })?;
-            let storage_bucket_store = new_shared_json_storage_bucket_store_with_storage_service(
+            let storage_bucket_store = new_partition_storage_bucket_store(
                 storage_buckets_path,
-                cache_storage_root,
+                Some(cache_storage_root),
                 &indexed_db_manager,
                 storage_service.clone(),
+                sqlite_runtime.handle(),
             )
             .with_context(|| {
                 anyhow!(
@@ -234,11 +234,14 @@ impl StoragePartitionState {
             let storage_service = StorageService::on_disk(root.join("opfs"))
                 .map_err(|error| anyhow!(error))
                 .context("failed to initialize temporary OPFS")?;
-            let storage_bucket_store =
-                new_shared_storage_bucket_store_with_storage_service_and_indexed_db_manager(
-                    storage_service.clone(),
-                    &indexed_db_manager,
-                );
+            let storage_bucket_store = new_partition_storage_bucket_store(
+                &root.join("storage-buckets.sqlite"),
+                None,
+                &indexed_db_manager,
+                storage_service.clone(),
+                sqlite_runtime.handle(),
+            )
+            .context("failed to initialize temporary Storage Buckets")?;
             (
                 StoragePartitionPersistence::Ephemeral,
                 "default",
@@ -395,6 +398,7 @@ impl StoragePartitionState {
         let io = self.storage_service.drain_io().map_err(anyhow::Error::new);
         let cookies = self.cookie_database.close().map_err(anyhow::Error::new);
         let local = self.local_storage_database.close();
+        let buckets = self.storage_bucket_store.lock().close();
         let runtime = self
             .sqlite_runtime
             .lock()
@@ -408,6 +412,7 @@ impl StoragePartitionState {
             .and(io)
             .and(cookies)
             .and(local)
+            .and(buckets)
             .and(runtime);
         *closed = Some(
             result

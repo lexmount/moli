@@ -201,7 +201,7 @@ async fn idb_sqlite_bucket_delete_persists_new_identity_and_preserves_other_buck
         let manager = manager(Some(root.join("idb-lite")));
         let storage = moli_storage_service::StorageService::on_disk(root.join("opfs")).unwrap();
         let store =
-            moli_storage_service::new_shared_json_storage_bucket_store_with_storage_service(
+            moli_storage_service::new_shared_sqlite_storage_bucket_store_with_storage_service(
                 root.join("buckets.json"),
                 root.join("cache"),
                 &manager,

@@ -64,10 +64,8 @@ impl SqlBucketDeletion {
                 // tombstone. A replacement with the same name has another ID.
                 let pending = store
                     .lock()
-                    .memory()
-                    .pending_deletions
-                    .iter()
-                    .any(|old| old == &identity);
+                    .bucket_deletion_is_pending(&identity)
+                    .map_err(|error| error.to_string())?;
                 if !pending {
                     return Ok(());
                 }

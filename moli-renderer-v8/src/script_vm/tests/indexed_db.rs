@@ -1357,7 +1357,7 @@ fn indexed_db_opfs_handle_survives_profile_restart() {
             .expect("profile IndexedDB manager should initialize");
         let storage_service = moli_storage_service::StorageService::on_disk(&opfs_root)
             .expect("profile OPFS service should initialize");
-        let bucket_store = crate::new_shared_json_storage_bucket_store_with_storage_service(
+        let bucket_store = crate::new_shared_sqlite_storage_bucket_store_with_storage_service(
             &bucket_metadata_path,
             &cache_storage_root,
             &manager,
@@ -1415,7 +1415,7 @@ globalThis.__indexedDbOpfsProfileWrite = "pending";
             .expect("profile IndexedDB manager should reopen");
         let storage_service = moli_storage_service::StorageService::on_disk(&opfs_root)
             .expect("profile OPFS service should reopen");
-        let bucket_store = crate::new_shared_json_storage_bucket_store_with_storage_service(
+        let bucket_store = crate::new_shared_sqlite_storage_bucket_store_with_storage_service(
             &bucket_metadata_path,
             &cache_storage_root,
             &manager,
