@@ -17,10 +17,7 @@ use moli_storage_service::{
     new_partition_storage_bucket_store,
 };
 
-use crate::{
-    network::{SharedWebStorageStore, new_shared_web_storage_store},
-    storage::WeakIndexedDbManager,
-};
+use crate::{network::SharedWebStorageStore, storage::WeakIndexedDbManager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoragePartitionPersistence {
@@ -36,7 +33,7 @@ pub struct StoragePartitionState {
     local_storage_database: moli_web_storage::SqliteWebStorageOwner,
     shutdown_result: parking_lot::Mutex<Option<std::result::Result<(), String>>>,
     web_storage_store: SharedWebStorageStore,
-    session_storage_store: SharedWebStorageStore,
+    session_storage: moli_web_storage::SqliteWebStorageNamespaces,
     indexed_db_manager: SharedIndexedDbManager,
     storage_service: SharedStorageService,
     storage_bucket_store: SharedStorageBucketStore,
@@ -46,7 +43,7 @@ pub struct StoragePartitionState {
     sqlite_runtime: parking_lot::Mutex<Option<moli_sqlite::Runtime>>,
     // Drop after storage handles: temporary disk backing has partition scope,
     // while an explicit profile keeps its files after the partition closes.
-    temporary_directory: Option<tempfile::TempDir>,
+    temporary_directory: tempfile::TempDir,
 }
 
 #[derive(Clone)]
@@ -94,13 +91,7 @@ impl fmt::Debug for StoragePartitionState {
             )
             .field("http_cache_root", &self.http_cache_root)
             .field("profile_backed", &self.profile.is_some())
-            .field(
-                "temporary_root",
-                &self
-                    .temporary_directory
-                    .as_ref()
-                    .map(tempfile::TempDir::path),
-            )
+            .field("temporary_root", &self.temporary_directory.path())
             .finish()
     }
 }
@@ -116,25 +107,14 @@ impl StoragePartitionState {
         profile: Option<Arc<BrowserProfile>>,
         sqlite_runtime: moli_sqlite::Runtime,
     ) -> Result<Self> {
-        let temporary_directory = if profile.is_none() {
-            Some(
-                tempfile::Builder::new()
-                    .prefix("moli-storage-")
-                    .tempdir()
-                    .context("failed to create temporary browser storage directory")?,
-            )
-        } else {
-            None
-        };
+        let temporary_directory = tempfile::Builder::new()
+            .prefix("moli-storage-")
+            .tempdir()
+            .context("failed to create temporary browser storage directory")?;
         let root = profile
             .as_ref()
             .map(|profile| profile.default_partition().partition_root())
-            .unwrap_or_else(|| {
-                temporary_directory
-                    .as_ref()
-                    .expect("temporary partition directory")
-                    .path()
-            });
+            .unwrap_or_else(|| temporary_directory.path());
         let mode = moli_sqlite::OpenMode::Create;
         let (cookie_store, cookie_database) = moli_cookie_db::CookieDatabase::deferred(
             root.join(COOKIE_DATABASE_RELATIVE_PATH),
@@ -149,7 +129,11 @@ impl StoragePartitionState {
                 sqlite_runtime.handle(),
             )
             .context("failed to initialize partition localStorage database")?;
-        let session_storage_store = new_shared_web_storage_store();
+        let session_storage = moli_web_storage::SqliteWebStorageNamespaces::new(
+            temporary_directory.path().join("sessionstorage.sqlite"),
+            sqlite_runtime.handle(),
+        )
+        .context("failed to initialize partition sessionStorage database")?;
         let (
             persistence,
             id,
@@ -220,10 +204,7 @@ impl StoragePartitionState {
                 Some(partition.http_cache_root().to_path_buf()),
             )
         } else {
-            let root = temporary_directory
-                .as_ref()
-                .expect("an ephemeral partition owns its temporary directory")
-                .path();
+            let root = temporary_directory.path();
             let indexed_db_manager = moli_renderer_v8::new_sqlite_indexed_db_manager_with_runtime(
                 Some(root.join("idb-lite")),
                 Default::default(),
@@ -260,7 +241,7 @@ impl StoragePartitionState {
             local_storage_database,
             shutdown_result: parking_lot::Mutex::new(None),
             web_storage_store,
-            session_storage_store,
+            session_storage,
             indexed_db_manager,
             storage_service,
             storage_bucket_store,
@@ -288,8 +269,9 @@ impl StoragePartitionState {
         self.web_storage_store.clone()
     }
 
-    pub(crate) fn session_storage_store(&self) -> SharedWebStorageStore {
-        self.session_storage_store.clone()
+    /// Allocate the namespace of one top-level browsing context.
+    pub fn new_session_storage_namespace(&self) -> SharedWebStorageStore {
+        self.session_storage.create_store()
     }
 
     pub(crate) fn indexed_db_manager(&self) -> &SharedIndexedDbManager {
@@ -329,8 +311,6 @@ impl StoragePartitionState {
             .map(|profile| profile.paths().cookies_path.clone())
             .unwrap_or_else(|| {
                 self.temporary_directory
-                    .as_ref()
-                    .expect("temporary partition directory")
                     .path()
                     .join(COOKIE_DATABASE_RELATIVE_PATH)
             })
@@ -342,8 +322,6 @@ impl StoragePartitionState {
             .map(|profile| profile.paths().local_storage_path.clone())
             .unwrap_or_else(|| {
                 self.temporary_directory
-                    .as_ref()
-                    .expect("temporary partition directory")
                     .path()
                     .join(LOCAL_STORAGE_DATABASE_RELATIVE_PATH)
             })
@@ -367,7 +345,8 @@ impl StoragePartitionState {
     fn flush_open_services(&self) -> Result<()> {
         let cookies = self.cookie_database.flush().map_err(anyhow::Error::new);
         let local = self.local_storage_database.flush();
-        cookies.and(local)
+        let session = self.session_storage.flush();
+        cookies.and(local).and(session)
     }
 
     /// Called after renderer and network producers have joined. All accepted
@@ -399,6 +378,7 @@ impl StoragePartitionState {
         let cookies = self.cookie_database.close().map_err(anyhow::Error::new);
         let local = self.local_storage_database.close();
         let buckets = self.storage_bucket_store.lock().close();
+        let session = self.session_storage.close();
         let runtime = self
             .sqlite_runtime
             .lock()
@@ -413,6 +393,7 @@ impl StoragePartitionState {
             .and(cookies)
             .and(local)
             .and(buckets)
+            .and(session)
             .and(runtime);
         *closed = Some(
             result
@@ -545,12 +526,7 @@ mod tests {
     #[test]
     fn ephemeral_partition_owns_temporary_stores() -> Result<()> {
         let partition = StoragePartitionState::open(None)?;
-        let root = partition
-            .temporary_directory
-            .as_ref()
-            .unwrap()
-            .path()
-            .to_path_buf();
+        let root = partition.temporary_directory.path().to_path_buf();
 
         assert_eq!(
             partition.persistence(),
@@ -582,8 +558,8 @@ mod tests {
     fn ephemeral_partition_opfs_is_disk_backed_and_partition_isolated() -> Result<()> {
         let first = StoragePartitionState::open(None)?;
         let second = StoragePartitionState::open(None)?;
-        let root = first.temporary_directory.as_ref().unwrap().path();
-        assert_ne!(root, second.temporary_directory.as_ref().unwrap().path());
+        let root = first.temporary_directory.path();
+        assert_ne!(root, second.temporary_directory.path());
         let locator = StorageBucketLocator::default_bucket("https://temporary-opfs.test");
         let key = moli_storage_service::StorageService::opfs_bucket_key(&locator)?;
         let directory = first.storage_service.ensure_opfs_root(&locator)?;
@@ -729,21 +705,30 @@ mod tests {
     }
 
     #[test]
-    fn profile_partition_reopen_keeps_session_storage_memory_only() -> Result<()> {
-        let profile_dir = TempProfileDir::new("session-storage-memory");
+    fn profile_partition_reopen_discards_temporary_session_storage() -> Result<()> {
+        let profile_dir = TempProfileDir::new("session-storage");
         let origin = "https://profile-session-storage.test";
 
-        {
+        let session_database = {
             let partition = StoragePartitionState::open(Some(&profile_dir.path))?;
             let local_store = partition.web_storage_store();
-            local_store.set_item(origin, "local", "profile-backed");
-            let session_store = partition.session_storage_store();
-            session_store.set_item(origin, "session", "memory-only");
-        }
+            local_store.try_set_item(origin, "local", "profile-backed")?;
+            let session_store = partition.new_session_storage_namespace();
+            session_store.try_set_item(origin, "session", "temporary")?;
+            partition.flush()?;
+            let session_database = partition
+                .temporary_directory
+                .path()
+                .join("sessionstorage.sqlite");
+            assert!(session_database.is_file());
+            assert!(!session_database.starts_with(&profile_dir.path));
+            session_database
+        };
+        assert!(!session_database.exists());
 
         let reopened = StoragePartitionState::open(Some(&profile_dir.path))?;
         let local_store = reopened.web_storage_store();
-        let session_store = reopened.session_storage_store();
+        let session_store = reopened.new_session_storage_namespace();
         assert_eq!(
             local_store.get_item(origin, "local").as_deref(),
             Some("profile-backed")

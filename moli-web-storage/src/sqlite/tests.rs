@@ -336,7 +336,7 @@ fn persistence_failure_discards_the_batch_but_keeps_live_values_and_accepts_new_
     assert!(
         backend(&store)
             .client
-            .query(move |connection| read_area(connection, key))
+            .query(move |connection| read_area(connection, key, false))
             .unwrap()
             .values
             .is_empty()
@@ -465,6 +465,7 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
         Batch(BTreeMap::from([(
             "area".to_owned(),
             AreaDelta {
+                session: false,
                 clear,
                 changes,
                 _pin: pin.clone(),
@@ -488,7 +489,7 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
     ));
     batch.write(&mut connection).unwrap();
     batch.write(&mut connection).unwrap();
-    let area = read_area(&connection, "area").unwrap();
+    let area = read_area(&connection, "area", false).unwrap();
     assert_eq!(area.values, HashMap::from([(key("keep"), key("v"))]));
 
     batch.merge(delta(true, BTreeMap::new()));
@@ -498,7 +499,7 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
     ));
     batch.write(&mut connection).unwrap();
     batch.write(&mut connection).unwrap();
-    let area = read_area(&connection, "area").unwrap();
+    let area = read_area(&connection, "area", false).unwrap();
     assert_eq!(area.values, HashMap::from([(key("new"), key("latest"))]));
 }
 
@@ -540,7 +541,7 @@ fn sqlite_full_discards_failed_edits_and_allows_new_edits_to_persist_after_space
     assert_eq!(
         backend(&store)
             .client
-            .query(|connection| read_area(connection, "area"))
+            .query(|connection| read_area(connection, "area", false))
             .unwrap()
             .values,
         HashMap::from([(
@@ -594,7 +595,7 @@ fn origin_key_query_uses_bounded_index_searches() {
     let plan = backend(&store)
         .client
         .query(move |connection| {
-            let sql = format!("EXPLAIN QUERY PLAN {ORIGIN_KEYS_SQL}");
+            let sql = format!("EXPLAIN QUERY PLAN {LOCAL_ORIGIN_KEYS_SQL}");
             let mut statement = connection.prepare(&sql)?;
             Ok(statement
                 .query_map(params![origin, prefix, upper], |row| {

@@ -10,6 +10,7 @@ moli-sqlite = { path = "../moli-sqlite" }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 moli-storage-key = { path = "../moli-storage-key" }
 parking_lot = "0.12.5"
+tracing = "0.1.41"
 
 [dev-dependencies]
 tempfile = "3.23.0"

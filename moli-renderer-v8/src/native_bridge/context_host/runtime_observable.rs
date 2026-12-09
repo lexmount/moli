@@ -144,7 +144,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn retire_all_window_execution_context_resources_for_teardown(&mut self) {
-        self.local_storage_areas.clear();
+        self.web_storage_areas.clear();
         self.retired_image_decode_requests.clear();
         let owners = self
             .window_execution_contexts
@@ -549,7 +549,7 @@ impl PageScriptHost {
         &mut self,
         owner: WindowExecutionContextOwner,
     ) -> bool {
-        self.local_storage_areas.remove(&owner);
+        self.web_storage_areas.remove(&owner);
         self.retire_font_face_loads_for_execution_context_owner(owner);
         self.retire_media_query_owner(owner);
         self.retire_realtime_animation_frame_owner(owner);
@@ -598,7 +598,7 @@ impl PageScriptHost {
             .collect::<Vec<_>>();
         let retired_count = owners.len();
         for owner in owners {
-            self.local_storage_areas.remove(&owner);
+            self.web_storage_areas.remove(&owner);
             self.retire_realtime_animation_frame_owner(owner);
             crate::observer_runtime::retire_realtime_resize_observer_controller(self, owner);
             self.close_watcher_managers.remove(&owner);

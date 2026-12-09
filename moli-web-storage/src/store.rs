@@ -19,19 +19,65 @@ pub fn new_shared_web_storage_store() -> SharedWebStorageStore {
 pub fn deep_clone_shared_web_storage_store(
     source: &SharedWebStorageStore,
 ) -> SharedWebStorageStore {
-    // This API implements browsing-context sessionStorage cloning. A local
-    // SQLite store is not a sessionStorage namespace and cannot be copied here.
-    let memory = match &source.backend {
+    clone_session_storage_namespace(source, None)
+}
+
+/// Snapshot the opener when a top-level browsing context is created. If a
+/// same-origin framed opener changes storage keys on promotion to top level,
+/// copy its area under the new key as part of the snapshot.
+pub fn clone_session_storage_namespace(
+    source: &SharedWebStorageStore,
+    alias: Option<(&str, &str)>,
+) -> SharedWebStorageStore {
+    let alias = alias.filter(|(old, new)| old != new);
+    let mut memory = match &source.backend {
         WebStorageBackend::Memory(memory) => memory.lock().clone(),
-        WebStorageBackend::Sqlite(_) => {
-            panic!("sessionStorage cloning requires an in-memory namespace")
+        WebStorageBackend::Sqlite(sqlite) => {
+            let _gate = sqlite.namespace.write();
+            return sqlite
+                .session
+                .as_ref()
+                .expect("sessionStorage cloning requires a namespace")
+                .snapshot(&sqlite.client, alias);
         }
     };
+    if let Some((old, new)) = alias
+        && let Some(original) = memory.origins.get(old).cloned()
+    {
+        merge_area(memory.origins.entry(new.to_owned()).or_default(), original);
+    }
     Arc::new(WebStorageStore {
         backend: WebStorageBackend::Memory(Mutex::new(memory)),
         mutation_subscribers: Mutex::new(Vec::new()),
     })
 }
+
+pub(super) fn merge_area(target: &mut MemoryWebStorageArea, source: MemoryWebStorageArea) {
+    // Match the native per-key quota rule. Sorting keeps the behavior of the
+    // old framed-opener copy if conflicting new-key entries already exist.
+    let mut values: Vec<_> = source.values.into_iter().collect();
+    values.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    for (key, value) in values {
+        let size = updated_storage_size(target.size, &key, target.values.get(&key), &value);
+        if size <= WEB_STORAGE_QUOTA_BYTES || size <= target.size {
+            target.values.insert(key, value);
+            target.size = size;
+        }
+    }
+}
+
+/// A new top-level context in the same partition, without opener inheritance.
+pub fn new_session_storage_namespace(source: &SharedWebStorageStore) -> SharedWebStorageStore {
+    let WebStorageBackend::Sqlite(sqlite) = &source.backend else {
+        return new_shared_web_storage_store();
+    };
+    sqlite
+        .session
+        .as_ref()
+        .expect("sessionStorage creation requires a namespace")
+        .fresh(&sqlite.client)
+}
+
 impl Default for WebStorageStore {
     fn default() -> Self {
         Self {

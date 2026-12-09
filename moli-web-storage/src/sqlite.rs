@@ -1,4 +1,8 @@
-use super::{store::Edit, *};
+use super::{
+    sqlite_namespaces::{SessionNamespace, clear_session_area, session_area_for_write},
+    store::Edit,
+    *,
+};
 use moli_sqlite::writeback::{
     WriteBatch, WritebackClient, WritebackError, WritebackOwner, WritebackPolicy,
 };
@@ -31,8 +35,11 @@ pub(super) struct SqliteBackend {
     pub(super) client: WritebackClient<Batch>,
     cache: Mutex<Cache>,
     pub(super) namespace: parking_lot::RwLock<()>,
+    pub(super) session: Option<SessionNamespace>,
 }
-const ORIGIN_KEYS_SQL: &str = "SELECT storage_key FROM areas
+const LOCAL_ORIGIN_KEYS_SQL: &str = "SELECT storage_key FROM areas
+    WHERE storage_key=?1 OR (storage_key>=?2 AND storage_key<?3)";
+const SESSION_ORIGIN_KEYS_SQL: &str = "SELECT storage_key FROM session_areas
     WHERE storage_key=?1 OR (storage_key>=?2 AND storage_key<?3)";
 
 fn origin_prefix_range(origin: &str) -> (String, String) {
@@ -46,6 +53,7 @@ fn origin_prefix_range(origin: &str) -> (String, String) {
 #[derive(Default)]
 pub(super) struct Batch(BTreeMap<String, AreaDelta>);
 struct AreaDelta {
+    session: bool,
     clear: bool,
     changes: BTreeMap<WebStorageString, KeyChange>,
     _pin: Arc<Area>,
@@ -74,12 +82,20 @@ impl WriteBatch for Batch {
         let tx = connection.transaction()?;
         for (key, delta) in &self.0 {
             if delta.clear {
-                tx.execute("DELETE FROM areas WHERE storage_key=?1", [key])?;
+                if delta.session {
+                    clear_session_area(&tx, key)?;
+                } else {
+                    tx.execute("DELETE FROM areas WHERE storage_key=?1", [key])?;
+                }
             }
             if delta.changes.is_empty() {
                 continue;
             }
-            let area = write_area(&tx, key)?;
+            let area = if delta.session {
+                session_area_for_write(&tx, key)?
+            } else {
+                write_area(&tx, key)?
+            };
             for (key, value) in &delta.changes {
                 match value {
                     KeyChange::Put(value) => {
@@ -124,7 +140,7 @@ pub fn new_lazy_sqlite_web_storage_store(
     mode: OpenMode,
     runtime: RuntimeHandle,
 ) -> Result<(SharedWebStorageStore, SqliteWebStorageOwner)> {
-    let owner = WritebackOwner::deferred(
+    let owner = create_sqlite_owner(
         path,
         mode,
         runtime,
@@ -134,16 +150,43 @@ pub fn new_lazy_sqlite_web_storage_store(
         },
         initialize,
     )?;
-    let backend = SqliteBackend {
-        client: owner.client(),
-        cache: Mutex::new(Cache::default()),
-        namespace: parking_lot::RwLock::new(()),
-    };
-    let store = Arc::new(WebStorageStore {
-        backend: WebStorageBackend::Sqlite(backend),
-        mutation_subscribers: Mutex::new(Vec::new()),
-    });
+    let store = sqlite_store(owner.client(), None);
     Ok((store, SqliteWebStorageOwner { owner }))
+}
+
+pub(super) fn create_sqlite_owner(
+    path: PathBuf,
+    mode: OpenMode,
+    runtime: RuntimeHandle,
+    policy: WritebackPolicy,
+    initialize: impl FnOnce(&mut Connection) -> std::result::Result<(), WritebackError> + Send + 'static,
+) -> Result<WritebackOwner<Batch>> {
+    Ok(WritebackOwner::deferred(
+        path, mode, runtime, policy, initialize,
+    )?)
+}
+
+pub(super) fn sqlite_store(
+    client: WritebackClient<Batch>,
+    session: Option<SessionNamespace>,
+) -> SharedWebStorageStore {
+    Arc::new(WebStorageStore {
+        backend: WebStorageBackend::Sqlite(SqliteBackend {
+            client,
+            cache: Mutex::new(Cache::default()),
+            namespace: parking_lot::RwLock::new(()),
+            session,
+        }),
+        mutation_subscribers: Mutex::new(Vec::new()),
+    })
+}
+
+impl Drop for SqliteBackend {
+    fn drop(&mut self) {
+        if let Some(session) = &self.session {
+            session.retire(&self.client);
+        }
+    }
 }
 
 /// Offline, explicit browser-data import under the destination profile lock.
@@ -160,7 +203,7 @@ pub fn import_sqlite_web_storage(
             if entries.is_empty() {
                 continue;
             }
-            let mut area = read_area(&tx, &key)?;
+            let mut area = read_area(&tx, &key, false)?;
             let mut changes = Vec::new();
             for (key, value) in entries {
                 let key = WebStorageString::from_utf16_units(key);
@@ -189,22 +232,27 @@ pub fn import_sqlite_web_storage(
     close
 }
 
-fn write_area(connection: &Connection, key: &str) -> std::result::Result<i64, WritebackError> {
+pub(super) fn write_area(
+    connection: &Connection,
+    key: &str,
+) -> std::result::Result<i64, WritebackError> {
     Ok(connection.query_row(
         "INSERT INTO areas(storage_key) VALUES (?1) ON CONFLICT(storage_key) DO UPDATE SET storage_key=excluded.storage_key RETURNING area_id",
         [key], |row| row.get(0))?)
 }
 
-fn read_area(
+pub(super) fn read_area(
     connection: &Connection,
     key: &str,
+    session: bool,
 ) -> std::result::Result<MemoryWebStorageArea, WritebackError> {
+    let lookup = if session {
+        "SELECT area_id FROM session_areas WHERE storage_key=?1"
+    } else {
+        "SELECT area_id FROM areas WHERE storage_key=?1"
+    };
     let id: Option<i64> = connection
-        .query_row(
-            "SELECT area_id FROM areas WHERE storage_key=?1",
-            [key],
-            |r| r.get(0),
-        )
+        .query_row(lookup, [key], |r| r.get(0))
         .optional()?;
     let Some(id) = id else {
         return Ok(MemoryWebStorageArea::default());
@@ -268,6 +316,13 @@ fn decode(bytes: Vec<u8>) -> std::result::Result<WebStorageString, WritebackErro
     ))
 }
 impl SqliteBackend {
+    fn database_key(&self, key: &str) -> String {
+        match &self.session {
+            Some(session) => format!("{}{key}", session.prefix),
+            None => key.to_owned(),
+        }
+    }
+
     fn live_areas_for_origin(&self, origin: &str) -> BTreeMap<String, Arc<Area>> {
         let prefix = web_storage_area_key_prefix_for_origin(origin);
         self.cache
@@ -282,13 +337,25 @@ impl SqliteBackend {
         &self,
         origin: &str,
     ) -> std::result::Result<BTreeSet<String>, WebStorageMutationError> {
+        if let Some(session) = &self.session {
+            session.wait_for_snapshot()?;
+        }
         let (prefix, upper) = origin_prefix_range(origin);
-        let origin = origin.to_owned();
+        let key = self.database_key(origin);
+        let prefix = self.database_key(&prefix);
+        let upper = self.database_key(&upper);
+        let offset = key.len() - origin.len();
+        let sql = if self.session.is_some() {
+            SESSION_ORIGIN_KEYS_SQL
+        } else {
+            LOCAL_ORIGIN_KEYS_SQL
+        };
         Ok(self.client.query(move |connection| {
-            let mut statement = connection.prepare_cached(ORIGIN_KEYS_SQL)?;
+            let mut statement = connection.prepare_cached(sql)?;
             Ok(statement
-                .query_map(params![origin, prefix, upper], |row| {
-                    row.get::<_, String>(0)
+                .query_map(params![key, prefix, upper], |row| {
+                    let stored = row.get::<_, String>(0)?;
+                    Ok(stored[offset..].to_owned())
                 })?
                 .collect::<std::result::Result<BTreeSet<_>, _>>()?)
         })?)
@@ -318,10 +385,18 @@ impl SqliteBackend {
         if state.is_some() {
             return Ok(());
         }
-        let origin = origin.to_owned();
+        if let Some(session) = &self.session {
+            if !session.may_have_rows() {
+                *state = Some(MemoryWebStorageArea::default());
+                return Ok(());
+            }
+            session.wait_for_snapshot()?;
+        }
+        let key = self.database_key(origin);
+        let session = self.session.is_some();
         *state = Some(
             self.client
-                .query(move |connection| read_area(connection, &origin))?,
+                .query(move |connection| read_area(connection, &key, session))?,
         );
         Ok(())
     }
@@ -364,6 +439,7 @@ impl SqliteBackend {
             let mut batch = Batch::default();
             if let Some(mutation) = &result.mutation {
                 let mut delta = AreaDelta {
+                    session: self.session.is_some(),
                     clear: false,
                     changes: BTreeMap::new(),
                     _pin: area.clone(),
@@ -384,7 +460,10 @@ impl SqliteBackend {
                     }
                     WebStorageMutation::ItemsCleared { .. } => delta.clear = true,
                 }
-                batch.0.insert(origin.to_owned(), delta);
+                if let Some(session) = &self.session {
+                    session.note_mutation();
+                }
+                batch.0.insert(self.database_key(origin), delta);
             }
             Ok::<_, WebStorageMutationError>((result, batch))
         })?;
@@ -418,8 +497,9 @@ impl SqliteBackend {
                 // later put composes after clear in the same writeback FIFO.
                 *state = Some(MemoryWebStorageArea::default());
                 batch.0.insert(
-                    key.clone(),
+                    self.database_key(key),
                     AreaDelta {
+                        session: self.session.is_some(),
                         clear: true,
                         changes: BTreeMap::new(),
                         _pin: area.clone(),
@@ -439,6 +519,32 @@ impl SqliteBackend {
     }
 }
 impl WebStorageStore {
+    /// Advises document creation whether the initial area can already have
+    /// committed data. A fresh namespace is readable without opening SQLite.
+    pub fn session_storage_may_have_data(&self) -> bool {
+        match &self.backend {
+            WebStorageBackend::Sqlite(sqlite) => sqlite
+                .session
+                .as_ref()
+                .is_some_and(SessionNamespace::may_have_rows),
+            WebStorageBackend::Memory(_) => false,
+        }
+    }
+
+    /// Load the initial session area on a native worker before running scripts.
+    pub fn load_session_storage_area(
+        &self,
+        origin: &str,
+    ) -> std::result::Result<Option<WebStorageAreaLease>, WebStorageMutationError> {
+        let WebStorageBackend::Sqlite(sqlite) = &self.backend else {
+            return Ok(None);
+        };
+        let _namespace = sqlite.namespace.read();
+        let area = sqlite.area(origin);
+        sqlite.load(origin, &mut area.state.lock())?;
+        Ok(Some(WebStorageAreaLease { _area: area }))
+    }
+
     pub fn lease_area(
         &self,
         origin: &str,

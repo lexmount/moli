@@ -21,12 +21,17 @@ fn string_from_utf16_units_lossy(units: &[u16]) -> String {
 }
 
 mod sqlite;
+mod sqlite_namespaces;
 mod store;
 pub use sqlite::{
     SqliteWebStorageOwner, WebStorageAreaLease, import_sqlite_web_storage,
     new_lazy_sqlite_web_storage_store, new_sqlite_web_storage_store,
 };
-pub use store::{deep_clone_shared_web_storage_store, new_shared_web_storage_store};
+pub use sqlite_namespaces::SqliteWebStorageNamespaces;
+pub use store::{
+    clone_session_storage_namespace, deep_clone_shared_web_storage_store,
+    new_session_storage_namespace, new_shared_web_storage_store,
+};
 
 const WEB_STORAGE_QUOTA_BYTES: usize = 5 * 1024 * 1024;
 

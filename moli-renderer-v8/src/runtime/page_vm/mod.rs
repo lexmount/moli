@@ -4574,7 +4574,7 @@ impl PageVm {
         Ok(())
     }
 
-    pub(super) fn new_from_parser_stream_and_run_document_start(
+    pub(super) async fn new_from_parser_stream_and_run_document_start(
         page_id: PageId,
         local_executor: JsLocalExecutor,
         loader: &ResourceRequestClient,
@@ -4593,6 +4593,7 @@ impl PageVm {
             parser_session,
             started,
         )?;
+        page_vm.vm_mut().prepare_main_session_storage().await;
         page_vm.install_stored_runtime_isolated_worlds_on_named_owner_lane()?;
         page_vm.install_stored_runtime_bindings_on_named_owner_lane()?;
         let null_custom_element_registry_elements =

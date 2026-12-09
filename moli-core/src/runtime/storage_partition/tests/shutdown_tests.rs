@@ -232,12 +232,7 @@ fn partition_shutdown_finishes_accepted_bucket_cleanup_before_closing_sql() {
 #[test]
 fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cleanup() {
     let partition = StoragePartitionState::open(None).unwrap();
-    let root = partition
-        .temporary_directory
-        .as_ref()
-        .unwrap()
-        .path()
-        .to_path_buf();
+    let root = partition.temporary_directory.path().to_path_buf();
     let service = partition.indexed_db_manager.lock().sqlite_service();
     let client = database(&service, b"default-memory");
     upgrade(&client, 1, "kept");
@@ -291,12 +286,7 @@ fn temporary_partition_stores_sql_on_disk_and_retires_retained_clients_before_cl
 fn temporary_cookie_and_local_storage_clients_do_not_retain_or_recreate_files() {
     let first = StoragePartitionState::open(None).unwrap();
     let second = StoragePartitionState::open(None).unwrap();
-    let root = first
-        .temporary_directory
-        .as_ref()
-        .unwrap()
-        .path()
-        .to_owned();
+    let root = first.temporary_directory.path().to_owned();
     let local = first.web_storage_store();
     let cookies = first.cookie_store();
     first
