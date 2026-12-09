@@ -273,8 +273,24 @@ impl ServiceWorkerResourceStore {
             encode_registration_options(update_via_cache, preload, last_update_check_time_ms)?;
         self.mutate(move |connection| {
             connection.execute(
-                "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2",
+                "UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2
+                 AND NOT coalesce(json_extract(options, '$.unregistered'), 0)",
                 params![key.storage_key, key.scope_url.as_str(), options],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(in super::super) fn set_registration_unregistered(
+        &self,
+        key: ServiceWorkerRegistrationKey,
+        unregistered: bool,
+    ) -> Result<()> {
+        self.mutate(move |connection| {
+            connection.execute(
+                "UPDATE registrations SET options = json_set(options, '$.unregistered', ?3)
+                 WHERE storage_key=?1 AND scope_url=?2",
+                params![key.storage_key, key.scope_url.as_str(), unregistered],
             )?;
             Ok(())
         })
@@ -395,7 +411,8 @@ impl ServiceWorkerResourceStore {
             let sql = format!(
                 "SELECT registrations.storage_key, registrations.scope_url, options, properties, version_id, slot
                  FROM registrations JOIN versions USING(storage_key, scope_url)
-                 WHERE versions.slot IS NOT NULL {filter}
+                 WHERE versions.slot IS NOT NULL
+                   AND NOT coalesce(json_extract(options, '$.unregistered'), 0) {filter}
                  ORDER BY registrations.storage_key, registrations.scope_url, versions.slot",
             );
             let mut query = connection.prepare_cached(&sql)?;
@@ -418,7 +435,8 @@ impl ServiceWorkerResourceStore {
     fn is_empty_query(&self) -> Result<bool> {
         self.query(|connection| {
             Ok(connection.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM registrations)",
+                "SELECT NOT EXISTS(SELECT 1 FROM registrations
+                 WHERE NOT coalesce(json_extract(options, '$.unregistered'), 0))",
                 [],
                 |row| row.get(0),
             )?)
@@ -542,6 +560,14 @@ fn initialize(connection: &mut Connection, legacy: Option<&Path>) -> Result<()> 
         tx.execute("UPDATE store_state SET imported=1", [])?;
         tx.commit()?;
     }
+    // A previous process may have acknowledged unregister before the last
+    // controlled client went away. Those clients are gone when we reopen.
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS registrations_pending_reap
+             ON registrations(storage_key, scope_url)
+             WHERE json_extract(options, '$.unregistered') = 1;
+         DELETE FROM registrations WHERE json_extract(options, '$.unregistered') = 1;",
+    )?;
     connection.execute("DELETE FROM versions WHERE slot IS NULL", [])?;
     Ok(())
 }
@@ -596,6 +622,13 @@ pub(super) fn write_registration(
         fetch_handler_type: registration.fetch_handler_type,
         legacy_metadata_only,
     })?;
+    // A new installation for this key can replace a tombstone left by
+    // failed physical deletion, without reviving that generation's scripts.
+    connection.execute(
+        "DELETE FROM registrations WHERE storage_key=?1 AND scope_url=?2
+         AND json_extract(options, '$.unregistered') = 1",
+        params![storage_key, scope],
+    )?;
     connection.execute(
         "INSERT INTO registrations VALUES (?1, ?2, ?3)
          ON CONFLICT(storage_key, scope_url) DO UPDATE SET options=excluded.options

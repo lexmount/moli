@@ -45,7 +45,7 @@ async fn service_worker_internal_body_authorizes_the_exact_root_document() {
             .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
                 request_id: request_id_for_test(47),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(53),
-                result: false,
+                result: Ok(false),
             })
             .expect("current-root callback should enter the stable source");
         assert_eq!(
@@ -94,7 +94,7 @@ async fn service_worker_internal_body_authorizes_the_exact_root_document() {
             .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
                 request_id: request_id_for_test(59),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(61),
-                result: true,
+                result: Ok(true),
             })
             .expect("stale callback should still enter one discard turn");
         assert_eq!(

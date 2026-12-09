@@ -69,7 +69,30 @@ fn materialize_worker_import_source(
         let message = worker_content_security_policy_error_message(&violation, "importScripts");
         return Err(WorkerImportScriptError::network(message));
     }
-    match script_url.scheme() {
+    let service = {
+        let state = state.borrow();
+        match state.global_kind {
+            WorkerGlobalKind::Service { version_id, .. } => state
+                .service_worker_runtime
+                .clone()
+                .map(|runtime| (runtime, version_id)),
+            _ => None,
+        }
+    };
+    if let Some((runtime, version)) = &service
+        && let Some((resource, bytes)) = runtime
+            .load_installed_script_for_run(*version, script_url)
+            .map_err(WorkerImportScriptError::network)?
+    {
+        let (head, source) = resource.into_installed_response(bytes).into_text_parts();
+        return Ok(WorkerImportScriptSource {
+            final_url: head.final_url,
+            source,
+            muted_errors: false,
+            resource: None,
+        });
+    }
+    let source = match script_url.scheme() {
         "data" => {
             let source =
                 decode_data_url_script_source(script_url, "Failed to execute 'importScripts'")
@@ -80,69 +103,28 @@ fn materialize_worker_import_source(
                         "Failed to execute 'importScripts': invalid data URL `{script_url}`."
                     ))
                 })?;
-            ensure_worker_import_script_mime_acceptable(script_url, &mime_type, source.as_bytes())?;
-            Ok(WorkerImportScriptSource {
-                final_url: script_url.clone(),
-                source,
-                muted_errors: false,
-                resource: None,
-            })
+            local_import_script(script_url, source, mime_type, service.is_some())?
         }
         "blob" => {
             let (body, mime_type) = crate::blob::object_url_body_and_type(script_url.as_str())
                 .ok_or_else(|| {
                     WorkerImportScriptError::network(format!(
-                        "Failed to execute 'importScripts': blob URL `{}` is unavailable.",
-                        script_url
+                        "Failed to execute 'importScripts': blob URL `{script_url}` is unavailable."
                     ))
                 })?;
-            ensure_worker_import_script_mime_acceptable(script_url, &mime_type, body.as_bytes())?;
-            Ok(WorkerImportScriptSource {
-                final_url: script_url.clone(),
-                source: body,
-                muted_errors: false,
-                resource: None,
-            })
+            local_import_script(script_url, body, mime_type, service.is_some())?
         }
         "http" | "https" => {
-            let (
-                loader,
-                initiator_url,
-                request_origin,
-                referrer_policy,
-                network_partition_key,
-                installed,
-            ) = {
+            let (loader, initiator_url, request_origin, referrer_policy, network_partition_key) = {
                 let state = state.borrow();
-                let installed = match state.global_kind {
-                    WorkerGlobalKind::Service { version_id, .. } => state
-                        .service_worker_runtime
-                        .clone()
-                        .map(|runtime| (runtime, version_id)),
-                    _ => None,
-                };
                 (
                     state.loader.clone(),
                     state.current_script_url.clone(),
                     state.request_origin(),
                     state.referrer_policy.clone(),
                     state.network_partition_key.clone(),
-                    installed,
                 )
             };
-            if let Some((runtime, version)) = &installed
-                && let Some((resource, bytes)) = runtime
-                    .load_installed_script_for_run(*version, script_url)
-                    .map_err(WorkerImportScriptError::network)?
-            {
-                let (head, source) = resource.into_installed_response(bytes).into_text_parts();
-                return Ok(WorkerImportScriptSource {
-                    final_url: head.final_url,
-                    source,
-                    muted_errors: false,
-                    resource: None,
-                });
-            }
             fetch_worker_import_source_blocking(
                 loader,
                 script_url.clone(),
@@ -150,33 +132,58 @@ fn materialize_worker_import_source(
                 request_origin,
                 referrer_policy,
                 network_partition_key,
-                installed.is_some(),
+                service.is_some(),
             )
-            .inspect(|source| {
-                if let Some(resource) = source.resource.clone() {
-                    report_service_worker_imported_script_loaded(state, resource);
-                }
-            })
-            .map_err(WorkerImportScriptError::network)
+            .map_err(WorkerImportScriptError::network)?
         }
-        scheme => Err(WorkerImportScriptError::network(format!(
-            "Failed to execute 'importScripts': URL scheme `{scheme}` is not allowed."
-        ))),
+        scheme => {
+            return Err(WorkerImportScriptError::network(format!(
+                "Failed to execute 'importScripts': URL scheme `{scheme}` is not allowed."
+            )));
+        }
+    };
+    if let Some(resource) = &source.resource {
+        report_service_worker_imported_script_loaded(state, resource.clone());
     }
+    Ok(source)
 }
 
-fn ensure_worker_import_script_mime_acceptable(
+fn local_import_script(
     script_url: &Url,
-    mime_type: &str,
-    body: &[u8],
-) -> Result<(), WorkerImportScriptError> {
-    let headers = [(
+    source: String,
+    mime_type: String,
+    retain_install_source: bool,
+) -> Result<WorkerImportScriptSource, WorkerImportScriptError> {
+    let body = source.as_bytes();
+    let headers = vec![(
         "Content-Type".to_owned(),
-        moli_fetch::header_value_from_byte_string(mime_type)
+        moli_fetch::header_value_from_byte_string(&mime_type)
             .expect("serialized MIME types contain ByteStrings"),
     )];
     crate::worker::ensure_worker_script_mime_acceptable(script_url, &headers, body)
-        .map_err(WorkerImportScriptError::network)
+        .map_err(WorkerImportScriptError::network)?;
+    let resource = retain_install_source.then(|| {
+        let mut resource =
+            crate::worker::WorkerScriptResource::new(crate::worker::WorkerScriptMetadata {
+                request_url: script_url.clone(),
+                final_url: script_url.clone(),
+                kind: crate::worker::WorkerScriptResourceKind::JavaScript,
+                status: 200,
+                headers,
+                body_len: body.len(),
+                body_sha256: moli_crypto::sha256_hex(body),
+                response_time_ms: 0,
+                mime_type: Some(mime_type),
+            });
+        resource.stage_body(bytes::Bytes::copy_from_slice(body));
+        resource
+    });
+    Ok(WorkerImportScriptSource {
+        final_url: script_url.clone(),
+        source,
+        muted_errors: false,
+        resource,
+    })
 }
 
 pub(super) fn fetch_worker_import_source_blocking(

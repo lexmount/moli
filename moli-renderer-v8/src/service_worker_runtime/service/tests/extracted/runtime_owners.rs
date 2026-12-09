@@ -699,7 +699,7 @@ fn activating_new_worker_destroys_replaced_active_target() {
                 fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
                 fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
                 launch_config: test_launch_config(&service, &waiting_script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Activating,
+                lifecycle_state: ServiceWorkerVersionLifecycleState::Installed,
                 running_state: ServiceWorkerVersionRunningState::Stopped,
                 pending_start_events: VecDeque::new(),
                 pending_activation_fetch_events: VecDeque::new(),
@@ -713,6 +713,19 @@ fn activating_new_worker_destroys_replaced_active_target() {
         );
     }
 
+    assert!(
+        service
+            .store_registration_resources_for_test(registration_id, waiting_version_id)
+            .unwrap()
+    );
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&waiting_version_id)
+        .unwrap()
+        .lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
     service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
         event_id: ServiceWorkerEventId(2),
         owner: test_run_owner(waiting_version_id, &waiting_run),

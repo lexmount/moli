@@ -319,8 +319,10 @@ impl ServiceWorkerRuntimeService {
                     )),
                 );
             }
-            if let Some(registration) = state.registrations.get_mut(&registration_id) {
-                registration.pending_unregistration = false;
+            if let Some(registration) = state.registrations.get_mut(&registration_id)
+                && let Err(error) = self.set_registration_unregistered_locked(registration, false)
+            {
+                return complete_register_job_locked(state, queued_job, Err(error));
             }
         }
         // Only coalesce with the currently active front job when no subsequent
@@ -458,7 +460,7 @@ impl ServiceWorkerRuntimeService {
             ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
             None,
         ) {
-            ServiceWorkerUnregisterStart::Completed(result) => result,
+            ServiceWorkerUnregisterStart::Completed(result) => result.unwrap_or(false),
             ServiceWorkerUnregisterStart::Queued => true,
         }
     }
@@ -515,10 +517,10 @@ impl ServiceWorkerRuntimeService {
                 .find(|registration| registration.key() == registration_key)
                 .map(|registration| registration.id)
             else {
-                return ServiceWorkerUnregisterStart::Completed(false);
+                return ServiceWorkerUnregisterStart::Completed(Ok(false));
             };
             let Some(registration) = state.registrations.get(&registration_id) else {
-                return ServiceWorkerUnregisterStart::Completed(false);
+                return ServiceWorkerUnregisterStart::Completed(Ok(false));
             };
             let register_job_in_progress = registration.installing_version_id.is_some()
                 || state
@@ -535,7 +537,7 @@ impl ServiceWorkerRuntimeService {
                         .enqueue_unregister(registration_key, job);
                     return ServiceWorkerUnregisterStart::Queued;
                 }
-                return ServiceWorkerUnregisterStart::Completed(false);
+                return ServiceWorkerUnregisterStart::Completed(Ok(false));
             }
             if register_job_in_progress {
                 state
@@ -544,14 +546,17 @@ impl ServiceWorkerRuntimeService {
                 (ServiceWorkerUnregisterStart::Queued, Vec::new())
             } else {
                 let Some(registration) = state.registrations.get_mut(&registration_id) else {
-                    return ServiceWorkerUnregisterStart::Completed(false);
+                    return ServiceWorkerUnregisterStart::Completed(Ok(false));
                 };
-                registration.pending_unregistration = true;
+                let result = self.set_registration_unregistered_locked(registration, true);
+                if result.is_err() {
+                    return ServiceWorkerUnregisterStart::Completed(result);
+                }
                 let progress = self.unregistration_progress_for_registration_if_ready_locked(
                     &mut state,
                     registration_id,
                 );
-                (ServiceWorkerUnregisterStart::Completed(true), progress)
+                (ServiceWorkerUnregisterStart::Completed(result), progress)
             }
         };
         for progress in progress {
@@ -629,6 +634,7 @@ impl ServiceWorkerRuntimeService {
         let imported_scripts = newest_version
             .imported_script_resources
             .values()
+            .filter(|script| matches!(script.metadata.request_url.scheme(), "http" | "https"))
             .cloned()
             .collect();
         let (new_version_id, _, _, _) =
@@ -1008,11 +1014,20 @@ impl ServiceWorkerRuntimeService {
                     let registration_id = registration_id.unwrap_or_else(|| {
                         self.create_registration_for_job_locked(state, &queued_job)
                     });
-                    state
+                    let registration = state
                         .registrations
                         .get_mut(&registration_id)
-                        .expect("registration for the front job must exist")
-                        .pending_unregistration = false;
+                        .expect("registration for the front job must exist");
+                    if let Err(error) =
+                        self.set_registration_unregistered_locked(registration, false)
+                    {
+                        progress.extend(complete_register_job_locked(
+                            state,
+                            queued_job,
+                            Err(error),
+                        ));
+                        continue;
+                    }
                     progress.extend(self.start_validated_register_job_locked(
                         state,
                         registration_id,
@@ -1023,8 +1038,8 @@ impl ServiceWorkerRuntimeService {
                 ServiceWorkerQueuedJob::Unregister(mut queued_job) => {
                     let removed = registration_id
                         .and_then(|id| state.registrations.get_mut(&id))
-                        .is_some_and(|registration| {
-                            !std::mem::replace(&mut registration.pending_unregistration, true)
+                        .map_or(Ok(false), |registration| {
+                            self.set_registration_unregistered_locked(registration, true)
                         });
                     queued_job.mark_pending();
                     if let Some(id) = registration_id {

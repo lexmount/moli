@@ -335,11 +335,29 @@ impl ServiceWorkerRuntimeService {
             .map_err(registration_error_for_resource_store_failure)
     }
 
+    pub(super) fn set_registration_unregistered_locked(
+        &self,
+        registration: &mut ServiceWorkerRegistration,
+        unregistered: bool,
+    ) -> Result<bool, ServiceWorkerRegistrationError> {
+        if registration.pending_unregistration == unregistered {
+            return Ok(false);
+        }
+        self.inner
+            .resource_store
+            .set_registration_unregistered(registration.key(), unregistered)
+            .map_err(registration_error_for_resource_store_failure)?;
+        registration.pending_unregistration = unregistered;
+        Ok(true)
+    }
+
     pub(super) fn delete_registration_resources_for_key_locked(
         &self,
         key: &ServiceWorkerRegistrationKey,
     ) {
-        let _ = self.inner.resource_store.delete_registration(key);
+        if let Err(error) = self.inner.resource_store.delete_registration(key) {
+            tracing::warn!(%error, "could not reap unregistered Service Worker resources");
+        }
     }
 
     pub(super) fn retire_waiting_version_resources_locked(

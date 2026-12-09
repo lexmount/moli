@@ -234,7 +234,14 @@ impl ServiceWorkerRuntimeService {
                     if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installed {
                         return None;
                     }
-                    if registration.waiting_version_id != Some(version_id) {
+                    if registration.waiting_version_id != Some(version_id)
+                        || registration.pending_unregistration
+                        || state.versions.values().any(|version| {
+                            version.registration_id == registration.id
+                                && version.lifecycle_state
+                                    == ServiceWorkerVersionLifecycleState::Activating
+                        })
+                    {
                         return None;
                     }
                     if registration.active_version_id.is_some()

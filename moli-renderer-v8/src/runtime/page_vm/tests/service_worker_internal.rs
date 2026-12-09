@@ -515,7 +515,7 @@ fn service_worker_internal_task_rejects_a_real_root_document_replacement() {
                             document_owner: crate::native_bridge::WindowDocumentOwner::for_test(
                                 u64::MAX - 7,
                             ),
-                            result: false,
+                            result: Ok(false),
                         })
                         .expect("retired-root internal task should remain resident");
                     page_vm.vm_mut().eval("void navigator.serviceWorker")?;
