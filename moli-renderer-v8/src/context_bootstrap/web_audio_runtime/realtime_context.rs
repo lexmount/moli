@@ -41,7 +41,7 @@ struct RealtimeContext {
     closing: bool,
     task_pending: bool,
     transitions: VecDeque<Transition>,
-    render: Option<graph::AudioRenderSession>,
+    render: Option<graph::RealtimeAudioRenderSession>,
     render_task_pending: bool,
     playing: Option<v8::Global<v8::Object>>,
 }
@@ -304,7 +304,7 @@ pub(super) fn wake_render<'s>(
         record.playing = playing;
         let frame = record
             .render
-            .get_or_insert_with(|| graph::AudioRenderSession::realtime(target, QUANTUM, rate))
+            .get_or_insert_with(|| graph::RealtimeAudioRenderSession::new(target, QUANTUM, rate))
             .frame();
         (
             frame,

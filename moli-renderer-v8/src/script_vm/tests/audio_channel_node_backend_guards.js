@@ -99,20 +99,19 @@
     assert(rendered.getChannelData(0).every(sample => sample === 1), 'constant stays in the first channel');
     assert(rendered.getChannelData(1).every((sample, frame) => sample === (frame < quantum || frame >= 2 * quantum ? 1 : 0)), 'the zero-valued source still makes the merger active');
   });
-  await check('active channel routing rejects an unsupported worklet', async () => {
+  await check('active channel routing through a worklet', async () => {
     const context = new OfflineAudioContext(1, 32, 8000);
-    await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
+    await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor { process(inputs, outputs) { outputs[0][0].set(inputs[0][0]); return true; } });');
     const worklet = new AudioWorkletNode(context, 'offline-pcm');
     const source = bufferSource(context, [1]), merger = context.createChannelMerger(1);
     const analyser = context.createAnalyser();
     source.connect(merger).connect(worklet).connect(analyser).connect(context.destination);
     source.start();
-    let error; try { await context.startRendering(); } catch (value) { error = value; }
-    assert(error instanceof DOMException && error.name === 'NotSupportedError', 'unsupported node rejects active input');
-    assert(context.state === 'suspended', 'failure preserves the rendering state');
+    const rendered = await context.startRendering();
+    assert(rendered.getChannelData(0).every(sample => sample === 1), 'the worklet forwards the selected channel');
     const bins = new Float32Array(analyser.frequencyBinCount);
     analyser.getFloatFrequencyData(bins);
-    assert(bins.every(sample => sample === -Infinity), 'failure preserves analyser snapshots');
+    assert(bins.some(Number.isFinite), 'the analyser receives the forwarded worklet samples');
   });
   globalThis.__nodeReplacementResults = {rows, passed: rows.filter(row => row.pass).length, total: rows.length, failures: rows.filter(row => !row.pass)};
   return rows.every(row => row.pass);

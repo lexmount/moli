@@ -75,5 +75,17 @@ pub(in crate::context_bootstrap) fn queue_worker_task<'s>(
     }
 }
 
+pub(in crate::context_bootstrap) fn running_worker_task_sender<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    worker: v8::Local<'s, v8::Object>,
+) -> Option<tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>> {
+    let worker = moli_webapi_declare::web_api_object_target(scope, worker)?;
+    let context = worker.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let id = constructor::worker_id(scope, worker)?;
+    let host = context_host_ptr_from_global_bridge(scope)?;
+    unsafe { &*host }.running_worker_task_sender(id)
+}
+
 #[cfg(test)]
 mod tests;

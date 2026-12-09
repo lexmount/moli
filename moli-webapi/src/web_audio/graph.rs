@@ -17,6 +17,43 @@ const EDGE_OUTPUT: &str = "__moliAudioConnectionOutput";
 const EDGE_INPUT: &str = "__moliAudioConnectionInput";
 const START_TIME: &str = "__moliAudioSourceStartTime";
 const STOP_TIME: &str = "__moliAudioSourceStopTime";
+const WORKLETS: &str = "__moliAudioContextWorklets";
+const WORKLET_ID: &str = "__moliAudioWorkletProcessorId";
+const WORKLET_OUTPUT_CHANNELS: &str = "__moliAudioWorkletOutputChannels";
+
+pub fn register_worklet<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
+    id: u64,
+    output_channels: Option<&[u32]>,
+) {
+    let id = v8::BigInt::new_from_u64(scope, id);
+    set_private_value(scope, node, WORKLET_ID, id.into());
+    if let Some(channels) = output_channels {
+        let channels = channels
+            .iter()
+            .map(|&count| v8::Integer::new_from_unsigned(scope, count).into())
+            .collect::<Vec<_>>();
+        let channels = v8::Array::new_with_elements(scope, &channels);
+        set_private_value(scope, node, WORKLET_OUTPUT_CHANNELS, channels.into());
+    }
+    if web_api_interfaces::OfflineAudioContext::is_instance(scope, context) {
+        add_edge(scope, context, WORKLETS, node);
+    }
+}
+
+pub fn worklet_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> Option<u64> {
+    let id = v8::Local::<v8::BigInt>::try_from(get_private_value(scope, node, WORKLET_ID)?).ok()?;
+    Some(id.u64_value().0)
+}
+
+pub fn clear_worklets<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
+    set_private_value(scope, context, WORKLETS, v8::undefined(scope).into());
+}
 
 pub fn initialize_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -525,7 +562,11 @@ pub struct AudioRenderSession {
     chunk_length: usize,
     chunk_end: usize,
     rate: f64,
-    realtime_samples: Option<buffer::RenderChannelCache>,
+}
+
+pub struct RealtimeAudioRenderSession {
+    session: AudioRenderSession,
+    samples: buffer::RenderChannelCache,
 }
 
 pub fn offline_audio_length<'s>(
@@ -561,20 +602,7 @@ impl AudioRenderSession {
             chunk_length: 0,
             chunk_end: 0,
             rate,
-            realtime_samples: None,
         })
-    }
-
-    pub fn realtime(frame: usize, quantum: usize, rate: f64) -> Self {
-        Self {
-            render: dsp::RenderSession::streaming(frame, quantum, rate),
-            quantum,
-            processing_limit: usize::MAX,
-            chunk_length: 0,
-            chunk_end: frame,
-            rate,
-            realtime_samples: Some(buffer::RenderChannelCache::default()),
-        }
     }
 
     pub fn frame(&self) -> usize {
@@ -594,6 +622,26 @@ impl AudioRenderSession {
         self.chunk_length = length;
         Ok(())
     }
+}
+
+impl RealtimeAudioRenderSession {
+    pub fn new(frame: usize, quantum: usize, rate: f64) -> Self {
+        Self {
+            session: AudioRenderSession {
+                render: dsp::RenderSession::streaming(frame, quantum, rate),
+                quantum,
+                processing_limit: usize::MAX,
+                chunk_length: 0,
+                chunk_end: frame,
+                rate,
+            },
+            samples: buffer::RenderChannelCache::default(),
+        }
+    }
+
+    pub fn frame(&self) -> usize {
+        self.session.frame()
+    }
 
     pub fn render_realtime<'s>(
         &mut self,
@@ -602,13 +650,19 @@ impl AudioRenderSession {
         end: usize,
     ) -> Result<AudioRender<'s>, RenderError> {
         let length = end - self.frame();
-        let frames =
-            dsp::RenderFrames::discard_output(length, self.quantum).ok_or(RenderError::Capacity)?;
-        self.chunk_end = self
-            .render
-            .start_chunk(frames, self.processing_limit)
+        let session = &mut self.session;
+        let frames = dsp::RenderFrames::discard_output(length, session.quantum)
             .ok_or(RenderError::Capacity)?;
-        render_graph(scope, context, self, end)
+        session.chunk_end = session
+            .render
+            .start_chunk(frames, session.processing_limit)
+            .ok_or(RenderError::Capacity)?;
+        let (graph, targets) =
+            snapshot_graph(scope, context, session, end, Some(&mut self.samples))?;
+        let rendered = graph.render(session, None)?;
+        Ok(publish_rendered_graph(
+            rendered, scope, context, session, targets,
+        ))
     }
 }
 
@@ -642,29 +696,101 @@ impl<'s> RenderNodes<'s> {
     }
 }
 
-pub fn render_graph<'s>(
+pub struct AudioRenderGraph {
+    nodes: Vec<dsp::Node>,
+    destination: usize,
+    ids: Vec<u32>,
+    end: usize,
+    chunk_finished: bool,
+}
+
+pub struct AudioRenderTargets<T> {
+    pub nodes: Vec<T>,
+    scheduled_sources: Vec<T>,
+}
+
+impl<T> AudioRenderTargets<T> {
+    pub fn map<U>(self, mut convert: impl FnMut(T) -> U) -> AudioRenderTargets<U> {
+        AudioRenderTargets {
+            nodes: self.nodes.into_iter().map(&mut convert).collect(),
+            scheduled_sources: self.scheduled_sources.into_iter().map(convert).collect(),
+        }
+    }
+}
+
+pub struct AudioRenderedGraph {
+    observations: Vec<(usize, dsp::Observation)>,
+    end: usize,
+    chunk_finished: bool,
+}
+
+impl AudioRenderGraph {
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    pub fn has_worklets(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| matches!(node.processor, dsp::Processor::Worklet(_)))
+    }
+
+    pub fn render(
+        self,
+        session: &mut AudioRenderSession,
+        worklets: Option<&mut dyn dsp::WorkletRenderer>,
+    ) -> Result<AudioRenderedGraph, RenderError> {
+        Ok(AudioRenderedGraph {
+            observations: session.render.render_until_with_worklets(
+                self.nodes,
+                self.destination,
+                self.end,
+                &self.ids,
+                worklets,
+            )?,
+            end: self.end,
+            chunk_finished: self.chunk_finished,
+        })
+    }
+}
+
+pub fn snapshot_offline_graph<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     session: &mut AudioRenderSession,
     end: usize,
-) -> Result<AudioRender<'s>, RenderError> {
-    let AudioRenderSession {
-        render,
-        chunk_length,
-        chunk_end,
-        processing_limit,
-        rate,
-        realtime_samples,
-        ..
-    } = session;
-    let (length, processing_length, rate) = (*chunk_length, *processing_limit, *rate);
+) -> Result<
+    (
+        AudioRenderGraph,
+        AudioRenderTargets<v8::Local<'s, v8::Object>>,
+    ),
+    RenderError,
+> {
+    snapshot_graph(scope, context, session, end, None)
+}
+
+fn snapshot_graph<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    session: &mut AudioRenderSession,
+    end: usize,
+    mut realtime_samples: Option<&mut buffer::RenderChannelCache>,
+) -> Result<
+    (
+        AudioRenderGraph,
+        AudioRenderTargets<v8::Local<'s, v8::Object>>,
+    ),
+    RenderError,
+> {
+    let (length, processing_length, rate) =
+        (session.chunk_length, session.processing_limit, session.rate);
     let realtime = realtime_samples.is_some();
-    if let Some(cache) = realtime_samples {
+    if let Some(cache) = realtime_samples.as_mut() {
         cache.begin_snapshot();
     }
     let finished = end == processing_length;
-    let chunk_finished = !realtime && end == *chunk_end;
-    let segmented = render.frame() != 0 || !finished;
+    let chunk_finished = !realtime && end == session.chunk_end;
+    let segmented = session.frame() != 0 || !finished;
     let channels = web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)
         .unwrap_or(2.0) as usize;
     let destination =
@@ -683,6 +809,11 @@ pub fn render_graph<'s>(
         // Analyser nodes can be pulled even without an output connection.
         if realtime || objects(scope, analyser, OUTPUTS).is_empty() {
             nodes.id(analyser);
+        }
+    }
+    if !realtime {
+        for worklet in objects(scope, context, WORKLETS) {
+            nodes.id(worklet);
         }
     }
     let mut graph = Vec::new();
@@ -704,6 +835,34 @@ pub fn render_graph<'s>(
             .collect();
         let mut processor = if is_destination {
             dsp::Processor::Destination
+        } else if !realtime && let Some(id) = worklet_id(scope, node) {
+            let counts = web_audio_array_slot(scope, node, WORKLET_OUTPUT_CHANNELS).map(|values| {
+                (0..values.length())
+                    .map(|index| {
+                        let value = values
+                            .get_index(scope, index)
+                            .expect("Worklet channel count");
+                        v8::Local::<v8::Uint32>::try_from(value)
+                            .expect("Worklet channel count")
+                            .value() as usize
+                    })
+                    .collect()
+            });
+            let parameters = worklet_parameters(scope, node)
+                .into_iter()
+                .map(|(name, param)| {
+                    let mut utf16 = vec![0; name.length()];
+                    name.write_v2(scope, 0, &mut utf16, v8::WriteFlags::empty());
+                    (utf16, nodes.parameter(scope, param, rate))
+                })
+                .collect();
+            dsp::Processor::Worklet(Box::new(dsp::Worklet::new(
+                id,
+                node::input_count(scope, node) as usize,
+                node::output_count(scope, node) as usize,
+                counts,
+                parameters,
+            )))
         } else {
             processor(
                 scope,
@@ -713,7 +872,7 @@ pub fn render_graph<'s>(
                 &mut remaining_samples,
                 &mut nodes,
                 realtime_samples
-                    .as_mut()
+                    .as_deref_mut()
                     .map(|cache| (node_ids[graph.len()], cache)),
             )?
         };
@@ -732,20 +891,67 @@ pub fn render_graph<'s>(
     if let Some(cache) = realtime_samples {
         cache.finish_snapshot();
         let live: HashSet<_> = node_ids.iter().copied().collect();
-        render.retain_nodes(&live);
+        session.render.retain_nodes(&live);
     }
-    let rendered = render.render_until(graph, destination_id, end, &node_ids)?;
+    Ok((
+        AudioRenderGraph {
+            nodes: graph,
+            destination: destination_id,
+            ids: node_ids,
+            end,
+            chunk_finished,
+        },
+        AudioRenderTargets {
+            nodes: nodes.objects,
+            scheduled_sources,
+        },
+    ))
+}
 
+fn worklet_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> Vec<(v8::Local<'s, v8::String>, v8::Local<'s, v8::Object>)> {
+    let parameters = web_audio_object_slot(scope, node, worklet_param_map::NODE_PARAMETERS)
+        .expect("AudioWorkletNode parameters");
+    let entries = worklet_param_map::backing(scope, parameters).as_array(scope);
+    (0..entries.length())
+        .step_by(2)
+        .map(|index| {
+            let name = entries.get_index(scope, index).expect("AudioParam name");
+            let value = entries.get_index(scope, index + 1).expect("AudioParam");
+            (
+                v8::Local::<v8::String>::try_from(name).expect("AudioParam name"),
+                v8::Local::<v8::Object>::try_from(value).expect("AudioParam"),
+            )
+        })
+        .collect()
+}
+
+pub fn publish_rendered_graph<'s>(
+    rendered: AudioRenderedGraph,
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    session: &mut AudioRenderSession,
+    targets: AudioRenderTargets<v8::Local<'s, v8::Object>>,
+) -> AudioRender<'s> {
+    let AudioRenderedGraph {
+        observations: rendered,
+        end,
+        chunk_finished,
+    } = rendered;
+    let (length, rate) = (session.chunk_length, session.rate);
+    let finished = end == session.processing_limit;
     let realm = context
         .get_creation_context(scope)
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let buffer =
-        chunk_finished.then(|| buffer::from_pcm_bytes(scope, length, rate, render.take_channels()));
+    let buffer = chunk_finished
+        .then(|| buffer::from_pcm_bytes(scope, length, rate, session.render.take_channels()));
     let mut observations = Vec::new();
     let mut ended_buffers = HashMap::new();
     for (id, observation) in rendered {
-        let node = nodes.objects[id];
+        let node = targets.nodes[id];
         match observation {
             dsp::Observation::Waveform(samples) => {
                 observations.push(node.into());
@@ -796,12 +1002,17 @@ pub fn render_graph<'s>(
                 let parameters = compressor::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
+            dsp::Observation::WorkletParameters(values) => {
+                for ((_, param), value) in worklet_parameters(scope, node).into_iter().zip(values) {
+                    observations.push(param.into());
+                    observations.push(v8::Number::new(scope, f64::from(value)).into());
+                }
+            }
         }
     }
 
-    let mut pending = Vec::new();
     let mut ended = Vec::new();
-    for source in scheduled_sources {
+    for source in targets.scheduled_sources {
         let time = if end == 0 {
             None
         } else if web_api_interfaces::AudioBufferSourceNode::is_instance(scope, source) {
@@ -814,10 +1025,19 @@ pub fn render_graph<'s>(
             let finished = v8::Boolean::new(scope, true);
             set_private_value(scope, source, SOURCE_ENDED, finished.into());
             ended.push((time, source));
-        } else if !finished {
-            pending.push(source.into());
         }
     }
+    let pending = if finished {
+        Vec::new()
+    } else {
+        // A worklet may post messages that schedule more sources while rendering.
+        let ended_sources: HashSet<_> = ended.iter().map(|&(_, source)| source).collect();
+        objects(scope, context, SCHEDULED_SOURCES)
+            .into_iter()
+            .filter(|source| !ended_sources.contains(source))
+            .map(Into::into)
+            .collect::<Vec<_>>()
+    };
     let remaining_sources = if pending.is_empty() {
         v8::undefined(scope).into()
     } else {
@@ -825,11 +1045,11 @@ pub fn render_graph<'s>(
     };
     set_private_value(scope, context, SCHEDULED_SOURCES, remaining_sources);
     ended.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    Ok(AudioRender {
+    AudioRender {
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
         ended_sources: ended.into_iter().map(|(_, source)| source).collect(),
-    })
+    }
 }
 
 fn render_node_id<'s>(

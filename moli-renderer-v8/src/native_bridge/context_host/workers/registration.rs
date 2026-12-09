@@ -906,6 +906,17 @@ impl PageScriptHost {
         self.queue_worker_task(worker_id, crate::worker::WorkerMessage::Post(payload))
     }
 
+    pub(crate) fn running_worker_task_sender(
+        &self,
+        worker_id: DedicatedWorkerId,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerMessage>> {
+        let WorkerExecutionState::Running { handle } = &self.workers.get(&worker_id)?.execution
+        else {
+            return None;
+        };
+        Some(handle.tx.clone())
+    }
+
     pub(crate) fn queue_worker_task(
         &mut self,
         worker_id: DedicatedWorkerId,

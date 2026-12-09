@@ -75,7 +75,7 @@ impl WorkerGlobalState {
     pub(crate) fn send_audio_worklet_construction_result(
         &self,
         id: MessagePortId,
-        error: Option<crate::worker::audio_worklet::ConstructionError>,
+        error: Option<crate::worker::audio_worklet::ProcessorError>,
     ) {
         use crate::page_task_queue::{
             RendererDedicatedWorkerClientEvent, RendererDedicatedWorkerMessageEvent,

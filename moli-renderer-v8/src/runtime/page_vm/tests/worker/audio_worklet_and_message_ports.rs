@@ -1,6 +1,104 @@
 use super::*;
 
 #[tokio::test]
+async fn offline_worklet_renders_separate_ports_across_suspension() {
+    run_page_vm_async_test(async move {
+        let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(
+            r#"
+            class Mixer extends AudioWorkletProcessor {
+                static get parameterDescriptors() {
+                    return [{ name: "\ud800", defaultValue: 0.25, automationRate: "k-rate" }];
+                }
+                quanta = 0;
+                process(inputs, outputs, parameters) {
+                    const gain = parameters["\ud800"];
+                    if (currentFrame !== this.quanta * 128 ||
+                        inputs.length !== 2 || inputs[0].length !== 0 || inputs[1].length !== 1 ||
+                        outputs.length !== 2 || outputs[0].length !== 1 || outputs[1].length !== 2 ||
+                        gain.length !== 1) {
+                        throw new Error("Incorrect worklet render arguments");
+                    }
+                    Promise.resolve().then(() => { this.quanta++; });
+                    outputs[0][0].fill(777);
+                    outputs[1][0].set(inputs[1][0].map(sample => sample * gain[0]));
+                    outputs[1][1].set(inputs[1][0].map(sample => sample * gain[0] * 2));
+                    return false;
+                }
+            }
+            class Faulty extends AudioWorkletProcessor {
+                process(_inputs, outputs) {
+                    outputs[0][0].fill(777);
+                    throw new Error("Process failed");
+                }
+            }
+            registerProcessor("mixer", Mixer);
+            registerProcessor("faulty", Faulty);
+            "#,
+        )
+        .await;
+        let document_url = Url::parse(&format!("{base_url}/page.html")).expect("document URL");
+        let mut page_vm = test_page_vm_with_document_url(document_url);
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                    (async () => {
+                        const context = new OfflineAudioContext(2, 384, 16384);
+                        await context.audioWorklet.addModule("/processor.js");
+                        const mixer = new AudioWorkletNode(context, "mixer", {
+                            numberOfInputs: 2, numberOfOutputs: 2, outputChannelCount: [1, 2]
+                        });
+                        const faulty = new AudioWorkletNode(context, "faulty");
+                        const failures = [];
+                        mixer.onprocessorerror = event => failures.push("mixer: " + event.message);
+                        faulty.onprocessorerror = event => failures.push(event.message);
+                        faulty.connect(context.destination);
+                        const source = new ConstantSourceNode(context);
+                        source.connect(mixer, 0, 1);
+                        mixer.connect(context.destination, 1);
+                        source.start();
+                        const change = context.suspend(128 / context.sampleRate).then(() => {
+                            mixer.parameters.get("\ud800").value = 0.5;
+                            return context.resume();
+                        });
+                        const disconnect = context.suspend(256 / context.sampleRate).then(() => {
+                            source.disconnect(mixer);
+                            return context.resume();
+                        });
+                        const [audio] = await Promise.all([context.startRendering(), change, disconnect]);
+                        if (failures.length !== 1 || !failures[0].includes("Process failed")) {
+                            throw new Error("Incorrect processor errors: " + failures.join(", "));
+                        }
+                        for (const [channel, expected] of [[0, [0.25, 0.5, 0]], [1, [0.5, 1, 0]]]) {
+                            const samples = audio.getChannelData(channel);
+                            const wrong = samples.findIndex((sample, frame) => sample !== expected[frame >> 7]);
+                            if (wrong !== -1) {
+                                throw new Error(`Channel ${channel} frame ${wrong}: ${samples[wrong]}`);
+                            }
+                        }
+                        globalThis.offlineWorkletResult = "ok";
+                    })().catch(error => { globalThis.offlineWorkletResult = String(error); })
+                    "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page_vm,
+                    "String(typeof globalThis.offlineWorkletResult === 'string')",
+                    "AudioWorklet should render the connected input and output ports",
+                )
+                .await?;
+                page_vm.vm_mut().eval("globalThis.offlineWorkletResult")
+            })
+            .await
+            .expect("Offline AudioWorklet test should run on owner lane");
+        request_rx.await.expect("worklet module request");
+        server.await.expect("worklet module server");
+        assert_eq!(result, "ok");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn audio_worklet_constructor_errors_reach_their_own_nodes() {
     run_page_vm_async_test(async move {
         let (base_url, request_rx, server) = spawn_shared_worker_script_capture_http_server(

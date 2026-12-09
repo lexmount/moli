@@ -6,6 +6,7 @@ use crate::webidl_iterator::{
 use webidl::WebIdlEnumSnapshot;
 
 const BACKING: &str = "__moliAudioParamMapBacking";
+pub const NODE_PARAMETERS: &str = "__moliAudioWorkletNodeParameters";
 
 #[derive(Clone, Copy, webidl::WebIdlEnum)]
 #[webidl(name = "AutomationRate")]
@@ -125,7 +126,7 @@ pub fn new<'s>(
     MapObject::new(map).bind(scope).ok()
 }
 
-fn backing<'s>(
+pub(super) fn backing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Map> {

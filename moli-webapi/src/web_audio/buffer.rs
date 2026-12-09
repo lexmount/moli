@@ -198,7 +198,7 @@ pub fn from_pcm_bytes<'s>(
     buffer
 }
 
-pub(super) fn sample_view<'s>(
+pub fn sample_view<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     samples: Vec<f32>,
 ) -> v8::Local<'s, v8::Float32Array> {
