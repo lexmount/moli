@@ -384,6 +384,49 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_replays_failed_edits_before_later_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let runtime = Runtime::new()?;
+        let database = SqliteWebStorageNamespaces::new(
+            dir.path().join("sessionstorage.sqlite"),
+            runtime.handle(),
+        )?;
+        let opener = database.create_store();
+        let unrelated = database.create_store();
+        let _visible_opener_area = opener.lease_area("a")?;
+        let client = database.owner.client();
+        client.query(|connection| {
+            connection.execute_batch(
+                "CREATE TEMP TRIGGER fail_write BEFORE INSERT ON entries
+                 BEGIN SELECT RAISE(FAIL, 'injected sessionStorage failure'); END;",
+            )?;
+            Ok(())
+        })?;
+
+        assert!(opener.try_set_item("a", "lost", "opener-visible")?);
+        assert!(database.flush().is_err());
+        assert_eq!(
+            opener.get_item("a", "lost").as_deref(),
+            Some("opener-visible")
+        );
+        client.query(|connection| {
+            connection.execute_batch("DROP TRIGGER fail_write;")?;
+            Ok(())
+        })?;
+        assert!(unrelated.try_set_item("b", "next", "committed")?);
+        database.flush()?;
+
+        let popup = deep_clone_shared_web_storage_store(&opener);
+        assert!(opener.try_set_item("a", "lost", "after snapshot")?);
+        assert_eq!(
+            popup.get_item("a", "lost").as_deref(),
+            Some("opener-visible")
+        );
+        assert_eq!(popup.get_item("b", "next"), None);
+        Ok(())
+    }
+
+    #[test]
     fn cloned_areas_share_rows_until_the_first_write() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let runtime = Runtime::new()?;

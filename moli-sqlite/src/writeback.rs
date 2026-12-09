@@ -37,8 +37,12 @@ pub trait WriteBatch: Default + Send + 'static {
     fn is_empty(&self) -> bool;
     /// Compose chronological deltas: self happened before newer.
     fn merge(&mut self, newer: Self);
-    /// Commit atomically. A failed batch is discarded without replay.
+    /// Commit atomically.
     fn write(&self, connection: &mut Connection) -> Result<()>;
+    /// Retain accepted logical edits through a transient persistence failure.
+    fn retain_on_failure(&self) -> bool {
+        false
+    }
 }
 #[derive(Clone, Copy)]
 pub struct WritebackPolicy {
@@ -372,20 +376,33 @@ fn take_batch<B: WriteBatch>(pending: &mut Pending<B>) -> B {
     std::mem::take(&mut pending.batch)
 }
 
-fn write_batch<B: WriteBatch>(connection: &mut LazyConnection, batch: B) -> Result<()> {
+fn prepend_failed_writes<B: WriteBatch>(failed: &mut Option<B>, pending: B) -> B {
+    let Some(mut failed) = failed.take() else {
+        return pending;
+    };
+    failed.merge(pending);
+    failed
+}
+
+fn write_batch<B: WriteBatch>(
+    connection: &mut LazyConnection,
+    batch: B,
+) -> (Result<()>, Option<B>) {
     let result = connection
         .get()
         .and_then(|connection| batch.write(connection));
+    let retained = result.is_err() && batch.retain_on_failure();
     if let Err(error) = &result {
-        tracing::warn!(%error, batch = std::any::type_name::<B>(), "SQLite persistence batch failed; the batch will not be retried");
+        tracing::warn!(%error, batch = std::any::type_name::<B>(), retained, "SQLite persistence batch failed");
     }
-    result
+    (result, retained.then_some(batch))
 }
 
 async fn commit<B: WriteBatch>(
     connection: LazyConnection,
     shared: &Shared<B>,
     runtime: &RuntimeHandle,
+    failed_writes: &mut Option<B>,
     flush: bool,
 ) -> Result<LazyConnection> {
     let batch = {
@@ -398,17 +415,19 @@ async fn commit<B: WriteBatch>(
             None => take_batch(&mut pending),
         }
     };
+    let batch = prepend_failed_writes(failed_writes, batch);
     if batch.is_empty() {
         return Ok(connection);
     }
-    let (connection, result) = runtime
+    let (connection, result, remainder) = runtime
         .blocking(move || {
             let mut connection = connection;
-            let result = write_batch(&mut connection, batch);
-            (connection, result)
+            let (result, remainder) = write_batch(&mut connection, batch);
+            (connection, result, remainder)
         })
         .await
         .map_err(WritebackError::new)?;
+    *failed_writes = remainder;
     shared.pending.lock().failure = result.err();
     Ok(connection)
 }
@@ -420,6 +439,7 @@ async fn run<B: WriteBatch>(
     runtime: RuntimeHandle,
     policy: WritebackPolicy,
 ) -> Result<()> {
+    let mut failed_writes = None;
     loop {
         let deadline = {
             let pending = shared.pending.lock();
@@ -444,29 +464,34 @@ async fn run<B: WriteBatch>(
                         });
                         (accepted_writes, pending.failure.clone().map_or(Ok(()), Err))
                     };
-                    let (returned, result) = runtime.blocking(move || {
-                        let persistence = match accepted_writes {
+                    let accepted_writes = accepted_writes
+                        .map(|batch| prepend_failed_writes(&mut failed_writes, batch));
+                    let (returned, result, remainder) = runtime.blocking(move || {
+                        let (persistence, remainder) = match accepted_writes {
                             Some(batch) if !batch.is_empty() => write_batch(&mut connection, batch),
-                            Some(_) => prior,
-                            None => Ok(()),
+                            Some(_) => (prior, None),
+                            None => (Ok(()), None),
                         };
                         job.run(&mut connection, persistence.clone());
                         let result = persistence.and_then(|()| connection.failure().map_or(Ok(()), Err));
-                        (connection, result)
+                        (connection, result, remainder)
                     }).await.map_err(WritebackError::new)?;
                     connection = returned;
+                    if after_writes {
+                        failed_writes = remainder;
+                    }
                     let mut pending = shared.pending.lock();
                     if after_writes || result.is_err() {
                         pending.failure = result.err();
                     }
                 }
                 Some(Message::Flush { reply }) => {
-                    connection = commit(connection, &shared, &runtime, true).await?;
+                    connection = commit(connection, &shared, &runtime, &mut failed_writes, true).await?;
                     let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
                     let _ = reply.send(result);
                 }
                 Some(Message::Close) | None => {
-                    connection = commit(connection, &shared, &runtime, false).await?;
+                    connection = commit(connection, &shared, &runtime, &mut failed_writes, false).await?;
                     let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
                     let closed = runtime.blocking(move || connection.close()).await.map_err(WritebackError::new)?;
                     return result.and(closed);
@@ -478,7 +503,9 @@ async fn run<B: WriteBatch>(
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
-            } => { connection = commit(connection, &shared, &runtime, false).await?; }
+            } => {
+                connection = commit(connection, &shared, &runtime, &mut failed_writes, false).await?;
+            }
         }
     }
 }
