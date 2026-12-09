@@ -649,6 +649,19 @@ fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
             .eval(
                 r#"
             document.getElementById('tableSlot').innerHTML =
+                '<span style="font:12px monospace">Inline</span>' +
+                '<span style="display:inline-block;width:12px;height:12px;background:lime"></span>';
+        "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let mixed = check_capture(&mut page, "with mixed inline text and atomic content", 0);
+        assert_ne!(scrolled, mixed);
+
+        page.vm_mut()
+            .eval(
+                r#"
+            document.getElementById('tableSlot').innerHTML =
                 '<img id="broken" src="data:image/png;base64,AAAA">';
         "#,
             )
@@ -675,6 +688,12 @@ fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
         assert_eq!(
             fallback,
             check_capture(&mut page, "second broken-image capture", 0)
+        );
+        page.vm_mut().eval("broken.alt = 'abc'").unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_ne!(
+            fallback,
+            check_capture(&mut page, "with alternative text", 0)
         );
 
         // Collapsed borders are removed from the retained layout world.

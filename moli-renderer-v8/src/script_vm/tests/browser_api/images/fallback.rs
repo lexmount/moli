@@ -1,14 +1,19 @@
 use super::*;
 use moli_page_types::LayoutPolicy;
 
-fn has_broken_image_icon(snapshot: &moli_layout::PaintSnapshot) -> bool {
-    snapshot.fragments.iter().any(|fragment| {
-        matches!(
-            fragment,
-            moli_layout::PaintFragment::Stroke(stroke)
-                if stroke.path.bounds.width == 13.0 && stroke.path.bounds.height == 13.0
-                    && stroke.width == 1.0
-        )
+fn broken_image_icon(
+    snapshot: &moli_layout::PaintSnapshot,
+) -> Option<&moli_layout::PaintImageResource> {
+    snapshot.fragments.iter().find_map(|fragment| {
+        let moli_layout::PaintFragment::Image(image) = fragment else {
+            return None;
+        };
+        snapshot.image(image.image).filter(|resource| {
+            image.destination.width == 16.0
+                && image.destination.height == 16.0
+                && resource.image.width == 32
+                && resource.image.height == 32
+        })
     })
 }
 
@@ -138,7 +143,7 @@ async fn csp_blocked_images_show_icon_and_alt_in_realtime() {
         "true"
     );
     let snapshot = fallback_snapshot(&mut page);
-    assert!(has_broken_image_icon(&snapshot));
+    assert!(broken_image_icon(&snapshot).is_some());
     assert!(
         snapshot
             .fragments
@@ -215,7 +220,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
     let pending = page.take_pending_subresource_fetch_infos();
     assert_eq!(pending.len(), 1);
     assert!(
-        !has_broken_image_icon(&fallback_snapshot(&mut page)),
+        broken_image_icon(&fallback_snapshot(&mut page)).is_none(),
         "pending image is not broken"
     );
     assert_eq!(
@@ -238,10 +243,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
         "resource completion must not replace published geometry synchronously"
     );
     let broken = fallback_snapshot(&mut page);
-    assert!(
-        has_broken_image_icon(&broken),
-        "fallback has real icon paint content"
-    );
+    let icon = broken_image_icon(&broken).expect("fallback has a bitmap paint resource");
     assert_eq!(page.eval("[image.width,image.height,image.naturalWidth,image.naturalHeight,image.complete].join('|')").unwrap(), "16|16|0|0|true");
 
     page.eval("image.alt = 'abc'").expect("alt mutation");
@@ -251,6 +253,10 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
         "alt mutation must retain the last layout until rendering"
     );
     let with_alt = fallback_snapshot(&mut page);
+    assert!(std::sync::Arc::ptr_eq(
+        &icon.image,
+        &broken_image_icon(&with_alt).unwrap().image
+    ));
     assert!(
         with_alt
             .fragments
@@ -260,7 +266,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
     );
     assert_eq!(page.eval("image.width > 16 && image.height === 20 && image.childNodes.length === 0 && image.textContent === ''").unwrap(), "true");
     page.eval("image.alt = ''").expect("empty alt");
-    assert!(!has_broken_image_icon(&fallback_snapshot(&mut page)));
+    assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_none());
     assert_eq!(
         page.eval("[image.width,image.height].join('|')").unwrap(),
         "0|0"
@@ -279,7 +285,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
     let pending = page.take_pending_subresource_fetch_infos();
     assert_eq!(pending.len(), 1);
     assert!(
-        !has_broken_image_icon(&fallback_snapshot(&mut page)),
+        broken_image_icon(&fallback_snapshot(&mut page)).is_none(),
         "a replacement in flight must not keep the old broken icon"
     );
     let pixels =
@@ -294,7 +300,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
     .expect("ready image response");
     run_next_image_event_task(&mut page, &loader, "replacement image load").await;
     let ready = fallback_snapshot(&mut page);
-    assert!(!has_broken_image_icon(&ready));
+    assert!(broken_image_icon(&ready).is_none());
     assert_eq!(
         ready.images.len(),
         1,
@@ -302,7 +308,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
     );
     assert_eq!(page.eval("[image.width,image.height,image.naturalWidth,image.naturalHeight,document.images.length].join('|')").unwrap(), "2|3|2|3|1");
     assert!(
-        has_broken_image_icon(&broken),
+        broken_image_icon(&broken).is_some(),
         "old paint snapshots stay immutable"
     );
 }
