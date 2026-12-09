@@ -31,6 +31,7 @@ pub(crate) enum RendererPageMediaElementEventTaskKind {
     Seeking,
     VolumeChange,
     SeekCompletion,
+    SourceSelection,
     LoadEventPhase,
     TextTrackListEvent,
     #[cfg(all(

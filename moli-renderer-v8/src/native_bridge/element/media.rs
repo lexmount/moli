@@ -6,9 +6,10 @@ mod time_ranges;
 mod video;
 
 pub(crate) use attributes::{
-    MediaLoadEventPhase, dispatch_media_load_event_phase, queue_media_canplay_after_text_tracks,
-    queue_media_load_if_needed, queue_media_load_if_source_or_loading_change,
-    queue_media_load_network_terminal_followup, queue_revealed_lazy_media_loads,
+    MediaLoadEventPhase, complete_inserted_media_source_selection, dispatch_media_load_event_phase,
+    queue_media_canplay_after_text_tracks, queue_media_load_if_needed,
+    queue_media_load_if_source_or_loading_change, queue_media_load_network_terminal_followup,
+    queue_media_selection_after_source_insertion, queue_revealed_lazy_media_loads,
 };
 pub(in crate::native_bridge) use attributes::{
     media_autoplay_getter_function, media_autoplay_setter_function, media_controls_getter_function,

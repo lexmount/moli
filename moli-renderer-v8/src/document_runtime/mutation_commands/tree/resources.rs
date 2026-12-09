@@ -34,7 +34,7 @@ pub(super) struct InsertionSubtreePlan {
     svg_uses: Vec<DomHandle>,
     pub(super) may_have_image_relevant_picture_source: bool,
     pub(super) may_have_lazy_media: bool,
-    pub(super) may_have_media_sources: bool,
+    pub(super) media_sources: Vec<DomHandle>,
     pub(super) may_have_text_tracks: bool,
     pub(super) may_have_options: bool,
     pub(super) may_have_nonce: bool,
@@ -72,7 +72,7 @@ impl DocumentRuntime {
             request_initiator_type,
         );
         if insertion_plan.subtree_plan.may_have_lazy_media
-            || insertion_plan.subtree_plan.may_have_media_sources
+            || !insertion_plan.subtree_plan.media_sources.is_empty()
         {
             self.queue_inserted_media_loads(
                 scope,
@@ -153,7 +153,7 @@ impl DocumentRuntime {
                     }
                     "source" => {
                         plan.may_have_image_relevant_picture_source = true;
-                        plan.may_have_media_sources = true;
+                        plan.media_sources.push(handle);
                     }
                     "audio" | "video" => {
                         plan.may_have_lazy_media = true;
@@ -306,6 +306,21 @@ impl DocumentRuntime {
         }
     }
 
+    pub(super) fn queue_media_source_selection_before_scripts(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        plan: &TreeInsertionPlan<'_>,
+    ) {
+        for &source in &plan.subtree_plan.media_sources {
+            if let Some(parent) = self.dom_host.parent_node(source) {
+                crate::native_bridge::element::queue_media_selection_after_source_insertion(
+                    scope, host_ptr, parent,
+                );
+            }
+        }
+    }
+
     fn queue_inserted_media_loads(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -391,6 +406,8 @@ impl DocumentRuntime {
                 || self
                     .dom_host
                     .is_html_element_named(removal_plan.parent, "video"))
+            && !unsafe { &*host_ptr }
+                .inserted_media_source_selection_is_pending(removal_plan.parent)
         {
             crate::native_bridge::element::queue_media_load_if_source_or_loading_change(
                 scope,

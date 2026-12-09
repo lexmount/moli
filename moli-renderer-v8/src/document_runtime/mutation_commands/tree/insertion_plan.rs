@@ -117,7 +117,7 @@ impl DocumentRuntime {
         } else {
             Default::default()
         };
-        let media_relevant_mutation_plan = if subtree_plan.may_have_media_sources {
+        let media_relevant_mutation_plan = if !subtree_plan.media_sources.is_empty() {
             self.media_relevant_mutation_plan_before_insert(parent, insertion_roots)
         } else {
             Default::default()

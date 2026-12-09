@@ -17,6 +17,10 @@ pub(super) enum PendingMediaElementEventPayload {
         media_handle: DomHandle,
         seek_token: u64,
     },
+    SourceSelection {
+        media_handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+    },
     LoadEventPhase {
         media_handle: DomHandle,
         sequence: MediaLoadSequenceId,
@@ -93,6 +97,41 @@ impl PageScriptHost {
             PendingMediaElementEventPayload::SeekCompletion {
                 media_handle,
                 seek_token,
+            },
+        )
+    }
+
+    pub(crate) fn inserted_media_source_selection_is_pending(
+        &self,
+        media_handle: DomHandle,
+    ) -> bool {
+        let Some(pending) = self.pending_media_load_sequence(media_handle) else {
+            return false;
+        };
+        self.media_element_events.iter().any(|entry| {
+            matches!(
+                entry.payload(),
+                PendingMediaElementEventPayload::SourceSelection {
+                    media_handle: pending_media,
+                    sequence,
+                } if *pending_media == media_handle && *sequence == pending.id()
+            )
+        })
+    }
+
+    pub(crate) fn queue_inserted_media_source_selection(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media_handle: DomHandle,
+        sequence: MediaLoadSequenceId,
+    ) -> bool {
+        self.queue_media_element_event_for_node(
+            scope,
+            media_handle,
+            RendererPageMediaElementEventTaskKind::SourceSelection,
+            PendingMediaElementEventPayload::SourceSelection {
+                media_handle,
+                sequence,
             },
         )
     }
@@ -261,6 +300,15 @@ impl PageScriptHost {
                 media_handle,
                 seek_token,
             ),
+            PendingMediaElementEventPayload::SourceSelection {
+                media_handle,
+                sequence,
+            } => crate::native_bridge::element::complete_inserted_media_source_selection(
+                scope,
+                host_ptr,
+                media_handle,
+                sequence,
+            ),
             PendingMediaElementEventPayload::LoadEventPhase {
                 media_handle,
                 sequence,
@@ -344,6 +392,10 @@ impl PageScriptHost {
                 media_handle,
                 sequence,
                 ..
+            }
+            | PendingMediaElementEventPayload::SourceSelection {
+                media_handle,
+                sequence,
             } => {
                 let _ = self.cancel_pending_media_load_sequence_if_matches(media_handle, sequence);
             }

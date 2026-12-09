@@ -780,7 +780,8 @@ async fn media_blocks_http_dangling_markup_without_blocking_safe_url_inputs() {
     )
     .expect("media dangling markup setup should evaluate");
 
-    for turn in 0..10 {
+    // The child source adds a resource-selection turn before its load events.
+    for turn in 0..11 {
         run_next_page_media_element_event_for_test(
             &mut vm,
             &loader,
@@ -4004,7 +4005,7 @@ fn media_source_selection_ignores_namespaced_src_attributes() {
     const source = child ? audio.appendChild(document.createElement('source')) : audio;
     source.setAttributeNS('urn:test', 'src', 'http://[');
     document.body.appendChild(audio);
-    states.push(audio.networkState);
+    states.push([audio.networkState, audio.currentSrc]);
     source.setAttributeNS(null, 'src', 'data:audio/wav,');
     states.push(audio.networkState);
   }
@@ -4013,5 +4014,42 @@ fn media_source_selection_ignores_namespaced_src_attributes() {
 "#,
         )
         .unwrap();
-    assert_eq!(result, "[0,1,0,1]");
+    assert_eq!(result, r#"[[0,""],1,[3,""],1]"#);
+}
+
+#[tokio::test]
+async fn media_source_insertion_starts_selection_before_inline_script() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-source-insertion.test/",
+        &loader,
+    );
+    let states = vm
+        .eval(
+            r#"
+(() => {
+  const video = document.body.appendChild(document.createElement('video'));
+  const before = video.networkState;
+  const source = document.createElement('source');
+  globalThis.recordSourceInsertionState = () => {
+    globalThis.sourceInsertionState = video.networkState;
+    source.remove();
+  };
+  const script = document.createElement('script');
+  script.textContent = 'recordSourceInsertionState()';
+  const fragment = document.createDocumentFragment();
+  fragment.append(script, source);
+  video.appendChild(fragment);
+  return [before, sourceInsertionState, video.networkState].join(',');
+})()
+"#,
+        )
+        .expect("inline script should observe the start of media selection");
+    assert_eq!(states, "0,3,3");
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "source selection").await;
+    assert_eq!(
+        vm.eval("document.querySelector('video').networkState")
+            .unwrap(),
+        "0"
+    );
 }

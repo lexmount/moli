@@ -7,7 +7,7 @@ use super::super::{
     html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
     resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
 };
-use crate::document_runtime::DocumentSubresourceCspKind;
+use crate::document_runtime::{DocumentSubresourceCspKind, DomHandle};
 use crate::dom::native::{Element, Node};
 use crate::native_bridge::{
     MediaLoadSequenceId, PageScriptHost, PendingMediaCanPlayFollowup,
@@ -215,6 +215,50 @@ pub(in crate::native_bridge) fn media_preload_setter_function<'s>(
     };
     set_media_reflected_attribute(scope, runtime_ptr, handle, "preload", &value);
     rv.set_undefined();
+}
+
+pub(crate) fn queue_media_selection_after_source_insertion(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) {
+    let host = unsafe { &mut *runtime_ptr };
+    if host.pending_media_load_sequence(handle).is_some()
+        || !host
+            .dom_host()
+            .node(handle)
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.is_html_media()
+                    && !element.has_attribute_ns("", "src")
+                    && element.media_network_state() == 0
+            })
+    {
+        return;
+    }
+    let Some(sequence) = host.register_pending_media_load_sequence(handle) else {
+        return;
+    };
+    if host.queue_inserted_media_source_selection(scope, handle, sequence.id()) {
+        // Expose the start of selection before scripts included in the insertion.
+        let _ = host.set_media_network_state(handle, 3);
+    }
+}
+
+pub(crate) fn complete_inserted_media_source_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    sequence: MediaLoadSequenceId,
+) -> bool {
+    let host = unsafe { &mut *runtime_ptr };
+    let current = host.pending_media_load_sequence_is_current(handle, sequence);
+    let _ = host.cancel_pending_media_load_sequence_if_matches(handle, sequence);
+    if current {
+        let _ = host.set_media_network_state(handle, 0);
+        queue_media_load_if_needed(scope, runtime_ptr, handle);
+    }
+    current
 }
 
 pub(crate) fn queue_media_load_if_needed(

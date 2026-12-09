@@ -190,6 +190,7 @@ impl DocumentRuntime {
         };
         if inserted.did_change() {
             self.apply_node_iterator_pre_remove_plans(host_ptr, &insertion_plan.node_iterator_plan);
+            self.queue_media_source_selection_before_scripts(scope, host_ptr, &insertion_plan);
         }
         self.apply_tree_removal_node_iterator_plan_if_changed(host_ptr, &removal_plan, &removed);
         if !removed.did_change() {
