@@ -232,6 +232,34 @@ fn schedule_value<'s>(
     scheduled
 }
 
+pub(super) fn set_spatial_values<'s, const N: usize>(
+    scope: &mut v8::PinScope<'s, '_>,
+    parameters: [v8::Local<'s, v8::Object>; N],
+    values: [f32; N],
+) {
+    // Validate all coordinates before scheduling any of them.
+    for &param in &parameters {
+        if !get_private_value(scope, param, HAS_VALUE_CURVES)
+            .is_some_and(|value| value.boolean_value(scope))
+        {
+            continue;
+        }
+        let time = graph::current_time(scope, param);
+        let schedule = web_audio_array_slot(scope, param, SCHEDULE).expect("AudioParam schedule");
+        for index in 0..schedule.length() {
+            let event = stored_event(scope, schedule, index);
+            let start = read_event_number(scope, event, 0);
+            if curve_contains_time(scope, event, start, time) {
+                throw_curve_overlap(scope);
+                return;
+            }
+        }
+    }
+    for (param, value) in parameters.into_iter().zip(values) {
+        schedule_value(scope, param, value, 0.0);
+    }
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AudioParam.linearRampToValueAtTime")]
 struct LinearRampArgs {
@@ -502,18 +530,11 @@ fn schedule_event<'s>(
         for index in 0..schedule.length() {
             let scheduled = stored_event(scope, schedule, index);
             let start = read_event_number(scope, scheduled, 0);
-            let overlaps_curve = read_event_number(scope, scheduled, 2) as i32 == VALUE_CURVE_EVENT
-                && start <= event.time
-                && event.time < read_event_number(scope, scheduled, 4);
+            let overlaps_curve = curve_contains_time(scope, scheduled, start, event.time);
             let curve_overlaps_event =
                 curve_end.is_some_and(|end| event.time < start && start < end);
             if overlaps_curve || curve_overlaps_event {
-                throw_dom_exception(
-                    scope,
-                    "NotSupportedError",
-                    9,
-                    "AudioParam automation events cannot overlap a value curve.",
-                );
+                throw_curve_overlap(scope);
                 return false;
             }
         }
@@ -544,6 +565,26 @@ fn schedule_event<'s>(
         );
     }
     true
+}
+
+fn curve_contains_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Array>,
+    start: f64,
+    time: f64,
+) -> bool {
+    read_event_number(scope, event, 2) as i32 == VALUE_CURVE_EVENT
+        && start <= time
+        && time < read_event_number(scope, event, 4)
+}
+
+fn throw_curve_overlap(scope: &mut v8::PinScope<'_, '_>) {
+    throw_dom_exception(
+        scope,
+        "NotSupportedError",
+        9,
+        "AudioParam automation events cannot overlap a value curve.",
+    );
 }
 
 fn store_event<'s>(
@@ -726,36 +767,6 @@ fn automation_rate_setter<'s>(
     }
     let value = v8str(scope, rate);
     set_private_value(scope, param, AUTOMATION_RATE, value.into());
-}
-
-pub(super) fn schedule_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    param: v8::Local<'s, v8::Object>,
-    value: f32,
-    time: f64,
-) {
-    if time == 0.0 {
-        set_value(scope, param, value);
-    }
-    schedule_event(
-        scope,
-        param,
-        AutomationEvent {
-            time,
-            value,
-            kind: AutomationKind::SetValue,
-        },
-    );
-}
-
-pub(super) fn set_spatial_values<'s, const N: usize>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parameters: [v8::Local<'s, v8::Object>; N],
-    values: [f32; N],
-) {
-    for (param, value) in parameters.into_iter().zip(values) {
-        schedule_value(scope, param, value, 0.0);
-    }
 }
 
 pub fn detune_param<'s>(

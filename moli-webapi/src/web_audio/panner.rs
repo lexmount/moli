@@ -183,7 +183,7 @@ fn initialize<'s>(
     options: Options,
 ) -> bool {
     graph::initialize_node(scope, node, context);
-    if !node::apply_options(scope, node, options.node) {
+    if !options.node.apply(scope, node) {
         return false;
     }
     for (name, value) in [
@@ -206,7 +206,7 @@ fn initialize<'s>(
         (ORIENTATION[1], 0.0, options.orientation_y),
         (ORIENTATION[2], 0.0, options.orientation_z),
     ] {
-        let param = audio_param(scope, default, f32::MIN as f64, f32::MAX as f64);
+        let param = audio_param(scope, context, default, f32::MIN as f64, f32::MAX as f64);
         if let Some(value) = value {
             audio_param::set_value(scope, param, value);
         }
