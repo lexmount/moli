@@ -1438,12 +1438,12 @@ globalThis.__indexedDbOpfsProfileRead = "pending";
   const file = await request(
     db.transaction("values").objectStore("values").get("handle")
   );
-  const bucket = await navigator.storageBuckets.open("profile-bucket");
-  const root = await bucket.getDirectory();
   const before = await (await file.getFile()).text();
   const writer = await file.createWritable();
   await writer.write("after restart");
   await writer.close();
+  const bucket = await navigator.storageBuckets.open("profile-bucket");
+  const root = await bucket.getDirectory();
   const samePath = await root.getFileHandle("profile.txt");
   globalThis.__indexedDbOpfsProfileRead = JSON.stringify({
     brand: file instanceof FileSystemFileHandle,

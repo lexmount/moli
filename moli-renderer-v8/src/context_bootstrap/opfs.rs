@@ -1331,17 +1331,13 @@ fn service_for_locator_with_storage_key(
     if current_storage_key != locator.storage_key() {
         return Err(HandleAccessError::Security);
     }
-    let (service, live, quota) = with_storage_bucket_store_entry(scope, |store| {
+    let (service, quota) = with_storage_bucket_store_entry(scope, |store| {
         (
             store.storage_service(),
-            store.bucket_locator_is_live(locator),
             store.opfs_quota_for_locator(locator),
         )
     })
     .ok_or(HandleAccessError::InvalidState)?;
-    if !live {
-        return Err(HandleAccessError::Stale);
-    }
     let quota = quota.ok_or(HandleAccessError::Stale)?;
     let key = StorageService::opfs_bucket_key(locator).map_err(HandleAccessError::Backend)?;
     Ok((service, key, quota))
