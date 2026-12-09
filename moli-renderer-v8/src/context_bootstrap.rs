@@ -339,6 +339,7 @@ pub(crate) mod rtc_certificate;
 mod rtc_rtp;
 mod view_transition_runtime;
 mod web_audio_runtime;
+pub(crate) use web_audio_runtime::decode as web_audio_decode;
 pub(crate) use web_audio_runtime::retire_offline_audio_contexts_in_current_realm;
 mod web_storage;
 mod webassembly_runtime;

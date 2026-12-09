@@ -89,7 +89,7 @@ impl PageScriptHost {
             dispatch_pageswap_for_runtime_owner(scope, window, page_swap);
         }
         if !self.lightweight_popup_document_owner_is_current(owner) {
-            crate::context_bootstrap::retire_offline_audio_contexts_in_current_realm(scope);
+            self.retire_web_audio_in_current_realm(scope);
             return true;
         }
         dispatch_pagehide_for_runtime_owner(scope, window);
@@ -108,7 +108,7 @@ impl PageScriptHost {
                 false,
             );
         }
-        crate::context_bootstrap::retire_offline_audio_contexts_in_current_realm(scope);
+        self.retire_web_audio_in_current_realm(scope);
         true
     }
 }

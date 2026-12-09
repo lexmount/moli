@@ -79,3 +79,12 @@ async fn offline_audio_document_unload_closes_contexts_and_rejects_pending_work(
     )
     .await;
 }
+
+#[tokio::test]
+async fn web_audio_decodes_resampled_pcm_and_rejects_on_document_unload() {
+    assert_audio_render_fixture(
+        "https://decode-audio.test/",
+        include_str!("decode_audio_data.js"),
+    )
+    .await;
+}

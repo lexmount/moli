@@ -169,18 +169,6 @@ fn request_resolver<'s>(
         .expect("Offline rendering request has a promise resolver")
 }
 
-fn document_is_active<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(realm) = context.get_creation_context(scope) else {
-        return false;
-    };
-    let scope = &mut v8::ContextScope::new(scope, realm);
-    let window = realm.global(scope);
-    navigation_window::runtime_window_document_is_fully_active(scope, window)
-}
-
 fn private_resolver(value: v8::Local<'_, v8::Value>) -> Option<v8::Local<'_, v8::PromiseResolver>> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     // Both the resolver slot and the private suspension map store only native resolvers.
@@ -289,7 +277,7 @@ pub(in super::super) fn start_rendering<'s>(
         graph::offline_audio_length(scope, context).map(|total| total.saturating_sub(committed));
     if remaining == Some(0)
         || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
-        || !document_is_active(scope, context)
+        || active_audio_context_realm(scope, context).is_none()
     {
         throw_dom_exception(
             scope,
@@ -360,7 +348,7 @@ pub(in super::super) fn resume<'s>(
     let context = args.this();
     if get_private_value(scope, context, STARTED).is_none()
         || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
-        || !document_is_active(scope, context)
+        || active_audio_context_realm(scope, context).is_none()
     {
         throw_dom_exception(
             scope,
@@ -538,7 +526,7 @@ fn deliver_result<'s>(
     if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
         return;
     }
-    if !document_is_active(scope, context) {
+    if active_audio_context_realm(scope, context).is_none() {
         close_for_document_unload(scope, context);
         return;
     }
@@ -720,7 +708,7 @@ pub(in super::super) fn close<'s>(
 ) {
     let context = args.this();
     if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some()
-        || !document_is_active(scope, context)
+        || active_audio_context_realm(scope, context).is_none()
     {
         throw_dom_exception(
             scope,

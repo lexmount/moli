@@ -53,6 +53,7 @@ selectors = "0.41"
 stylo = "0.22"
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "mp3"] }
 moli-action-window = { path = "../moli-action-window" }
+moli-audio = { path = "../moli-audio", features = ["decode"] }
 moli-input = { path = "../moli-input" }
 moli-broadcast-channel = { path = "../moli-broadcast-channel" }
 moli-browser-profile = { path = "../moli-browser-profile" }
