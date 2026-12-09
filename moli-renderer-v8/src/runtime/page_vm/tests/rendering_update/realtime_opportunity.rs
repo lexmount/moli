@@ -314,6 +314,8 @@ fn realtime_lazy_image_csp_reports_after_the_frame_and_recovers_from_timeout() {
             } else {
                 interrupted_trace
             };
+            // The failed lazy image schedules a frame to paint its fallback.
+            run_opportunity(&mut page, &loader).await.unwrap();
             assert!(
                 page.next_rendering_opportunity_deadline_for_test()
                     .is_none()
