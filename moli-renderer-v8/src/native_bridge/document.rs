@@ -39,6 +39,7 @@ mod delete;
 mod detached_install;
 mod detached_objects;
 mod detached_surface;
+pub(crate) mod editing_history;
 mod format_block;
 mod hit_test;
 mod indentation;

@@ -390,51 +390,58 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
         return false;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let styled_document = runtime
-        .dom_host()
-        .owner_document_handle(handle)
-        .filter(|&document| {
-            !replacement_text.is_empty()
-                && editing_styles_at_caret(runtime, document, handle).is_some()
-        });
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return false;
+    };
+    let styled = !replacement_text.is_empty()
+        && editing_styles_at_caret(runtime, document, handle).is_some();
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
     };
-    let inserted = if let Some(document) = styled_document {
-        replace_editable_selection_text(
-            scope,
-            runtime_ptr,
-            document,
-            Some(handle),
-            replacement_text,
-            |runtime, point| {
-                crate::native_bridge::document::node_has_rich_editing_host(
-                    runtime, document, handle, point,
+    let inserted = crate::native_bridge::document::editing_history::record_in_host(
+        scope,
+        runtime_ptr,
+        document,
+        handle,
+        |scope| {
+            if styled {
+                replace_editable_selection_text(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    Some(handle),
+                    replacement_text,
+                    |runtime, point| {
+                        crate::native_bridge::document::node_has_rich_editing_host(
+                            runtime, document, handle, point,
+                        )
+                    },
                 )
-            },
-        )
-        .unwrap_or(false)
-    } else if let Some(selection) = window_selection(scope) {
-        if let Some((node, start, end)) = selected_text_node_range(scope, target, selection) {
-            if !replace_text_node_range(scope, node, start, end, replacement_text) {
-                return false;
+                .unwrap_or(false)
+            } else if let Some(selection) = window_selection(scope) {
+                if let Some((node, start, end)) = selected_text_node_range(scope, target, selection)
+                {
+                    if !replace_text_node_range(scope, node, start, end, replacement_text) {
+                        return false;
+                    }
+                    let caret = u32::try_from(start.saturating_add(utf16_len(replacement_text)))
+                        .unwrap_or(u32::MAX);
+                    collapse_selection_to(scope, selection, node, caret);
+                    true
+                } else {
+                    replace_selected_dom_range(
+                        scope,
+                        target,
+                        selection,
+                        replacement_text,
+                        TextRangeInsertionMode::Typing,
+                    ) || append_text_to_editing_host(scope, target, replacement_text)
+                }
+            } else {
+                append_text_to_editing_host(scope, target, replacement_text)
             }
-            let caret = u32::try_from(start.saturating_add(utf16_len(replacement_text)))
-                .unwrap_or(u32::MAX);
-            collapse_selection_to(scope, selection, node, caret);
-            true
-        } else {
-            replace_selected_dom_range(
-                scope,
-                target,
-                selection,
-                replacement_text,
-                TextRangeInsertionMode::Typing,
-            ) || append_text_to_editing_host(scope, target, replacement_text)
-        }
-    } else {
-        append_text_to_editing_host(scope, target, replacement_text)
-    };
+        },
+    );
     if !inserted {
         return false;
     }

@@ -2815,6 +2815,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     mut effects: DomMutationEffects,
     options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
+    crate::native_bridge::document::editing_history::record_mutations(scope, dom_host, &effects);
     if options.state_preserving_move {
         effects.preserve_stylesheet_owner_state_on_move(dom_host);
     }
