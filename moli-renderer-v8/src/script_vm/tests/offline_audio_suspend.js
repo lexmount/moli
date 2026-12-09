@@ -102,9 +102,10 @@
   const laterResult = rejection(failing.suspend(384 / rate));
   const renderResult = rejection(failing.startRendering());
   await suspended;
-  const impulse = failing.createBuffer(1, 2, rate);
-  impulse.getChannelData(0).set([1, 0.5]);
-  source.connect(new ConvolverNode(failing, {buffer: impulse})).connect(failing.destination);
+  const custom = failing.createOscillator();
+  custom.setPeriodicWave(failing.createPeriodicWave([0, 0], [0, 1]));
+  custom.connect(failing.destination);
+  custom.start();
   assert(await rejection(failing.resume()) === 'NotSupportedError', 'resume reports an unsupported graph');
   assert(await renderResult === 'NotSupportedError' && await laterResult === 'NotSupportedError', 'pending promises settle after failure');
   assert(failing.state === 'closed', 'failed continuation closes the context');

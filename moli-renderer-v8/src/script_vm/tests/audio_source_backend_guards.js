@@ -18,17 +18,17 @@
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);
   assert(bins.some(Number.isFinite)===(kind!=='buffer-cleared'),'analyser receives acquired samples');
  });
- await check('unsupported node rejects active PCM and allows a retry',async()=>{
+ await check('unsupported waveform rejects rendering and allows a retry',async()=>{
   const context=new OfflineAudioContext(1,32,8000),node=context.createBufferSource();
-  const impulse=context.createBuffer(1,2,context.sampleRate);
-  impulse.getChannelData(0).set([1,0.5]);
-  const filter=new ConvolverNode(context,{buffer:impulse}),analyser=context.createAnalyser();
+  const custom=context.createOscillator(),analyser=context.createAnalyser();
+  custom.setPeriodicWave(context.createPeriodicWave([0,0],[0,1]));
   buffer.getChannelData(0).set(pcm);
-  node.buffer=buffer;node.connect(filter);filter.connect(analyser);analyser.connect(context.destination);node.start();
+  node.buffer=buffer;node.connect(analyser).connect(context.destination);node.start();
+  custom.connect(analyser);custom.start();
   const rendering=context.startRendering();assert(rendering instanceof Promise,'native rejected Promise');let error;try{await rendering;}catch(e){error=e;}
   assert(error instanceof DOMException&&error.name==='NotSupportedError','unimplemented PCM backend');assert(context.state==='suspended','failed render preserves context');
   const bins=new Float32Array(analyser.frequencyBinCount);analyser.getFloatFrequencyData(bins);assert(bins.every(x=>x===-Infinity),'failed render does not commit synthetic input');
-  node.disconnect(filter);node.connect(context.destination);
+  custom.disconnect();
   const rendered=await context.startRendering();
   assert(rendered.getChannelData(0).every((sample,frame)=>sample===(pcm[frame]??0)),'retry renders the original snapshot');
  });
