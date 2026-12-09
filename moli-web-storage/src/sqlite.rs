@@ -182,7 +182,7 @@ pub fn new_lazy_sqlite_web_storage_store(
     mode: OpenMode,
     runtime: RuntimeHandle,
 ) -> Result<(SharedWebStorageStore, SqliteWebStorageOwner)> {
-    let owner = create_sqlite_owner(
+    let owner = WritebackOwner::deferred(
         path,
         mode,
         runtime,
@@ -196,31 +196,25 @@ pub fn new_lazy_sqlite_web_storage_store(
     Ok((store, SqliteWebStorageOwner { owner }))
 }
 
-pub(super) fn create_sqlite_owner(
-    path: PathBuf,
-    mode: OpenMode,
-    runtime: RuntimeHandle,
-    policy: WritebackPolicy,
-    initialize: impl FnOnce(&mut Connection) -> std::result::Result<(), WritebackError> + Send + 'static,
-) -> Result<WritebackOwner<Batch>> {
-    Ok(WritebackOwner::deferred(
-        path, mode, runtime, policy, initialize,
-    )?)
-}
-
 pub(super) fn sqlite_store(
     client: WritebackClient<Batch>,
     session: Option<SessionNamespace>,
 ) -> SharedWebStorageStore {
-    Arc::new(WebStorageStore {
-        backend: WebStorageBackend::Sqlite(SqliteBackend {
-            client,
-            cache: Mutex::new(Cache::default()),
-            namespace: parking_lot::RwLock::new(()),
-            session,
-        }),
-        mutation_subscribers: Mutex::new(Vec::new()),
-    })
+    Arc::new(WebStorageStore::new(client, session))
+}
+
+impl WebStorageStore {
+    pub(super) fn new(client: WritebackClient<Batch>, session: Option<SessionNamespace>) -> Self {
+        Self {
+            backend: SqliteBackend {
+                client,
+                cache: Mutex::new(Cache::default()),
+                namespace: parking_lot::RwLock::new(()),
+                session,
+            },
+            mutation_subscribers: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 impl Drop for SqliteBackend {
@@ -456,13 +450,13 @@ impl SqliteBackend {
     pub(super) fn read<R>(
         &self,
         origin: &str,
-        read: impl FnOnce(Option<&MemoryWebStorageArea>) -> R,
+        read: impl FnOnce(&MemoryWebStorageArea) -> R,
     ) -> std::result::Result<R, WebStorageMutationError> {
         let _namespace = self.namespace.read();
         let area = self.area(origin);
         let mut state = area.state.lock();
         self.load(origin, &mut state)?;
-        Ok(read(state.as_ref()))
+        Ok(read(state.as_ref().expect("loaded area")))
     }
     pub(super) fn edit<R>(
         &self,
@@ -570,42 +564,34 @@ impl SqliteBackend {
     }
 }
 impl WebStorageStore {
-    /// Advises document creation whether the initial area can already have
-    /// committed data. A fresh namespace is readable without opening SQLite.
-    pub fn session_storage_may_have_data(&self) -> bool {
-        match &self.backend {
-            WebStorageBackend::Sqlite(sqlite) => sqlite
-                .session
-                .as_ref()
-                .is_some_and(SessionNamespace::may_have_rows),
-            WebStorageBackend::Memory(_) => false,
-        }
+    /// A fresh namespace is readable without opening its SQLite connection.
+    pub fn namespace_may_have_data(&self) -> bool {
+        self.backend
+            .session
+            .as_ref()
+            .is_some_and(SessionNamespace::may_have_rows)
     }
 
-    /// Load the initial session area on a native worker before running scripts.
-    pub fn load_session_storage_area(
-        &self,
-        origin: &str,
-    ) -> std::result::Result<Option<WebStorageAreaLease>, WebStorageMutationError> {
-        let WebStorageBackend::Sqlite(sqlite) = &self.backend else {
-            return Ok(None);
-        };
-        let _namespace = sqlite.namespace.read();
-        let area = sqlite.area(origin);
-        sqlite.load(origin, &mut area.state.lock())?;
-        Ok(Some(WebStorageAreaLease { _area: area }))
-    }
-
+    /// Retain the same area used by synchronous Web Storage operations.
     pub fn lease_area(
         &self,
         origin: &str,
-    ) -> std::result::Result<Option<WebStorageAreaLease>, WebStorageMutationError> {
-        let WebStorageBackend::Sqlite(sqlite) = &self.backend else {
-            return Ok(None);
-        };
-        sqlite.client.ensure_open()?;
-        let area = sqlite.area(origin);
-        Ok(Some(WebStorageAreaLease { _area: area }))
+    ) -> std::result::Result<WebStorageAreaLease, WebStorageMutationError> {
+        self.backend.client.ensure_open()?;
+        Ok(WebStorageAreaLease {
+            _area: self.backend.area(origin),
+        })
+    }
+
+    /// Materialize an area on behalf of a document before running its scripts.
+    pub fn preload_area(
+        &self,
+        origin: &str,
+    ) -> std::result::Result<WebStorageAreaLease, WebStorageMutationError> {
+        let _namespace = self.backend.namespace.read();
+        let lease = self.lease_area(origin)?;
+        self.backend.load(origin, &mut lease._area.state.lock())?;
+        Ok(lease)
     }
 }
 impl SqliteWebStorageOwner {

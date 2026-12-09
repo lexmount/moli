@@ -935,7 +935,7 @@ mod tests {
         assert!(active_offline);
         assert!(active.active_page_target().network_policy.network_offline());
 
-        let mut background = PageTargetHost::empty("TID-network-owner-test".to_owned());
+        let mut background = PageTargetHost::empty_for_test("TID-network-owner-test".to_owned());
         {
             let network = &mut background
                 .devtools_sessions

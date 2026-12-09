@@ -175,28 +175,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
         policy: WritebackPolicy,
         initialize: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
-        if runtime.is_current() {
-            return Err(WritebackError::new(
-                "cannot open a database from its SQL executor",
-            ));
-        }
-        let (sender, receiver) = async_mpsc::unbounded_channel();
-        let shared = Arc::new(Shared {
-            pending: Mutex::new(Pending {
-                batch: B::default(),
-                operations: 0,
-                first_dirty: None,
-                failure: None,
-                closed: false,
-            }),
-            changed: Notify::new(),
-        });
-        let client = WritebackClient {
-            shared: shared.clone(),
-            sender,
-            runtime: runtime.clone(),
-        };
-        let connection = LazyConnection::Unopened(Box::new(move || {
+        let (client, done_rx) = WritebackClient::start(runtime, policy, move || {
             if matches!(mode, OpenMode::Create)
                 && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
             {
@@ -206,21 +185,7 @@ impl<B: WriteBatch> WritebackOwner<B> {
                 .map_err(WritebackError::new)?;
             initialize(&mut connection)?;
             Ok(connection)
-        }));
-        let (done_tx, done_rx) = mpsc::channel();
-        let worker = runtime.clone();
-        runtime
-            .spawn(async move {
-                let result = run(connection, receiver, shared.clone(), worker, policy).await;
-                let mut pending = shared.pending.lock();
-                pending.closed = true;
-                if let Err(error) = &result {
-                    pending.failure = Some(error.clone());
-                }
-                drop(pending);
-                let _ = done_tx.send(result);
-            })
-            .map_err(WritebackError::new)?;
+        })?;
         Ok(Self {
             client,
             finished: Mutex::new(CloseReceipt {
@@ -265,6 +230,66 @@ impl<B: WriteBatch> Drop for WritebackOwner<B> {
     }
 }
 impl<B: WriteBatch> WritebackClient<B> {
+    /// A private SQLite database whose connection lifetime follows its clients.
+    /// The first query or commit opens it on the SQLite worker.
+    pub fn deferred_in_memory(
+        runtime: RuntimeHandle,
+        policy: WritebackPolicy,
+        initialize: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
+    ) -> Result<Self> {
+        Self::start(runtime, policy, move || {
+            let mut connection = crate::open_private_memory(ConnectionOptions::default())
+                .map_err(WritebackError::new)?;
+            initialize(&mut connection)?;
+            Ok(connection)
+        })
+        .map(|(client, _)| client)
+    }
+
+    fn start(
+        runtime: RuntimeHandle,
+        policy: WritebackPolicy,
+        open: impl FnOnce() -> Result<Connection> + Send + 'static,
+    ) -> Result<(Self, mpsc::Receiver<Result<()>>)> {
+        if runtime.is_current() {
+            return Err(WritebackError::new(
+                "cannot open a database from its SQL executor",
+            ));
+        }
+        let (sender, receiver) = async_mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            pending: Mutex::new(Pending {
+                batch: B::default(),
+                operations: 0,
+                first_dirty: None,
+                failure: None,
+                closed: false,
+            }),
+            changed: Notify::new(),
+        });
+        let client = WritebackClient {
+            shared: shared.clone(),
+            sender,
+            runtime: runtime.clone(),
+        };
+        let connection = LazyConnection::Unopened(Box::new(open));
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = runtime.clone();
+        runtime
+            .spawn(async move {
+                let result = run(connection, receiver, shared.clone(), worker, policy).await;
+                let mut pending = shared.pending.lock();
+                pending.closed = true;
+                if let Err(error) = &result {
+                    pending.failure = Some(error.clone());
+                }
+                drop(pending);
+                let _ = done_tx.send(result);
+            })
+            .map_err(WritebackError::new)?;
+        Ok((client, done_rx))
+    }
+
     /// Publish the native cache and accepted delta under the same admission
     /// gate. The closure never enters V8 or performs SQL.
     pub fn accept<T, E: From<WritebackError>>(

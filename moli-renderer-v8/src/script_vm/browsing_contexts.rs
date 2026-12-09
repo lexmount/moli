@@ -236,13 +236,14 @@ impl ScriptVm {
             .set_web_storage_handles(handles);
     }
 
-    pub(crate) async fn prepare_main_session_storage(&mut self) {
+    pub(crate) async fn prepare_main_web_storage(&mut self) {
         use crate::native_bridge::OwnerDispatchScope;
+        use moli_web_storage::WebStorageAreaKind;
 
         let (owner, store, key) = {
             let mut host = self._context_host.borrow_mut();
             let store = host.session_storage_store();
-            if !store.session_storage_may_have_data() {
+            if !store.namespace_may_have_data() {
                 return;
             }
             let Some(owner) = host.current_window_execution_context_owner(OwnerDispatchScope::Top)
@@ -253,12 +254,11 @@ impl ScriptVm {
             (owner, store, key)
         };
         let area = key.clone();
-        let result =
-            tokio::task::spawn_blocking(move || store.load_session_storage_area(&area)).await;
-        if let Ok(Ok(Some(lease))) = result {
+        let result = tokio::task::spawn_blocking(move || store.preload_area(&area)).await;
+        if let Ok(Ok(lease)) = result {
             let mut host = self._context_host.borrow_mut();
             if host.current_window_execution_context_owner(OwnerDispatchScope::Top) == Some(owner) {
-                host.retain_initial_session_storage_area(owner, key, lease);
+                host.retain_web_storage_area(owner, WebStorageAreaKind::Session, key, lease);
             }
         }
     }

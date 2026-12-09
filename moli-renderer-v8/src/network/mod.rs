@@ -1,7 +1,6 @@
 pub use crate::{
     SharedWebStorageStore, WebStorageAreaKind, WebStorageMutation, WebStorageMutationRecord,
-    WebStorageMutationSubscription, WebStorageString, deep_clone_shared_web_storage_store,
-    new_shared_web_storage_store, web_storage_partitioned_area_key,
+    WebStorageMutationSubscription, WebStorageString, web_storage_partitioned_area_key,
 };
 use moli_fetch::RequestResourceType;
 

@@ -247,7 +247,7 @@ impl PageScriptHost {
                 &storage_scope,
             )
         } else {
-            moli_web_storage::new_session_storage_namespace(&self.session_storage_store)
+            self.session_storage_store.create_session_namespace()
         };
         let source_loader = self
             .document_resource_loader_for_dispatch_scope(

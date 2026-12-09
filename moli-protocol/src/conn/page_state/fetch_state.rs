@@ -73,8 +73,6 @@ impl BrowserContext {
             host.document_cookie_manager_surface =
                 self.default_document_cookie_manager_surface.clone();
         }
-        host.session_storage_namespace
-            .initialize(|| self.new_session_storage_namespace());
         host.set_base_cache_disabled(self.global_cache_disabled);
         if let Some(config) = self.page_navigation_runtime_config.clone() {
             let engine = self.new_page_navigation_engine_for_auxiliary(

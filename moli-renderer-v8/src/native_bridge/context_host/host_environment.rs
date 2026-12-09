@@ -1,3 +1,4 @@
+use crate::SharedWebStorageStore;
 use crate::content_security_policy::ContentSecurityPolicy;
 
 #[cfg(feature = "devtools")]
@@ -22,9 +23,7 @@ use crate::{
     },
     {
         RendererWebStorageHandles,
-        context_bootstrap::{
-            SharedStorageBucketStore, SharedWebStorageStore, WeakIndexedDbManager,
-        },
+        context_bootstrap::{SharedStorageBucketStore, WeakIndexedDbManager},
         types::SubresourceResourceType,
     },
 };

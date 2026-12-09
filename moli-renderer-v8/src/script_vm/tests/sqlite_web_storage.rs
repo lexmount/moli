@@ -10,8 +10,7 @@ fn storage_quota_rejects_oversized_keys_with_empty_values() {
         runtime.handle(),
     )
     .unwrap();
-    let handles =
-        crate::RendererWebStorageHandles::new(local, crate::new_shared_web_storage_store());
+    let handles = crate::RendererWebStorageHandles::new(local, crate::WebStorageStore::in_memory());
     let mut vm = new_storage_test_vm("https://key-quota.test/");
     vm.set_web_storage_handles(&handles);
     assert_eq!(
@@ -45,7 +44,7 @@ fn storage_estimate_does_not_open_local_storage_or_depend_on_its_connection() {
         )
         .unwrap();
         let handles =
-            crate::RendererWebStorageHandles::new(local, crate::new_shared_web_storage_store());
+            crate::RendererWebStorageHandles::new(local, crate::WebStorageStore::in_memory());
         let mut vm =
             new_storage_page_task_executor_test_vm("https://quota-without-webstorage.test/");
         vm.set_web_storage_handles(&handles);
@@ -74,9 +73,9 @@ fn sqlite_storage_wrappers_share_utf16_data_without_sharing_session_storage() {
     )
     .unwrap();
     let first_handles =
-        crate::RendererWebStorageHandles::new(local.clone(), crate::new_shared_web_storage_store());
+        crate::RendererWebStorageHandles::new(local.clone(), crate::WebStorageStore::in_memory());
     let second_handles =
-        crate::RendererWebStorageHandles::new(local, crate::new_shared_web_storage_store());
+        crate::RendererWebStorageHandles::new(local, crate::WebStorageStore::in_memory());
     let mut first = new_storage_test_vm("https://sqlite-storage.test/a");
     first.set_web_storage_handles(&first_handles);
     let mut second = new_storage_test_vm("https://sqlite-storage.test/b");
@@ -104,8 +103,7 @@ fn retired_sqlite_storage_reports_unknown_error_through_all_read_surfaces() {
         runtime.handle(),
     )
     .unwrap();
-    let handles =
-        crate::RendererWebStorageHandles::new(local, crate::new_shared_web_storage_store());
+    let handles = crate::RendererWebStorageHandles::new(local, crate::WebStorageStore::in_memory());
     let mut vm = new_storage_test_vm("https://closed-sqlite.test/");
     vm.set_web_storage_handles(&handles);
     vm.eval("localStorage.setItem('entry','value');globalThis.storage=localStorage;")
@@ -137,8 +135,7 @@ fn sqlite_areas_follow_window_lifetime_without_storage_wrapper_finalizers() {
         runtime.handle(),
     )
     .unwrap();
-    let handles =
-        crate::RendererWebStorageHandles::new(local, crate::new_shared_web_storage_store());
+    let handles = crate::RendererWebStorageHandles::new(local, crate::WebStorageStore::in_memory());
     let mut vm = new_storage_test_vm("https://window-storage-lifetime.test/");
     vm.set_web_storage_handles(&handles);
     let host = vm.context_host_weak_for_test().upgrade().unwrap();
@@ -194,7 +191,7 @@ fn replacing_partition_handles_releases_old_window_area_and_rebinds_storage() {
         .unwrap();
         owners.push(owner);
         let handles =
-            crate::RendererWebStorageHandles::new(local, crate::new_shared_web_storage_store());
+            crate::RendererWebStorageHandles::new(local, crate::WebStorageStore::in_memory());
         vm.set_web_storage_handles(&handles);
         assert_eq!(host.borrow().local_storage_area_count_for_test(), 0);
         assert_eq!(

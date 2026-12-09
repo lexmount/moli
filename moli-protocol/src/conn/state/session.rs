@@ -630,7 +630,7 @@ mod tests {
 
     #[test]
     fn devtools_emulation_overrides_reveal_target_base_state_when_cleared() {
-        let mut state = PageTargetHost::empty("TID-policy-test".to_owned());
+        let mut state = PageTargetHost::empty_for_test("TID-policy-test".to_owned());
         state.network_policy.set_browser_identity_override(
             moli_browser_profile::BrowserIdentityProfile::new("Moli/Base", "en-GB"),
         );

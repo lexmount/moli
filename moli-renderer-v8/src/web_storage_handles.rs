@@ -1,6 +1,6 @@
 use std::{fmt, sync::Arc};
 
-use crate::{SharedWebStorageStore, new_shared_web_storage_store};
+use moli_web_storage::{SharedWebStorageStore, WebStorageStore};
 
 /// Web Storage state installed into one renderer page environment.
 ///
@@ -26,10 +26,9 @@ impl RendererWebStorageHandles {
     }
 
     pub fn ephemeral() -> Self {
-        Self::new(
-            new_shared_web_storage_store(),
-            new_shared_web_storage_store(),
-        )
+        let local_storage = WebStorageStore::in_memory();
+        let session_storage = local_storage.create_session_namespace();
+        Self::new(local_storage, session_storage)
     }
 
     pub fn local_storage(&self) -> SharedWebStorageStore {

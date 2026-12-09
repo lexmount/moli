@@ -341,6 +341,7 @@ impl PageScriptHost {
         top_level_storage_key: Option<moli_storage_key::MoliStorageKey>,
         reserved_service_worker_client_id: Option<ServiceWorkerClientId>,
         page_network_policy: crate::network::PageNetworkPolicy,
+        web_storage: &crate::RendererWebStorageHandles,
     ) -> Self {
         let message_port_registry = browser_context_runtime.message_port_registry();
         let broadcast_channel_registry = browser_context_runtime.broadcast_channel_registry();
@@ -445,9 +446,9 @@ impl PageScriptHost {
             next_child_classic_script_load_id: 0,
             pending_child_document_navigations: HashMap::new(),
             document_resource_loaders: DocumentResourceLoaderRegistry::default(),
-            web_storage_store: new_shared_web_storage_store(),
+            web_storage_store: web_storage.local_storage(),
             web_storage_areas: HashMap::new(),
-            session_storage_store: new_shared_web_storage_store(),
+            session_storage_store: web_storage.session_storage(),
             indexed_db_manager: None,
             storage_bucket_store: new_shared_storage_bucket_store(),
             stored_document_start_scripts: Vec::new(),

@@ -23,7 +23,6 @@ mod runtime_slot;
 mod service_worker_lifetime;
 mod service_worker_target;
 mod session;
-mod session_storage;
 mod shared_worker_attachment;
 mod shared_worker_target;
 mod target_state;
@@ -112,7 +111,6 @@ pub(crate) use session::{
     EffectiveTargetPolicy, PageScreencastConfig, PageScreencastFormat, PerformanceTimeDomain,
     TargetNetworkPolicyState, TargetPageSessionState, TargetRuntimeSessionState,
 };
-pub(crate) use session_storage::TargetSessionStorageNamespace;
 pub(crate) use shared_worker_attachment::{
     TargetSharedWorkerProtocolAttachmentIdentity, TargetSharedWorkerProtocolAttachmentRetirement,
 };

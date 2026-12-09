@@ -55,7 +55,7 @@ fn test_navigation_dispatch_state(fetch_request_id: &str) -> NavigationDispatchS
 
 #[test]
 fn page_target_host_owns_session_state_directly() {
-    let mut target = PageTargetHost::empty("TID-state-test".to_owned());
+    let mut target = PageTargetHost::empty_for_test("TID-state-test".to_owned());
     target.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary] = DevToolsSessionState {
         page_session_state: TargetPageSessionState {
             log_enabled: true,
@@ -115,7 +115,7 @@ fn page_domain_subscription_generation_tracks_distinct_enable_lifetimes() {
 
 #[test]
 fn input_event_ignore_state_survives_document_context_replacement() {
-    let mut target = PageTargetHost::empty("TID-input".to_owned());
+    let mut target = PageTargetHost::empty_for_test("TID-input".to_owned());
     target.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary].page_session_state =
         TargetPageSessionState {
             input_events_ignored: true,
@@ -1256,7 +1256,7 @@ fn navigation_history_seed_entry_preserves_pending_update() {
 
 #[test]
 fn initial_empty_document_seeds_browser_navigation_history_metadata() {
-    let mut owner = PageTargetHost::empty("TID-initial".to_owned());
+    let mut owner = PageTargetHost::empty_for_test("TID-initial".to_owned());
 
     owner.begin_initial_empty_document("about:blank".to_owned(), None, None);
 
@@ -1270,7 +1270,7 @@ fn initial_empty_document_seeds_browser_navigation_history_metadata() {
 
 #[test]
 fn direct_target_initial_url_replaces_empty_document_history_entry() {
-    let mut owner = PageTargetHost::empty("TID-direct".to_owned());
+    let mut owner = PageTargetHost::empty_for_test("TID-direct".to_owned());
 
     owner.begin_initial_empty_document("about:blank".to_owned(), None, None);
     owner
@@ -1435,7 +1435,7 @@ fn background_document_observations_are_independent_from_target_preloads_and_net
 
 #[test]
 fn committed_document_navigation_state_clears_document_local_runtime_state() {
-    let mut target = PageTargetHost::empty("TID-1".to_owned());
+    let mut target = PageTargetHost::empty_for_test("TID-1".to_owned());
     target.preload_scripts.entries.push((
         "1".to_owned(),
         DocumentStartScript {

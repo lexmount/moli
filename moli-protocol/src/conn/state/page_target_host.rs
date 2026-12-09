@@ -19,7 +19,6 @@ use super::{
     page_slot::TargetPageSlot,
     runtime_slot::TargetRuntimeSlot,
     session::TargetNetworkPolicyState,
-    session_storage::TargetSessionStorageNamespace,
     target_state::{
         TargetCrashState, TargetDocumentStartScripts, TargetWindowSurfaceGeometry,
         TargetWindowSurfaceState,
@@ -79,7 +78,7 @@ pub struct PageTargetHost {
     pub(crate) target_crash_state: TargetCrashState,
     pub(crate) window_surface_state: TargetWindowSurfaceState,
     pub(crate) window_surface_geometry: TargetWindowSurfaceGeometry,
-    pub(crate) session_storage_namespace: TargetSessionStorageNamespace,
+    session_storage_store: SharedWebStorageStore,
 }
 
 impl PageTargetHost {
@@ -89,6 +88,7 @@ impl PageTargetHost {
         security: TargetDocumentSecurityContext,
         window_identity: moli_core::page::RendererPageWindowIdentity,
         runtime_slot: TargetRuntimeSlot,
+        session_storage_store: SharedWebStorageStore,
     ) -> Self {
         let mut devtools_sessions = DevToolsSessionRegistry::default();
         if let Some(session_id) = primary_session_id {
@@ -121,23 +121,29 @@ impl PageTargetHost {
             target_crash_state: TargetCrashState::default(),
             window_surface_state: TargetWindowSurfaceState::default(),
             window_surface_geometry: TargetWindowSurfaceGeometry::default(),
-            session_storage_namespace: TargetSessionStorageNamespace::default(),
+            session_storage_store,
         }
     }
 
-    pub(crate) fn empty(target_id: String) -> Self {
+    pub(crate) fn empty(target_id: String, session_storage_store: SharedWebStorageStore) -> Self {
         let mut host = Self::from_parts(
             target_id,
             None,
             TargetDocumentSecurityContext::new_tab(),
             Default::default(),
             TargetRuntimeSlot::default(),
+            session_storage_store,
         );
         host.document.commit_url(
             url::Url::parse("about:blank").expect("valid initial URL"),
             false,
         );
         host
+    }
+
+    #[cfg(test)]
+    pub(crate) fn empty_for_test(target_id: String) -> Self {
+        Self::empty(target_id, moli_core::network::WebStorageStore::in_memory())
     }
 
     #[cfg(test)]
@@ -154,6 +160,7 @@ impl PageTargetHost {
             security,
             Default::default(),
             TargetRuntimeSlot::from_page_slot(target_page_slot),
+            moli_core::network::WebStorageStore::in_memory(),
         );
         host.set_committed_url_for_test(committed_url);
         host
@@ -171,6 +178,7 @@ impl PageTargetHost {
             TargetDocumentSecurityContext::default(),
             Default::default(),
             TargetRuntimeSlot::from_page_slot(TargetPageSlot::empty_for_test_fixture()),
+            moli_core::network::WebStorageStore::in_memory(),
         );
         let url = url::Url::parse(&url).expect("valid fixture document URL");
         host.document.security = TargetDocumentSecurityContext::for_document_url(&url);
@@ -183,6 +191,7 @@ impl PageTargetHost {
         primary_session_id: Option<String>,
         security: TargetDocumentSecurityContext,
         window_identity: moli_core::page::RendererPageWindowIdentity,
+        session_storage_store: SharedWebStorageStore,
     ) -> Self {
         Self::from_parts(
             target_id,
@@ -192,6 +201,7 @@ impl PageTargetHost {
             TargetRuntimeSlot::from_page_slot(
                 TargetPageSlot::empty_for_initial_document_page_build(),
             ),
+            session_storage_store,
         )
     }
 
@@ -450,18 +460,7 @@ impl PageTargetHost {
     }
 
     pub(crate) fn session_storage_store(&self) -> &SharedWebStorageStore {
-        self.session_storage_namespace.store()
-    }
-
-    pub(crate) fn deep_clone_session_storage_namespace(&self) -> TargetSessionStorageNamespace {
-        self.session_storage_namespace.deep_clone()
-    }
-
-    pub(crate) fn replace_session_storage_namespace(
-        &mut self,
-        namespace: TargetSessionStorageNamespace,
-    ) {
-        self.session_storage_namespace = namespace;
+        &self.session_storage_store
     }
 
     pub(crate) fn navigation_engine(&self) -> Option<&NavigationEngine> {
@@ -727,11 +726,11 @@ mod window_tests {
     fn reopening_after_the_last_tab_closes_uses_a_new_window_identity() {
         let mut targets = PageTargetRegistry::default();
         let window_id = targets.default_window_id();
-        targets.insert(PageTargetHost::empty("first".into()), window_id);
+        targets.insert(PageTargetHost::empty_for_test("first".into()), window_id);
         targets.select("first");
         let first_window = targets.remove("first").unwrap().window_id;
         let window_id = targets.default_window_id();
-        targets.insert(PageTargetHost::empty("second".into()), window_id);
+        targets.insert(PageTargetHost::empty_for_test("second".into()), window_id);
         targets.select("second");
         assert_ne!(targets.get("second").unwrap().window_id, first_window);
         assert!(targets.is_selected_tab("second"));

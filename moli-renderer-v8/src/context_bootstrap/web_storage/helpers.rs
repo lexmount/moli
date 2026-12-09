@@ -1,4 +1,3 @@
-use super::store::{WebStorageAreaKind, WebStorageMutationError, WebStorageStore};
 use super::*;
 use crate::document_runtime::DomHandle;
 use crate::util::{get_private_value, set_private_value};
@@ -6,6 +5,7 @@ use crate::{
     native_bridge::{OwnerDispatchScope, WindowTaskTarget},
     page_task_queue::RendererPageStorageEventData,
 };
+use moli_web_storage::{WebStorageAreaKind, WebStorageMutationError, WebStorageStore};
 use moli_webapi_declare::WebApiObject;
 
 pub(super) const STORAGE_PROTOTYPE_INDEXED_DESCRIPTORS_SLOT: &str =
@@ -224,9 +224,9 @@ fn queue_storage_change(
     scope: &mut v8::PinScope<'_, '_>,
     owner: WebStorageOwner,
     is_session: bool,
-    change: super::store::WebStorageMutation,
+    change: moli_web_storage::WebStorageMutation,
 ) {
-    use super::store::WebStorageMutation;
+    use moli_web_storage::WebStorageMutation;
     let (key, old, new) = match change {
         WebStorageMutation::ItemAdded { key, value, .. } => (
             Some(key.as_units().to_vec()),

@@ -25,7 +25,6 @@ use crate::automation::{
 
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererOutputTransportMessage,
-    network::SharedWebStorageStore,
     page::{NavigationResponse, Page, SubresourceAuthCredentials},
     runtime::{
         NavigationEngine, NavigationRuntimeConfig, storage_partition::StoragePartitionState,
@@ -860,7 +859,6 @@ impl RuntimeAwaitJob {
 #[derive(Clone)]
 pub struct CdpInitialStoragePartition {
     handles: BrowserContextStoragePartitionHandles,
-    fallback_session_storage_store: SharedWebStorageStore,
 }
 
 impl CdpInitialStoragePartition {
@@ -882,42 +880,11 @@ impl CdpInitialStoragePartition {
     }
 
     fn new(handles: BrowserContextStoragePartitionHandles) -> Self {
-        Self {
-            fallback_session_storage_store: handles.new_session_storage_namespace(),
-            handles,
-        }
+        Self { handles }
     }
 
     pub fn from_storage_partition(storage_partition: &Arc<StoragePartitionState>) -> Self {
         Self::new(BrowserContextStoragePartitionHandles::from_storage_partition(storage_partition))
-    }
-
-    fn into_parts(self) -> (BrowserContextStoragePartitionHandles, SharedWebStorageStore) {
-        (self.handles, self.fallback_session_storage_store)
-    }
-}
-
-struct CdpInitialStoragePartitionOwner {
-    handles: BrowserContextStoragePartitionHandles,
-    fallback_session_storage_store: SharedWebStorageStore,
-}
-
-impl CdpInitialStoragePartitionOwner {
-    fn new(
-        handles: BrowserContextStoragePartitionHandles,
-        fallback_session_storage_store: SharedWebStorageStore,
-    ) -> Self {
-        Self {
-            handles,
-            fallback_session_storage_store,
-        }
-    }
-
-    fn from_initial_storage_partition(
-        initial_storage_partition: CdpInitialStoragePartition,
-    ) -> Self {
-        let (handles, fallback_session_storage_store) = initial_storage_partition.into_parts();
-        Self::new(handles, fallback_session_storage_store)
     }
 
     fn new_default_browser_context(
@@ -938,12 +905,12 @@ impl CdpInitialStoragePartitionOwner {
 
     fn resource_storage_handles(&self) -> BrowserContextResourceStorageHandles {
         self.handles
-            .resource_storage_handles(self.fallback_session_storage_store.clone())
+            .resource_storage_handles(self.handles.session_storage_seed.clone())
     }
 
     fn page_storage_handles(&self) -> BrowserContextPageStorageHandles {
         self.handles
-            .page_storage_handles(self.fallback_session_storage_store.clone())
+            .page_storage_handles(self.handles.session_storage_seed.clone())
     }
 }
 
@@ -1203,7 +1170,7 @@ pub struct CdpConnection {
     base_http_proxy: Option<String>,
     base_http_no_proxy: Option<String>,
     base_tls_verify_host: bool,
-    initial_storage_partition: CdpInitialStoragePartitionOwner,
+    initial_storage_partition: CdpInitialStoragePartition,
     // Startup policy survives engine materialization and replacement. Protocol
     // preload registries never own these scripts or assign them identifiers.
     startup_document_start_scripts: Vec<DocumentStartScript>,
@@ -1426,12 +1393,12 @@ impl CdpConnection {
         initial_storage_partition: CdpInitialStoragePartition,
         navigation_runtime_config: NavigationRuntimeConfig,
     ) -> Self {
-        Self::new_with_initial_storage_partition_owner_and_runtime_config(
-            CdpInitialStoragePartitionOwner::from_initial_storage_partition(
-                initial_storage_partition,
-            ),
+        let conn = Self::new_with_deferred_navigation_runtime(
+            initial_storage_partition,
             navigation_runtime_config,
-        )
+        );
+        conn.standalone_navigation_engine.ensure();
+        conn
     }
 
     /// Creates protocol state without starting the renderer runtime.
@@ -1441,32 +1408,6 @@ impl CdpConnection {
     /// frontend attaches to its page.
     pub fn new_with_deferred_navigation_runtime(
         initial_storage_partition: CdpInitialStoragePartition,
-        navigation_runtime_config: NavigationRuntimeConfig,
-    ) -> Self {
-        let initial_storage_partition =
-            CdpInitialStoragePartitionOwner::from_initial_storage_partition(
-                initial_storage_partition,
-            );
-        Self::new_with_initial_storage_partition_owner_and_deferred_runtime(
-            initial_storage_partition,
-            navigation_runtime_config,
-        )
-    }
-
-    fn new_with_initial_storage_partition_owner_and_runtime_config(
-        initial_storage_partition: CdpInitialStoragePartitionOwner,
-        navigation_runtime_config: NavigationRuntimeConfig,
-    ) -> Self {
-        let conn = Self::new_with_initial_storage_partition_owner_and_deferred_runtime(
-            initial_storage_partition,
-            navigation_runtime_config,
-        );
-        conn.standalone_navigation_engine.ensure();
-        conn
-    }
-
-    fn new_with_initial_storage_partition_owner_and_deferred_runtime(
-        initial_storage_partition: CdpInitialStoragePartitionOwner,
         navigation_runtime_config: NavigationRuntimeConfig,
     ) -> Self {
         let startup_document_start_scripts = navigation_runtime_config

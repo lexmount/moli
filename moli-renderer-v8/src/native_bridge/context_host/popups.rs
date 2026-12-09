@@ -1,3 +1,4 @@
+use crate::SharedWebStorageStore;
 mod renderer_owned;
 
 use super::{NavigationHistoryEntrySeed, PageScriptHost};
@@ -5,7 +6,7 @@ use crate::content_security_policy::ContentSecurityPolicy;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
     context_bootstrap::{
-        SIMPLE_EVENT_TARGET_LISTENERS_SLOT, SharedWebStorageStore, WINDOW_NAME_SLOT,
+        SIMPLE_EVENT_TARGET_LISTENERS_SLOT, WINDOW_NAME_SLOT,
         apply_local_window_location_navigation, clear_simple_window_event_handler_values,
         dispatch_simple_event_target_event, initialize_simple_event_target,
         install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
@@ -926,7 +927,7 @@ impl PageScriptHost {
                 opener_child_handle,
                 &storage_scope,
             ),
-            None => moli_web_storage::new_session_storage_namespace(&self.session_storage_store),
+            None => self.session_storage_store.create_session_namespace(),
         };
         self.lightweight_popup_browsing_contexts.insert(
             popup_id,
@@ -1259,9 +1260,7 @@ impl PageScriptHost {
         let opener_popup_id = lightweight_popup_id_from_window(scope, opener);
         let source_store = if let Some(popup_id) = opener_popup_id {
             let Some(store) = self.lightweight_popup_session_storage_store(popup_id) else {
-                return moli_web_storage::new_session_storage_namespace(
-                    &self.session_storage_store,
-                );
+                return self.session_storage_store.create_session_namespace();
             };
             store
         } else {
@@ -1273,7 +1272,7 @@ impl PageScriptHost {
             (source.origin() == target_scope.origin())
                 .then(|| (source.area_key(), target_scope.area_key()))
         });
-        moli_web_storage::clone_session_storage_namespace(&source_store, alias)
+        source_store.snapshot_session_namespace(alias)
     }
 
     fn lightweight_popup_storage_scope_for_initiated_navigation<'s>(

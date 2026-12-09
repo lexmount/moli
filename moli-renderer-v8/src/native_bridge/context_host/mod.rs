@@ -1,12 +1,12 @@
 use super::{bridge::NativeDomBridge, history_queue::HistoryQueueState};
+use crate::SharedWebStorageStore;
 mod session_history;
 use crate::{
     network::context::DocumentResourceLoaderRegistry,
     {
         broadcast_channel_runtime::SharedBroadcastChannelRegistry,
         context_bootstrap::{
-            SharedStorageBucketStore, SharedWebStorageStore, WeakIndexedDbManager,
-            new_shared_storage_bucket_store, new_shared_web_storage_store,
+            SharedStorageBucketStore, WeakIndexedDbManager, new_shared_storage_bucket_store,
         },
         custom_elements::{
             CustomElementReactionCoordinator, CustomElementRegistryAssociation,

@@ -5,9 +5,7 @@ use std::{path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use moli_sqlite::Runtime;
-use moli_web_storage::{
-    SqliteWebStorageNamespaces, deep_clone_shared_web_storage_store, new_shared_web_storage_store,
-};
+use moli_web_storage::{SqliteWebStorageNamespaces, WebStorageStore};
 
 fn linux_metric(file: &str, name: &str) -> Result<u64> {
     let report = std::fs::read_to_string(file)?;
@@ -40,7 +38,7 @@ fn main() -> Result<()> {
         })
         .transpose()?;
     let storage = database.as_ref().map_or_else(
-        new_shared_web_storage_store,
+        WebStorageStore::in_memory,
         SqliteWebStorageNamespaces::create_store,
     );
 
@@ -54,12 +52,17 @@ fn main() -> Result<()> {
     }
     if let Some(database) = &database {
         database.flush()?;
+    } else {
+        // Reading a snapshot waits for the admitted writes to reach SQLite.
+        storage
+            .snapshot_session_namespace(None)
+            .preload_area("https://storage-0.example")?;
     }
     let populate_us = start.elapsed().as_micros();
     let cold_kib = linux_metric("/proc/self/status", "VmRSS:")?;
     let origin = "https://storage-0.example";
     let start = Instant::now();
-    let clone = deep_clone_shared_web_storage_store(&storage);
+    let clone = storage.snapshot_session_namespace(None);
     let clone_admission_us = start.elapsed().as_micros();
     assert!(clone.try_set_item(origin, "item-0", "clone")?);
     assert_eq!(storage.get_item(origin, "item-0").as_deref(), Some(&*value));
