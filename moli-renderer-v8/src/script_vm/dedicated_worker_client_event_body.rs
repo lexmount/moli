@@ -286,6 +286,17 @@ impl ScriptVm {
                             has_message_listener
                         }
                         (
+                            Some(worker),
+                            RendererDedicatedWorkerClientEvent::Message(
+                                RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed {
+                                    id,
+                                    error,
+                                },
+                            ),
+                        ) => crate::context_bootstrap::receive_audio_worklet_construction(
+                            scope, worker, id, error,
+                        ),
+                        (
                             worker,
                             RendererDedicatedWorkerClientEvent::Message(
                                 RendererDedicatedWorkerMessageEvent::Error(error),
@@ -307,7 +318,10 @@ impl ScriptVm {
                             None,
                             RendererDedicatedWorkerClientEvent::ScriptLoadFailed { .. }
                             | RendererDedicatedWorkerClientEvent::Message(
-                                RendererDedicatedWorkerMessageEvent::Message(_),
+                                RendererDedicatedWorkerMessageEvent::Message(_)
+                                | RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed {
+                                    ..
+                                },
                             ),
                         ) => false,
                         (

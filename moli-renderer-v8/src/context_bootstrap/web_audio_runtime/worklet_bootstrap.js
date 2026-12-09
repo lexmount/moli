@@ -1,13 +1,14 @@
 const registerProcessorEntry = globalThis.__moliAudioWorkletRegister;
 const lookupProcessorEntry = globalThis.__moliAudioWorkletLookup;
 const send = globalThis.__moliAudioWorkletPublish;
+const setConstructor = globalThis.__moliAudioWorkletSetConstructor;
 delete globalThis.__moliAudioWorkletRegister;
 delete globalThis.__moliAudioWorkletLookup;
 delete globalThis.__moliAudioWorkletPublish;
+delete globalThis.__moliAudioWorkletSetConstructor;
 
 const apply = Reflect.apply;
 const AudioWorkletTypeError = TypeError;
-const stringifyAudioWorkletError = String;
 const liveProcessors = [];
 const retainLiveProcessor = liveProcessors.push.bind(liveProcessors);
 let pendingPort = null;
@@ -48,37 +49,21 @@ Object.defineProperties(globalThis, {
   currentFrame: { get: () => workletFrame, configurable: true, enumerable: true }
 });
 
-onmessage = (event) => {
-  const message = event.data;
-  if (message?.__moliAudioWorkletType !== "construct") {
-    return;
-  }
-  const Processor = lookupProcessorEntry(message.name);
-  const port = event.ports[0];
+setConstructor((name, options, port, time, frame) => {
+  const Processor = lookupProcessorEntry(name);
   if (!Processor || !port) {
-    send({
-      __moliAudioWorkletType: "processor-error",
-      name: message.name,
-      message: "AudioWorklet processor is not registered."
-    });
-    return;
+    throw new AudioWorkletTypeError("AudioWorklet processor or port is unavailable.");
   }
-  workletTime = message.currentTime;
-  workletFrame = message.currentFrame;
+  workletTime = time;
+  workletFrame = frame;
   pendingPort = port;
   try {
-    retainLiveProcessor(new Processor(message.options));
+    retainLiveProcessor(new Processor(options));
     port.start();
-  } catch (error) {
-    send({
-      __moliAudioWorkletType: "processor-error",
-      name: message.name,
-      message: stringifyAudioWorkletError(error && error.message || error)
-    });
   } finally {
     pendingPort = null;
   }
-};
+});
 
 await import(workletModuleURL);
 send({ __moliAudioWorkletType: "module-loaded" });

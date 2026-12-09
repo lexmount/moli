@@ -60,6 +60,10 @@ impl RendererPageDedicatedWorkerClientEventOwner {
 pub(crate) enum RendererDedicatedWorkerMessageEvent {
     Message(Box<crate::structured_clone::V8StructuredClonePayload>),
     Error(WorkerErrorReport),
+    AudioWorkletConstructed {
+        id: crate::types::MessagePortId,
+        error: Option<crate::worker::audio_worklet::ConstructionError>,
+    },
 }
 
 /// One owner-side task emitted by a DedicatedWorker relay.
@@ -112,9 +116,10 @@ impl RendererDedicatedWorkerClientEvent {
             Self::ScriptLoadFailed { .. } => {
                 RendererDedicatedWorkerClientEventKind::ScriptLoadFailed
             }
-            Self::Message(RendererDedicatedWorkerMessageEvent::Message(_)) => {
-                RendererDedicatedWorkerClientEventKind::Message
-            }
+            Self::Message(
+                RendererDedicatedWorkerMessageEvent::Message(_)
+                | RendererDedicatedWorkerMessageEvent::AudioWorkletConstructed { .. },
+            ) => RendererDedicatedWorkerClientEventKind::Message,
             Self::Message(RendererDedicatedWorkerMessageEvent::Error(_)) => {
                 RendererDedicatedWorkerClientEventKind::Error
             }
