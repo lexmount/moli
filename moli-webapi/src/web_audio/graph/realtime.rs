@@ -258,12 +258,15 @@ pub(in crate::web_audio) fn start<'s>(
         .unwrap_or(0.0)
         .max(state.player.borrow().time());
     let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
+    let parameters = source::buffer_source_parameters(scope, node)
+        .map(|parameter| audio_param::render_value(scope, parameter, rate));
     let source = source::buffer_source(
         scope,
         node,
         dsp::BufferSourceSchedule::new(start, stop, rate),
         rate,
         samples,
+        parameters,
     );
     let done = (state.register)(scope, node, SourceEvent::Ended);
     add_edge(scope, context, ACTIVE, node);
@@ -385,12 +388,11 @@ fn refresh<'s>(
                 web_api_interfaces::DynamicsCompressorNode::DESCRIPTOR,
             )
         }) {
-            Some(Processor::Compressor(Box::new(
-                compressor::render_compressor(scope, node, rate),
-            )))
-        } else if instance
-            .is_some_and(|i| i.implements(scope, web_api_interfaces::ConvolverNode::DESCRIPTOR))
-        {
+            Some(Processor::Compressor(Box::new(dsp::Compressor::new(
+                compressor::render_parameters(scope, node)
+                    .map(|param| audio_param::render_value(scope, param, rate)),
+            ))))
+        } else if web_api_interfaces::ConvolverNode::is_instance(scope, node) {
             Some(convolver::realtime_filter(scope, node, rate))
         } else if instance.is_some_and(|i| {
             i.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR)

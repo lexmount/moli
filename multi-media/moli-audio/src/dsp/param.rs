@@ -1,3 +1,4 @@
+use super::render::{BLOCK, Block};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -243,19 +244,33 @@ pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64)
     events.extend(hold);
 }
 
+pub(super) struct ParamInput {
+    pub(super) source: usize,
+    pub(super) output: usize,
+}
+
+struct Modulation {
+    start: usize,
+    samples: Block,
+}
+
 pub struct Param {
     value: f32,
     current_value: f32,
+    default_value: f32,
     frame: usize,
     segment: Segment,
     segments: std::iter::Peekable<std::vec::IntoIter<Segment>>,
     limits: RangeInclusive<f64>,
     k_rate: bool,
+    pub(super) inputs: Vec<ParamInput>,
+    modulation: Option<Box<Modulation>>,
 }
 
 impl Param {
     pub fn new(
         value: f32,
+        default_value: f32,
         mut events: Vec<AutomationEvent>,
         rate: f64,
         limits: RangeInclusive<f64>,
@@ -270,40 +285,82 @@ impl Param {
         Self {
             value,
             current_value: value,
+            default_value,
             frame: 0,
             segment: Segment::step(0.0, f64::from(value)),
             segments: segments.into_iter().peekable(),
             limits,
             k_rate,
+            inputs: Vec::new(),
+            modulation: None,
         }
     }
 
     #[cfg(test)]
     pub(super) fn constant(value: f32, k_rate: bool) -> Self {
-        Self::new(value, Vec::new(), 1.0, f64::MIN..=f64::MAX, k_rate)
+        Self::new(value, value, Vec::new(), 1.0, f64::MIN..=f64::MAX, k_rate)
     }
 
-    fn advance_to(&mut self, frame: usize) {
+    pub fn connect(&mut self, source: usize, output: usize) {
+        self.inputs.push(ParamInput { source, output });
+    }
+
+    pub(super) fn modulation_frames(&self, block_length: usize, quantum_offset: usize) -> usize {
+        if self.k_rate {
+            usize::from(quantum_offset == 0)
+        } else {
+            block_length
+        }
+    }
+
+    pub(super) fn modulation_buffer(&mut self, start: usize) -> (&[ParamInput], &mut Block) {
+        let modulation = self.modulation.get_or_insert_with(|| {
+            Box::new(Modulation {
+                start,
+                samples: [0.0; BLOCK],
+            })
+        });
+        modulation.start = start;
+        (&self.inputs, &mut modulation.samples)
+    }
+
+    fn advance_to(&mut self, frame: usize) -> f64 {
         self.frame = frame;
         let frame = frame as f64;
         while let Some(segment) = self.segments.next_if(|segment| segment.start <= frame) {
             self.segment = segment;
         }
-        self.value = self
-            .segment
-            .sample_at(frame)
-            .clamp(*self.limits.start(), *self.limits.end()) as f32;
+        self.segment.sample_at(frame)
+    }
+
+    fn clamp(&self, value: f64) -> f32 {
+        value.clamp(*self.limits.start(), *self.limits.end()) as f32
+    }
+
+    fn compute_at(&self, frame: usize, intrinsic: f64) -> f32 {
+        let value = if let Some(modulation) = &self.modulation {
+            intrinsic + f64::from(modulation.samples[frame - modulation.start])
+        } else {
+            intrinsic
+        };
+        self.clamp(if value.is_nan() {
+            f64::from(self.default_value)
+        } else {
+            value
+        })
     }
 
     pub(super) fn begin_quantum(&mut self, frame: usize) {
-        self.advance_to(frame);
+        let intrinsic = self.advance_to(frame);
         // AudioParam.value samples the intrinsic value at the start of the quantum.
-        self.current_value = self.value;
+        self.current_value = self.clamp(intrinsic);
+        self.value = self.compute_at(frame, intrinsic);
     }
 
     pub(super) fn at(&mut self, frame: usize) -> f32 {
         if !self.k_rate {
-            self.advance_to(frame);
+            let intrinsic = self.advance_to(frame);
+            self.value = self.compute_at(frame, intrinsic);
         }
         self.value
     }
@@ -311,6 +368,9 @@ impl Param {
     pub(super) fn next_change(&mut self) -> Option<usize> {
         if self.k_rate {
             return None;
+        }
+        if self.modulation.is_some() {
+            return Some(self.frame.saturating_add(1));
         }
         match &self.segment.curve {
             Curve::Constant(_) => self.segments.peek().map(|next| next.start.ceil() as usize),
@@ -321,6 +381,10 @@ impl Param {
     pub(super) fn current_value(&self) -> f32 {
         self.current_value
     }
+
+    pub(super) fn computed_value(&self) -> f32 {
+        self.value
+    }
 }
 
 #[cfg(test)]
@@ -330,7 +394,7 @@ mod tests {
     #[test]
     fn unscheduled_parameters_clamp_without_pending_segments() {
         for k_rate in [false, true] {
-            let mut parameter = Param::new(4.0, Vec::new(), 48_000.0, -2.0..=2.0, k_rate);
+            let mut parameter = Param::new(4.0, 4.0, Vec::new(), 48_000.0, -2.0..=2.0, k_rate);
             assert_eq!(parameter.segments.len(), 0);
             for frame in [0, 128, 256] {
                 parameter.begin_quantum(frame);
@@ -340,6 +404,7 @@ mod tests {
             }
         }
         let mut scheduled = Param::new(
+            0.25,
             0.25,
             vec![AutomationEvent {
                 time: 128.0,
@@ -360,6 +425,7 @@ mod tests {
 
     fn ramp(from: f32, to: f32, k_rate: bool) -> Param {
         Param::new(
+            from,
             from,
             vec![AutomationEvent {
                 time: 2000.0,
@@ -397,6 +463,53 @@ mod tests {
     }
 
     #[test]
+    fn k_rate_linear_automation_matches_a_ramping_input() {
+        let limits = -4.0..=4.0;
+        let ramp = |value, end, k_rate| {
+            Param::new(
+                value,
+                value,
+                vec![AutomationEvent {
+                    time: 2000.0,
+                    value: end,
+                    kind: AutomationKind::LinearRamp {
+                        initial_value: f64::from(value),
+                    },
+                }],
+                1.0,
+                limits.clone(),
+                k_rate,
+            )
+        };
+        let mut reference = ramp(1.0, 2.0, true);
+        let mut source = ramp(0.0, 1.0, false);
+        let mut modulated = Param::new(1.0, 1.0, Vec::new(), 1.0, limits, true);
+        for frame in (0..2000).step_by(128) {
+            let (_, samples) = modulated.modulation_buffer(frame);
+            samples[0] = source.at(frame);
+            modulated.begin_quantum(frame);
+            reference.begin_quantum(frame);
+            assert_eq!(modulated.at(frame), reference.at(frame), "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn modulation_is_added_before_clamping_and_nan_uses_the_default() {
+        let events = vec![AutomationEvent {
+            time: 0.0,
+            value: 4.0,
+            kind: AutomationKind::SetValue,
+        }];
+        let mut param = Param::new(1.0, 0.25, events, 1.0, -2.0..=2.0, false);
+        let (_, samples) = param.modulation_buffer(0);
+        samples[0] = -3.0;
+        samples[1] = f32::NAN;
+        param.begin_quantum(0);
+        assert_eq!(param.at(0), 1.0);
+        assert_eq!(param.at(1), 0.25);
+    }
+
+    #[test]
     fn cancelling_future_events_retains_an_earlier_scheduled_target() {
         let mut events = vec![
             AutomationEvent {
@@ -411,7 +524,7 @@ mod tests {
             },
         ];
         cancel_scheduled_values(&mut events, 4.0);
-        let mut param = Param::new(1.0, events, 1.0, -16.0..=16.0, false);
+        let mut param = Param::new(1.0, 1.0, events, 1.0, -16.0..=16.0, false);
         assert_eq!(param.at(2), 1.0);
         assert_eq!(param.at(5), (3.0 - 2.0 * (-3.0f64).exp()) as f32);
     }
@@ -429,7 +542,7 @@ mod tests {
             value: 12.0,
             kind: AutomationKind::LinearRamp { initial_value: 1.0 },
         });
-        let mut param = Param::new(1.0, events, 1.0, -16.0..=16.0, false);
+        let mut param = Param::new(1.0, 1.0, events, 1.0, -16.0..=16.0, false);
         let values: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
         assert_eq!(values, [1.0, 2.0, 4.0, 8.0, 12.0]);
     }
@@ -452,7 +565,7 @@ mod tests {
             value: -held,
             kind: AutomationKind::LinearRamp { initial_value: 0.0 },
         });
-        let mut param = Param::new(0.0, events, 1.0, -1.0..=1.0, false);
+        let mut param = Param::new(0.0, 0.0, events, 1.0, -1.0..=1.0, false);
         assert_eq!(param.at(1), held as f32);
         assert_eq!(param.at(2), 0.0);
         assert_eq!(param.at(3), -held as f32);
@@ -470,7 +583,7 @@ mod tests {
             },
         }];
         cancel_and_hold(0.0, &mut events, 4.0);
-        let mut param = Param::new(0.0, events, 1.0, -16.0..=16.0, false);
+        let mut param = Param::new(0.0, 0.0, events, 1.0, -16.0..=16.0, false);
         let values: Vec<_> = (0..7).map(|frame| param.at(frame)).collect();
         assert_eq!(values, [0.0, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0]);
     }
@@ -496,7 +609,8 @@ mod exponential_tests {
             (0., 4., [0., 0., 0., 0., 4.]),
             (-1., 4., [-1., -1., -1., -1., 4.]),
         ] {
-            let mut parameter = Param::new(0., vec![ramp(start, end)], 1., -100.0..=100.0, false);
+            let mut parameter =
+                Param::new(0., 0., vec![ramp(start, end)], 1., -100.0..=100.0, false);
             assert_eq!(std::array::from_fn(|i| parameter.at(i)), samples);
         }
     }
@@ -512,7 +626,7 @@ mod exponential_tests {
             ramp(3., 16.),
         ];
         cancel_and_hold(3., &mut events, 2.);
-        let mut parameter = Param::new(3., events, 1., -100.0..=100.0, false);
+        let mut parameter = Param::new(3., 3., events, 1., -100.0..=100.0, false);
         assert_eq!(
             std::array::from_fn(|i| parameter.at(i)),
             [1., 2., 4., 4., 4.]
@@ -532,7 +646,7 @@ mod target_tests {
             kind: AutomationKind::LinearRamp { initial_value: 0.0 },
         }];
         cancel_and_hold(0.0, &mut events, 5.0);
-        let mut param = Param::new(0.0, events, 1.0, -1.0..=1.0, false);
+        let mut param = Param::new(0.0, 0.0, events, 1.0, -1.0..=1.0, false);
         for frame in 0..=7 {
             assert_eq!(param.at(frame), frame.min(5) as f32 / 6.0, "frame {frame}");
         }
@@ -549,6 +663,7 @@ mod target_tests {
     #[test]
     fn targets_start_at_the_preceding_value_and_zero_is_a_step() {
         let mut param = Param::new(
+            0.0,
             0.0,
             vec![
                 target(0.0, 1.0, 0.5),
@@ -617,7 +732,7 @@ mod target_tests {
                 },
             ];
             cancel_and_hold(0.0, &mut events, 2.0);
-            let mut param = Param::new(0.0, events, 1.0, -16.0..=16.0, false);
+            let mut param = Param::new(0.0, 0.0, events, 1.0, -16.0..=16.0, false);
             let samples: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
             assert_eq!(samples, [4.0, 5.0, 6.0, 6.0, 6.0]);
         }
@@ -627,7 +742,7 @@ mod target_tests {
     fn cancel_and_hold_keeps_the_prefix_of_a_target() {
         let mut events = vec![target(0.0, 0.0, 1.0), target(3.0, 7.0, 1.0)];
         cancel_and_hold(1.0, &mut events, 1.5);
-        let mut param = Param::new(1.0, events, 8.0, f64::MIN..=f64::MAX, false);
+        let mut param = Param::new(1.0, 1.0, events, 8.0, f64::MIN..=f64::MAX, false);
         for frame in 0..32 {
             let time = (frame.min(12) as f32) / 8.0;
             assert!((param.at(frame) - (-time).exp()).abs() < 1e-6);

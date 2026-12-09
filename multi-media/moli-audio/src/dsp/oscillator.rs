@@ -59,11 +59,11 @@ impl PeriodicWave {
 
 pub struct Oscillator {
     waveform: Waveform,
-    parameters: [Param; 2],
+    pub(super) parameters: [Param; 2],
     start_offset: f64,
     first: usize,
     end: usize,
-    phase: f64,
+    pub(super) phase: f64,
 }
 
 impl Oscillator {
