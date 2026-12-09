@@ -1,5 +1,7 @@
 use super::{
-    sqlite_namespaces::{SessionNamespace, clear_session_area, session_area_for_write},
+    sqlite_namespaces::{
+        SessionNamespace, clear_session_area, retire_namespace, session_area_for_write,
+    },
     store::Edit,
     *,
 };
@@ -51,7 +53,19 @@ fn origin_prefix_range(origin: &str) -> (String, String) {
     (prefix, upper)
 }
 #[derive(Default)]
-pub(super) struct Batch(BTreeMap<String, AreaDelta>);
+pub(super) struct Batch {
+    areas: BTreeMap<String, AreaDelta>,
+    retired_namespaces: BTreeSet<String>,
+}
+
+impl Batch {
+    pub(super) fn retire_namespace(prefix: String) -> Self {
+        Self {
+            retired_namespaces: BTreeSet::from([prefix]),
+            ..Self::default()
+        }
+    }
+}
 struct AreaDelta {
     session: bool,
     clear: bool,
@@ -64,27 +78,39 @@ enum KeyChange {
 }
 impl WriteBatch for Batch {
     fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.areas.is_empty() && self.retired_namespaces.is_empty()
     }
 
     fn retain_on_failure(&self) -> bool {
-        self.0.values().all(|edit| edit.session)
+        self.areas.values().all(|edit| edit.session)
     }
     fn merge(&mut self, newer: Self) {
-        for (key, mut next) in newer.0 {
-            if let Some(mut previous) = self.0.remove(&key)
+        // A retired namespace has no later writers. Snapshots seal prior
+        // batches, so dropping its edits here cannot change a queued snapshot.
+        if !newer.retired_namespaces.is_empty() {
+            self.areas.retain(|key, delta| {
+                !delta.session
+                    || !key
+                        .split_inclusive('/')
+                        .next()
+                        .is_some_and(|prefix| newer.retired_namespaces.contains(prefix))
+            });
+            self.retired_namespaces.extend(newer.retired_namespaces);
+        }
+        for (key, mut next) in newer.areas {
+            if let Some(mut previous) = self.areas.remove(&key)
                 && !next.clear
             {
                 previous.changes.extend(next.changes);
                 next.changes = previous.changes;
                 next.clear = previous.clear;
             }
-            self.0.insert(key, next);
+            self.areas.insert(key, next);
         }
     }
     fn write(&self, connection: &mut Connection) -> std::result::Result<(), WritebackError> {
         let tx = connection.transaction()?;
-        for (key, delta) in &self.0 {
+        for (key, delta) in &self.areas {
             if delta.clear {
                 if delta.session {
                     clear_session_area(&tx, key)?;
@@ -117,6 +143,9 @@ impl WriteBatch for Batch {
                 "DELETE FROM areas WHERE area_id=?1 AND NOT EXISTS (SELECT 1 FROM entries WHERE area_id=?1)",
                 [area],
             )?;
+        }
+        for prefix in &self.retired_namespaces {
+            retire_namespace(&tx, prefix)?;
         }
         tx.commit()?;
         Ok(())
@@ -467,7 +496,7 @@ impl SqliteBackend {
                 if let Some(session) = &self.session {
                     session.note_mutation();
                 }
-                batch.0.insert(self.database_key(origin), delta);
+                batch.areas.insert(self.database_key(origin), delta);
             }
             Ok::<_, WebStorageMutationError>((result, batch))
         })?;
@@ -500,7 +529,7 @@ impl SqliteBackend {
                 // Cold entries never need to be materialized, and a
                 // later put composes after clear in the same writeback FIFO.
                 *state = Some(MemoryWebStorageArea::default());
-                batch.0.insert(
+                batch.areas.insert(
                     self.database_key(key),
                     AreaDelta {
                         session: self.session.is_some(),

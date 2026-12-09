@@ -461,8 +461,8 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
     let pin = Arc::new(Area {
         state: Mutex::new(None),
     });
-    let delta = |clear, changes| {
-        Batch(BTreeMap::from([(
+    let delta = |clear, changes| Batch {
+        areas: BTreeMap::from([(
             "area".to_owned(),
             AreaDelta {
                 session: false,
@@ -470,7 +470,8 @@ fn retrying_committed_then_deleted_or_cleared_keys_is_idempotent() {
                 changes,
                 _pin: pin.clone(),
             },
-        )]))
+        )]),
+        ..Batch::default()
     };
     let key = WebStorageString::from_utf8;
     let mut batch = delta(
