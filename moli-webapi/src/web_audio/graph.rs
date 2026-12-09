@@ -678,6 +678,10 @@ pub fn render_offline<'s>(
                 let param = param_nodes::parameter(scope, node);
                 stage_parameters(scope, &mut observations, [param], [value]);
             }
+            dsp::Observation::PannerParameters(values) => {
+                let parameters = panner::render_parameters(scope, node);
+                stage_parameters(scope, &mut observations, parameters, values);
+            }
             dsp::Observation::BiquadParameters(values) => {
                 let parameters = biquad::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
@@ -812,6 +816,16 @@ fn processor<'s>(
         return Ok(dsp::Processor::StereoPanner(Box::new(
             nodes.parameter(scope, pan, rate),
         )));
+    }
+    if web_api_interfaces::PannerNode::is_instance(scope, node) {
+        let Some(settings) = panner::settings(scope, node) else {
+            return Ok(dsp::Processor::Unsupported);
+        };
+        let parameters =
+            panner::render_parameters(scope, node).map(|param| nodes.parameter(scope, param, rate));
+        return Ok(dsp::Processor::Panner(Box::new(dsp::Panner::new(
+            parameters, settings,
+        ))));
     }
     if web_api_interfaces::DelayNode::is_instance(scope, node) {
         let time = param_nodes::parameter(scope, node);

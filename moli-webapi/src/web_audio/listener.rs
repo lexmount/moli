@@ -1,6 +1,17 @@
 use super::*;
 
 const LISTENER: &str = "__moliAudioContextListener";
+const PARAMETERS: [(&str, f64); 9] = [
+    ("positionX", 0.0),
+    ("positionY", 0.0),
+    ("positionZ", 0.0),
+    ("forwardX", 0.0),
+    ("forwardY", 0.0),
+    ("forwardZ", -1.0),
+    ("upX", 0.0),
+    ("upY", 1.0),
+    ("upZ", 0.0),
+];
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::AudioListener)]
@@ -76,10 +87,15 @@ pub fn get<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let context = args.this();
-    if let Some(listener) = get_private_value(scope, context, LISTENER) {
-        rv.set(listener);
-        return;
+    rv.set(get_or_create(scope, args.this()).into());
+}
+
+pub(super) fn get_or_create<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    if let Some(listener) = web_audio_object_slot(scope, context, LISTENER) {
+        return listener;
     }
     // A getter borrowed from another realm still creates the listener and its
     // AudioParams in the owning context's realm.
@@ -90,22 +106,21 @@ pub fn get<'s>(
     let listener = AudioListenerObjectDeclaration::new()
         .bind(scope)
         .expect("AudioListener declaration should bind");
-    for (name, value) in [
-        ("positionX", 0.0),
-        ("positionY", 0.0),
-        ("positionZ", 0.0),
-        ("forwardX", 0.0),
-        ("forwardY", 0.0),
-        ("forwardZ", -1.0),
-        ("upX", 0.0),
-        ("upY", 1.0),
-        ("upZ", 0.0),
-    ] {
+    for (name, value) in PARAMETERS {
         let param = audio_param(scope, context, value, f32::MIN as f64, f32::MAX as f64);
         set_private_value(scope, listener, name, param.into());
     }
     set_private_value(scope, context, LISTENER, listener.into());
-    rv.set(listener.into());
+    listener
+}
+
+pub(super) fn render_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    listener: v8::Local<'s, v8::Object>,
+) -> [v8::Local<'s, v8::Object>; 9] {
+    PARAMETERS.map(|(name, _)| {
+        web_audio_object_slot(scope, listener, name).expect("AudioListener parameter")
+    })
 }
 
 fn parameter<'s>(
@@ -119,17 +134,15 @@ fn parameter<'s>(
     rv.set(param);
 }
 
-fn set_parameters<'s>(
+fn set_parameters<'s, const N: usize>(
     scope: &mut v8::PinScope<'s, '_>,
     listener: v8::Local<'s, v8::Object>,
-    values: &[(&str, f32)],
+    values: [(&'static str, f32); N],
 ) {
-    for (name, value) in values {
-        let param = get_private_value(scope, listener, name)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .expect("AudioListener has native AudioParams");
-        audio_param::set_value(scope, param, *value);
-    }
+    let parameters = values.map(|(name, _)| {
+        web_audio_object_slot(scope, listener, name).expect("AudioListener parameter")
+    });
+    audio_param::set_spatial_values(scope, parameters, values.map(|(_, value)| value));
 }
 
 fn set_position<'s>(
@@ -143,7 +156,7 @@ fn set_position<'s>(
     set_parameters(
         scope,
         args.this(),
-        &[
+        [
             ("positionX", parsed.x),
             ("positionY", parsed.y),
             ("positionZ", parsed.z),
@@ -162,7 +175,7 @@ fn set_orientation<'s>(
     set_parameters(
         scope,
         args.this(),
-        &[
+        [
             ("forwardX", parsed.x),
             ("forwardY", parsed.y),
             ("forwardZ", parsed.z),

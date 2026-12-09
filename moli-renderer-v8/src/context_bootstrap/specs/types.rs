@@ -249,6 +249,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     ChannelSplitterNode,
     DelayNode,
     StereoPannerNode,
+    PannerNode,
     OscillatorNode,
     GainNode,
     MediaElementAudioSourceNode,
