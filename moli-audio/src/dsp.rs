@@ -29,7 +29,7 @@ pub use panner::{DistanceModel, Panner, PannerSettings};
 pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold, cancel_scheduled_values};
 pub use render::{
     ChannelMode, Channels, InputConnection, MAX_PCM_SAMPLES, Node, Observation, Processor,
-    RenderError, RenderFrames, Rendered, render,
+    RenderError, RenderFrames, RenderSession, Rendered, render,
 };
 
 pub use render::MAX_PCM_BYTES;

@@ -60,10 +60,6 @@ const AUDIO_WORKLET_MODULE_ERROR_SLOT: &str = "__moliAudioWorkletModuleError";
 const AUDIO_WORKLET_MODULE_LOADED_SLOT: &str = "__moliAudioWorkletModuleLoaded";
 const AUDIO_WORKLET_MODULE_SETTLED_SLOT: &str = "__moliAudioWorkletModuleSettled";
 const AUDIO_WORKLET_CALLBACK_MODULE_SLOT: &str = "__moliAudioWorkletCallbackModule";
-const OFFLINE_AUDIO_COMPLETE_CONTEXT_SLOT: &str = "__moliOfflineAudioCompleteContext";
-const OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT: &str = "__moliOfflineAudioCompleteBuffer";
-const OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT: &str = "__moliOfflineAudioCompleteObservations";
-const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::AudioContext)]
@@ -150,8 +146,6 @@ struct AudioWorkletProcessorConstructMessageDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::OfflineAudioContext)]
 struct OfflineAudioContextObjectDeclaration<'scope> {
-    #[webapi(data_property = "currentTime")]
-    current_time: f64,
     #[webapi(data_property)]
     length: f64,
     #[webapi(data_property = "sampleRate")]
@@ -166,17 +160,6 @@ struct OfflineAudioContextObjectDeclaration<'scope> {
     event_listeners: (),
     #[webapi(data_property)]
     destination: v8::Local<'scope, v8::Object>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct OfflineAudioCompletePayloadDeclaration<'scope> {
-    #[webapi(slot = OFFLINE_AUDIO_COMPLETE_CONTEXT_SLOT)]
-    context: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT)]
-    rendered_buffer: v8::Local<'scope, v8::Object>,
-    #[webapi(slot = OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT)]
-    observations: v8::Local<'scope, v8::Array>,
 }
 
 // Captured from the Chromium-on-Linux baseline we use for Zhihu probe parity.
@@ -218,6 +201,8 @@ struct AudioWorkletNodeTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
 struct BaseAudioContextPrototypeDeclaration {
+    #[webapi(accessor_property = "currentTime", getter = offline_context::current_time)]
+    current_time: (),
     #[webapi(accessor_property, getter = listener::get, enumerable)]
     listener: (),
 
@@ -277,9 +262,13 @@ struct OfflineAudioContextPrototypeDeclaration {
         method = "startRendering",
         returns_promise,
         length = 0,
-        callback = offline_audio_context_start_rendering_callback
+        callback = offline_context::start_rendering
     )]
     start_rendering: (),
+    #[webapi(method, returns_promise, length = 1, callback = offline_context::suspend)]
+    suspend: (),
+    #[webapi(method, returns_promise, length = 0, callback = offline_context::resume)]
+    resume: (),
 }
 
 pub(in crate::context_bootstrap) fn build_audio_context_constructor_template<'s>(
@@ -1041,69 +1030,6 @@ fn set_audio_worklet_module_bool_slot<'s>(
     set_private_value(scope, object, slot, value.into());
 }
 
-fn offline_audio_context_start_rendering_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let context = args.this();
-    if !offline_context::owner_document_is_active(scope, context) {
-        throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            11,
-            "Offline audio context document is inactive.",
-        );
-        return;
-    }
-    if get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some() {
-        throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            11,
-            "Offline audio has already rendered.",
-        );
-        return;
-    }
-    let quantum = offline_context::render_quantum(scope, context);
-    let Some(rendered) = graph::render_offline(scope, context, quantum) else {
-        return;
-    };
-    let rendered_buffer = rendered.buffer;
-    set_private_value(
-        scope,
-        context,
-        OFFLINE_AUDIO_RENDERED_SLOT,
-        v8::Boolean::new(scope, true).into(),
-    );
-
-    for source in rendered.ended_sources {
-        queue_offline_source_ended(scope, source);
-    }
-
-    let payload = OfflineAudioCompletePayloadDeclaration::new(
-        context,
-        rendered_buffer,
-        rendered.observations,
-    )
-    .bind(scope)
-    .expect("OfflineAudio complete payload declaration should bind");
-    if let Some(callback) = v8::Function::builder(offline_audio_context_complete_microtask_callback)
-        .data(payload.into())
-        .build(scope)
-    {
-        scope.enqueue_microtask(callback);
-    }
-
-    if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let promise = resolver.get_promise(scope);
-        let _ = resolver.resolve(scope, rendered_buffer.into());
-        rv.set(promise.into());
-        return;
-    }
-    rv.set(v8::undefined(scope).into());
-}
-
 fn queue_offline_source_ended<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
@@ -1134,42 +1060,6 @@ fn offline_source_ended_callback<'s>(
     if let Some(event) = events::construct_original_event(scope, "ended") {
         let _ = dispatch_simple_event_target_event(scope, source, "ended", event);
     }
-}
-
-fn offline_audio_context_complete_microtask_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(payload) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    let Some(context) = web_audio_object_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_CONTEXT_SLOT)
-    else {
-        return;
-    };
-    if !offline_context::owner_document_is_active(scope, context) {
-        return;
-    }
-    let Some(rendered_buffer) =
-        web_audio_object_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_BUFFER_SLOT)
-    else {
-        return;
-    };
-    let Some(realm) = context.get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, realm);
-    if let Some(observations) =
-        web_audio_array_slot(scope, payload, OFFLINE_AUDIO_COMPLETE_OBSERVATIONS_SLOT)
-    {
-        graph::publish_offline_observations(scope, observations);
-    }
-    let Some(event) = events::audio::new_offline_audio_completion_event(scope, rendered_buffer)
-    else {
-        return;
-    };
-    let _ = dispatch_simple_event_target_event(scope, context, "complete", event);
 }
 
 pub(crate) fn install_audio_runtime(scope: &mut v8::PinScope<'_, '_>) {
