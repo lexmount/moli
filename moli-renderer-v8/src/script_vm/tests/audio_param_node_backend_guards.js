@@ -102,23 +102,23 @@
       sample === (frame % 256 === 0 ? 0.5 ** (frame / 256 + 1) : 0)), 'one echo per 256-frame quantum');
   });
   for (const automaticPull of [false, true]) {
-    await check('worklet/unsupported processing/' + automaticPull, async () => {
+    await check('worklet/failed process is silent/' + automaticPull, async () => {
       const context = new OfflineAudioContext(1, 32, 8000);
-      await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor {});');
+      await context.audioWorklet.addModule('data:text/javascript,registerProcessor("offline-pcm",class extends AudioWorkletProcessor { process(inputs, outputs) { outputs[0][0].fill(1); throw Error("process failed"); } });');
       const worklet = new AudioWorkletNode(context, 'offline-pcm');
       const source = context.createOscillator();
       const gain = context.createGain();
       const analyser = context.createAnalyser();
       source.connect(gain).connect(worklet).connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);
+      const failures = [];
+      worklet.onprocessorerror = event => failures.push(event);
       source.start();
-      const rendering = context.startRendering();
-      assert(rendering instanceof Promise, 'failure is a rejected Promise');
-      let failure; try { await rendering; } catch (error) { failure = error; }
-      assert(failure instanceof DOMException && failure.name === 'NotSupportedError', 'unsupported worklet rejects rendering');
-      assert(context.state === 'suspended', 'failure preserves context state');
+      const rendered = await context.startRendering();
+      assert(failures.length === 1 && failures[0] instanceof ErrorEvent && failures[0].message.includes('process failed'), 'the failure reaches the worklet');
+      assert(rendered.getChannelData(0).every(value => value === 0), 'failed worklet contributes silence');
       const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
-      assert(bins.every(value => value === -Infinity), 'failure does not commit a synthetic render snapshot');
+      assert(bins.every(value => value === -Infinity), 'the analyser receives silence after the processor throws');
     });
   }
   for (const factory of ['createDelay', 'createStereoPanner']) {

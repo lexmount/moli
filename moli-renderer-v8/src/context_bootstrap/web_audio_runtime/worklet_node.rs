@@ -1,17 +1,19 @@
 //! Control-thread node construction and processor registration in the worklet.
 
 use super::*;
-use crate::worker::audio_worklet::{CONSTRUCTOR_SLOT, ConstructionError, ProcessorConstruction};
+use crate::worker::audio_worklet::{
+    CONSTRUCTOR_SLOT, PROCESS_SLOT, ProcessorConstruction, ProcessorError,
+};
 use moli_webapi::web_audio::{
     graph,
-    worklet_param_map::{AudioParamDescriptor, ParameterData},
+    worklet_param_map::{AudioParamDescriptor, NODE_PARAMETERS as PARAMETERS, ParameterData},
 };
 use moli_webapi_declare::WebApiValue;
 use std::collections::HashSet;
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
 const PORT: &str = "__moliAudioWorkletNodePort";
-const PARAMETERS: &str = "__moliAudioWorkletNodeParameters";
+const WORKER: &str = "__moliAudioWorkletNodeWorker";
 const MODULE: &str = "__moliAudioWorkletProcessorModule";
 const DESCRIPTORS: &str = "__moliAudioWorkletProcessorDescriptors";
 const PENDING_CONSTRUCTIONS: &str = "__moliAudioWorkletPendingConstructions";
@@ -232,6 +234,14 @@ fn initialize_node<'s>(
             .expect("AudioWorkletNode declaration should initialize object");
         let key = v8::BigInt::new_from_u64(scope, id);
         pending.set(scope, key.into(), node.into())?;
+        set_private_value(scope, node, WORKER, worker.into());
+        graph::register_worklet(
+            scope,
+            context,
+            node,
+            id,
+            options.output_channel_count.as_deref(),
+        );
         worker_host::queue_worker_task(
             scope,
             worker,
@@ -249,6 +259,13 @@ fn initialize_node<'s>(
         message_ports::discard_message_port_channel(scope, id);
     }
     result
+}
+
+pub(super) fn worker<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    web_audio_object_slot(scope, node, WORKER)
 }
 
 pub(super) fn initialize_pending_constructions<'s>(
@@ -279,7 +296,7 @@ pub(crate) fn receive_construction<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     worker: v8::Local<'s, v8::Object>,
     id: crate::types::MessagePortId,
-    error: Option<ConstructionError>,
+    error: Option<ProcessorError>,
 ) -> bool {
     let Some(pending) = pending_constructions(scope, worker) else {
         return false;
@@ -292,6 +309,14 @@ pub(crate) fn receive_construction<'s>(
     let (Some(target), Some(error)) = (target, error) else {
         return false;
     };
+    dispatch_processor_error(scope, target, error)
+}
+
+pub(super) fn dispatch_processor_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    error: ProcessorError,
+) -> bool {
     let Some(realm) = target.get_creation_context(scope) else {
         return false;
     };
@@ -423,6 +448,7 @@ fn set_processor_constructor<'s>(
 ) {
     let global = scope.get_current_context().global(scope);
     set_private_value(scope, global, CONSTRUCTOR_SLOT, args.get(0));
+    set_private_value(scope, global, PROCESS_SLOT, args.get(1));
 }
 
 fn publish_worklet_message<'s>(

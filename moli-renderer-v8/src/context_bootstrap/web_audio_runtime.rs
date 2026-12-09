@@ -13,6 +13,7 @@ use moli_webapi::web_audio::*;
 pub(crate) mod decode;
 mod media_element_source;
 mod offline_context;
+pub(crate) use offline_context::OfflineWorkletRenderTask;
 pub(crate) mod realtime_context;
 mod worklet_node;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;

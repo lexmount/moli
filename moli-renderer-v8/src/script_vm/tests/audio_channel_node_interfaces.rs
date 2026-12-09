@@ -56,7 +56,7 @@ fn audio_channel_nodes_use_native_interfaces_and_port_constraints() {
 }
 
 #[tokio::test]
-async fn audio_channel_nodes_preserve_port_connections_and_reject_unsupported_processing() {
+async fn audio_channel_nodes_preserve_port_connections_through_offline_rendering() {
     assert_audio_render_fixture(
         "https://audio-channel-node-backend.test/",
         include_str!("audio_channel_node_backend_guards.js"),
