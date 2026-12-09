@@ -160,17 +160,7 @@ impl SessionNamespace {
 
     pub(super) fn retire(&self, client: &WritebackClient<Batch>) {
         if self.may_have_rows() {
-            let prefix = self.prefix.clone();
-            let upper = upper_bound(&prefix);
-            // Retire after every accepted edit to this namespace. The owner
-            // drains the mailbox before deleting the ephemeral database.
-            let _ = client.submit_after_writes(move |connection| {
-                let result = retire_namespace(connection, &prefix, &upper);
-                if let Err(error) = &result {
-                    tracing::warn!(%error, "could not retire sessionStorage namespace");
-                }
-                result
-            });
+            let _ = client.record(Batch::retire_namespace(self.prefix.clone()));
         }
     }
 }
@@ -210,11 +200,11 @@ pub(super) fn clear_session_area(connection: &Connection, key: &str) -> Snapshot
     Ok(())
 }
 
-fn retire_namespace(connection: &mut Connection, prefix: &str, upper: &str) -> SnapshotResult {
-    let tx = connection.transaction()?;
+pub(super) fn retire_namespace(connection: &Connection, prefix: &str) -> SnapshotResult {
+    let upper = upper_bound(prefix);
     // Delete contents only when every remaining reference belongs to this
     // namespace. The foreign key drops the corresponding aliases.
-    tx.execute(
+    connection.execute(
         "DELETE FROM areas
          WHERE area_id IN (
              SELECT area_id FROM session_areas WHERE storage_key >= ?1 AND storage_key < ?2
@@ -225,11 +215,10 @@ fn retire_namespace(connection: &mut Connection, prefix: &str, upper: &str) -> S
          )",
         params![prefix, upper],
     )?;
-    tx.execute(
+    connection.execute(
         "DELETE FROM session_areas WHERE storage_key >= ?1 AND storage_key < ?2",
         params![prefix, upper],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -423,6 +412,60 @@ mod tests {
             Some("opener-visible")
         );
         assert_eq!(popup.get_item("b", "next"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn retiring_a_namespace_discards_failed_writes_and_retries_the_deletion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let runtime = Runtime::new()?;
+        let database = SqliteWebStorageNamespaces::new(
+            dir.path().join("sessionstorage.sqlite"),
+            runtime.handle(),
+        )?;
+        let retiring = database.create_store();
+        assert!(retiring.try_set_item("a", "persisted", "old")?);
+        database.flush()?;
+
+        let client = database.owner.client();
+        client.query(|connection| {
+            connection.execute_batch(
+                "CREATE TEMP TRIGGER fail_write BEFORE INSERT ON entries
+                 BEGIN SELECT RAISE(FAIL, 'injected sessionStorage write failure'); END;
+                 CREATE TEMP TRIGGER fail_retire BEFORE DELETE ON areas
+                 BEGIN SELECT RAISE(FAIL, 'injected sessionStorage retirement failure'); END;",
+            )?;
+            Ok(())
+        })?;
+        assert!(retiring.try_set_item("a", "uncommitted", "still live")?);
+        assert!(
+            database
+                .flush()
+                .unwrap_err()
+                .to_string()
+                .contains("write failure")
+        );
+        drop(retiring);
+        let retirement_error = database.flush().unwrap_err();
+        assert!(
+            retirement_error.to_string().contains("retirement failure"),
+            "{retirement_error}"
+        );
+
+        client.query(|connection| {
+            // Retirement must recover even while inserts continue to fail.
+            connection.execute_batch("DROP TRIGGER fail_retire;")?;
+            Ok(())
+        })?;
+        database.flush()?;
+        let remaining = client.query(|connection| {
+            Ok(connection.query_row(
+                "SELECT (SELECT count(*) FROM entries) + (SELECT count(*) FROM session_areas)",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })?;
+        assert_eq!(remaining, 0);
         Ok(())
     }
 
