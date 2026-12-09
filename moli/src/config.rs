@@ -234,6 +234,10 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         .browser
         .fetch_mut()
         .set_http_cache_dir(common.http_cache_dir.clone());
+    config
+        .browser
+        .fetch_mut()
+        .set_temporary_http_cache(common.temporary_http_cache);
     if let Some(profile_dir) = &common.profile_dir {
         config
             .browser

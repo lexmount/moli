@@ -10,6 +10,7 @@ test-support = ["moli-cookie-jar/test-support"]
 tls-certificate-exceptions = ["moli-curl/tls-certificate-exceptions"]
 
 [dependencies]
+moli-file-api = { path = "../moli-file-api" }
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
 moli-header-field = { path = "../moli-header-field" }
 anyhow = "1.0.100"

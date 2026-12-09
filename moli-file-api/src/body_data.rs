@@ -1,6 +1,7 @@
 //! Byte backing shared by browser body captures and Blob consumers.
 use std::{
-    io::{self, Write},
+    fs::File,
+    io::{self, Read, Seek, SeekFrom, Write},
     ops::Range,
     sync::{Arc, OnceLock},
 };
@@ -27,6 +28,10 @@ enum BodyStorage {
         bytes: Bytes,
         retained: usize,
     },
+    File {
+        file: parking_lot::Mutex<File>,
+        len: usize,
+    },
     Disk {
         chunks: Vec<DiskData>,
         tail: Box<[u8]>,
@@ -52,10 +57,23 @@ impl From<Bytes> for BodyData {
 }
 
 impl BodyData {
+    /// Keep a read-only cache entry valid even after it has been evicted.
+    pub fn from_file(file: File) -> io::Result<Self> {
+        let len = file
+            .metadata()?
+            .len()
+            .try_into()
+            .map_err(|_| io::Error::other("body exceeds addressable size"))?;
+        Ok(Self(Arc::new(BodyStorage::File {
+            file: parking_lot::Mutex::new(file),
+            len,
+        })))
+    }
+
     pub fn len(&self) -> usize {
         match self.0.as_ref() {
             BodyStorage::Memory { bytes, .. } => bytes.len(),
-            BodyStorage::Disk { len, .. } => *len,
+            BodyStorage::Disk { len, .. } | BodyStorage::File { len, .. } => *len,
         }
     }
 
@@ -66,13 +84,14 @@ impl BodyData {
     pub fn retained_size_bytes(&self) -> usize {
         match self.0.as_ref() {
             BodyStorage::Memory { retained, .. } => *retained,
-            BodyStorage::Disk { len, .. } => *len,
+            BodyStorage::Disk { len, .. } | BodyStorage::File { len, .. } => *len,
         }
     }
 
     pub fn retained_memory_bytes(&self) -> usize {
         match self.0.as_ref() {
             BodyStorage::Memory { retained, .. } => *retained,
+            BodyStorage::File { .. } => 0,
             BodyStorage::Disk { chunks, tail, .. } => {
                 chunks.capacity() * std::mem::size_of::<DiskData>() + tail.len()
             }
@@ -82,7 +101,7 @@ impl BodyData {
     pub fn bytes(&self) -> Option<&Bytes> {
         match self.0.as_ref() {
             BodyStorage::Memory { bytes, .. } => Some(bytes),
-            BodyStorage::Disk { .. } => None,
+            BodyStorage::Disk { .. } | BodyStorage::File { .. } => None,
         }
     }
 
@@ -97,6 +116,13 @@ impl BodyData {
         }
         match self.0.as_ref() {
             BodyStorage::Memory { bytes, .. } => Ok(bytes[offset..offset + count].to_vec()),
+            BodyStorage::File { file, .. } => {
+                let mut bytes = vec![0; count];
+                let mut file = file.lock();
+                file.seek(SeekFrom::Start(offset as u64))?;
+                file.read_exact(&mut bytes)?;
+                Ok(bytes)
+            }
             BodyStorage::Disk { chunks, tail, .. } => {
                 read_pooled_range(chunks, tail, offset, count)
             }
@@ -115,6 +141,15 @@ impl BodyData {
     pub fn write_to<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         match self.0.as_ref() {
             BodyStorage::Memory { bytes, .. } => writer.write_all(bytes),
+            BodyStorage::File { len, .. } => {
+                let mut offset = 0;
+                while offset < *len {
+                    let bytes = self.read_range(offset, 64 * 1024)?;
+                    writer.write_all(&bytes)?;
+                    offset += bytes.len();
+                }
+                Ok(())
+            }
             BodyStorage::Disk { chunks, tail, .. } => {
                 for chunk in chunks {
                     chunk.write_to(writer)?;

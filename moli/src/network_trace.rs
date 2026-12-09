@@ -43,7 +43,7 @@ impl From<&FetchConfig> for NetworkTraceConfigSummary {
             proxy_bearer_token: config.proxy_bearer_token().is_some(),
             tls_verify_host: config.tls_verify_host(),
             obey_robots: config.obey_robots(),
-            http_cache: config.http_cache_dir().is_some(),
+            http_cache: config.http_cache_dir().is_some() || config.temporary_http_cache(),
             connect_timeout_ms: config.http_connect_timeout_ms(),
             request_timeout_ms: config.request_timeout_ms(),
             max_concurrent: config.http_max_concurrent().map(|value| value.get()),

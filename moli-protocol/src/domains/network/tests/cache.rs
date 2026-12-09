@@ -641,6 +641,31 @@ fn new_browser_context_inherits_effective_http_cache_owner() {
     assert_eq!(browser_context.http_cache_max_bytes, Some(77));
 }
 
+#[test]
+fn temporary_http_cache_is_scoped_to_its_browser_context() {
+    let mut fetch_config = FetchConfig::default();
+    fetch_config.set_temporary_http_cache(true);
+    let conn = crate::conn::CdpConnection::new_with_fetch_config(fetch_config);
+    let default_context = conn.new_browser_context("default-cache".to_owned());
+    let first = conn
+        .new_ephemeral_browser_context("first-cache".to_owned())
+        .unwrap();
+    let second = conn
+        .new_ephemeral_browser_context("second-cache".to_owned())
+        .unwrap();
+    let default_root = default_context.http_cache_root.as_deref().unwrap();
+    let first_root = first.http_cache_root.clone().unwrap();
+    let second_root = second.http_cache_root.as_deref().unwrap();
+    assert_ne!(default_root, first_root);
+    assert_ne!(first_root, second_root);
+    assert_ne!(default_root, second_root);
+
+    std::fs::create_dir_all(&first_root).unwrap();
+    std::fs::write(first_root.join("sentinel"), b"cache contents").unwrap();
+    drop(first);
+    assert!(!first_root.exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
     let mut ctx = TestContext::new();

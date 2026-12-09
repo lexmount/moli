@@ -37,6 +37,10 @@ enum BodyState {
 #[derive(Debug)]
 enum BodyCapture {
     Receiving(SubresourceResponseBodyWriter),
+    Cached {
+        body: SubresourceResponseBody,
+        delivered: usize,
+    },
     Complete(SubresourceResponseBody),
 }
 
@@ -44,6 +48,7 @@ impl BodyCapture {
     fn len(&self) -> usize {
         match self {
             Self::Receiving(writer) => writer.len(),
+            Self::Cached { delivered, .. } => *delivered,
             Self::Complete(body) => body.len(),
         }
     }
@@ -51,6 +56,9 @@ impl BodyCapture {
     fn read_chunk(&self, offset: usize, size: usize) -> std::io::Result<Vec<u8>> {
         match self {
             Self::Receiving(writer) => writer.read_chunk(offset, size),
+            Self::Cached { body, delivered } => {
+                body.read_chunk(offset, size.min(delivered.saturating_sub(offset)))
+            }
             Self::Complete(body) => body.read_chunk(offset, size),
         }
     }
@@ -58,6 +66,8 @@ impl BodyCapture {
     fn finish(&mut self) -> SubresourceResponseBody {
         if let Self::Receiving(writer) = self {
             *self = Self::Complete(std::mem::take(writer).finish_with_buffered_tail());
+        } else if let Self::Cached { body, delivered } = self {
+            *self = Self::Complete(body.prefix(*delivered));
         }
         let Self::Complete(body) = self else {
             unreachable!("capture was sealed above")
@@ -76,7 +86,7 @@ impl BlobSource for CapturedBodySource {
             let result = {
                 let capture = captured.lock();
                 match &*capture {
-                    BodyCapture::Complete(body) => {
+                    BodyCapture::Complete(body) | BodyCapture::Cached { body, .. } => {
                         let body = body.clone();
                         drop(capture);
                         body.read_chunk(range.start, range.len())
@@ -103,12 +113,19 @@ impl ResourceInterceptionBody {
         response: StreamingRawResponse,
         disk_pool: Option<moli_disk_pool::DiskPool>,
     ) -> Self {
+        let capture = match response.body_backing() {
+            Some(data) => BodyCapture::Cached {
+                body: SubresourceResponseBody::from_body_data(data.clone()),
+                delivered: 0,
+            },
+            None => {
+                BodyCapture::Receiving(SubresourceResponseBodyWriter::with_disk_pool(disk_pool))
+            }
+        };
         Self {
             cancel: response.cancellation_handle(),
             state: Arc::new(Mutex::new(BodyState::Receiving(Box::new(response)))),
-            captured: Arc::new(parking_lot::Mutex::new(BodyCapture::Receiving(
-                SubresourceResponseBodyWriter::with_disk_pool(disk_pool),
-            ))),
+            captured: Arc::new(parking_lot::Mutex::new(capture)),
         }
     }
 
@@ -269,6 +286,10 @@ impl ResourceInterceptionBody {
                         }
                         BodyCapture::Receiving(writer) => {
                             writer.append(&bytes);
+                            return Ok(Some(bytes));
+                        }
+                        BodyCapture::Cached { delivered, .. } => {
+                            *delivered += bytes.len();
                             return Ok(Some(bytes));
                         }
                         BodyCapture::Complete(_) => false,

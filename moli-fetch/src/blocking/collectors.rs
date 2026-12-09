@@ -572,6 +572,7 @@ impl StreamingResponseCollector {
         self.started = true;
         if let Some(start_tx) = self.start_tx.take() {
             let _ = start_tx.send(Ok(StreamingHtmlResponseStart {
+                body_backing: None,
                 final_url: current_url,
                 status: self.status,
                 status_text: self.status_text.clone(),
@@ -980,6 +981,7 @@ impl RawStreamingResponseCollector {
         self.started = true;
         if let Some(start_tx) = self.start_tx.take() {
             let _ = start_tx.send(Ok(StreamingHtmlResponseStart {
+                body_backing: None,
                 final_url: current_url,
                 status: self.status,
                 status_text: self.status_text.clone(),
