@@ -92,13 +92,15 @@ fn dispatch_public_event_result<'s>(
             return Err("failed to initialize native UIEvent view".to_owned());
         }
     }
-    unsafe { &mut *runtime_ptr }.dispatch_public_event_best_effort(
-        scope,
-        runtime_ptr,
-        EventTargetHandle::Node(target),
-        event,
-        "node public event",
-    )
+    crate::native_bridge::document::editing_history::without_recording(scope, |scope| {
+        unsafe { &mut *runtime_ptr }.dispatch_public_event_best_effort(
+            scope,
+            runtime_ptr,
+            EventTargetHandle::Node(target),
+            event,
+            "node public event",
+        )
+    })
 }
 
 fn event_default_prevented(
