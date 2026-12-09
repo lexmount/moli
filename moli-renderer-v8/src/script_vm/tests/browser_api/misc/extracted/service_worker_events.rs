@@ -2800,6 +2800,121 @@ async fn navigator_service_worker_fetch_restarts_stopped_active_worker() {
     );
 }
 #[tokio::test]
+async fn stopped_active_and_waiting_service_worker_modules_restart_offline() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        (
+            "/app/worker.js",
+            "text/javascript",
+            r#"import { marker } from "./dependency.mjs#active";
+               self.addEventListener("install", event => event.waitUntil(Promise.resolve()));
+               self.addEventListener("activate", event => event.waitUntil(clients.claim()));
+               self.addEventListener("fetch", event => event.respondWith(new Response(marker)));"#,
+        ),
+        (
+            "/app/dependency.mjs",
+            "text/javascript",
+            "export const marker = 'active';",
+        ),
+        (
+            "/app/worker-v2.js",
+            "text/javascript",
+            r#"import { marker } from "./waiting.mjs#waiting";
+               self.addEventListener("install", event => event.waitUntil(Promise.resolve()));
+               self.addEventListener("message", event => event.waitUntil(self.skipWaiting()));
+               self.addEventListener("activate", event => event.waitUntil(clients.claim()));
+               self.addEventListener("fetch", event => event.respondWith(new Response(marker)));"#,
+        ),
+        (
+            "/app/waiting.mjs",
+            "text/javascript",
+            "export const marker = 'waiting';",
+        ),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        (async () => {
+          const options = {scope: "./", type: "module", updateViaCache: "none"};
+          await navigator.serviceWorker.register("worker.js", options);
+          await navigator.serviceWorker.ready;
+          if (!navigator.serviceWorker.controller) {
+            await new Promise(resolve => navigator.serviceWorker.addEventListener(
+              "controllerchange", resolve, {once: true}));
+          }
+          globalThis.probe = await (await fetch("initial")).text();
+        })().catch(error => globalThis.probe = String(error));
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.probe)",
+        "active",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        (async () => {
+          const sw = navigator.serviceWorker;
+          const registration = await sw.register("worker-v2.js", {
+            scope: "./", type: "module", updateViaCache: "none"
+          });
+          const installing = registration.installing;
+          if (installing?.state === "installing") {
+            await new Promise(resolve =>
+              installing.addEventListener("statechange", resolve, {once: true}));
+          }
+          const lookup = await sw.getRegistration();
+          globalThis.waitingWorker = lookup.waiting;
+          globalThis.probe = lookup.active?.state + "|" + lookup.waiting?.state;
+        })().catch(error => globalThis.probe = String(error));
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.probe)",
+        "activated|installed",
+    )
+    .await;
+    server.await.unwrap();
+    runtime.stop_service_worker_hosts_for_test();
+
+    vm.eval(
+        r#"
+        (async () => {
+          const activeBody = await (await fetch("before-activation")).text();
+          const changed = new Promise(resolve => navigator.serviceWorker.addEventListener(
+            "controllerchange", resolve, {once: true}));
+          waitingWorker.postMessage("activate");
+          await changed;
+          const waitingBody = await (await fetch("after-activation")).text();
+          globalThis.probe = activeBody + "|" + waitingBody;
+        })().catch(error => globalThis.probe = String(error));
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "String(globalThis.probe)",
+        "active|waiting",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn navigator_service_worker_event_listeners_do_not_drive_lifecycle_state() {
     let (base_url, server) =
         spawn_service_worker_script_server(vec!["/app/listener-worker.js"]).await;

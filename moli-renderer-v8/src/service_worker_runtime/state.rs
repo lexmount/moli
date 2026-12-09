@@ -58,7 +58,7 @@ use super::{
     object_info::{ServiceWorkerObjectInfo, ServiceWorkerObjectObservation},
     owner_wake::ServiceWorkerRuntimeOwnerWake,
     registration::ServiceWorkerRegistration,
-    resource_store::SharedServiceWorkerResourceStore,
+    resource_store::{SharedServiceWorkerResourceStore, SqlResourceStore},
     run_owner::ServiceWorkerRunOwner,
     script_loading::{LoadedServiceWorkerScript, ServiceWorkerScriptUpdateCheckParams},
     service_lane::ServiceWorkerServiceLane,
@@ -142,7 +142,6 @@ impl Default for ServiceWorkerDevToolsOptions {
 
 pub(super) struct ServiceWorkerRuntimeInner {
     pub(super) next_registration_id: AtomicU64,
-    pub(super) next_version_id: AtomicU64,
     pub(super) client_id_allocator: super::ids::ServiceWorkerClientIdAllocator,
     pub(super) next_event_id: AtomicU64,
     #[cfg(feature = "devtools")]
@@ -153,6 +152,7 @@ pub(super) struct ServiceWorkerRuntimeInner {
     pub(super) service_lane: ServiceWorkerServiceLane,
     pub(super) owner_wake: Mutex<WorkerOwnerWakeRoutes<ServiceWorkerRuntimeOwnerWake>>,
     pub(super) resource_store: SharedServiceWorkerResourceStore,
+    pub(super) installed_script_store: SqlResourceStore,
     pub(super) restored_worker_context_runtime: RendererWorkerContextRuntime,
     pub(super) browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     #[cfg(test)]
@@ -170,9 +170,9 @@ impl ServiceWorkerRuntimeInner {
         browser_context_runtime_id: crate::runtime::RendererBrowserContextRuntimeId,
         output_transport: crate::runtime::RendererOutputTransportSenderSlot,
     ) -> Self {
+        let installed_script_store = resource_store.lock().script_store();
         Self {
             next_registration_id: AtomicU64::new(1),
-            next_version_id: AtomicU64::new(1),
             client_id_allocator,
             next_event_id: AtomicU64::new(1),
             #[cfg(feature = "devtools")]
@@ -186,6 +186,7 @@ impl ServiceWorkerRuntimeInner {
             service_lane: ServiceWorkerServiceLane::default(),
             owner_wake: Mutex::default(),
             resource_store,
+            installed_script_store,
             restored_worker_context_runtime,
             browser_resource_runtime,
             #[cfg(test)]
