@@ -560,17 +560,16 @@ fn open_bucket_registry(
         "expires IS NOT NULL AND expires <= ?1",
         params![storage_bucket_current_unix_ms()],
     )?;
-    if registry.indexed_db_manager.is_some() {
-        for identity in registry.pending_deletions_checked()? {
-            clear_storage_bucket_backends(
-                &registry.storage_service,
-                registry.indexed_db_manager.as_ref(),
-                &identity,
-            )?;
-            registry.finish_bucket_deletion(&identity)?;
-        }
+    let pending = if registry.indexed_db_manager.is_some() {
+        registry.pending_deletions_checked()?
+    } else {
+        Vec::new()
+    };
+    let store = Arc::new(Mutex::new(registry));
+    for identity in pending {
+        complete_storage_bucket_deletion(&store, &identity)?;
     }
-    Ok(Arc::new(Mutex::new(registry)))
+    Ok(store)
 }
 
 pub fn storage_bucket_indexed_db_storage_key(
@@ -616,32 +615,36 @@ pub fn complete_storage_bucket_deletion(
     store: &SharedStorageBucketStore,
     identity: &StorageBucketIdentity,
 ) -> Result<bool> {
-    let (storage_service, indexed_db_manager) = {
+    let (service, manager) = {
         let store = store.lock();
-        if !store.bucket_deletion_is_pending(identity)? {
-            return Ok(false);
-        }
         (store.storage_service(), store.indexed_db_manager.clone())
     };
-
-    clear_storage_bucket_backends(&storage_service, indexed_db_manager.as_ref(), identity)?;
-    store.lock().finish_bucket_deletion(identity)
+    finish_pending_bucket_deletion(store, &service, identity, || {
+        if let Some(manager) = manager {
+            let sql = manager.lock().sqlite_service();
+            sql.request_clear_owner(identity.indexed_db_storage_key().into_bytes())?
+                .execute()?;
+        }
+        Ok(())
+    })
 }
 
-fn clear_storage_bucket_backends(
-    storage_service: &SharedStorageService,
-    indexed_db_manager: Option<&SharedStorageBucketIndexedDbManager>,
+fn finish_pending_bucket_deletion(
+    store: &SharedStorageBucketStore,
+    service: &StorageService,
     identity: &StorageBucketIdentity,
-) -> Result<()> {
-    if let Some(manager) = indexed_db_manager {
-        let sql = manager.lock().sqlite_service();
-        sql.request_clear_owner(identity.indexed_db_storage_key().into_bytes())?
-            .execute()?;
+    clear_indexed_db: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let locator = identity.locator();
+    let _quota = service.reserve_quota_commit(&locator);
+    if !store.lock().bucket_deletion_is_pending(identity)? {
+        return Ok(false);
     }
-    storage_service
-        .clear_opfs_bucket(&identity.locator())
+    clear_indexed_db()?;
+    service
+        .clear_opfs_bucket(&locator)
         .map_err(|error| anyhow!(error))?;
-    Ok(())
+    store.lock().finish_bucket_deletion(identity)
 }
 
 impl Default for StorageBucketRegistry {
