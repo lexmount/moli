@@ -1117,11 +1117,11 @@ pub(in crate::worker) fn drain_worker_fetch_completion(
         WorkerFetchEvent::StreamingStarted(started) => {
             start_worker_streaming_fetch(scope, state, started)
         }
-        WorkerFetchEvent::StreamingChunk(chunk) => {
+        WorkerFetchEvent::BodyReady(body) => {
             crate::network_host::announce_pending_network_body_bytes(
                 scope,
-                chunk.body_source_id,
-                chunk.len,
+                body.body_source_id,
+                body.take_len(),
             )
         }
         WorkerFetchEvent::StreamingFinished(finished) => {

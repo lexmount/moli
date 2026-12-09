@@ -56,7 +56,7 @@ pub(super) async fn stream_file(
         };
         let _ = completion_tx.send(result);
     });
-    Ok(StreamingRawResponse::new_with_bounded_body(
+    Ok(StreamingRawResponse::new_with_head(
         head,
         body_rx,
         cancel,

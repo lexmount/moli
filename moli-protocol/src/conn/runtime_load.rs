@@ -3849,8 +3849,8 @@ mod tests {
             std::io::ErrorKind::ConnectionReset,
             std::io::ErrorKind::UnexpectedEof,
         ] {
-            let (chunks_tx, chunks_rx) = tokio::sync::mpsc::unbounded_channel();
-            chunks_tx.send(b"partial body".to_vec()).unwrap();
+            let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel(1);
+            chunks_tx.try_send(b"partial body".to_vec()).unwrap();
             drop(chunks_tx);
             let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
             finish_tx

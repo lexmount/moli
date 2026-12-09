@@ -78,7 +78,7 @@ fn browser_clone_keeps_shared_renderer_and_fetch_owners_live_after_source_drop()
 async fn raw_document_body_materialization_uses_the_fetch_deadline() -> Result<()> {
     let browser = Browser::new(AppConfig::default())?;
     let url = Url::parse("https://deadline.test/stalled.bin")?;
-    let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (body_tx, body_rx) = tokio::sync::mpsc::channel(1);
     let (completion_tx, completion_rx) = oneshot::channel();
     let cancel_handle = FetchCancelHandle::new();
     // Headers are already available. This isolates the body budget from
@@ -129,8 +129,8 @@ async fn raw_document_body_materialization_uses_the_fetch_deadline() -> Result<(
 
 #[tokio::test]
 async fn external_raw_bridge_drop_after_body_eof_cancels_pending_fetch_completion() -> Result<()> {
-    let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
-    body_tx.send(b"complete body".to_vec())?;
+    let (body_tx, body_rx) = tokio::sync::mpsc::channel(1);
+    body_tx.try_send(b"complete body".to_vec())?;
     drop(body_tx);
     let cancel_handle = FetchCancelHandle::new();
     let (mut fetch_completion_tx, fetch_completion_rx) = oneshot::channel();

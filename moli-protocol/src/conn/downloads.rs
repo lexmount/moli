@@ -1911,7 +1911,7 @@ mod tests {
         #[tokio::test]
         async fn streamed_prefetched_download_starts_before_body_and_cleans_up_terminals() {
             for terminal in ["completed", "cancel", "transport-error"] {
-                let (chunks, body_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (chunks, body_rx) = tokio::sync::mpsc::channel(1);
                 let (complete, completion_rx) = tokio::sync::oneshot::channel();
                 let response = moli_fetch::StreamingRawResponse::new(
                     "https://download.test/slow".parse().unwrap(),
@@ -1974,7 +1974,7 @@ mod tests {
                         super::super::CancelDownloadOutcome::Handled
                     ));
                 } else {
-                    chunks.send(b"bytes\0\xff".to_vec()).unwrap();
+                    chunks.try_send(b"bytes\0\xff".to_vec()).unwrap();
                     drop(chunks);
                     complete
                         .send(if terminal == "completed" {

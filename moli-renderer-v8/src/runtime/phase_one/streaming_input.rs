@@ -121,12 +121,12 @@ mod tests {
     use moli_fetch::{FetchCancelHandle, StreamingRawResponse};
 
     fn pending_fetch_body() -> (
-        tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+        tokio::sync::mpsc::Sender<Vec<u8>>,
         tokio::sync::oneshot::Sender<Result<()>>,
         FetchCancelHandle,
         RawDocumentBodySource,
     ) {
-        let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (body_tx, body_rx) = tokio::sync::mpsc::channel(1);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let cancel_handle = FetchCancelHandle::new();
         let response = StreamingRawResponse::new(

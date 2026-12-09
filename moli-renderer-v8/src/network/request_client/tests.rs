@@ -367,9 +367,9 @@ async fn memory_cache_tee_drop_after_body_eof_cancels_pending_completion_and_rel
     let cache_key = raw_subresource_memory_cache_key(&request)
         .expect("stylesheet request should use the raw subresource memory cache");
 
-    let (body_tx, body_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (body_tx, body_rx) = tokio::sync::mpsc::channel(1);
     body_tx
-        .send(b"last".to_vec())
+        .try_send(b"last".to_vec())
         .expect("fake upstream body receiver should be live");
     drop(body_tx);
     let cancel_handle = FetchCancelHandle::new();
@@ -2190,7 +2190,7 @@ async fn cached_subresource_clears_transport_observations_but_preserves_redirect
     assert!(redirect.cookie_set_reports.is_empty());
     assert_eq!(cached_text.body_text(), "cached-final-body");
 
-    let mut response = streaming_raw_response_from_cached_subresource(response)?;
+    let mut response = streaming_raw_response_from_cached_subresource(response);
 
     assert!(response.from_cache);
     assert_eq!(response.redirect_chain.len(), 1);

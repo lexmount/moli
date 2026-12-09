@@ -48,8 +48,8 @@ async fn prepare_commit_fixture(
     }
     navigation.requested_url = Url::parse("https://example.test/prepared").unwrap();
     let prepared = if let Some(html) = streamed_html {
-        let (chunks_tx, chunks_rx) = mpsc::unbounded_channel();
-        chunks_tx.send(html.as_bytes().to_vec()).unwrap();
+        let (chunks_tx, chunks_rx) = mpsc::channel(1);
+        chunks_tx.try_send(html.as_bytes().to_vec()).unwrap();
         drop(chunks_tx);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         completion_tx.send(Ok(())).unwrap();

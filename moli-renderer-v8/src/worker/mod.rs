@@ -32,8 +32,8 @@ pub(crate) use thread::perform_callback_cleanup_checkpoint_if_worker;
 
 pub(crate) use data_url::decode_data_url_script_source;
 pub(crate) use global_scope::{
-    NestedWorkerContext, WorkerFetchCompletion, WorkerFetchEvent, WorkerFetchResponse,
-    WorkerFetchStreamingChunk, WorkerFetchStreamingFinished, WorkerFetchStreamingStarted,
+    NestedWorkerContext, WorkerFetchBodyReady, WorkerFetchCompletion, WorkerFetchEvent,
+    WorkerFetchResponse, WorkerFetchStreamingFinished, WorkerFetchStreamingStarted,
     WorkerGlobalState, WorkerOpfsCompletion, WorkerWebCryptoCompletion, cancel_worker_opfs_task,
     check_worker_websocket_csp, close_worker_websocket,
     dispatch_worker_trusted_types_sink_violation_event,
