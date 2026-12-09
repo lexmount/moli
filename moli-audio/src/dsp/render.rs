@@ -330,6 +330,8 @@ impl NodeState {
 
 pub struct RenderSession {
     frames: RenderFrames,
+    chunk_start: usize,
+    processing_limit: usize,
     rate: f64,
     frame: usize,
     channels: Vec<Vec<u8>>,
@@ -340,7 +342,9 @@ pub struct RenderSession {
 impl RenderSession {
     pub fn new(frames: RenderFrames, rate: f64) -> Self {
         Self {
+            processing_limit: frames.processing,
             frames,
+            chunk_start: 0,
             rate,
             frame: 0,
             channels: Vec::new(),
@@ -357,6 +361,21 @@ impl RenderSession {
         std::mem::take(&mut self.channels)
     }
 
+    pub fn start_chunk(&mut self, frames: RenderFrames, processing_limit: usize) -> Option<usize> {
+        assert!(
+            self.channels.is_empty() && self.frame == self.chunk_start + self.frames.processing
+        );
+        let end = self.frame.checked_add(frames.processing)?;
+        if end > processing_limit {
+            return None;
+        }
+        self.processing_limit = processing_limit;
+        self.chunk_start = self.frame;
+        self.frames = frames;
+        self.remaining_work = MAX_SAMPLE_OPERATIONS;
+        Some(end)
+    }
+
     pub fn render_until(
         &mut self,
         mut nodes: Vec<Node>,
@@ -367,12 +386,12 @@ impl RenderSession {
         let start = self.frame;
         assert!(
             start <= end
-                && end <= self.frames.processing
+                && end <= self.chunk_start + self.frames.processing
                 && end.is_multiple_of(self.frames.quantum)
         );
         assert!(
             node_ids.len() == nodes.len()
-                || (start == 0 && end == self.frames.processing && node_ids.is_empty())
+                || (start == 0 && end == self.processing_limit && node_ids.is_empty())
         );
         let mut active_until = vec![0; nodes.len()];
         let mut prior_history = HashMap::new();
@@ -468,11 +487,19 @@ impl RenderSession {
             feedback_channels,
             block_size,
             work,
-        } = prepare(&mut nodes, &plan, &progress, frames, rate, &mut wave_tables)?;
+        } = prepare(
+            &mut nodes,
+            &plan,
+            &progress,
+            frames,
+            self.processing_limit,
+            rate,
+            &mut wave_tables,
+        )?;
         let mut remaining_work = self.remaining_work - work;
         for (node, &active) in nodes.iter_mut().zip(&active) {
             if active && let Processor::Convolver(convolver) = &mut node.processor {
-                convolver.prepare(frames.processing, rate, &mut remaining_work)?;
+                convolver.prepare(self.processing_limit, rate, &mut remaining_work)?;
             }
         }
         if self.channels.is_empty() {
@@ -757,12 +784,12 @@ impl RenderSession {
                         history[id][first - history_start..end - history_start]
                             .copy_from_slice(&mono[first - start..block_length]);
                     }
-                    Processor::Destination if start < frames.output => {
-                        let output_end = end.min(frames.output);
+                    Processor::Destination if start < self.chunk_start + frames.output => {
+                        let output_end = end.min(self.chunk_start + frames.output);
+                        let first = (start - self.chunk_start) * SAMPLE_BYTES;
+                        let last = (output_end - self.chunk_start) * SAMPLE_BYTES;
                         for (output, samples) in channels.iter_mut().zip(buffer) {
-                            let (output, _) = output
-                                [start * SAMPLE_BYTES..output_end * SAMPLE_BYTES]
-                                .as_chunks_mut::<SAMPLE_BYTES>();
+                            let (output, _) = output[first..last].as_chunks_mut::<SAMPLE_BYTES>();
                             for (bytes, sample) in output.iter_mut().zip(samples) {
                                 *bytes = sample.to_ne_bytes();
                             }
@@ -803,7 +830,7 @@ impl RenderSession {
         for (id, (node, samples)) in nodes.iter_mut().zip(&mut history).enumerate() {
             let observation = match &mut node.processor {
                 Processor::Analyser if !samples.is_empty() => {
-                    let waveform = if end < frames.processing {
+                    let waveform = if end < self.processing_limit {
                         samples.clone()
                     } else {
                         std::mem::take(samples)
@@ -860,7 +887,7 @@ impl RenderSession {
 
         self.frame = end;
         self.remaining_work = remaining_work;
-        if end == frames.processing {
+        if end == self.processing_limit {
             self.states.clear();
             return Ok(observations);
         }
@@ -927,6 +954,7 @@ fn prepare(
     plan: &GraphPlan,
     progress: &Progress<'_>,
     frames: &RenderFrames,
+    processing_limit: usize,
     rate: f64,
     wave_tables: &mut WaveTables,
 ) -> Result<Prepared, RenderError> {
@@ -992,14 +1020,14 @@ fn prepare(
             Processor::Biquad(filter) => filter.state.channels.storage_samples(output),
             Processor::Iir(filter) => filter.state.storage_samples(output),
             Processor::WaveShaper(shaper) => shaper.storage_samples(output),
-            Processor::Convolver(convolver) => convolver.storage_samples(frames.processing),
+            Processor::Convolver(convolver) => convolver.storage_samples(processing_limit),
             Processor::Delay(delay) => {
                 if plan.feedback[id] {
                     feedback_channels = feedback_channels.max(input);
                 }
                 delay.storage_samples(
                     output,
-                    frames.processing,
+                    progress.range.end,
                     frames.quantum,
                     rate,
                     plan.feedback[id],
@@ -1064,7 +1092,7 @@ fn prepare(
         {
             delay.prepare(
                 widths[id].input,
-                frames.processing,
+                progress.range.end,
                 frames.quantum,
                 rate,
                 plan.feedback[id],
@@ -1430,6 +1458,7 @@ mod tests {
                 signals: &signals,
             },
             &RenderFrames::new(128, 128).unwrap(),
+            128,
             8192.0,
             &mut WaveTables::new(8192.0),
         )

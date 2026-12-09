@@ -148,11 +148,11 @@ struct AudioWorkletProcessorConstructMessageDeclaration<'scope> {
 #[webapi(interface = web_api_interfaces::OfflineAudioContext)]
 struct OfflineAudioContextObjectDeclaration<'scope> {
     #[webapi(data_property)]
-    length: f64,
+    length: v8::Local<'scope, v8::Value>,
     #[webapi(data_property = "sampleRate")]
     sample_rate: f64,
     #[webapi(slot = OFFLINE_AUDIO_LENGTH_SLOT)]
-    internal_length: f64,
+    internal_length: v8::Local<'scope, v8::Value>,
     #[webapi(slot = OFFLINE_AUDIO_SAMPLE_RATE_SLOT)]
     internal_sample_rate: f64,
     #[webapi(slot = OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)]
@@ -270,6 +270,8 @@ struct OfflineAudioContextPrototypeDeclaration {
     suspend: (),
     #[webapi(method, returns_promise, length = 0, callback = offline_context::resume)]
     resume: (),
+    #[webapi(method, returns_promise, length = 0, callback = offline_context::close)]
+    close: (),
 }
 
 pub(in crate::context_bootstrap) fn build_audio_context_constructor_template<'s>(
