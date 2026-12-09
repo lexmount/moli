@@ -9,6 +9,7 @@ pub mod realtime;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
+const SCRIPT_PROCESSORS: &str = "__moliAudioContextScriptProcessors";
 const SCHEDULED_SOURCES: &str = "__moliAudioScheduledSources";
 const REALTIME_GRAPH_CLOSED: &str = "__moliRealtimeAudioGraphClosed";
 const DESTINATION: &str = "__moliAudioContextDestination";
@@ -344,6 +345,8 @@ pub fn connect<'s>(
         // can process even without an output connection.
         add_edge(scope, context, ANALYSERS, destination);
     }
+    update_script_processor_connections(scope, context, source);
+    update_script_processor_connections(scope, context, destination);
     notify_realtime_edit(scope, context);
     (!parameter).then_some(destination)
 }
@@ -394,11 +397,30 @@ pub fn disconnect<'s>(
         {
             remove_edge(scope, context, ANALYSERS, connection.destination);
         }
+        update_script_processor_connections(scope, context, connection.destination);
     }
     #[cfg(feature = "audio-ext")]
     realtime::routing_changed(scope, context);
     if changed {
+        update_script_processor_connections(scope, context, source);
         notify_realtime_edit(scope, context);
+    }
+}
+
+fn update_script_processor_connections<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
+) {
+    if node::script_processor_buffer_size(scope, node).is_none() {
+        return;
+    }
+    if [INPUTS, OUTPUTS].into_iter().any(|slot| {
+        web_audio_array_slot(scope, node, slot).is_some_and(|edges| edges.length() != 0)
+    }) {
+        add_edge(scope, context, SCRIPT_PROCESSORS, node);
+    } else {
+        remove_edge(scope, context, SCRIPT_PROCESSORS, node);
     }
 }
 
@@ -555,6 +577,8 @@ pub fn has_rendering_sources<'s>(
 ) -> bool {
     web_audio_array_slot(scope, context, SCHEDULED_SOURCES)
         .is_some_and(|sources| sources.length() != 0)
+        || web_audio_array_slot(scope, context, SCRIPT_PROCESSORS)
+            .is_some_and(|entries| entries.length() != 0)
         || objects(scope, context, WORKLETS)
             .into_iter()
             .any(|worklet| get_private_value(scope, worklet, WORKLET_RENDER_STATE).is_none())
@@ -573,6 +597,12 @@ pub fn close_realtime_graph<'s>(
         v8::undefined(scope).into(),
     );
     clear_worklets(scope, context);
+    set_private_value(
+        scope,
+        context,
+        SCRIPT_PROCESSORS,
+        v8::undefined(scope).into(),
+    );
 }
 
 pub(super) fn current_time<'s>(
@@ -588,6 +618,7 @@ pub struct AudioRender<'s> {
     pub buffer: Option<v8::Local<'s, v8::Object>>,
     pub observations: v8::Local<'s, v8::Array>,
     pub ended_sources: Vec<v8::Local<'s, v8::Object>>,
+    pub script_events: v8::Local<'s, v8::Array>,
 }
 
 pub use dsp::RenderError;
@@ -665,6 +696,21 @@ impl AudioRenderSession {
         self.chunk_end
     }
 
+    pub fn set_script_processor_output<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        node: v8::Local<'s, v8::Object>,
+        output: v8::Local<'s, v8::Object>,
+    ) {
+        if let Some(id) = web_audio_number_slot(scope, node, RENDER_NODE_ID) {
+            let acquired = buffer::acquire(scope, output);
+            let mut remaining = dsp::MAX_PCM_SAMPLES;
+            if let Ok(channels) = buffer::render_channels(scope, acquired, &mut remaining, None) {
+                self.render.set_script_processor_output(id as u32, channels);
+            }
+        }
+    }
+
     pub fn start_chunk(&mut self, length: usize) -> Result<(), RenderError> {
         let frames = dsp::RenderFrames::new(length, self.quantum).ok_or(RenderError::Capacity)?;
         self.chunk_end = self
@@ -690,6 +736,7 @@ impl RealtimeAudioRenderCache {
         ),
         RenderError,
     > {
+        let end = script_processor_end(scope, context, session, end);
         let length = end - session.frame();
         let frames = dsp::RenderFrames::discard_output(length, session.quantum)
             .ok_or(RenderError::Capacity)?;
@@ -760,6 +807,10 @@ pub struct AudioRenderedGraph {
 }
 
 impl AudioRenderGraph {
+    pub fn end_frame(&self) -> usize {
+        self.end
+    }
+
     pub fn has_worklets(&self) -> bool {
         self.nodes
             .iter()
@@ -797,7 +848,24 @@ pub fn snapshot_offline_graph<'s>(
     ),
     RenderError,
 > {
+    let end = script_processor_end(scope, context, session, end);
     snapshot_graph(scope, context, session, end, None)
+}
+
+fn script_processor_end<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    session: &AudioRenderSession,
+    end: usize,
+) -> usize {
+    objects(scope, context, SCRIPT_PROCESSORS)
+        .into_iter()
+        .fold(end, |end, node| {
+            let id = render_node_id(scope, context, node);
+            let size = node::script_processor_buffer_size(scope, node)
+                .expect("connected ScriptProcessorNode buffer size");
+            end.min(session.render.script_processor_boundary(id, size))
+        })
 }
 
 fn snapshot_graph<'s>(
@@ -844,6 +912,9 @@ fn snapshot_graph<'s>(
     }
     for worklet in objects(scope, context, WORKLETS) {
         nodes.id(worklet);
+    }
+    for processor in objects(scope, context, SCRIPT_PROCESSORS) {
+        nodes.id(processor);
     }
     let mut graph = Vec::new();
     let mut node_ids = Vec::new();
@@ -894,6 +965,8 @@ fn snapshot_graph<'s>(
             );
             worklet.state = worklet_state(scope, node);
             dsp::Processor::Worklet(Box::new(worklet))
+        } else if let Some(processor) = node::script_processor(scope, node) {
+            dsp::Processor::ScriptProcessor(Box::new(processor))
         } else {
             processor(
                 scope,
@@ -981,6 +1054,7 @@ pub fn publish_rendered_graph<'s>(
         .then(|| buffer::from_pcm_bytes(scope, length, rate, session.render.take_channels()));
     let mut observations = Vec::new();
     let mut ended_buffers = HashMap::new();
+    let mut script_events = Vec::new();
     for (id, observation) in rendered {
         let node = targets.nodes[id];
         match observation {
@@ -1047,6 +1121,26 @@ pub fn publish_rendered_graph<'s>(
                     observations.push(v8::Number::new(scope, f64::from(value)).into());
                 }
             }
+            dsp::Observation::ScriptProcessor(block) => {
+                let pcm = block
+                    .input
+                    .into_iter()
+                    .map(|samples| samples.into_iter().flat_map(f32::to_ne_bytes).collect())
+                    .collect();
+                let input = buffer::from_pcm_bytes(scope, block.frames, rate, pcm);
+                let silence = vec![vec![0; block.frames * size_of::<f32>()]; block.output_channels];
+                let output = buffer::from_pcm_bytes(scope, block.frames, rate, silence);
+                if let Some(event) = crate::events::audio::new_audio_processing_event(
+                    scope,
+                    input,
+                    output,
+                    block.playback_frame as f64 / rate,
+                ) {
+                    script_events.push(node.into());
+                    script_events.push(event.into());
+                    script_events.push(output.into());
+                }
+            }
         }
     }
 
@@ -1088,6 +1182,7 @@ pub fn publish_rendered_graph<'s>(
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
         ended_sources: ended.into_iter().map(|(_, source)| source).collect(),
+        script_events: v8::Array::new_with_elements(scope, &script_events),
     }
 }
 

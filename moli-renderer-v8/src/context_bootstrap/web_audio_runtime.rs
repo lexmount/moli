@@ -16,6 +16,7 @@ mod offline_context;
 #[cfg(feature = "audio-ext")]
 pub(super) mod realtime;
 pub(crate) mod realtime_context;
+mod script_processor;
 mod worklet_node;
 mod worklet_render;
 pub(crate) use worklet_render::WorkletRenderTask;
@@ -123,6 +124,8 @@ struct BaseAudioContextPrototypeDeclaration {
     onstatechange: (),
     #[webapi(method = "decodeAudioData", returns_promise, length = 1, callback = decode::decode_audio_data)]
     decode_audio_data: (),
+    #[webapi(method = "createScriptProcessor", length = 0, callback = script_processor::create)]
+    create_script_processor: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -181,6 +184,7 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
         "AudioWorklet" => {
             AudioWorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
+        "ScriptProcessorNode" => script_processor::install(scope, prototype),
         "BaseAudioContext" => {
             BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
             moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
