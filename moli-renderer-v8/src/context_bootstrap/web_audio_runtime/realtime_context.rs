@@ -510,13 +510,16 @@ fn finish_render<'s>(
     context: v8::Local<'s, v8::Object>,
     store: &ContextStore,
     id: u64,
-    session: AudioRenderSession,
+    mut session: AudioRenderSession,
     rendered: AudioRender<'s>,
 ) {
     set_realtime_rendered_frame(scope, context, Some(session.frame()));
     graph::publish_observations(scope, rendered.observations);
     for source in rendered.ended_sources {
         queue_audio_source_ended(scope, source);
+    }
+    if !script_processor::dispatch_events(scope, context, &mut session, rendered.script_events) {
+        return;
     }
     if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
         record.render = Some(session);

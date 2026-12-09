@@ -7,6 +7,8 @@ const OUTPUT_COUNT: &str = "__moliAudioNodeOutputCount";
 const CHANNEL_COUNT: &str = "__moliAudioNodeChannelCount";
 const CHANNEL_MODE: &str = "__moliAudioNodeChannelMode";
 const INTERPRETATION: &str = "__moliAudioNodeChannelInterpretation";
+const SCRIPT_PROCESSOR_BUFFER_SIZE: &str = "__moliScriptProcessorBufferSize";
+const SCRIPT_PROCESSOR_OUTPUT_CHANNELS: &str = "__moliScriptProcessorOutputChannels";
 
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "AudioNodeOptions", snapshot)]
@@ -151,6 +153,46 @@ pub fn initialize_channel_layout<'s>(
     );
 }
 
+pub fn initialize_script_processor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    buffer_size: u32,
+    inputs: u32,
+    outputs: u32,
+) {
+    set_web_audio_number_slot(scope, node, CHANNEL_COUNT, f64::from(inputs));
+    set_private_value(scope, node, CHANNEL_MODE, v8str(scope, "explicit").into());
+    set_web_audio_number_slot(
+        scope,
+        node,
+        SCRIPT_PROCESSOR_BUFFER_SIZE,
+        f64::from(buffer_size),
+    );
+    set_web_audio_number_slot(
+        scope,
+        node,
+        SCRIPT_PROCESSOR_OUTPUT_CHANNELS,
+        f64::from(outputs),
+    );
+}
+
+pub fn script_processor_buffer_size<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> Option<usize> {
+    web_audio_number_slot(scope, node, SCRIPT_PROCESSOR_BUFFER_SIZE).map(|size| size as usize)
+}
+
+pub(super) fn script_processor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> Option<dsp::ScriptProcessor> {
+    let size = script_processor_buffer_size(scope, node)?;
+    let input = web_audio_number_slot(scope, node, CHANNEL_COUNT)? as usize;
+    let output = web_audio_number_slot(scope, node, SCRIPT_PROCESSOR_OUTPUT_CHANNELS)? as usize;
+    Some(dsp::ScriptProcessor::new(size, input, output))
+}
+
 pub fn set_port_counts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
@@ -203,6 +245,8 @@ fn fixed_channel_count<'s>(
         Some(1)
     } else if web_api_interfaces::ChannelSplitterNode::is_instance(scope, node) {
         Some(output_count(scope, node))
+    } else if script_processor_buffer_size(scope, node).is_some() {
+        web_audio_number_slot(scope, node, CHANNEL_COUNT).map(|count| count as u32)
     } else {
         None
     }
