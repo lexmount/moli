@@ -1469,9 +1469,10 @@ img, canvas, iframe, svg { display: block; margin: 0; border: 0; padding: 0 }
                 "the unavailable HTML image now has real fallback content instead of a placeholder"
             );
             assert!(replaced.fragments.iter().any(|fragment| matches!(fragment,
-                moli_layout::PaintFragment::Stroke(stroke)
-                    if stroke.path.bounds.width == 13.0 && stroke.path.bounds.height == 13.0
-                        && stroke.width == 1.0)),
+                moli_layout::PaintFragment::Image(icon)
+                    if icon.destination.width == 16.0 && icon.destination.height == 16.0
+                        && replaced.image(icon.image).is_some_and(|resource|
+                            resource.image.width == 32 && resource.image.height == 32))),
                 "the fallback retains the attribute ratio and paints its broken-image icon");
             assert_eq!(
                 replaced
