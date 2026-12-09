@@ -294,6 +294,28 @@ impl FetchConfig {
         &self.tls
     }
 
+    pub fn enable_tls_certificate_exceptions(&mut self) {
+        self.tls.certificate_exceptions.get_or_insert_default();
+    }
+
+    pub fn has_tls_certificate_exception(&self, url: &url::Url) -> bool {
+        self.tls
+            .certificate_exceptions
+            .as_ref()
+            .is_some_and(|store| store.contains(url))
+    }
+
+    /// Call from a blocking thread after the user approves an untrusted HTTPS
+    /// navigation. Verify subsequent connections against the observed key.
+    pub fn approve_tls_certificate(&self, url: &url::Url) -> anyhow::Result<()> {
+        let store = self.tls.certificate_exceptions.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("certificate exceptions are disabled for this browser")
+        })?;
+        let mut probe_config = self.clone();
+        probe_config.tls.certificate_exceptions = None;
+        crate::tls_exceptions::approve(&probe_config, store, url)
+    }
+
     /// Configure TLS trust and mutual-TLS credentials for this fetch runtime,
     /// including navigations and subresources. Client identities are used only
     /// when the request's credentials mode allows them for the current URL;

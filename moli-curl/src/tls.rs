@@ -2,6 +2,11 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::{Context, Result};
 use curl::easy::{Easy2, Handler};
+use url::Url;
+
+mod exceptions;
+
+pub use exceptions::CurlTlsCertificateExceptions;
 
 #[cfg(target_env = "ohos")]
 const OHOS_SYSTEM_CA_PATH: &str = "/etc/security/certificates";
@@ -15,6 +20,7 @@ pub struct CurlTlsConfig {
     pub client_cert: Option<PathBuf>,
     pub client_key: Option<PathBuf>,
     pub client_cert_password: Option<String>,
+    pub certificate_exceptions: Option<CurlTlsCertificateExceptions>,
 }
 
 impl Default for CurlTlsConfig {
@@ -25,6 +31,7 @@ impl Default for CurlTlsConfig {
             client_cert: None,
             client_key: None,
             client_cert_password: None,
+            certificate_exceptions: None,
         }
     }
 }
@@ -55,13 +62,38 @@ impl CurlTlsConfig {
         easy: &mut Easy2<H>,
         include_client_identity: bool,
     ) -> Result<()> {
-        easy.ssl_verify_peer(self.verify)
+        self.configure_with_pin(easy, include_client_identity, None)
+    }
+
+    pub fn configure_for_url<H: Handler>(
+        &self,
+        easy: &mut Easy2<H>,
+        url: &Url,
+        include_client_identity: bool,
+    ) -> Result<()> {
+        let pin = self
+            .certificate_exceptions
+            .as_ref()
+            .and_then(|store| store.pin(url));
+        self.configure_with_pin(easy, include_client_identity, pin.as_deref())
+    }
+
+    fn configure_with_pin<H: Handler>(
+        &self,
+        easy: &mut Easy2<H>,
+        include_client_identity: bool,
+        pin: Option<&str>,
+    ) -> Result<()> {
+        let verify = self.verify && pin.is_none();
+        easy.ssl_verify_peer(verify)
             .context("failed to configure curl TLS peer verification")?;
-        easy.ssl_verify_host(self.verify)
+        easy.ssl_verify_host(verify)
             .context("failed to configure curl TLS host verification")?;
-        if self.verify
-            && let Some(ca_cert) = &self.ca_cert
-        {
+        if let Some(pin) = pin {
+            easy.pinned_public_key(pin)
+                .context("failed to configure the approved server public key")?;
+        }
+        if verify && let Some(ca_cert) = &self.ca_cert {
             easy.cainfo(ca_cert).with_context(|| {
                 format!(
                     "failed to configure curl CA certificate `{}`",
@@ -83,7 +115,7 @@ impl CurlTlsConfig {
             // SSL_CERT_FILE, which curl-rust applies to a fresh handle.
             clear_ca_directory(easy, curl_sys::CURLOPT_CAPATH)?;
         }
-        if include_client_identity {
+        if include_client_identity && pin.is_none() {
             if let Some(client_cert) = &self.client_cert {
                 easy.ssl_cert(client_cert).with_context(|| {
                     format!(

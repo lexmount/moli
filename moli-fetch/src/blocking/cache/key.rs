@@ -14,7 +14,10 @@ pub(super) fn cache_store_and_key_for_request(
     cookie_header: Option<&str>,
 ) -> Option<(HttpCacheStore, String)> {
     let store = config.http_cache_store()?;
-    if !request.effective_cache_mode().allows_http_cache()
+    // A verified cache lookup must never replay a previous session's response
+    // that was fetched under a user-approved certificate exception.
+    if config.has_tls_certificate_exception(request_url)
+        || !request.effective_cache_mode().allows_http_cache()
         || !request.method.eq_ignore_ascii_case("GET")
         || request.body.is_some()
         || request.auth().is_some()
