@@ -26,3 +26,12 @@ async fn offline_audio_suspends_at_quantum_boundaries_and_continues_the_same_ren
     )
     .await;
 }
+
+#[tokio::test]
+async fn offline_audio_chunks_preserve_filter_history_and_timeline() {
+    assert_audio_render_fixture(
+        "https://offline-chunks.test/",
+        include_str!("offline_audio_chunks.js"),
+    )
+    .await;
+}

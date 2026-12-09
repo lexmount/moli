@@ -5,7 +5,7 @@ use moli_webapi::web_audio::offline_context_options::{
     RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
 };
 mod rendering;
-pub(super) use rendering::{resume, start_rendering, suspend};
+pub(super) use rendering::{close, resume, start_rendering, suspend};
 
 const RENDER_QUANTUM_SIZE: &str = "__moliAudioRenderQuantumSize";
 const DEFAULT_QUANTUM: u32 = 128;
@@ -25,7 +25,7 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     if !format::validate(
         scope,
         options.number_of_channels,
-        options.length,
+        options.length.unwrap_or(1),
         options.sample_rate,
     ) {
         return;
@@ -68,7 +68,10 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
         processors.into(),
     );
     set_web_audio_number_slot(scope, context, RENDER_QUANTUM_SIZE, f64::from(quantum));
-    let length = f64::from(options.length);
+    let length: v8::Local<v8::Value> = match options.length {
+        Some(length) => v8::Integer::new_from_unsigned(scope, length).into(),
+        None => v8::null(scope).into(),
+    };
     let sample_rate = f64::from(options.sample_rate);
     OfflineAudioContextObjectDeclaration::new(
         length,
