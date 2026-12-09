@@ -99,3 +99,26 @@ pub fn construct_native_navigation_error_event<'s>(
         SubclassInit::Error(init),
     )
 }
+
+pub fn construct_worklet_processor_error_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    message: &str,
+    filename: String,
+    lineno: u32,
+    colno: u32,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let init = ErrorEventInit {
+        base: EventInit::default(),
+        message: webidl::DomString16(message.encode_utf16().collect()),
+        filename,
+        lineno,
+        colno,
+        error: Some(v8::null(scope).into()),
+    };
+    construct_trusted_subclass(
+        scope,
+        EventSubclassKind::ErrorEvent,
+        "processorerror",
+        SubclassInit::Error(init),
+    )
+}
