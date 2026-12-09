@@ -254,7 +254,7 @@ async fn tls_certificate_exception_pins_wss_peer() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move {
-        let acceptor = TlsAcceptor::from(tls_config());
+        let acceptor = TlsAcceptor::from(tls_config(&[b"http/1.1"]));
         let mut probe = acceptor.accept(listener.accept().await?.0).await?;
         let mut data = [0; 1];
         assert!(!matches!(probe.read(&mut data).await, Ok(1)));
@@ -264,7 +264,7 @@ async fn tls_certificate_exception_pins_wss_peer() -> Result<()> {
         let socket = tokio_tungstenite::accept_async(stream).await?;
         drop(socket);
 
-        let rotated = TlsAcceptor::from(tls_config());
+        let rotated = TlsAcceptor::from(tls_config(&[b"http/1.1"]));
         let mut stream = rotated.accept(listener.accept().await?.0).await?;
         assert!(!matches!(stream.read(&mut data).await, Ok(1)));
         Ok::<_, anyhow::Error>(())

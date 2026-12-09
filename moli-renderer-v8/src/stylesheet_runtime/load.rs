@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::frame_owner_model::{
-    DocumentLinkEventOwner, FrameDocumentTaskOwner, DocumentStyleLoadEventBinding,
+    DocumentLinkEventOwner, DocumentStyleLoadEventBinding, FrameDocumentTaskOwner,
 };
 use crate::module_runtime::{NativeModulepreloadFetchStart, NativeModulepreloadLinkClient};
 use crate::style_engine::OwnerStyleSheetSource;

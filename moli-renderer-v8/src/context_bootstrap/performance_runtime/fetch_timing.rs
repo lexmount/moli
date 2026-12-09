@@ -326,7 +326,7 @@ impl FetchResourceTiming {
                 head.final_url.scheme() == "https",
                 head.redirect_chain
                     .iter()
-                    .any(|hop| hop.source != moli_fetch::RedirectSource::Internal),
+                    .any(|hop| !hop.source.is_internal()),
                 head.cache_state,
             );
         }

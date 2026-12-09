@@ -234,7 +234,6 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
     ) -> moli_stylesheet_blocking::PreparedStylesheetFetch {
         let options = self.prepare_stylesheet_fetch_options(options);
         let request_origin = self.loader.fetch_context().request_origin();
-        let web_security_disabled = self.loader.request_client().web_security_disabled();
         let request = stylesheet_readiness_request(
             &document_url,
             &request_origin,

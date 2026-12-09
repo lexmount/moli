@@ -161,7 +161,8 @@ impl PageScriptHost {
                 runtime.request_main_parser_continuation_if_active();
             }
         } else {
-            if let Some((child, _)) = self.frame_owner_store
+            if let Some((child, _)) = self
+                .frame_owner_store
                 .current_child_document_task_target(owner.document_owner())
                 && let Some(document) = self.child_browsing_context_document_handle(child)
                 && let Some(top_document) = self.top_level_document_for_document(document)
@@ -189,11 +190,13 @@ impl PageScriptHost {
         if current != owner {
             return;
         }
-        if let Some(target) = self
-            .current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Child(child))
-        {
+        if let Some(target) = self.current_window_document_task_target_for_dispatch_scope(
+            OwnerDispatchScope::Child(child),
+        ) {
             for violation in &violations {
-                self.queue_content_security_policy_violation_event_task(target, None, violation, true);
+                self.queue_content_security_policy_violation_event_task(
+                    target, None, violation, true,
+                );
             }
         }
     }
@@ -211,8 +214,12 @@ impl PageScriptHost {
             .map(|(child_handle, _)| child_handle);
         let execution_owner = WindowExecutionContextOwner::Frame(owner.local_window_id);
         let context = if let Some(child_handle) = child_handle {
-            self.window_execution_context(scope, execution_owner, OwnerDispatchScope::Child(child_handle))
-                .map(|(_, context)| context)
+            self.window_execution_context(
+                scope,
+                execution_owner,
+                OwnerDispatchScope::Child(child_handle),
+            )
+            .map(|(_, context)| context)
         } else {
             self.frame_owner_store
                 .resource_timing_realm_for_document_task_owner(owner)
