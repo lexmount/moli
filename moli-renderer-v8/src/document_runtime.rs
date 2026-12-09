@@ -396,6 +396,7 @@ pub(crate) struct ConnectedStyleImportRoot {
     /// Original resource URL; the live stylesheet retains the final parser base.
     /// Inline roots have no resource identity to exclude from their imports.
     pub(crate) root_resource_url: Option<Url>,
+    pending_rules: Vec<crate::stylesheet_blocking::StylesheetImportRuleId>,
 }
 
 impl ConnectedStyleImportRoot {
@@ -410,7 +411,18 @@ impl ConnectedStyleImportRoot {
             contents_revision: stylesheet.contents_revision(),
             import_generation: stylesheet.import_generation(),
             root_resource_url,
+            pending_rules: Vec::new(),
         }
+    }
+
+    fn inline(
+        owner: DomHandle,
+        stylesheet: &crate::live_stylesheet::LiveStylesheetRef,
+        rules: &[crate::stylesheet_blocking::StylesheetImportRule],
+    ) -> Self {
+        let mut root = Self::new(owner, stylesheet, None);
+        root.pending_rules = rules.iter().map(|rule| rule.id).collect();
+        root
     }
 
     pub(crate) fn matches_import_graph(

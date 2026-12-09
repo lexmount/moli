@@ -817,6 +817,15 @@ fn parse_live_stylesheet(
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct StylesheetImportEdgeId(u64);
 
+impl StylesheetImportEdgeId {
+    fn in_stylesheet(
+        self,
+        stylesheet: StylesheetId,
+    ) -> crate::stylesheet_blocking::StylesheetImportRuleId {
+        crate::stylesheet_blocking::StylesheetImportRuleId::new(stylesheet.get(), self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LiveStylesheetImportState {
     Pending,

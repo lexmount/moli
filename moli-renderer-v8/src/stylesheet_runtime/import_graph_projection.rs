@@ -5,6 +5,7 @@
 //! it into the inputs consumed by the live CSSOM installer.
 
 use super::*;
+use crate::stylesheet_blocking::{StylesheetImportRequestGroup, StylesheetImportRuleId};
 
 pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
     stylesheet_fetcher: crate::stylesheet_blocking::RendererStylesheetFetcher,
@@ -20,9 +21,12 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
         super::import_graph::fetch_stylesheet_import_graph(
             stylesheet_fetcher,
             document_url,
-            urls,
+            vec![StylesheetImportRequestGroup {
+                rule: None,
+                urls,
+                requests: None,
+            }],
             linked_root,
-            None,
         )
         .await,
     );
@@ -57,30 +61,38 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
 
 pub(crate) fn live_stylesheet_import_responses(
     graph: &crate::stylesheet_blocking::StylesheetImportGraphFetchResult,
-) -> Vec<crate::live_stylesheet::LiveStylesheetImportResponse> {
+) -> Vec<(
+    Option<StylesheetImportRuleId>,
+    Vec<crate::live_stylesheet::LiveStylesheetImportResponse>,
+)> {
     graph
-        .network_results()
-        .iter()
-        .map(|result| {
-            let terminal = result.terminal();
-            let ready_response = terminal.ready_response();
-            crate::live_stylesheet::LiveStylesheetImportResponse {
-                request_url: result.request_url().clone(),
-                response_url: match terminal.physical() {
-                    crate::stylesheet_blocking::StylesheetPhysicalOutcome::Response(response) => {
-                        response.final_url.clone()
+        .response_groups()
+        .map(|(rule, responses)| {
+            let responses = responses
+                .iter()
+                .map(|result| {
+                    let terminal = result.terminal();
+                    let ready_response = terminal.ready_response();
+                    crate::live_stylesheet::LiveStylesheetImportResponse {
+                        request_url: result.request_url().clone(),
+                        response_url: match terminal.physical() {
+                            crate::stylesheet_blocking::StylesheetPhysicalOutcome::Response(
+                                response,
+                            ) => response.final_url.clone(),
+                            crate::stylesheet_blocking::StylesheetPhysicalOutcome::NetworkError(
+                                _,
+                            ) => result.request_url().clone(),
+                        },
+                        css_text: ready_response
+                            .map(|response| response.body_text().to_owned())
+                            .unwrap_or_default(),
+                        parsed_stylesheet: result.parsed_stylesheet().cloned(),
+                        successful: ready_response.is_some(),
+                        origin_clean: terminal.origin_clean().unwrap_or(false),
                     }
-                    crate::stylesheet_blocking::StylesheetPhysicalOutcome::NetworkError(_) => {
-                        result.request_url().clone()
-                    }
-                },
-                css_text: ready_response
-                    .map(|response| response.body_text().to_owned())
-                    .unwrap_or_default(),
-                parsed_stylesheet: result.parsed_stylesheet().cloned(),
-                successful: ready_response.is_some(),
-                origin_clean: terminal.origin_clean().unwrap_or(false),
-            }
+                })
+                .collect();
+            (rule, responses)
         })
         .collect()
 }

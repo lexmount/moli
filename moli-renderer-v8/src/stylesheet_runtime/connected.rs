@@ -1396,42 +1396,11 @@ impl DocumentRuntime {
         if let Some(source) = inline_source
             && source.owner() == handle
         {
-            let urls = if host_ptr.is_null() {
-                source.import_urls().to_vec()
-            } else {
-                unsafe { &*host_ptr }
-                    .owner_live_stylesheet(handle)
-                    .map(|stylesheet| pending_style_import_urls(&stylesheet))
-                    .unwrap_or_else(|| source.import_urls().to_vec())
-            };
-            if !urls.is_empty() {
-                self.prime_connected_style_import_loads(
-                    InlineStyleImportSource::new(source),
-                    urls,
-                    load_event_binding,
-                    host_ptr,
-                );
-                return result;
-            }
-            let source = InlineStyleImportSource::new(source);
-            let roots = self.connected_style_import_roots(&source, host_ptr);
-            let operation = ConnectedLoadOperation::new_with_load_event_binding(
-                handle,
-                element_kind,
-                ConnectedLoadParameters::StyleImports { source, roots },
-                None,
+            self.prime_connected_style_import_loads(
+                InlineStyleImportSource::new(source),
                 load_event_binding,
+                host_ptr,
             );
-            self.stylesheet_lifecycle
-                .owner_states
-                .install_pending_operation(Arc::clone(&operation));
-            let _ = self
-                .stylesheet_lifecycle
-                .owner_states
-                .accept_completion(&operation, 0, true);
-            self.push_ready_connected_style_load(ReadyConnectedStyleLoad::for_operation(
-                operation, true,
-            ));
             return result;
         }
         self.stylesheet_lifecycle
@@ -1460,12 +1429,22 @@ impl DocumentRuntime {
     fn prime_connected_style_import_loads(
         &mut self,
         source: InlineStyleImportSource,
-        urls: Vec<Url>,
         load_event_binding: Option<DocumentStyleLoadEventBinding>,
         host_ptr: *mut PageScriptHost,
     ) {
         let handle = source.owner();
-        let roots = self.connected_style_import_roots(&source, host_ptr);
+        let stylesheet = (!host_ptr.is_null())
+            .then(|| unsafe { &*host_ptr }.owner_live_stylesheet(handle))
+            .flatten();
+        let (roots, urls) = stylesheet.map_or_else(
+            || (Vec::new(), source.source().import_urls().to_vec()),
+            |stylesheet| {
+                let rules = stylesheet.pending_import_requests_in_graph();
+                let root = ConnectedStyleImportRoot::inline(handle, &stylesheet, &rules);
+                (vec![root], rules.into_iter().map(|rule| rule.url).collect())
+            },
+        );
+        let had_pending_imports = !urls.is_empty();
         let check_csp = !host_ptr.is_null()
             && matches!(
                 unsafe { &*host_ptr }.owner_dispatch_scope_for_node(handle),
@@ -1473,10 +1452,10 @@ impl DocumentRuntime {
             );
         let urls = match super::import_graph::stylesheet_import_readiness(check_csp, urls) {
             ConnectedStyleImportReadiness::Ready(mut successful) => {
-                if !host_ptr.is_null() {
+                if had_pending_imports && !host_ptr.is_null() {
                     for root in &roots {
                         if let Some(graph_successful) = unsafe { &mut *host_ptr }
-                            .install_and_refresh_live_stylesheet_import_graph(root.clone(), &[])
+                            .install_and_refresh_live_stylesheet_import_graph(root.clone(), [])
                         {
                             successful &= graph_successful;
                         }
@@ -1538,22 +1517,6 @@ impl DocumentRuntime {
             .install_pending_operation(Arc::clone(&operation));
     }
 
-    fn connected_style_import_roots(
-        &self,
-        source: &InlineStyleImportSource,
-        host_ptr: *mut PageScriptHost,
-    ) -> Vec<ConnectedStyleImportRoot> {
-        if host_ptr.is_null() {
-            return Vec::new();
-        }
-        let owner = source.owner();
-        unsafe { &*host_ptr }
-            .owner_live_stylesheet(owner)
-            .map(|stylesheet| ConnectedStyleImportRoot::new(owner, &stylesheet, None))
-            .into_iter()
-            .collect()
-    }
-
     fn prime_live_stylesheet_import_loads(
         &mut self,
         owner: DomHandle,
@@ -1581,7 +1544,7 @@ impl DocumentRuntime {
         ) {
             ConnectedStyleImportReadiness::Ready(_) => {
                 let _ = unsafe { &mut *host_ptr }
-                    .install_and_refresh_live_stylesheet_import_graph(root, &[]);
+                    .install_and_refresh_live_stylesheet_import_graph(root, []);
                 return;
             }
             ConnectedStyleImportReadiness::Pending(urls) => urls,
@@ -1744,10 +1707,13 @@ impl DocumentRuntime {
         };
 
         let fetcher = self.stylesheet_fetcher_for_owner(owner, host_ptr);
+        let rules = stylesheet.pending_import_requests_in_graph();
+        let next_root = ConnectedStyleImportRoot::inline(owner, stylesheet, &rules);
         if !self.stylesheet_lifecycle.fetches.rebind_style_imports(
             &fetcher,
             blocker,
-            pending_style_import_urls(stylesheet),
+            &root.pending_rules,
+            rules,
         ) {
             return false;
         }
@@ -1759,7 +1725,7 @@ impl DocumentRuntime {
             operation.element_kind(),
             ConnectedLoadParameters::StyleImports {
                 source: source.clone(),
-                roots: vec![ConnectedStyleImportRoot::new(owner, stylesheet, None)],
+                roots: vec![next_root],
             },
             Some(blocker.clone()),
             operation.load_event_binding(),

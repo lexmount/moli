@@ -17,8 +17,8 @@ pub(crate) use moli_stylesheet_blocking::{
     StylesheetBlockingOperation, StylesheetBlockingReadView, StylesheetBlockingState,
     StylesheetBlockingStatus, StylesheetCompletion, StylesheetElementRead, StylesheetFetch,
     StylesheetFetchIdentity, StylesheetFetchOptions, StylesheetFetchTerminal, StylesheetFetcher,
-    StylesheetImportGraphFetchResult, StylesheetImportNetworkResult, StylesheetImportRequests,
-    StylesheetPhysicalOutcome, StylesheetResourceKey,
+    StylesheetImportGraphFetchResult, StylesheetImportNetworkResult, StylesheetImportRequestGroup,
+    StylesheetImportRule, StylesheetImportRuleId, StylesheetPhysicalOutcome, StylesheetResourceKey,
     collect_document_owned_blocking_stylesheet_discovery_inputs_before_in_view,
     collect_document_owned_blocking_stylesheets,
     collect_document_owned_blocking_stylesheets_before_in_view, connected_preload_like_link_url,
@@ -223,8 +223,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
     fn fetch_stylesheet_import_graph(
         &self,
         document_url: Url,
-        urls: Vec<Url>,
-        requests: StylesheetImportRequests,
+        groups: Vec<StylesheetImportRequestGroup>,
     ) -> Pin<
         Box<
             dyn Future<Output = moli_stylesheet_blocking::StylesheetImportGraphFetchResult>
@@ -236,8 +235,7 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
             crate::document_runtime::fetch_complete_stylesheet_import_graph(
                 self.clone(),
                 document_url,
-                urls,
-                requests,
+                groups,
             ),
         )
     }

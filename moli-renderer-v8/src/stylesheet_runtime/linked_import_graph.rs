@@ -359,7 +359,7 @@ impl DocumentRuntime {
                 if !host_ptr.is_null() {
                     for root in &roots {
                         let _ = unsafe { &mut *host_ptr }
-                            .install_and_refresh_live_stylesheet_import_graph(root.clone(), &[]);
+                            .install_and_refresh_live_stylesheet_import_graph(root.clone(), []);
                     }
                 }
                 self.note_stylesheet_import_graph_completion(

@@ -315,16 +315,21 @@ impl PageScriptHost {
             .imported_stylesheet_for_rule_wrapper(id, expected_stylesheet_id)
     }
 
-    pub(crate) fn install_and_refresh_live_stylesheet_import_graph(
+    pub(crate) fn install_and_refresh_live_stylesheet_import_graph<'response>(
         &mut self,
         root: crate::document_runtime::ConnectedStyleImportRoot,
-        responses: &[crate::live_stylesheet::LiveStylesheetImportResponse],
+        response_groups: impl IntoIterator<
+            Item = (
+                Option<crate::stylesheet_blocking::StylesheetImportRuleId>,
+                &'response [crate::live_stylesheet::LiveStylesheetImportResponse],
+            ),
+        >,
     ) -> Option<bool> {
         let successful = self.live_stylesheets.install_import_graph(
             root.stylesheet_id,
             root.contents_revision,
             root.import_generation,
-            responses,
+            response_groups,
             root.root_resource_url.as_ref(),
         )?;
         // Some(false) still installs the valid branches of a partial graph.
