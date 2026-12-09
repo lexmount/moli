@@ -21,7 +21,7 @@ pub(super) async fn run_cdp_frontend_socket(
         return false;
     };
     let (socket_tx, mut socket_rx) = socket.split();
-    let (sink, mut writer_finished_rx) = spawn_socket_sink(socket_tx);
+    let (sink, mut writer_finished_rx) = spawn_socket_sink(socket_tx, control.clone());
     let socket_sink = sink.clone();
     let frontend_id = match &kind {
         CdpFrontendSocketKind::Browser => endpoint.attach_browser(sink).await,
@@ -69,7 +69,12 @@ pub(super) async fn run_cdp_frontend_socket(
     };
     detach_guard.detach();
     match exit {
-        CdpSocketExit::WriterFinished => wait_for_peer_close(&mut socket_rx).await,
+        CdpSocketExit::WriterFinished => {
+            tokio::select! {
+                _ = control.shutdown_requested() => {}
+                _ = wait_for_peer_close(&mut socket_rx) => {}
+            }
+        }
         CdpSocketExit::PeerClose => {
             socket_sink.peer_close_received();
             let _ = writer_finished_rx.await;
