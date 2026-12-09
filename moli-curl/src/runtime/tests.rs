@@ -34,7 +34,26 @@ fn assert_listener_stays_idle(listener: &TcpListener) {
 }
 
 #[test]
-fn submitted_identity_reaches_the_matching_runtime_completion() {
+fn paused_http_write_resumes_on_the_matching_runtime_transfer() {
+    #[derive(Default)]
+    struct PauseOnce {
+        paused_once: bool,
+        ready_to_resume: bool,
+        body: Vec<u8>,
+    }
+
+    impl Handler for PauseOnce {
+        fn write(&mut self, data: &[u8]) -> Result<usize, curl::easy::WriteError> {
+            if !self.paused_once {
+                self.paused_once = true;
+                self.ready_to_resume = true;
+                return Err(curl::easy::WriteError::Pause);
+            }
+            self.body.extend_from_slice(data);
+            Ok(data.len())
+        }
+    }
+
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .expect("test HTTP listener should bind to a local port");
     let address = listener
@@ -56,18 +75,20 @@ fn submitted_identity_reaches_the_matching_runtime_completion() {
             .expect("test HTTP response should be writable");
     });
 
-    let (runtime, completion_rx) = CurlMultiRuntime::new(CurlMultiRuntimeConfig {
-        poll_interval: Duration::from_millis(5),
-        ..CurlMultiRuntimeConfig::default()
-    })
+    let (runtime, completion_rx) = CurlMultiRuntime::new_with_write_resume(
+        CurlMultiRuntimeConfig {
+            poll_interval: Duration::from_millis(5),
+            ..CurlMultiRuntimeConfig::default()
+        },
+        Some(|handler: &mut PauseOnce| std::mem::take(&mut handler.ready_to_resume)),
+    )
     .expect("test curl runtime should start");
-    let mut easy = Easy2::new(TestHandler);
+    let mut easy = Easy2::new(PauseOnce::default());
     easy.url(&format!("http://{address}/identity"))
         .expect("test curl URL should be valid");
     let transfer_id = runtime
         .http_sender()
         .submit(CurlMultiJob {
-            resume_write: None,
             easy,
             context: "matching-context".to_owned(),
             origin: None,
@@ -83,7 +104,11 @@ fn submitted_identity_reaches_the_matching_runtime_completion() {
         .expect("test curl transfer should reach terminal completion");
     assert_eq!(completion.transfer_id, transfer_id);
     assert_eq!(completion.context, "matching-context");
-    assert!(completion.easy.is_some());
+    let handler = completion
+        .easy
+        .expect("completion should return the easy handle");
+    assert!(handler.get_ref().paused_once);
+    assert_eq!(handler.get_ref().body, b"ok");
     completion
         .result
         .expect("test curl transfer should complete successfully");
@@ -113,7 +138,6 @@ fn shared_proxy_dns_failure_never_starts_the_http_transfer() {
     runtime
         .http_sender()
         .submit(CurlMultiJob {
-            resume_write: None,
             easy,
             context: (),
             origin: None,
@@ -153,7 +177,6 @@ fn http_sender_does_not_keep_owner_alive_and_returns_rejected_job() {
         easy.url("http://127.0.0.1:1/must-not-connect").unwrap();
         let error = sender
             .submit(CurlMultiJob {
-                resume_write: None,
                 easy,
                 context: vec![7; 1024],
                 origin: None,

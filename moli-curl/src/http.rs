@@ -34,8 +34,6 @@ pub struct CurlOriginKey {
 /// A configured curl transfer plus scheduler metadata.
 pub struct CurlMultiJob<H: Handler, C> {
     pub easy: Easy2<H>,
-    /// Returns true if this transfer paused a write and can now retry it.
-    pub resume_write: Option<fn(&mut H) -> bool>,
     pub context: C,
     pub origin: Option<CurlOriginKey>,
     /// Absolute deadline for the whole scheduler-owned transfer attempt.

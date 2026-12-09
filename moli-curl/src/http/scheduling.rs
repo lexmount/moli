@@ -13,7 +13,6 @@ use super::{CurlMultiJob, CurlOriginKey, CurlTransferId};
 
 pub(super) struct CurlActiveTransfer<H: Handler, C> {
     pub(super) handle: Easy2Handle<H>,
-    pub(super) resume_write: Option<fn(&mut H) -> bool>,
     pub(super) context: C,
     pub(super) origin: Option<CurlOriginKey>,
     pub(super) priority: u8,
@@ -150,7 +149,6 @@ mod tests {
         origin: Option<CurlOriginKey>,
     ) -> CurlMultiJob<TestHandler, String> {
         CurlMultiJob {
-            resume_write: None,
             easy: Easy2::new(TestHandler),
             context: label.to_owned(),
             origin,
@@ -296,7 +294,6 @@ mod tests {
         let other_origin = test_origin("other.test");
         let multi = Multi::new();
         let active = CurlActiveTransfer {
-            resume_write: None,
             handle: multi
                 .add2(Easy2::new(TestHandler))
                 .expect("test handle should add to multi"),

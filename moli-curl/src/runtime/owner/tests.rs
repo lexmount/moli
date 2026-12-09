@@ -32,7 +32,6 @@ fn request(
     easy.url(&format!("http://{address}{path}")).unwrap();
     easy.proxy("").unwrap();
     CurlMultiJob {
-        resume_write: None,
         easy,
         context: path,
         origin: Some(CurlOriginKey {
@@ -110,7 +109,7 @@ fn completion_starts_queued_job(per_origin: bool) {
         closed: false,
         poll_interval: config.poll_interval,
         diagnostics: Diagnostics::from_env(),
-        http: HttpRegistry::new(config, completion_tx),
+        http: HttpRegistry::new(config, completion_tx, None),
         websockets: WebSocketRegistry::new(websocket_rx),
         multi,
     };

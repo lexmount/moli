@@ -47,6 +47,14 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlMultiRuntime<H, C> {
     pub fn new(
         config: CurlMultiRuntimeConfig,
     ) -> Result<(Self, Receiver<CurlMultiCompletion<H, C>>)> {
+        Self::new_with_write_resume(config, None)
+    }
+
+    /// The callback returns true when a paused HTTP response write can resume.
+    pub fn new_with_write_resume(
+        config: CurlMultiRuntimeConfig,
+        resume_write: Option<fn(&mut H) -> bool>,
+    ) -> Result<(Self, Receiver<CurlMultiCompletion<H, C>>)> {
         config.validate()?;
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
@@ -64,6 +72,7 @@ impl<H: Handler + Send + 'static, C: Send + 'static> CurlMultiRuntime<H, C> {
             .spawn(move || {
                 CurlRuntimeOwner::run(
                     config,
+                    resume_write,
                     command_rx,
                     completion_tx,
                     waker_tx,

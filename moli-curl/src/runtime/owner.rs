@@ -54,6 +54,7 @@ impl<H: Handler, C> CurlRuntimeOwner<H, C> {
     /// Construct all native state on its owner thread, including the shared pool.
     pub(super) fn run(
         config: CurlMultiRuntimeConfig,
+        resume_write: Option<fn(&mut H) -> bool>,
         command_rx: Receiver<CurlRuntimeCommand<H, C>>,
         completion_tx: Sender<CurlMultiCompletion<H, C>>,
         waker_tx: Sender<MultiWaker>,
@@ -71,7 +72,7 @@ impl<H: Handler, C> CurlRuntimeOwner<H, C> {
             closed: false,
             poll_interval: config.poll_interval,
             diagnostics: Diagnostics::from_env(),
-            http: HttpRegistry::new(config, completion_tx),
+            http: HttpRegistry::new(config, completion_tx, resume_write),
             websockets: WebSocketRegistry::new(websocket_rx),
             multi,
         };

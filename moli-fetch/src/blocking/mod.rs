@@ -618,25 +618,17 @@ pub(crate) fn configure_easy<H: Handler>(
     easy.url(request_url.as_str())
         .with_context(|| anyhow!("failed to set curl request url to {}", request_url))?;
 
-    let sends_body = match request.method.as_str() {
-        "GET" => {
-            easy.get(true).context("failed to configure GET request")?;
-            false
-        }
-        "HEAD" => {
-            easy.nobody(true)
-                .context("failed to configure HEAD request")?;
-            false
-        }
-        "POST" => true,
-        method => {
-            easy.custom_request(method)
-                .with_context(|| anyhow!("failed to configure {method} request"))?;
-            // Fetch requires Content-Length: 0 for a bodyless PUT, just as for POST.
-            request.body.is_some() || method == "PUT"
-        }
-    };
-    if sends_body {
+    match request.method.as_str() {
+        "GET" => easy.get(true).context("failed to configure GET request")?,
+        "HEAD" => easy
+            .nobody(true)
+            .context("failed to configure HEAD request")?,
+        "POST" => {}
+        method => easy
+            .custom_request(method)
+            .with_context(|| anyhow!("failed to configure {method} request"))?,
+    }
+    if request_sends_body(request) {
         // With a size and no curl-owned POSTFIELDS buffer, libcurl reads
         // directly from the shared request snapshot and can rewind it on retry.
         easy.post(true)
@@ -644,8 +636,6 @@ pub(crate) fn configure_easy<H: Handler>(
         easy.post_field_size(request.body.as_ref().map_or(0, |body| body.len() as u64))
             .context("failed to set request body length")?;
     }
-    easy.get_mut()
-        .set_upload_body(request.body.clone().filter(|_| sends_body));
 
     match proxy_route {
         HttpProxyRoute::Direct => easy
@@ -760,6 +750,15 @@ pub(crate) fn configure_easy<H: Handler>(
     easy.http_headers(headers)
         .context("failed to attach curl request headers")?;
     Ok(outgoing_headers.to_byte_strings())
+}
+
+pub(crate) fn request_sends_body(request: &Request) -> bool {
+    match request.method.as_str() {
+        "GET" | "HEAD" => false,
+        // Fetch sends Content-Length: 0 for a bodyless POST or PUT.
+        "POST" | "PUT" => true,
+        _ => request.body.is_some(),
+    }
 }
 
 fn append_curl_request_header(headers: &mut List, name: &str, value: &[u8]) -> Result<()> {
