@@ -315,6 +315,45 @@ fn form_named_lookup_live_lists_preserve_their_control_or_image_source() {
 }
 
 #[test]
+fn form_named_lookup_uses_parser_form_owner_for_images() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-lookup-parser-images.test/",
+        r#"<!doctype html>
+<table id="table"><form id="parsed"><tr><td>
+  <img name="photos"><img name="photos">
+</table></form>
+<form id="outer"></form>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parsed = document.getElementById('parsed');
+  const outer = document.getElementById('outer');
+  const table = document.getElementById('table');
+  const [first, second] = table.querySelectorAll('img');
+  if (parsed.contains(first) || parsed.elements.length !== 0 || !('photos' in parsed))
+    throw Error('parser-associated images must be named properties outside form.elements');
+  const images = Object.getOwnPropertyDescriptor(parsed, 'photos').value;
+  if (images.length !== 2 || images[0] !== first || images[1] !== second)
+    throw Error('image descriptor must follow the parser form owner and tree order');
+  outer.append(table);
+  if (outer.photos !== undefined || images.length !== 2)
+    throw Error('moving the table must preserve the parser association');
+  parsed.remove();
+  if ('photos' in parsed || images.length !== 0)
+    throw Error('removing the parser form must invalidate its live named items');
+  if (outer.photos.length !== 2 || outer.photos[0] !== first || outer.photos[1] !== second)
+    throw Error('the nearest ancestor form must acquire the images');
+  return 'ok';
+})()
+"#,
+        )
+        .expect("named lookup must follow the form owner of parser-associated images");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_named_lookup_misses_do_not_enumerate_or_traverse_controls() {
     let mut vm = new_parsed_test_vm(
         "https://form-lookup-work.test/",
