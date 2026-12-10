@@ -496,6 +496,10 @@ pub fn render_offline<'s>(
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
             }
+            dsp::Observation::StereoPan(value) => {
+                let pan = param_nodes::stereo_pan_parameter(scope, node);
+                stage_parameters(scope, &mut observations, [pan], [value]);
+            }
             dsp::Observation::Compressor {
                 reduction,
                 parameters: values,
@@ -562,6 +566,12 @@ fn processor<'s>(
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
         return dsp::Processor::Compressor(Box::new(compressor::render_compressor(
             scope, node, rate,
+        )));
+    }
+    if web_api_interfaces::StereoPannerNode::is_instance(scope, node) {
+        let parameter = param_nodes::stereo_pan_parameter(scope, node);
+        return dsp::Processor::StereoPanner(Box::new(audio_param::render_value(
+            scope, parameter, rate,
         )));
     }
     if get_private_value(scope, node, analyser::FFT_SIZE).is_some() {

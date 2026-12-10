@@ -27,6 +27,7 @@ pub enum Processor {
     Compressor(Box<Compressor>),
     Iir(Box<super::IirFilter>),
     Analyser,
+    StereoPanner(Box<super::Param>),
     Destination,
     Unsupported { generates_signal: bool },
 }
@@ -41,6 +42,7 @@ pub enum Observation {
     Waveform(Vec<f32>),
     Gain(f32),
     OscillatorParameters([f32; 2]),
+    StereoPan(f32),
     Compressor {
         reduction: f64,
         parameters: [f32; 5],
@@ -185,6 +187,12 @@ pub fn render(
                     history[id][first - history_start..end - history_start]
                         .copy_from_slice(&mono[0][first - start..block_length]);
                 }
+                Processor::StereoPanner(pan) => {
+                    if quantum_offset == 0 {
+                        pan.begin_quantum(start);
+                    }
+                    apply_stereo_pan(pan, start, end, input_width, buffer);
+                }
                 Processor::Destination if start < frames.output => {
                     let output_end = end.min(frames.output);
                     for (output, samples) in channels.iter_mut().zip(buffer) {
@@ -217,6 +225,9 @@ pub fn render(
                 id,
                 Observation::OscillatorParameters(oscillator.parameter_values()),
             )),
+            Processor::StereoPanner(pan) if active[id] => {
+                Some((id, Observation::StereoPan(pan.current_value())))
+            }
             Processor::Compressor(compressor) if active[id] => Some((
                 id,
                 Observation::Compressor {
@@ -273,8 +284,11 @@ fn prepare(
                 ChannelMode::Explicit => node.channels.count,
             },
         };
-        // The compressor has a stereo output even when its input is mono.
-        let output = if matches!(node.processor, Processor::Compressor(_)) {
+        // These processors have stereo output even when their input is mono.
+        let output = if matches!(
+            node.processor,
+            Processor::Compressor(_) | Processor::StereoPanner(_)
+        ) {
             2
         } else {
             input
@@ -292,6 +306,9 @@ fn prepare(
             continue;
         }
         storage_samples = storage_samples.saturating_add(output * BLOCK);
+        if matches!(node.processor, Processor::StereoPanner(_)) {
+            work_per_frame = work_per_frame.saturating_add(3 * output);
+        }
         let retained = match &node.processor {
             Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
@@ -456,6 +473,53 @@ fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
     for &(input, output, gain) in routes {
         add(&source[input], &mut target[output], frames, gain);
     }
+}
+
+fn apply_stereo_pan(
+    pan: &mut super::Param,
+    start: usize,
+    end: usize,
+    input_width: usize,
+    output: &mut [Block],
+) {
+    let [left, right] = output else {
+        unreachable!("StereoPanner has two output channels");
+    };
+    let mut frame = start;
+    while frame < end {
+        let value = f64::from(pan.at(frame));
+        let span_end = end.min(pan.next_change().unwrap_or(end));
+        let range = frame - start..span_end - start;
+        let samples = left[range.clone()].iter_mut().zip(&mut right[range]);
+        if input_width == 1 {
+            let (left_gain, right_gain) = pan_gains((value + 1.0) / 2.0);
+            for (left, right) in samples {
+                *right = *left * right_gain;
+                *left *= left_gain;
+            }
+        } else if value < 0.0 {
+            let (left_gain, right_gain) = pan_gains(value + 1.0);
+            for (left, right) in samples {
+                *left += *right * left_gain;
+                *right *= right_gain;
+            }
+        } else if value > 0.0 {
+            let (left_gain, right_gain) = pan_gains(value);
+            for (left, right) in samples {
+                *right += *left * right_gain;
+                *left *= left_gain;
+            }
+        }
+        frame = span_end;
+    }
+}
+
+fn pan_gains(position: f64) -> (f32, f32) {
+    if position == 1.0 {
+        return (0.0, 1.0);
+    }
+    let (right, left) = (position * std::f64::consts::FRAC_PI_2).sin_cos();
+    (left as f32, right as f32)
 }
 
 fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
