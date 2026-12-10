@@ -46,6 +46,28 @@ impl FilterArea {
     pub fn origin(self) -> Vec2 {
         self.bounds.origin().to_vec2()
     }
+
+    fn byte_rows(self, output: Self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let stride = self.layout.width as usize * 4;
+        let x = (output.bounds.x0 - self.bounds.x0) as usize * 4;
+        let y = (output.bounds.y0 - self.bounds.y0) as usize;
+        let width = output.layout.width as usize * 4;
+        (y..y + output.layout.height as usize).map(move |row| {
+            let start = row * stride + x;
+            start..start + width
+        })
+    }
+
+    pub(super) fn compact_pixels(self, rgba: &mut Vec<u8>, output: Self) {
+        if self.bounds == output.bounds {
+            return;
+        }
+        let row_bytes = output.layout.width as usize * 4;
+        for (row, source) in self.byte_rows(output).enumerate() {
+            rgba.copy_within(source, row * row_bytes);
+        }
+        rgba.truncate(output.layout.byte_len);
+    }
 }
 
 struct FilterStage {
@@ -371,17 +393,9 @@ fn crop(rgba: Vec<u8>, area: FilterArea, output: FilterArea) -> Vec<u8> {
     if area.bounds == output.bounds {
         return rgba;
     }
-    let stride = area.layout.width as usize * 4;
-    let x = (output.bounds.x0 - area.bounds.x0) as usize * 4;
-    let y = (output.bounds.y0 - area.bounds.y0) as usize;
-    let width = output.layout.width as usize * 4;
     let mut cropped = Vec::with_capacity(output.layout.byte_len);
-    for row in rgba
-        .chunks_exact(stride)
-        .skip(y)
-        .take(output.layout.height as usize)
-    {
-        cropped.extend_from_slice(&row[x..x + width]);
+    for row in area.byte_rows(output) {
+        cropped.extend_from_slice(&rgba[row]);
     }
     cropped
 }

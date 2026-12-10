@@ -1040,6 +1040,148 @@ fn color_filter_layers_are_executed_by_the_one_shot_rgba_fallback() {
 }
 
 #[test]
+fn narrow_color_filter_source_matches_full_surface_with_fractional_transforms() {
+    let local_transform = PaintTransform2D::new(
+        (Affine::translate((123.375, 47.8125)) * Affine::rotate(0.13)).as_coeffs(),
+    );
+    for scale in [1.0, 1.25, 1.333_333_4, 1.5, 2.0] {
+        let mut snapshot = snapshot(280, 190, scale);
+        let font = snapshot.intern_font(&peniko::FontData::new(
+            Blob::from(
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../moli-layout/tests/fixtures/moli-ahem.ttf"
+                ))
+                .to_vec(),
+            ),
+            0,
+        ));
+        let scope = PaintRect::new(0.0, 0.0, 280.0, 190.0);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 0.8,
+            blend_mode: PaintBlendMode::Multiply,
+            composite: PaintCompositeMode::SrcOver,
+            clip: PaintShape::Rect(scope),
+            transform: PaintTransform2D::IDENTITY,
+            filter: Some(PaintFilter::Brightness(0.6)),
+        });
+        snapshot.push_fragment(PaintFragment::PushClip {
+            shape: PaintShape::RoundedRect {
+                rect: PaintRect::new(0.25, 0.125, 34.0, 26.0),
+                radii: PaintCornerRadii::all(PaintCornerRadius::new(7.0, 9.0)),
+            },
+            transform: local_transform,
+        });
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: PaintBlendMode::Normal,
+            composite: PaintCompositeMode::SrcOver,
+            clip: PaintShape::Rect(scope),
+            transform: PaintTransform2D::IDENTITY,
+            filter: Some(PaintFilter::Saturate(0.4)),
+        });
+        snapshot.push_fragment(PaintFragment::solid_rounded_rect(
+            PaintRect::new(-2.0, -4.0, 31.0, 32.0),
+            PaintCornerRadii::all(PaintCornerRadius::new(4.0, 5.0)),
+            PaintColor::new(0.75, 0.3, 0.55, 0.7),
+            local_transform,
+        ));
+        snapshot.push_fragment(PaintFragment::GlyphRun(moli_layout::PaintGlyphRun {
+            text: None,
+            font,
+            font_size: 16.0,
+            normalized_coords: Vec::new(),
+            color: PaintColor::BLACK,
+            glyph_skew_radians: Some(0.13),
+            glyph_embolden: PaintPoint::ZERO,
+            glyphs: vec![moli_layout::PaintGlyph {
+                id: 1,
+                x: 7.5,
+                y: 18.75,
+            }],
+            transform: local_transform,
+            stroke: None,
+        }));
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+
+        let full = raster_color_filter_with_full_source(&snapshot);
+        let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
+        let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+        resources.remaining_bytes = 2 * layout.byte_len / 3;
+        let mut cropped = vec![0; layout.byte_len];
+        render_snapshot_with_resources(&snapshot, layout, &mut cropped, &mut resources).unwrap();
+        assert!(cropped == full, "filter source at scale {scale}");
+    }
+}
+
+#[test]
+fn color_filter_source_preserves_native_sampling() {
+    for (outer, inner) in [
+        (PaintFilter::Blur(8.5), PaintFilter::Contrast(0.6)),
+        (PaintFilter::Contrast(0.6), PaintFilter::Blur(8.5)),
+    ] {
+        let mut snapshot = snapshot(180, 120, 1.25);
+        for filter in [outer, inner] {
+            snapshot.push_fragment(PaintFragment::PushLayer {
+                opacity: 1.0,
+                blend_mode: PaintBlendMode::Normal,
+                composite: PaintCompositeMode::SrcOver,
+                clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 180.0, 120.0)),
+                transform: PaintTransform2D::IDENTITY,
+                filter: Some(filter),
+            });
+        }
+        snapshot.push_fragment(PaintFragment::solid_rect(
+            PaintRect::new(133.375, 17.625, 14.5, 13.25),
+            PaintColor::new(0.4, 0.0, 0.8, 0.7),
+        ));
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        let image = raster_snapshot(&snapshot).unwrap();
+        let mut full = raster_color_filter_with_full_source(&snapshot);
+        unpremultiply::<false>(&mut full);
+        assert_eq!(image.rgba, full);
+    }
+}
+
+#[test]
+fn narrow_color_filter_source_preserves_mask_compositing() {
+    for paints_source in [false, true] {
+        let mut snapshot = snapshot(180, 120, 1.25);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: PaintBlendMode::Normal,
+            composite: PaintCompositeMode::DestIn,
+            clip: PaintShape::Rect(PaintRect::new(10.0, 10.0, 135.0, 80.0)),
+            transform: PaintTransform2D::IDENTITY,
+            filter: Some(PaintFilter::Contrast(0.6)),
+        });
+        if paints_source {
+            snapshot.push_fragment(PaintFragment::solid_rect(
+                PaintRect::new(33.375, 17.625, 14.5, 13.25),
+                PaintColor::new(0.4, 0.0, 0.8, 0.7),
+            ));
+        }
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        let image = raster_snapshot(&snapshot).unwrap();
+        let mut full = raster_color_filter_with_full_source(&snapshot);
+        unpremultiply::<false>(&mut full);
+        assert_eq!(image.rgba, full);
+    }
+}
+
+fn raster_color_filter_with_full_source(snapshot: &PaintSnapshot) -> Vec<u8> {
+    let (layout, _) = validated_snapshot_layout(snapshot).unwrap();
+    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+    resources.use_color_filter_source_bounds = false;
+    let mut pixels = vec![0; layout.byte_len];
+    render_snapshot_with_resources(snapshot, layout, &mut pixels, &mut resources).unwrap();
+    pixels
+}
+
+#[test]
 fn transparent_raster_and_filter_readbacks_preserve_straight_alpha() {
     for filter in [None, Some(PaintFilter::Invert(1.0))] {
         let filtered = filter.is_some();

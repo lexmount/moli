@@ -13,6 +13,7 @@ use super::to_backend_color;
 use crate::geometry::{device_transform, finite_nonnegative, finite_or_zero};
 use anyrender::PaintScene;
 use anyrender::{Filter, filters::FilterEffect};
+use anyrender_vello_cpu::{GlyphInkBounds, GlyphMeasurer};
 use moli_layout::{
     PaintColor, PaintSnapshot, PaintTextDecoration, PaintTextDecorationStyle, PaintTextShadow,
 };
@@ -271,7 +272,6 @@ fn decoration_wave_amplitude(thickness: f64) -> f64 {
     (thickness * 1.5).max(1.0)
 }
 
-#[cfg(feature = "pdf")]
 pub(crate) fn text_decoration_bounds(decoration: &PaintTextDecoration) -> Option<Rect> {
     let width = f64::from(finite_nonnegative(decoration.width));
     let thickness = f64::from(finite_nonnegative(decoration.thickness));
@@ -287,6 +287,50 @@ pub(crate) fn text_decoration_bounds(decoration: &PaintTextDecoration) -> Option
         outset = outset.max(decoration_wave_amplitude(thickness) + thickness * 0.5);
     }
     Some(Rect::new(x, y, x + width, y).inflate(outset, outset))
+}
+
+pub(crate) fn glyph_ink_bounds(
+    snapshot: &PaintSnapshot,
+    run: &moli_layout::PaintGlyphRun,
+    scale: f64,
+    glyphs: &mut Option<GlyphMeasurer>,
+) -> Option<Rect> {
+    if run.stroke.is_some()
+        || cfg!(all(
+            target_os = "ios",
+            target_arch = "aarch64",
+            target_abi = ""
+        ))
+    {
+        return None;
+    }
+    let font = snapshot.font(run.font)?;
+    let embolden = backend_glyph_embolden(run.glyph_embolden);
+    let mut ink: Option<Rect> = None;
+    for extent in glyphs.get_or_insert_with(GlyphMeasurer::default).measure(
+        &font.font,
+        run.font_size,
+        embolden == Vec2::ZERO,
+        &run.normalized_coords,
+        embolden,
+        None,
+        device_transform(run.transform, scale),
+        backend_glyph_transform(run.glyph_skew_radians),
+        run.glyphs.iter().map(|glyph| anyrender::Glyph {
+            id: glyph.id,
+            x: glyph.x,
+            y: glyph.y,
+        }),
+    ) {
+        match extent {
+            GlyphInkBounds::Bounds { bounds, .. } => {
+                ink = Some(ink.map_or(bounds, |ink| ink.union(bounds)));
+            }
+            GlyphInkBounds::Empty => {}
+            GlyphInkBounds::Unavailable => return None,
+        }
+    }
+    Some(ink.unwrap_or(Rect::ZERO))
 }
 
 fn backend_glyph_embolden(embolden: moli_layout::PaintPoint) -> Vec2 {
