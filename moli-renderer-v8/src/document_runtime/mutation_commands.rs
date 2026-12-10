@@ -1830,6 +1830,31 @@ impl DocumentRuntime {
         changed
     }
 
+    pub(crate) fn set_select_selected_index(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        index: i32,
+    ) {
+        let options = self.dom_host.select_option_elements(handle);
+        let target = usize::try_from(index)
+            .ok()
+            .and_then(|index| options.get(index))
+            .copied();
+        for option in options {
+            if Some(option) == target {
+                self.set_selected_state(scope, host_ptr, option, true);
+            } else if let Some(element) = self.dom_host.node(option).and_then(Node::as_element)
+                && element.selected()
+            {
+                let dirty = element.selected_dirty();
+                self.set_selected_state_with_dirty(scope, host_ptr, option, false, dirty);
+            }
+        }
+        self.set_select_explicit_none(scope, host_ptr, handle, target.is_none());
+    }
+
     pub(crate) fn set_select_value(&mut self, handle: DomHandle, value: &str) -> bool {
         self.dom_host.set_select_value(handle, value)
     }

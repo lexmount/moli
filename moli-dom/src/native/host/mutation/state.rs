@@ -1158,10 +1158,14 @@ impl DomHost {
         let mut matched = false;
         let mut did_change = false;
         for option in options {
-            let should_select = !matched && self.option_value(option).as_deref() == Some(value);
-            did_change |= self.set_selected_state(option, should_select);
-            if should_select {
+            if !matched && self.option_value(option).as_deref() == Some(value) {
                 matched = true;
+                did_change |= self.set_selected_state(option, true);
+            } else if let Some(element) = self.node(option).and_then(Node::as_element)
+                && element.selected()
+            {
+                let dirty = element.selected_dirty();
+                did_change |= self.set_selected_state_with_dirty(option, false, dirty);
             }
         }
 
