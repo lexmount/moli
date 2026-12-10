@@ -890,6 +890,13 @@ impl PageScriptHost {
         query: &LayoutQuery<DomHandle>,
         mode: LayoutQueryMode,
     ) -> Result<LayoutQueryAnswer<DomHandle>, LayoutError> {
+        if mode == LayoutQueryMode::Observable
+            && document == self.document_handle()
+            && let LayoutQuery::OffsetSize { source } = *query
+            && let Some(size) = self.measure_screen_offset_size(source)
+        {
+            return Ok(LayoutQueryAnswer::OffsetSize(Some(size)));
+        }
         self.with_layout_answers(document, std::slice::from_ref(query), mode, |tree, _| {
             self.answer_layout_query(tree, query)
         })
@@ -1161,6 +1168,7 @@ impl PageScriptHost {
                 | LayoutQuery::ContentQuads { source }
                 | LayoutQuery::TextRangeRects { source, .. }
                 | LayoutQuery::ElementMetrics { source }
+                | LayoutQuery::OffsetSize { source }
                 | LayoutQuery::ResizeObserverMetrics { source }
                 | LayoutQuery::UsedGridTracks { source }
                 | LayoutQuery::EventOffset { source, .. }

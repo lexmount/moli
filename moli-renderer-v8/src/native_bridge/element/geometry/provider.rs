@@ -245,10 +245,11 @@ pub(super) fn read_offset_size(
     runtime: &PageScriptHost,
     source: DomHandle,
 ) -> Result<Option<moli_layout::LayoutSize>, LayoutError> {
-    if let Some(size) = runtime.measure_screen_offset_size(source) {
-        return Ok(Some(size));
+    match query_source(runtime, source, LayoutQuery::OffsetSize { source })? {
+        Some(LayoutQueryAnswer::OffsetSize(size)) => Ok(size),
+        None => Ok(None),
+        _ => Err(provider_contract_error("offset size")),
     }
-    Ok(read_element_metrics(runtime, source)?.map(|metrics| metrics.offset_size))
 }
 
 pub(crate) fn observable_used_grid_tracks(

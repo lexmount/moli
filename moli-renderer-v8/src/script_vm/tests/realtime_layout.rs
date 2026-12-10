@@ -251,6 +251,70 @@ fn realtime_scoped_offset_size_replays_the_viewport_for_a_positioned_subtree() {
 }
 
 #[test]
+fn realtime_scoped_offset_size_replays_an_element_containing_block() {
+    for (top, wrapper_start, wrapper_end) in [
+        ("17.375px", "<div style='height:18.375px'>", "</div>"),
+        ("auto", "<div style='height:18.375px'>", "</div>"),
+        ("auto", "", ""),
+    ] {
+        let mut vm = realtime_vm(&format!(
+            r#"<!doctype html><style>
+            #containing {{ position:relative; margin-left:7.375px; width:300.25px;
+                          padding:6.25px; border:2px solid }}
+            #sample {{ position:absolute; right:12.25%; top:{top};
+                       max-width:80%; padding:3.25px; border:1px solid }}
+            #content {{ display:block; width:40px; height:12.375px }}
+            </style>
+            <section id=containing><div style="height:5.1875px"></div>{wrapper_start}
+                <div id=sample><span id=content>Label</span></div>
+            {wrapper_end}</section><div id=other>Normal flow</div>"#
+        ));
+        let size = "JSON.stringify([sample.offsetWidth,sample.offsetHeight])";
+        let initial = vm.eval(size).unwrap();
+        let builds = vm.layout_pass_observability_for_test().1;
+        let scoped = vm
+            .eval(&format!("content.style.width='700.125px';{size}"))
+            .unwrap();
+        assert_ne!(scoped, initial, "{top} in {wrapper_start:?}");
+        assert_eq!(
+            vm.layout_pass_observability_for_test().1,
+            builds,
+            "{top} in {wrapper_start:?}"
+        );
+        assert_eq!(
+            vm.eval(&format!("other.getBoundingClientRect();{size}"))
+                .unwrap(),
+            scoped
+        );
+
+        let builds = vm.layout_pass_observability_for_test().1;
+        let resized = vm
+            .eval(&format!("containing.style.width='140.375px';{size}"))
+            .unwrap();
+        assert_ne!(resized, scoped, "{top}");
+        assert_eq!(
+            vm.layout_pass_observability_for_test().1,
+            builds + 1,
+            "{top}"
+        );
+        let scoped_again = vm
+            .eval(&format!("content.style.width='70.484px';{size}"))
+            .unwrap();
+        assert_ne!(scoped_again, resized, "{top}");
+        assert_eq!(
+            vm.layout_pass_observability_for_test().1,
+            builds + 1,
+            "{top}"
+        );
+        assert_eq!(
+            vm.eval(&format!("other.getBoundingClientRect();{size}"))
+                .unwrap(),
+            scoped_again
+        );
+    }
+}
+
+#[test]
 fn realtime_html_attribute_changes_reuse_native_inputs_and_respect_css_selectors() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
