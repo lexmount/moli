@@ -1,5 +1,7 @@
 //! Browser-owned Grid results projected from the numeric backend.
 
+use std::sync::Arc;
+
 use style::Atom;
 use taffy::{
     DetailedGridInfo, GridContainerStyle, Line, Rect,
@@ -14,7 +16,7 @@ use crate::{
 /// Taffy uses the full track positions and names during the numeric pass.
 #[derive(Debug)]
 pub(crate) struct GridLayoutOutput {
-    pub(crate) resolved_tracks: Option<LayoutResolvedGridTracks>,
+    pub(crate) resolved_tracks: Option<Arc<LayoutResolvedGridTracks>>,
     /// Physical track edges including insets and alignment. The overflow
     /// projection supplies the current scrollport and its end padding.
     pub(crate) track_bounds: Rect<f32>,
@@ -31,7 +33,8 @@ impl GridLayoutOutput {
         Self {
             resolved_tracks: expose_to_cssom
                 .then(|| project_resolved_grid_tracks(style, detailed))
-                .flatten(),
+                .flatten()
+                .map(Arc::new),
             track_bounds: Rect {
                 left: columns.start,
                 right: columns.end,
