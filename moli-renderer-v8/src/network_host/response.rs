@@ -38,7 +38,7 @@ pub(crate) use self::materialize::{
     build_navigation_preload_response_object_from_stream_with_metadata,
     build_null_body_fetch_response_object_with_metadata, materialize_cache_response_object_head,
     materialize_response_object_body_preserving_error,
-    materialize_response_object_body_with_chunk_sink, materialize_response_object_head,
+    materialize_response_object_body_with_chunk_sink,
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, network_response_filter, set_cached_response_head,
 };

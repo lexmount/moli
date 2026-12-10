@@ -3314,6 +3314,11 @@ impl Handler for FetchTransferHandler {
 
     fn write(&mut self, data: &[u8]) -> std::result::Result<usize, WriteError> {
         if !data.is_empty() {
+            if let FetchResponseCollector::StreamingRaw(collector) = &mut self.response
+                && !collector.prepare_body_chunk()?
+            {
+                return Ok(0);
+            }
             self.mark_response_body_received();
         }
         if self.content_decoding.is_none() {
@@ -3345,6 +3350,9 @@ impl Handler for FetchTransferHandler {
         }
         let policy = &mut self.dictionary_response;
         let response = &mut self.response;
+        // A single transport callback can emit several decoded chunks. Commit
+        // them together so the bounded raw body channel needs one slot per write.
+        let mut decoded_body = Vec::new();
         let mut output = |bytes: &[u8]| -> Result<()> {
             if let Some(timing) = &timing {
                 timing.record_decoded_response_body_size(bytes.len());
@@ -3352,7 +3360,9 @@ impl Handler for FetchTransferHandler {
             let accepted = match response {
                 FetchResponseCollector::Buffered(collector) => collector.write(bytes),
                 FetchResponseCollector::Streaming(collector) => collector.write(bytes),
-                FetchResponseCollector::StreamingRaw(collector) => collector.write(bytes),
+                FetchResponseCollector::StreamingRaw(collector) => {
+                    return collector.buffer_decoded_body_chunk(&mut decoded_body, bytes);
+                }
             }
             .map_err(|_| anyhow!("response collector rejected decoded bytes"))?;
             anyhow::ensure!(
@@ -3368,7 +3378,24 @@ impl Handler for FetchTransferHandler {
             .content_decoding
             .as_mut()
             .expect("native content decoding selected")
-            .push(data, &mut output);
+            .push(data, &mut output)
+            .and_then(|()| {
+                if let FetchResponseCollector::StreamingRaw(collector) = response
+                    && !decoded_body.is_empty()
+                {
+                    let accepted = collector
+                        .write(&decoded_body)
+                        .map_err(|_| anyhow!("response collector rejected decoded bytes"))?;
+                    anyhow::ensure!(
+                        accepted == decoded_body.len(),
+                        "response collector rejected decoded bytes"
+                    );
+                    if let Some(policy) = policy.as_mut() {
+                        policy.decoded(&decoded_body);
+                    }
+                }
+                Ok(())
+            });
         match result {
             Ok(()) => Ok(data.len()),
             Err(error) => {

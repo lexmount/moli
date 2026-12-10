@@ -1071,6 +1071,49 @@ impl RawStreamingResponseCollector {
         }
     }
 
+    pub(crate) fn prepare_body_chunk(&mut self) -> std::result::Result<bool, WriteError> {
+        if self.cancel_handle.is_cancelled() {
+            return Ok(false);
+        }
+        if self.started
+            && let Some(sender) = &self.body_tx
+        {
+            if sender.is_closed() {
+                self.cancel_handle.cancel();
+                return Ok(false);
+            }
+            // Curl will replay the input after unpause. Reserve room before
+            // consuming any encoded bytes or committing response progress.
+            if sender.capacity() == 0 {
+                self.write_paused = true;
+                return Err(WriteError::Pause);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn buffer_decoded_body_chunk(
+        &mut self,
+        decoded: &mut Vec<u8>,
+        chunk: &[u8],
+    ) -> Result<()> {
+        if let Some(limit) = self.max_response_size
+            && self
+                .response_bytes_received
+                .saturating_add(decoded.len())
+                .saturating_add(chunk.len())
+                > limit
+        {
+            self.response_too_large = true;
+            return Err(anyhow::anyhow!(
+                "decoded response body exceeds the configured limit"
+            ));
+        }
+        decoded.try_reserve(chunk.len())?;
+        decoded.extend_from_slice(chunk);
+        Ok(())
+    }
+
     pub(crate) fn resume_write_if_ready(&mut self) -> bool {
         if self.write_paused
             && self
@@ -1281,21 +1324,8 @@ impl Handler for RawStreamingResponseCollector {
             return Ok(0);
         }
 
-        // libcurl replays data after unpause. Check capacity before
-        // counting bytes or writing the cache so that a paused chunk is
-        // accepted exactly once.
-        if self.started
-            && !data.is_empty()
-            && let Some(sender) = &self.body_tx
-        {
-            if sender.is_closed() {
-                self.cancel_handle.cancel();
-                return Ok(0);
-            }
-            if sender.capacity() == 0 {
-                self.write_paused = true;
-                return Err(WriteError::Pause);
-            }
+        if !data.is_empty() && !self.prepare_body_chunk()? {
+            return Ok(0);
         }
 
         self.response_bytes_received += data.len();

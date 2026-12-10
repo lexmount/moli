@@ -60,7 +60,7 @@ pub(crate) fn style_set_property_callback<'s>(
 }
 
 /// Mutate the native declaration without consulting author-overridable JS methods.
-fn set_style_property_from_object<'s>(
+pub(crate) fn set_style_property_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
@@ -91,7 +91,12 @@ pub(crate) fn set_typed_style_property_from_object<'s>(
         scope,
         runtime_ptr,
         handle,
-        InlineStylePropertyUpdate { name: property, value, priority, typed_values },
+        InlineStylePropertyUpdate {
+            name: property,
+            value,
+            priority,
+            typed_values,
+        },
     );
 }
 
@@ -108,12 +113,25 @@ pub(super) fn set_live_inline_style_property(
     handle: DomHandle,
     property: InlineStylePropertyUpdate<'_>,
 ) {
-    let InlineStylePropertyUpdate { name, value, priority, typed_values } = property;
+    let InlineStylePropertyUpdate {
+        name,
+        value,
+        priority,
+        typed_values,
+    } = property;
     moli_css_parse::ensure_stylo_browser_compat_prefs();
     if style::properties::PropertyId::parse_enabled_for_all_content(name).is_err() {
         return;
     }
-    if !set_inline_style_property(scope, runtime_ptr, handle, name, value, priority, typed_values) {
+    if !set_inline_style_property(
+        scope,
+        runtime_ptr,
+        handle,
+        name,
+        value,
+        priority,
+        typed_values,
+    ) {
         crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
             scope,
             runtime_ptr,
@@ -350,7 +368,12 @@ pub(crate) fn style_remove_property_callback<'s>(
         scope,
         runtime_ptr,
         handle,
-        InlineStylePropertyUpdate { name, value: "", priority: false, typed_values: None },
+        InlineStylePropertyUpdate {
+            name,
+            value: "",
+            priority: false,
+            typed_values: None,
+        },
     );
     rv.set(
         v8_string(scope, &previous)
@@ -455,12 +478,6 @@ pub(crate) fn clear_inline_style_from_object<'s>(
     else {
         return;
     };
-    let base_url = style_base_url(unsafe { &*runtime_ptr }, handle);
-    super::declaration::set_inline_style_css_text_with_pdb_storage(
-        scope,
-        runtime_ptr,
-        handle,
-        "",
-        &base_url,
-    );
+    let base_url = unsafe { &*runtime_ptr }.element_inline_style_base_url(handle);
+    super::declaration::set_inline_style_css_text(scope, runtime_ptr, handle, "", &base_url);
 }

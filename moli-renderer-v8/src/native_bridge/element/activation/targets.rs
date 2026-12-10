@@ -637,7 +637,6 @@ pub(in crate::native_bridge) fn choose_form_navigation_target(
                 source_child_handle,
                 target_name,
                 "about:blank",
-                #[cfg(feature = "molio")]
                 RendererPopupDisposition::Foreground,
                 &initiator.origin(),
                 creator.base_url,

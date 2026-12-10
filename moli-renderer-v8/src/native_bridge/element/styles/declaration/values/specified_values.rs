@@ -852,6 +852,8 @@ pub(in crate::native_bridge::element::styles::declaration) fn computed_style_def
         "background-image" => "none".to_owned(),
         "background-position-x"
         | "background-position-y"
+        | "mask-position-x"
+        | "mask-position-y"
         | "-webkit-mask-position-x"
         | "-webkit-mask-position-y" => "0%".to_owned(),
         "background" => "none".to_owned(),

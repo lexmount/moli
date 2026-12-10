@@ -255,7 +255,9 @@ impl StreamingRawResponse {
     ) -> Self {
         let (body_tx, body_rx) = mpsc::channel(1);
         if !body.is_empty() {
-            body_tx.try_send(body).expect("new body channel has capacity");
+            body_tx
+                .try_send(body)
+                .expect("new body channel has capacity");
         }
         drop(body_tx);
         let cancel_handle = FetchCancelHandle::new();
@@ -418,7 +420,7 @@ impl StreamingRawResponse {
                 let chunk = self.body_chunks.recv().await;
                 self.body_consumed(&chunk);
                 chunk
-            },
+            }
         };
         self.observe_body_prefix(chunk.as_deref());
         chunk
@@ -507,11 +509,11 @@ impl StreamingRawResponse {
                 self.body_consumed(&chunk);
                 self.observe_body_prefix(chunk.as_deref());
                 chunk
-            },
+            }
             Err(mpsc::error::TryRecvError::Disconnected) => {
                 self.observe_body_prefix(None);
                 None
-            },
+            }
             Err(mpsc::error::TryRecvError::Empty) => None,
         }
     }
@@ -820,7 +822,7 @@ mod tests {
 
     #[tokio::test]
     async fn raw_prefix_observation_preserves_chunks_and_stops_at_the_limit() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(8);
         let (completion_tx, completion_rx) = oneshot::channel();
         let (prefix_tx, prefix_rx) = std::sync::mpsc::channel();
         let mut response = StreamingRawResponse::new_with_head(
@@ -830,9 +832,9 @@ mod tests {
             completion_rx,
         )
         .with_body_prefix_observer(5, move |bytes| prefix_tx.send(bytes).unwrap());
-        body_tx.send(vec![0, 255]).unwrap();
-        body_tx.send(vec![1, 2, 3, 4, 5]).unwrap();
-        body_tx.send(vec![6]).unwrap();
+        body_tx.try_send(vec![0, 255]).unwrap();
+        body_tx.try_send(vec![1, 2, 3, 4, 5]).unwrap();
+        body_tx.try_send(vec![6]).unwrap();
         drop(body_tx);
         completion_tx.send(Ok(())).unwrap();
 
@@ -854,7 +856,7 @@ mod tests {
 
     #[tokio::test]
     async fn navigation_sniff_replays_a_split_signature_without_duplicate_observation() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(8);
         let (completion_tx, completion_rx) = oneshot::channel();
         let (prefix_tx, prefix_rx) = std::sync::mpsc::channel();
         let mut response = StreamingRawResponse::new_with_head(
@@ -865,14 +867,14 @@ mod tests {
         )
         .with_body_prefix_observer(8, move |bytes| prefix_tx.send(bytes).unwrap());
         let first = b"\x89PNG\r\n\x1a".to_vec();
-        body_tx.send(first.clone()).unwrap();
+        body_tx.try_send(first.clone()).unwrap();
         let mut sniff = Box::pin(response.sniff_navigation_mime_type(&[]));
         std::future::poll_fn(|cx| {
             assert!(sniff.as_mut().poll(cx).is_pending());
             Poll::Ready(())
         })
         .await;
-        body_tx.send(b"\n".to_vec()).unwrap();
+        body_tx.try_send(b"\n".to_vec()).unwrap();
         assert_eq!(sniff.await.unwrap(), "image/png");
         assert!(!response.body_chunk_stream_is_exhausted());
         assert!(matches!(
@@ -882,7 +884,7 @@ mod tests {
         assert_eq!(response.next_chunk().await, Some(first));
         assert_eq!(response.try_next_chunk(), Some(b"\n".to_vec()));
         assert_eq!(prefix_rx.try_recv().unwrap(), b"\x89PNG\r\n\x1a\n");
-        body_tx.send(b"tail".to_vec()).unwrap();
+        body_tx.try_send(b"tail".to_vec()).unwrap();
         drop(body_tx);
         completion_tx.send(Ok(())).unwrap();
         assert_eq!(response.next_chunk().await, Some(b"tail".to_vec()));
@@ -898,7 +900,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_navigation_sniff_retains_bytes_and_transfer_cancellation() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(8);
         let (completion_tx, completion_rx) = oneshot::channel();
         let cancel = FetchCancelHandle::new();
         let mut response = StreamingRawResponse::new_with_head(
@@ -907,7 +909,7 @@ mod tests {
             cancel.clone(),
             completion_rx,
         );
-        body_tx.send(b"GIF89".to_vec()).unwrap();
+        body_tx.try_send(b"GIF89".to_vec()).unwrap();
         let mut sniff = Box::pin(response.sniff_navigation_mime_type(&[]));
         std::future::poll_fn(|cx| {
             assert!(sniff.as_mut().poll(cx).is_pending());
@@ -925,7 +927,7 @@ mod tests {
     #[tokio::test]
     async fn navigation_sniff_preserves_short_eof_bytes_and_transfer_errors() {
         for fails in [false, true] {
-            let (body_tx, body_rx) = mpsc::unbounded_channel();
+            let (body_tx, body_rx) = mpsc::channel(8);
             let (completion_tx, completion_rx) = oneshot::channel();
             let mut response = StreamingRawResponse::new_with_head(
                 sample_response_head(),
@@ -933,7 +935,7 @@ mod tests {
                 FetchCancelHandle::new(),
                 completion_rx,
             );
-            body_tx.send(b"short text".to_vec()).unwrap();
+            body_tx.try_send(b"short text".to_vec()).unwrap();
             drop(body_tx);
             completion_tx
                 .send(if fails {
@@ -957,7 +959,7 @@ mod tests {
 
     #[tokio::test]
     async fn raw_prefix_observation_distinguishes_pending_input_from_body_eof() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(8);
         let (completion_tx, completion_rx) = oneshot::channel();
         let (prefix_tx, prefix_rx) = std::sync::mpsc::channel();
         let mut response = StreamingRawResponse::new_with_head(
@@ -969,7 +971,7 @@ mod tests {
         .with_body_prefix_observer(1024, move |bytes| prefix_tx.send(bytes).unwrap());
 
         assert_eq!(response.try_next_chunk(), None);
-        body_tx.send(b"short".to_vec()).unwrap();
+        body_tx.try_send(b"short".to_vec()).unwrap();
         assert_eq!(response.try_next_chunk(), Some(b"short".to_vec()));
         assert_eq!(response.try_next_chunk(), None);
         assert!(matches!(
@@ -985,7 +987,7 @@ mod tests {
 
     #[tokio::test]
     async fn raw_finish_observes_a_short_prefix_without_changing_transfer_errors() {
-        let (body_tx, body_rx) = mpsc::unbounded_channel();
+        let (body_tx, body_rx) = mpsc::channel(8);
         let (completion_tx, completion_rx) = oneshot::channel();
         let (prefix_tx, prefix_rx) = std::sync::mpsc::channel();
         let mut response = StreamingRawResponse::new_with_head(
@@ -995,7 +997,7 @@ mod tests {
             completion_rx,
         )
         .with_body_prefix_observer(1024, move |bytes| prefix_tx.send(bytes).unwrap());
-        body_tx.send(b"partial".to_vec()).unwrap();
+        body_tx.try_send(b"partial".to_vec()).unwrap();
         drop(body_tx);
         completion_tx.send(Err(anyhow!("transfer failed"))).unwrap();
 
@@ -1010,7 +1012,7 @@ mod tests {
     fn dropping_raw_prefix_observation_preserves_transfer_cancellation() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<StreamingRawResponse>();
-        let (_body_tx, body_rx) = mpsc::unbounded_channel();
+        let (_body_tx, body_rx) = mpsc::channel(8);
         let (_completion_tx, completion_rx) = oneshot::channel();
         let (prefix_tx, prefix_rx) = std::sync::mpsc::channel();
         let cancel = FetchCancelHandle::new();
@@ -1032,7 +1034,7 @@ mod tests {
 
     #[test]
     fn empty_raw_prefix_runs_immediately_and_replaces_the_pending_observer() {
-        let (_body_tx, body_rx) = mpsc::unbounded_channel();
+        let (_body_tx, body_rx) = mpsc::channel(8);
         let (_completion_tx, completion_rx) = oneshot::channel();
         let (prefix_tx, prefix_rx) = std::sync::mpsc::channel();
         let (empty_tx, empty_rx) = std::sync::mpsc::channel();

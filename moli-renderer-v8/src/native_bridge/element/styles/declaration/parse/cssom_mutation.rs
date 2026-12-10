@@ -121,7 +121,7 @@ pub(crate) fn commit_animation_style_declarations(
     };
     let base_url = runtime.element_inline_style_base_url(handle);
     let url_data = UrlExtraData::from(base_url);
-    let quirks_mode = QuirksMode::NoQuirks;
+    let quirks_mode = style::context::QuirksMode::NoQuirks;
     let context = style_context(&url_data, quirks_mode);
     let mut state = runtime
         .element_inline_style_declaration_state(handle)
@@ -130,11 +130,20 @@ pub(crate) fn commit_animation_style_declarations(
         .unwrap_or_default();
     let mut changed = false;
     for (name, value) in properties {
-        let result = state.block.set_property_in_context(&name, &value, false, &context);
-        changed |= matches!(result, CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting);
+        let result = state
+            .block
+            .set_property_in_context(&name, &value, false, &context);
+        changed |= matches!(
+            result,
+            CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting
+        );
     }
     if changed {
-        state.parse_context.get_or_insert(InlineStyleParseContext { document, url_data, quirks_mode });
+        state.parse_context.get_or_insert(InlineStyleParseContext {
+            document,
+            url_data,
+            quirks_mode,
+        });
         commit_inline_style_declaration(scope, runtime_ptr, handle, state, None, true);
     }
 }

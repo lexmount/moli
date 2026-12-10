@@ -731,6 +731,7 @@ impl ServiceWorkerRuntimeService {
             let _ = job.completion_tx.send_async_subresource_event(
                 AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                     AsyncSubresourceStreamingStarted {
+                        capture: None,
                         skip_fetch_security_validation: true,
                         response_filter,
                         internal_id: job.internal_id,

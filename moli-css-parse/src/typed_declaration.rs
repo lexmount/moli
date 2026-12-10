@@ -2,10 +2,7 @@
 
 use std::sync::Arc;
 
-use style::{
-    moli_declaration_block::CssDeclarationBlock as NativeBlock,
-    properties::PropertyId,
-};
+use style::properties::PropertyId;
 
 use crate::CssDeclarationBlock;
 
@@ -123,8 +120,7 @@ impl CssDeclarationBlock {
         if previous.typed_numeric.is_empty() {
             return;
         }
-        let affected =
-            NativeBlock::affected_names_for_property(changed_property).unwrap_or_default();
+        let affected = Self::affected_names_for_property(changed_property).unwrap_or_default();
         for (&name, value) in &previous.typed_numeric {
             if name != changed_property
                 && !typed_numeric_is_affected(name, &affected)
@@ -141,7 +137,7 @@ impl CssDeclarationBlock {
     pub fn invalidate_typed_numeric_values_for_property(&mut self, name: &str) -> bool {
         let before = self.typed_numeric.len();
         if before != 0
-            && let Some(affected) = NativeBlock::affected_names_for_property(name)
+            && let Some(affected) = Self::affected_names_for_property(name)
         {
             self.forget_typed_numeric_values(&affected);
         }
@@ -161,7 +157,7 @@ fn typed_numeric_property_key(name: &str) -> Option<&'static str> {
     let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
     property
         .longhand_id()
-        .map(|id| id.name())
+        .map(|id| id.cssom_name())
         .or_else(|| property.as_shorthand().ok().map(|id| id.name()))
 }
 
@@ -172,7 +168,7 @@ fn typed_numeric_is_affected(name: &str, affected: &[String]) -> bool {
             .and_then(|id| id.as_shorthand().ok())
             .is_some_and(|id| {
                 id.longhands()
-                    .any(|longhand| affected.iter().any(|name| name == longhand.name()))
+                    .any(|longhand| affected.iter().any(|name| name == longhand.cssom_name()))
             })
 }
 

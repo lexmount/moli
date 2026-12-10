@@ -90,6 +90,7 @@ async fn window_service_worker_response_filter_survives_streaming_clone_and_cach
                     let body_source_id = crate::network_host::new_network_body_source_id();
                     vm.start_streaming_async_subresource_fetch(
                         crate::types::AsyncSubresourceStreamingStarted {
+                            capture: None,
                             response_filter,
                             skip_fetch_security_validation: true,
                             internal_id: request.internal_id,
@@ -273,6 +274,7 @@ async fn window_filtered_fetch_preserves_internal_head_through_clone_and_cache()
                 let body_source_id = crate::network_host::new_network_body_source_id();
                 vm.start_streaming_async_subresource_fetch(
                     crate::types::AsyncSubresourceStreamingStarted {
+                        capture: None,
                         response_filter: None,
                         skip_fetch_security_validation,
                         internal_id: request.internal_id,

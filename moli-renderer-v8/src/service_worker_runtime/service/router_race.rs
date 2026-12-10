@@ -384,6 +384,7 @@ impl ServiceWorkerRuntimeService {
                 let _ = job.completion_tx.send_async_subresource_event(
                     crate::types::AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                         crate::types::AsyncSubresourceStreamingStarted {
+                            capture: None,
                             skip_fetch_security_validation: false,
                             response_filter: head.response_filter.clone(),
                             internal_id: job.internal_id,
@@ -497,6 +498,7 @@ fn forward_chunk(job: &ServiceWorkerFetchJob, bytes: Vec<u8>) {
         let _ = job.completion_tx.send_async_subresource_event(
             crate::types::AsyncSubresourceFetchEvent::StreamingChunk(
                 crate::types::AsyncSubresourceStreamingChunk {
+                    capacity: None,
                     body_source_id,
                     bytes,
                 },

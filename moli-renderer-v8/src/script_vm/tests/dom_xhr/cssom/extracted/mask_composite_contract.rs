@@ -20,13 +20,10 @@ fn mask_composite_native_storage_retains_grammar_and_projects_only_property_name
         selected.project_style_resolution_names(selected.css_text()),
         "-webkit-mask-composite: var(--operator);"
     );
-    let projection = block.set_property_with_projection("mask-composite", "var(--operator)", false);
     assert_eq!(
-        projection.set_result,
+        block.set_property("mask-composite", "var(--operator)", false),
         moli_css_parse::CssSetResult::ModifiedExisting
     );
-    assert_eq!(projection.affected_names, ["mask-composite"]);
-    assert_eq!(projection.entries[0].name, "mask-composite");
     assert_eq!(
         block.project_style_resolution_names(block.css_text()),
         block.css_text()

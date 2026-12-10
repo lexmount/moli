@@ -3,8 +3,8 @@ use super::response_hop::{
     network_response_extra_info, redirect_mode_error_message,
 };
 use super::*;
-use crate::types::NetworkBodySourceId;
 use crate::network::CorsPreflightCacheKey;
+use crate::types::NetworkBodySourceId;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, NetworkFetchResult, NetworkObservationJournal,
     NetworkResponseExtraInfo, RedirectInfo, RequestCredentialsMode, RequestMode,

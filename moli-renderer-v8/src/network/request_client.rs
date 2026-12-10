@@ -16,7 +16,7 @@ use moli_cookie_jar::{
 use moli_disk_pool::DiskPool;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, FetchConfig, LocalFilePolicy, NetworkFetchResult,
-    RawResponse, Request, RequestMode, Response, StreamingRawResponse,
+    RawResponse, Request, RequestMode, Response, ResponseHead, StreamingRawResponse,
     validate_cors_response_chain,
 };
 use moli_http_cache::{
@@ -1735,11 +1735,12 @@ impl ResourceRequestClient {
                     );
                 }
             }
-            let completed =
-                StreamingRawResponse::from_materialized_body(head, cached.clone_body_bytes(), cached.body_sizes())
-                    .with_network_request_extra_info(
-                        response.network_request_extra_info().cloned(),
-                    );
+            let completed = StreamingRawResponse::from_materialized_body(
+                head,
+                cached.clone_body_bytes(),
+                cached.body_sizes(),
+            )
+            .with_network_request_extra_info(response.network_request_extra_info().cloned());
             response.share_response_progress(&completed.cancellation_handle());
             let completed = self.observe_streaming_response_links(&request, completed);
             return Ok((
@@ -1822,8 +1823,16 @@ impl ResourceRequestClient {
                 .memory_cache()
                 .lock()
                 .raw_body_bytes_limit();
-            let mut body =
-                raw_subresource_memory_cache_lifetime(&request, &response.head(), document.is_some()).map(|_| Vec::new());
+            let mut cache_head = response.head();
+            if !request.transport_follows_redirects() {
+                // The caller reconstructs the URL list from the individual
+                // responses. Cache the representation for this hop.
+                cache_head.redirected = false;
+                cache_head.redirect_chain.clear();
+            }
+            let lifetime =
+                raw_subresource_memory_cache_lifetime(&request, &cache_head, document.is_some());
+            let mut body = lifetime.as_ref().map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
                     let chunk = tokio::select! {
@@ -1861,26 +1870,12 @@ impl ResourceRequestClient {
                 Some(terminal)
             };
 
-            if completion.as_ref().is_some_and(Result::is_ok)
-                && let Some(bytes) = body
-            {
-                let mut materialized = RawResponse::from_head_and_body(response.head(), bytes)
-                    .with_body_sizes(response.response_timing().body_sizes());
-                if !request.transport_follows_redirects() {
-                    // The outer CORS loop owns the logical redirect history.
-                    // Retain only this hop's representation, then let each
-                    // consumer attach its own already-validated URL list.
-                    materialized.redirected = false;
-                    materialized.redirect_chain.clear();
-                }
-                let lifetime = raw_subresource_memory_cache_lifetime(
-                    &request,
-                    &materialized.head(),
-                    document.is_some(),
-                );
+            if completion.as_ref().is_some_and(Result::is_ok) {
                 let mut cache = resource_runtime.memory_cache().lock();
                 if cache_write.load(Ordering::Relaxed) {
-                    if let Some(lifetime) = lifetime {
+                    if let (Some(lifetime), Some(bytes)) = (lifetime, body) {
+                        let materialized = RawResponse::from_head_and_body(cache_head, bytes)
+                            .with_body_sizes(response.response_timing().body_sizes());
                         cache.insert_raw_subresource(
                             cache_key,
                             materialized,
@@ -2313,14 +2308,22 @@ fn streaming_raw_response_from_cached_subresource(response: RawResponse) -> Stre
     head.cache_state = moli_fetch::ResponseCacheState::Local;
     head.cookie_set_reports.clear();
     mark_redirects_as_cached(&mut head.redirect_chain);
-    StreamingRawResponse::from_materialized_body(head, response.clone_body_bytes(), response.body_sizes())
+    StreamingRawResponse::from_materialized_body(
+        head,
+        response.clone_body_bytes(),
+        response.body_sizes(),
+    )
 }
 
 pub(crate) fn streaming_raw_response_from_local_response(
     response: Response,
 ) -> StreamingRawResponse {
     let raw_response = response.into_materialized_raw_response();
-    StreamingRawResponse::from_materialized_body(raw_response.head(), raw_response.clone_body_bytes(), raw_response.body_sizes())
+    StreamingRawResponse::from_materialized_body(
+        raw_response.head(),
+        raw_response.clone_body_bytes(),
+        raw_response.body_sizes(),
+    )
 }
 
 fn response_with_memory_cache_hit(mut response: Response) -> Response {

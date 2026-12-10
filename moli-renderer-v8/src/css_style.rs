@@ -121,20 +121,15 @@ mod tests {
         crate::style_engine::ensure_stylo_browser_compat_prefs();
         let names = ["-webkit-mask-position-x", "-webkit-mask-position-y"];
         let mut block = moli_css_parse::CssDeclarationBlock::default();
-        let projection = block.set_property_with_projection("mask-position", "10px 20px", true);
+        block.set_property("mask-position", "10px 20px", true);
         assert_eq!(
-            projection.affected_names,
-            ["mask-position", names[0], names[1]]
-        );
-        assert_eq!(
-            projection
-                .entries
+            block
+                .entries()
                 .iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<Vec<_>>(),
             names
         );
-        assert_eq!(stylo_declaration_block_property_names(&block), names);
         let typed_values = vec![Some(moli_css_parse::CssDeclaredNumericValue::Unit(
             moli_css_parse::CssDeclaredUnitValue {
                 value: 10.0,

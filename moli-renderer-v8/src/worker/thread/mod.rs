@@ -80,41 +80,24 @@ use moli_storage_key::MoliStorageKey;
 use runtime_inspector::WorkerRuntimeInspector;
 
 use super::global_scope::{
-    WorkerFetchEvent,
-    WorkerGlobalState,
-    WorkerStorageCompletion,
-    WorkerTimerScheduler,
-    WorkerWebCryptoCompletion,
-    close_worker_owned_broadcast_channels,
-    WorkerXhrEvent,
-    close_worker_owned_message_ports,
-    dispatch_nested_worker_event,
-    dispatch_worker_csp_violation_event,
-    dispatch_worker_csp_violation_event_for_state,
-    dispatch_worker_websocket_event,
-    drain_service_worker_client_focus_result,
-    drain_service_worker_client_navigate_result,
-    drain_service_worker_client_query_result,
-    drain_service_worker_clients_open_window_result,
-    drain_service_worker_get_notifications_result,
-    drain_service_worker_clients_claim_result,
+    WorkerFetchEvent, WorkerGlobalState, WorkerStorageCompletion, WorkerTimerScheduler,
+    WorkerWebCryptoCompletion, WorkerXhrEvent, close_worker_owned_broadcast_channels,
+    close_worker_owned_message_ports, dispatch_nested_worker_event,
+    dispatch_worker_csp_violation_event, dispatch_worker_websocket_event,
+    drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
+    drain_service_worker_client_query_result, drain_service_worker_clients_claim_result,
+    drain_service_worker_clients_open_window_result, drain_service_worker_get_notifications_result,
     drain_service_worker_periodic_sync_get_tags_result,
     drain_service_worker_periodic_sync_registration_result,
     drain_service_worker_periodic_sync_unregistration_result,
     drain_service_worker_push_get_subscription_result, drain_service_worker_push_subscribe_result,
     drain_service_worker_push_unsubscribe_result, drain_service_worker_registration_update_result,
     drain_service_worker_show_notification_result, drain_service_worker_skip_waiting_result,
-    drain_service_worker_sync_get_tags_result,
-    drain_service_worker_sync_registration_result,
-    drain_worker_fetch_completion,
-    drain_worker_storage_completion,
-    drain_worker_webcrypto_completion,
-    install_worker_global_scope,
-    prepare_worker_global_scope_templates,
-    retire_nested_workers,
+    drain_service_worker_sync_get_tags_result, drain_service_worker_sync_registration_result,
+    drain_service_worker_update_result, drain_worker_fetch_completion,
+    drain_worker_storage_completion, drain_worker_webcrypto_completion, drain_worker_xhr_event,
+    install_worker_global_scope, prepare_worker_global_scope_templates, retire_nested_workers,
     service_worker_fetch_handler_type,
-    drain_worker_xhr_event,
-    drain_service_worker_update_result,
 };
 #[cfg(test)]
 use super::handle::WorkerErrorReport;
@@ -1022,7 +1005,12 @@ fn start_worker_module_graph_fetch(
             )));
             return;
         }
-        if load.blocks_url(&fetch_request.url) {
+        if load
+            .request_client()
+            .page_network_policy()
+            .snapshot()
+            .blocks_url(&fetch_request.url)
+        {
             load.finish();
             send_completion(Err(anyhow::anyhow!(
                 crate::network_host::BLOCKED_BY_CLIENT_ERROR_TEXT
@@ -2099,7 +2087,7 @@ async fn worker_main(
         current_script_url,
         service_worker_script_resources: service_worker_script_resources
             .into_iter()
-            .map(|resource| (resource.request_url.clone(), resource))
+            .map(|resource| (resource.metadata.request_url.clone(), resource))
             .collect(),
         service_worker_updated_script_resources,
         service_worker_can_import_new_scripts,
@@ -2459,7 +2447,7 @@ async fn worker_main(
                 wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
                 event = websocket_events.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
-                completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
+                completion = storage_completion_rx.recv() => WorkerLoopWake::Storage(completion),
                 _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
                 _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
                 _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,

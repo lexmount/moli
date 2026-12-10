@@ -1,4 +1,6 @@
-use crate::live_stylesheet::{FunctionDescriptorMutation, NativeStylesheetRule, StylesheetRuleWrapperBinding};
+use crate::live_stylesheet::{
+    FunctionDescriptorMutation, NativeStylesheetRule, StylesheetRuleWrapperBinding,
+};
 use moli_v8_util::{get_private_value, set_private_value, v8_string};
 use moli_webapi::css_declarations::build_lightweight_css_function_descriptors;
 use moli_webapi::interfaces as web_api_interfaces;

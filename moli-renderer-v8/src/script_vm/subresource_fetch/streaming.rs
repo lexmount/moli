@@ -2286,90 +2286,106 @@ impl ScriptVm {
                             trace_fields,
                             finish_body_started,
                         );
-                        let xhr_delivery_body = if let PendingSubresourceContinuation::Xhr { xhr, .. } =
-                            &streaming.pending.continuation
-                        {
-                            let xhr_object = v8::Local::new(scope, xhr);
-                            if crate::network_host::xhr_response_accepts_lazy_blob(scope, xhr_object)
-                                && let Some(data) = response_body.blob_data()
+                        let xhr_delivery_body =
+                            if let PendingSubresourceContinuation::Xhr { xhr, .. } =
+                                &streaming.pending.continuation
                             {
-                                Some(crate::network_host::XhrStreamingBody::Blob(data))
-                            } else {
-                            let materialize_started =
-                                moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
-                            match response_body.materialize_bytes() {
-                                Ok(bytes) => {
-                                    trace_async_subresource_stage(
-                                        "async_subresource_streaming_xhr_body_materialized",
-                                        trace_fields,
-                                        materialize_started,
-                                    );
-                                    Some(crate::network_host::XhrStreamingBody::Materialized(moli_fetch::ResponseBody::materialized_bytes(bytes)))
-                                }
-                                Err(error) => {
-                                    let error_text = format!(
-                                        "failed to materialize streaming XHR body: {error}"
-                                    );
-                                    crate::network_host::error_pending_network_body_stream(
-                                        scope,
-                                        body_source_id,
-                                        error_text.clone(),
-                                    );
-                                    let request_handle =
-                                        streaming.pending.info.network_request_handle;
-                                    let mut network_record =
-                                        crate::types::SubresourceNetworkRecord::failure(
-                                            streaming.pending.info.frame_id.clone(),
-                                            streaming.pending.info.document_url.clone(),
-                                            streaming.request_url,
-                                            streaming.request_method,
-                                            streaming.request_headers,
-                                            streaming.request_body,
-                                            streaming.pending.info.resource_type,
-                                            error_text,
-                                        )
-                                        .with_request_body_bytes(
-                                            streaming.pending.info.request_body_bytes.clone(),
-                                        )
-                                        .with_load_metadata(streaming.pending.info.load_metadata);
-                                    if let Some(handle) = request_handle {
-                                        network_record = network_record.with_request_handle(handle);
-                                    }
-                                    context_host
-                                        .borrow_mut()
-                                        .record_subresource_network(network_record);
-                                    if let PendingSubresourceContinuation::Xhr { xhr, .. } =
-                                        streaming.pending.continuation
-                                    {
-                                        let xhr = v8::Local::new(scope, &xhr);
-                                        crate::network_host::apply_xhr_streaming_failure(
-                                            scope,
-                                            xhr,
-                                            internal_id,
-                                        );
-                                    }
-                                    context_host
-                                        .borrow_mut()
-                                        .record_pending_subresource_continue_event(
-                                            PendingSubresourceContinueEvent::Completed {
-                                                internal_id,
-                                            },
-                                        );
-                                    defer_subresource_owner_async_scope(
-                                        &context_host,
-                                        scope,
-                                        pending_owner,
-                                        owner_async_scope,
-                                    );
-                                    return Ok(
+                                let xhr_object = v8::Local::new(scope, xhr);
+                                if crate::network_host::xhr_response_accepts_lazy_blob(
+                                    scope, xhr_object,
+                                ) && let Some(data) = response_body.blob_data()
+                                {
+                                    Some(crate::network_host::XhrStreamingBody::Blob(data))
+                                } else {
+                                    let materialize_started =
+                                        moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
+                                    match response_body.materialize_bytes() {
+                                        Ok(bytes) => {
+                                            trace_async_subresource_stage(
+                                                "async_subresource_streaming_xhr_body_materialized",
+                                                trace_fields,
+                                                materialize_started,
+                                            );
+                                            Some(
+                                                crate::network_host::XhrStreamingBody::Materialized(
+                                                    moli_fetch::ResponseBody::materialized_bytes(
+                                                        bytes,
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                        Err(error) => {
+                                            let error_text = format!(
+                                                "failed to materialize streaming XHR body: {error}"
+                                            );
+                                            crate::network_host::error_pending_network_body_stream(
+                                                scope,
+                                                body_source_id,
+                                                error_text.clone(),
+                                            );
+                                            let request_handle =
+                                                streaming.pending.info.network_request_handle;
+                                            let mut network_record =
+                                                crate::types::SubresourceNetworkRecord::failure(
+                                                    streaming.pending.info.frame_id.clone(),
+                                                    streaming.pending.info.document_url.clone(),
+                                                    streaming.request_url,
+                                                    streaming.request_method,
+                                                    streaming.request_headers,
+                                                    streaming.request_body,
+                                                    streaming.pending.info.resource_type,
+                                                    error_text,
+                                                )
+                                                .with_request_body_bytes(
+                                                    streaming
+                                                        .pending
+                                                        .info
+                                                        .request_body_bytes
+                                                        .clone(),
+                                                )
+                                                .with_load_metadata(
+                                                    streaming.pending.info.load_metadata,
+                                                );
+                                            if let Some(handle) = request_handle {
+                                                network_record =
+                                                    network_record.with_request_handle(handle);
+                                            }
+                                            context_host
+                                                .borrow_mut()
+                                                .record_subresource_network(network_record);
+                                            if let PendingSubresourceContinuation::Xhr {
+                                                xhr, ..
+                                            } = streaming.pending.continuation
+                                            {
+                                                let xhr = v8::Local::new(scope, &xhr);
+                                                crate::network_host::apply_xhr_streaming_failure(
+                                                    scope,
+                                                    xhr,
+                                                    internal_id,
+                                                );
+                                            }
+                                            context_host
+                                                .borrow_mut()
+                                                .record_pending_subresource_continue_event(
+                                                    PendingSubresourceContinueEvent::Completed {
+                                                        internal_id,
+                                                    },
+                                                );
+                                            defer_subresource_owner_async_scope(
+                                                &context_host,
+                                                scope,
+                                                pending_owner,
+                                                owner_async_scope,
+                                            );
+                                            return Ok(
                                         AsyncSubresourceFetchBodyActivity::WindowRealmEntered,
                                     );
+                                        }
+                                    }
                                 }
-                            }
-                            }
-                        } else {
-                            None
-                        };
+                            } else {
+                                None
+                            };
                         let close_started =
                             moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
                         crate::network_host::close_pending_network_body_stream(

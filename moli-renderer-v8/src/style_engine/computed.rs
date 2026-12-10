@@ -230,7 +230,7 @@ impl MoliStyleEngine {
         timing: Option<(f64, f64)>,
     ) -> Option<Vec<AnimationValue>> {
         let world = self.active_owner_document_world(host, handle)?;
-        let url = UrlExtraData::from(
+        let url = style::stylesheets::UrlExtraData::from(
             host.document_base_url_for_handle(host.owner_document_handle(handle)?)?,
         );
         self.dom_adapter.with_bound_host(host, |adapter| {

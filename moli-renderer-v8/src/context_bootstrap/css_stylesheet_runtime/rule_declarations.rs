@@ -107,10 +107,11 @@ pub(crate) fn set_rule_style_typed_property<'s>(
             && typed_values.is_some_and(|values| block.retain_typed_numeric_values(name, values));
         (
             (),
-            typed_changed || matches!(
-                result,
-                CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting
-            ),
+            typed_changed
+                || matches!(
+                    result,
+                    CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting
+                ),
         )
     });
 }

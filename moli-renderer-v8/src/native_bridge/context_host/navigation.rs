@@ -339,7 +339,6 @@ impl PageScriptHost {
                 initiator,
                 initial_document_environment,
             }) => (Some(initiator), initial_document_environment),
-            #[cfg(feature = "molio")]
             Some(LocationNavigationSource::AddressBar) => (None, None),
             None => (default_initiator, None),
         };

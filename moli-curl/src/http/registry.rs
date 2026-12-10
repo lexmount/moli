@@ -628,7 +628,8 @@ mod tests {
             "active-shutdown",
         ] {
             let (completion_tx, completed) = crossbeam_channel::unbounded();
-            let mut registry = HttpRegistry::new(CurlMultiRuntimeConfig::default(), completion_tx);
+            let mut registry =
+                HttpRegistry::new(CurlMultiRuntimeConfig::default(), completion_tx, None);
             let mut multi = Multi::new();
             let id = test_transfer_id(1);
             let mut job = test_job(terminal, 1, None);

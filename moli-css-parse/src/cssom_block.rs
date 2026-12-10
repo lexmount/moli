@@ -4,14 +4,15 @@ use crate::CssDeclaredNumericValues;
 use cssparser::Parser;
 use style::{
     moli_declaration_block::{
-        CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
-        declaration_block_css_text, declaration_entry, parse_declarations, property_value_by_id,
-        with_detached_style_context,
+        CssDeclarationBlock as NativeBlock, CssDeclarationEntry, CssRemoveResult, CssSetResult,
+        ParsedCssomProperty, declaration_block_css_text, declaration_entry, parse_declarations,
+        property_value_by_id, with_detached_style_context,
     },
     parser::ParserContext,
     properties::{
-        PropertyDeclarationBlock, PropertyId, SourcePropertyDeclarationUpdate,
-        parse_cssom_declaration_list, parse_property_declaration_list,
+        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
+        SourcePropertyDeclarationUpdate, parse_cssom_declaration_list,
+        parse_property_declaration_list,
     },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
@@ -99,6 +100,13 @@ impl CssDeclarationBlock {
         }
     }
 
+    pub fn make_owned(&mut self) {
+        if matches!(self.storage, BlockStorage::Published(..)) {
+            let declarations = self.take_declarations();
+            self.set_declarations(declarations);
+        }
+    }
+
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
         if let BlockStorage::Published(block, _) = &self.storage {
             return block.clone();
@@ -168,10 +176,6 @@ impl CssDeclarationBlock {
         }
     }
 
-    pub fn style_resolution_text(&self) -> String {
-        self.project_style_resolution_names(self.css_text())
-    }
-
     pub fn entries(&self) -> Vec<CssDeclarationEntry> {
         self.with_declarations(|block| {
             block
@@ -202,6 +206,47 @@ impl CssDeclarationBlock {
             return false;
         };
         self.with_declarations(|block| block.first_declaration_to_remove(&property).is_some())
+    }
+
+    pub fn property_has_unparsed_value(&self, name: &str) -> bool {
+        let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
+            return false;
+        };
+        self.with_declarations(|block| {
+            let is_unparsed = |id| {
+                block.get(id).is_some_and(|(declaration, _)| {
+                    matches!(declaration, PropertyDeclaration::WithVariables(..))
+                })
+            };
+            match property.as_shorthand() {
+                Ok(shorthand) => shorthand
+                    .longhands()
+                    .map(PropertyDeclarationId::Longhand)
+                    .any(is_unparsed),
+                Err(id) => is_unparsed(id),
+            }
+        })
+    }
+
+    /// Copy declarations in the requested order, preserving native values.
+    pub fn select_properties<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut selected = self.with_declarations(|source| {
+            let mut selected = PropertyDeclarationBlock::new();
+            for name in names {
+                let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
+                let id = property.as_shorthand().err()?;
+                let (declaration, importance) = source.get(id)?;
+                selected.push(declaration.clone(), importance);
+            }
+            Some(Self::new(selected))
+        })?;
+        selected.typed_numeric = self
+            .typed_numeric
+            .iter()
+            .filter(|(name, _)| selected.property_is_declared(name))
+            .map(|(&name, value)| (name, value.clone()))
+            .collect();
+        Some(selected)
     }
 
     pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {

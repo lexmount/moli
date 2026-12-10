@@ -730,12 +730,12 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    ComputedTypedStyleValue, clear_inline_style_from_object, computed_typed_style_value_from_object,
-    is_live_style_declaration_object, live_style_named_property_value,
-    set_live_style_named_property_value, set_style_property_from_object,
-    set_typed_style_property_from_object, style_css_text_getter_callback,
-    style_css_text_setter_callback, style_declaration_is_computed, style_for_element,
-    style_for_element_handle, style_get_property_priority_callback,
+    ComputedTypedStyleValue, clear_inline_style_from_object,
+    computed_typed_style_value_from_object, is_live_style_declaration_object,
+    live_style_named_property_value, set_live_style_named_property_value,
+    set_style_property_from_object, set_typed_style_property_from_object,
+    style_css_text_getter_callback, style_css_text_setter_callback, style_declaration_is_computed,
+    style_for_element, style_for_element_handle, style_get_property_priority_callback,
     style_get_property_value_callback, style_item_callback, style_length_getter_callback,
     style_property_names_from_object, style_property_value_from_object,
     style_remove_property_callback, style_set_property_callback,
