@@ -18,7 +18,7 @@ use moli_protocol::{
 };
 use serde_json::Value;
 use serde_json::json;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant as TokioInstant;
 
@@ -389,6 +389,8 @@ async fn run_cdp_scheduler_actor(
         let embedder_input_exclusive = embedder_input_is_exclusive(&in_flight_commands);
         adapter_scheduler.schedule_turn_if_needed(&scheduler, embedder_input_exclusive);
         let page_screencast_deadline = scheduler.next_page_screencast_deadline();
+        let page_screencast_ready =
+            page_screencast_deadline.and_then(|_| scheduler.page_screencast_ready_notifier());
         tokio::select! {
             biased;
             maybe_completion = pending_command_completion_rx.recv(), if !in_flight_commands.is_empty() => {
@@ -530,7 +532,10 @@ async fn run_cdp_scheduler_actor(
                     break;
                 }
             }
-            _ = wait_for_page_screencast_deadline(page_screencast_deadline), if page_screencast_deadline.is_some() => {
+            _ = wait_for_page_screencast_work(
+                page_screencast_deadline,
+                page_screencast_ready.as_deref(),
+            ), if page_screencast_deadline.is_some() => {
                 for capture in scheduler
                     .start_due_page_screencast_captures(TokioInstant::now())
                 {
@@ -596,10 +601,20 @@ async fn run_cdp_scheduler_actor(
     }
 }
 
-async fn wait_for_page_screencast_deadline(deadline: Option<TokioInstant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
+async fn wait_for_page_screencast_work(deadline: Option<TokioInstant>, ready: Option<&Notify>) {
+    let Some(deadline) = deadline else {
+        return std::future::pending().await;
+    };
+    if deadline <= TokioInstant::now() {
+        return;
+    }
+    if let Some(ready) = ready {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {}
+            _ = ready.notified() => {}
+        }
+    } else {
+        tokio::time::sleep_until(deadline).await;
     }
 }
 
