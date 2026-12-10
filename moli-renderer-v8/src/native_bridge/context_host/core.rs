@@ -520,6 +520,7 @@ impl PageScriptHost {
             next_text_track_load_sequence_id: 1,
             pending_media_text_track_gates: HashMap::new(),
             pointers: HashMap::new(),
+            synthetic_clicks_in_progress: HashSet::new(),
             #[cfg(feature = "devtools")]
             mouse_input: mouse_click::MouseInputState::default(),
             #[cfg(feature = "devtools")]

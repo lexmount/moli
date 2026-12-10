@@ -1036,7 +1036,14 @@ pub(crate) fn activate_handle_via_synthetic_click(
     button: i32,
     buttons: i32,
 ) -> RendererInputDispatchOutcome {
-    click_handle_internal(
+    // Adoption can change the owning document while the native handle stays live.
+    if !unsafe { &mut *runtime_ptr }
+        .synthetic_clicks_in_progress
+        .insert(handle)
+    {
+        return RendererInputDispatchOutcome::default();
+    }
+    let outcome = click_handle_internal(
         scope,
         runtime_ptr,
         handle,
@@ -1047,7 +1054,11 @@ pub(crate) fn activate_handle_via_synthetic_click(
         0,
         ClickEventSource::Script,
         ClickFocusBehavior::Preserve,
-    )
+    );
+    unsafe { &mut *runtime_ptr }
+        .synthetic_clicks_in_progress
+        .remove(&handle);
+    outcome
 }
 
 pub(crate) fn perform_click_default_action_for_dispatched_event(
