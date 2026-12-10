@@ -1,9 +1,7 @@
 use anyhow::Result;
 
 use anyhow::Context;
-use moli_core::network::{
-    BrowserResourceRuntime, BrowserResourceRuntimeOwner, ResourceRequestClient,
-};
+use moli_core::network::ResourceRequestClient;
 use moli_core::page::{CompletedPageCommand, PendingPageCommand};
 
 use super::{
@@ -119,44 +117,6 @@ impl CdpConnection {
             engine.set_emulated_scrollbars_hidden(load_inputs.scrollbars_hidden);
         }
         engine
-    }
-
-    pub(crate) fn build_registered_browser_resource_runtime_for_navigation_load_inputs(
-        &self,
-        load_inputs: &TargetNavigationLoadInputs,
-    ) -> Result<BrowserResourceRuntime> {
-        let mut fetch_config = self.fetch_config().clone();
-        let browser_identity = load_inputs
-            .browser_identity_override
-            .clone()
-            .or_else(|| self.global_browser_identity_override.clone())
-            .unwrap_or_else(|| self.base_browser_identity.clone());
-        fetch_config.set_browser_identity(browser_identity);
-        fetch_config.set_http_proxy(
-            load_inputs
-                .http_proxy_override
-                .clone()
-                .or_else(|| self.base_http_proxy.clone()),
-        );
-        fetch_config.set_http_no_proxy(
-            load_inputs
-                .http_no_proxy_override
-                .clone()
-                .or_else(|| self.base_http_no_proxy.clone()),
-        );
-        fetch_config.set_tls_verify_host(
-            load_inputs
-                .tls_verify_host_override
-                .unwrap_or(self.base_tls_verify_host),
-        );
-        let storage = load_inputs.resource_storage_handles();
-        load_inputs
-            .renderer_runtime
-            .replace_owned(BrowserResourceRuntimeOwner::new(
-                &fetch_config,
-                storage.cookie_store,
-            ))
-            .context("browser context resource owner unavailable")
     }
 
     #[cfg(test)]

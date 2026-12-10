@@ -679,6 +679,126 @@ fn temporary_http_cache_is_scoped_to_its_browser_context() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn global_bidi_user_agent_update_keeps_loaded_page_caches_isolated() {
+    use crate::automation::{
+        AutomationCommand, AutomationContext, AutomationResult, DevToolsSessionId,
+        DevToolsSetUserAgentOverrideCommand, FrontendProtocol,
+    };
+
+    async fn asset(State(hits): State<Arc<AtomicUsize>>, headers: HeaderMap) -> impl IntoResponse {
+        let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+        let ua = headers["user-agent"].to_str().unwrap();
+        (
+            [("cache-control", "public, max-age=3600")],
+            format!("{ua}:{hit}"),
+        )
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/page",
+            get(|| async { axum::response::Html("<!doctype html><body>cache fixture") }),
+        )
+        .route("/asset", get(asset))
+        .with_state(hits.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let mut fetch_config = FetchConfig::default();
+    fetch_config.set_temporary_http_cache(true);
+    let mut ctx = TestContext::from_conn(CdpConnection::new_with_fetch_config(fetch_config));
+    let (active_cache, inactive_cache) = ctx.with_fixture(|conn| {
+        let mut active = conn
+            .new_ephemeral_browser_context("BID-1".to_owned())
+            .unwrap();
+        active.set_active_target_id("TID-1");
+        active.attach_active_session("SID-1");
+        let active_cache = active.http_cache.clone().unwrap();
+        conn.install_browser_context_fixture_for_test(active);
+        let mut inactive = conn
+            .new_ephemeral_browser_context("BID-2".to_owned())
+            .unwrap();
+        inactive.set_active_target_id("TID-2");
+        inactive.attach_active_session("SID-2");
+        let inactive_cache = inactive.http_cache.clone().unwrap();
+        conn.push_inactive_browser_context_fixture_for_test(inactive);
+        (active_cache, inactive_cache)
+    });
+    for (id, session) in [(1, "SID-1"), (2, "SID-2")] {
+        ctx.process_async(json!({
+            "id": id, "method": "Page.navigate", "sessionId": session,
+            "params": {"url": format!("http://{addr}/page")}
+        }))
+        .await;
+        let response = ctx.take_response_by_id(id);
+        assert!(response["result"]["loaderId"].is_string(), "{response}");
+        assert!(response["result"]["errorText"].is_null(), "{response}");
+    }
+
+    let ua = "MoliCacheIsolation/1.0";
+    let outcome = ctx
+        .execute_owned_automation_command_for_test(AutomationCommand::SetUserAgentOverride(
+            DevToolsSetUserAgentOverrideCommand {
+                context: AutomationContext {
+                    protocol: FrontendProtocol::WebDriverBidi,
+                    session_id: Some(DevToolsSessionId::from("bidi-cache-test")),
+                    target_id: None,
+                    browser_context_id: None,
+                },
+                target_ids: Vec::new(),
+                browser_context_ids: Vec::new(),
+                user_agent: Some(ua.to_owned()),
+            },
+        ))
+        .await;
+    let (result, ..) = outcome.into_complete_parts();
+    assert!(matches!(result, Ok(AutomationResult::Empty)), "{result:?}");
+
+    async fn assert_cached_fetch(ctx: &mut TestContext, id: u64, session: &str, expected: &str) {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": id, "method": "Runtime.evaluate", "sessionId": session,
+            "params": {
+                "expression": "fetch('/asset').then(response => response.text())",
+                "awaitPromise": true,
+                "returnByValue": true
+            }
+        }))
+        .await;
+        let response = ctx.take_response_by_id(id);
+        assert_eq!(
+            response["result"]["result"]["value"], expected,
+            "{response}"
+        );
+    }
+
+    // These are the Documents loaded before the UA update.
+    assert_cached_fetch(&mut ctx, 3, "SID-1", &format!("{ua}:1")).await;
+    assert_cached_fetch(&mut ctx, 4, "SID-2", &format!("{ua}:2")).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    let asset_url = format!("http://{addr}/asset");
+    let has_cached_asset = |cache: &moli_fetch::HttpCacheStore| {
+        cache
+            .entries()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.metadata.request_url == asset_url)
+    };
+    assert!(has_cached_asset(&active_cache));
+    assert!(has_cached_asset(&inactive_cache));
+    ctx.process_async(json!({
+        "id": 5, "method": "Network.clearBrowserCache", "sessionId": "SID-2"
+    }))
+    .await;
+    ctx.expect_result(5, json!({}), Some("SID-2"));
+    assert!(has_cached_asset(&active_cache));
+    assert!(!has_cached_asset(&inactive_cache));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
     let mut ctx = TestContext::new();
     let mut bc = BrowserContext::new_with_page_for_test("BID-1", "TID-1");
