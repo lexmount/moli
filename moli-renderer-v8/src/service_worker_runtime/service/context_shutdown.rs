@@ -46,7 +46,7 @@ impl ServiceWorkerRuntimeService {
         Vec<tokio::sync::oneshot::Sender<()>>,
     ) {
         let mut state = self.inner.state.lock();
-        let force_update_page_load_waiters = state.take_all_force_update_page_load_waiters();
+        let force_update_page_load_waiters = state.take_all_page_load_waiters();
         let pending_update_checks = state
             .pending_main_script_update_checks
             .drain()
@@ -118,6 +118,10 @@ pub(super) fn stop_worker_version_locked(
     let version = state.versions.get_mut(&version_id)?;
     let host = version.running_state.take_host_for_shutdown()?;
     version.idle_timeout_token = None;
+    if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating {
+        // A stopped host can no longer settle its activation event.
+        drop(state.take_page_load_waiters_for_version(version_id));
+    }
     state.record_target_stopped(version_id, host.run_identity(), reason);
     Some(host)
 }

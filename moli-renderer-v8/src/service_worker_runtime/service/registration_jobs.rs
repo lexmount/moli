@@ -958,7 +958,7 @@ impl ServiceWorkerRuntimeService {
             registration.pending_register_jobs.remove(&version_id);
         }
         let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-            state.take_force_update_page_load_waiters_for_version(version_id),
+            state.take_page_load_waiters_for_version(version_id),
         )];
         progress.extend(remove_version_and_shutdown_host_locked(state, version_id));
         progress

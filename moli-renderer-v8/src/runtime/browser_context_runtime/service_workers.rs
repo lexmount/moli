@@ -82,17 +82,16 @@ impl RendererBrowserContextRuntime {
                 response: None,
             });
         }
-        if self
+        let Some(service) = self
             .inner
             .service_worker_runtime
             .get_or_init_for_navigation()
-            .is_none()
-        {
+        else {
             return Ok(RendererServiceWorkerMainResourceFetch {
                 reserved_client: None,
                 response: None,
             });
-        }
+        };
 
         let storage_key =
             moli_storage_key::MoliStorageKey::first_party_from_url(&request.url, None)
@@ -121,7 +120,10 @@ impl RendererBrowserContextRuntime {
                 response: None,
             });
         }
-        let Some(controller) = self.service_worker_controller_for_client(client_id) else {
+        let Some(controller) = service
+            .controller_for_reserved_navigation(client_id, &request.url)
+            .await
+        else {
             drop(reserved_client);
             return Ok(RendererServiceWorkerMainResourceFetch {
                 reserved_client: None,
@@ -168,6 +170,16 @@ impl RendererBrowserContextRuntime {
         resource_task_runner: RendererResourceTaskRunner,
         completion_tx: crate::page_task_queue::RendererResourceCompletionSender,
     ) -> Result<Option<crate::protocol_types::NavigationResponse>> {
+        let Some(service) = self.service_worker_runtime_if_initialized() else {
+            return Ok(None);
+        };
+        if service
+            .controller_for_reserved_navigation(client_id, &request.url)
+            .await
+            .is_none()
+        {
+            return Ok(None);
+        }
         self.fetch_service_worker_main_resource_for_reserved_client(
             client_id,
             request,

@@ -433,7 +433,7 @@ impl ServiceWorkerRuntimeService {
                 return false;
             };
             let force_update_page_load_waiters =
-                state.take_force_update_page_load_waiters_for_version(version_id);
+                state.take_page_load_waiters_for_version(version_id);
             if let Some(mut pending_job) = state
                 .registrations
                 .get_mut(&registration_id)
@@ -806,7 +806,7 @@ impl ServiceWorkerRuntimeService {
                         );
                         state.record_target_destroyed(version_id);
                         state.versions.remove(&version_id);
-                        state.take_force_update_page_load_waiters_for_version(version_id)
+                        state.take_page_load_waiters_for_version(version_id)
                     } else {
                         if let Some(run) = target_run {
                             state.record_target_stopped(version_id, run, "start_failed");
