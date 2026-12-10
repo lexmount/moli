@@ -125,7 +125,7 @@ struct ImageBitmapOptions {
     #[webidl(converter = "enum", default = Orientation::FromImage)]
     image_orientation: Orientation,
     #[webidl(name = "premultiplyAlpha", converter = "enum", default = PremultiplyAlpha::Default)]
-    _premultiply_alpha: PremultiplyAlpha,
+    premultiply_alpha: PremultiplyAlpha,
     #[webidl(converter = "enforce_range_unsigned_long")]
     resize_height: Option<u32>,
     #[webidl(converter = "enum", default = ResizeQuality::Low)]
@@ -172,6 +172,13 @@ fn transform_image_bitmap<'s>(
             return None;
         }
     };
+    if crop.is_some_and(|rect| rect.width() == 0 || rect.height() == 0) {
+        throw_range_error(
+            scope,
+            "The ImageBitmap crop width and height must be nonzero.",
+        );
+        return None;
+    }
     let source = moli_webapi_declare::web_api_object_target(scope, source)?;
     let width = get_private_value(scope, source, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, source, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
@@ -183,13 +190,6 @@ fn transform_image_bitmap<'s>(
     let crop = crop.filter(|&rect| rect != full_image);
     let (crop_width, crop_height) =
         crop.map_or((width, height), |rect| (rect.width(), rect.height()));
-    if crop_width == 0 || crop_height == 0 {
-        throw_range_error(
-            scope,
-            "The ImageBitmap crop width and height must be nonzero.",
-        );
-        return None;
-    }
     let (output_width, output_height) = resized_dimensions(crop_width, crop_height, &options)?;
     if output_width == 0 || output_height == 0 {
         return None;
@@ -223,10 +223,18 @@ fn transform_image_bitmap<'s>(
             f64::from(output_width),
             f64::from(output_height),
         )?;
-        let filter = if options.resize_quality == ResizeQuality::Pixelated {
-            ScaleFilter::Nearest
-        } else {
-            ScaleFilter::BilinearPremultipliedAlpha
+        let filter = match (options.resize_quality, options.premultiply_alpha) {
+            (ResizeQuality::Pixelated, _) => ScaleFilter::Nearest,
+            (_, PremultiplyAlpha::None) => {
+                // Fully transparent bitmap pixels contribute transparent black.
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    if pixel[3] == 0 {
+                        pixel[..3].fill(0);
+                    }
+                }
+                ScaleFilter::Bilinear
+            }
+            _ => ScaleFilter::BilinearPremultipliedAlpha,
         };
         pixels = scale_rgba8(
             &pixels,

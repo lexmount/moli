@@ -201,6 +201,15 @@ fn create_image_bitmap_resizes_transparent_pixels_with_premultiplied_alpha() {
         return Array.from(ctx.getImageData(0, 0, width, height).data);
     };
     const resized = await createImageBitmap(source, {resizeWidth: 1, resizeHeight: 1});
+    const straight = await createImageBitmap(source, {
+        resizeWidth: 1, resizeHeight: 1, premultiplyAlpha: 'none'
+    });
+    const partial = await createImageBitmap(new ImageData(
+        new Uint8ClampedArray([255, 0, 0, 128, 0, 0, 255, 255]), 2, 1
+    ));
+    const partialStraight = await createImageBitmap(partial, {
+        resizeWidth: 1, resizeHeight: 1, premultiplyAlpha: 'none'
+    });
     const padded = await createImageBitmap(source, 0, -1, 2, 2, {
         resizeWidth: 1, resizeHeight: 2
     });
@@ -210,10 +219,14 @@ fn create_image_bitmap_resizes_transparent_pixels_with_premultiplied_alpha() {
         get colorSpaceConversion() { readOrder.push('color'); return 'none'; }
     });
     const errorName = promise => promise.then(() => 'resolved', error => error.name);
+    const closed = await createImageBitmap(source);
+    closed.close();
     globalThis.bitmapAlpha = [
-        readBitmap(resized), readBitmap(padded), readOrder,
+        readBitmap(resized), readBitmap(straight), readBitmap(partialStraight),
+        readBitmap(padded), readOrder,
         await errorName(createImageBitmap(source, {premultiplyAlpha: 'invalid'})),
-        await errorName(createImageBitmap(source, {colorSpaceConversion: 'invalid'}))
+        await errorName(createImageBitmap(source, {colorSpaceConversion: 'invalid'})),
+        await errorName(createImageBitmap(closed, 0, 0, 0, 1))
     ];
 })()
 "#,
@@ -222,7 +235,7 @@ fn create_image_bitmap_resizes_transparent_pixels_with_premultiplied_alpha() {
     .expect("ImageBitmap alpha and option conversion probe should settle");
     assert_eq!(
         vm.eval("JSON.stringify(bitmapAlpha)").unwrap(),
-        r#"[[255,0,0,128],[0,0,0,0,255,0,0,128],["color","alpha"],"TypeError","TypeError"]"#
+        r#"[[255,0,0,128],[128,0,0,128],[128,0,128,192],[0,0,0,0,255,0,0,128],["color","alpha"],"TypeError","TypeError","RangeError"]"#
     );
 }
 
