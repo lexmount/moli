@@ -1,3 +1,10 @@
+//! Operations on native CSS rules and their child collections.
+//!
+//! Callers choose the parsing context and validate the rule hierarchy. Before
+//! editing, resolve the writable rule after any copy-on-write and ensure that
+//! inserted or replacement children use the target tree's lock. Callers handle
+//! wrapper rebinding, mutation records and stylesheet notifications as needed.
+
 use super::*;
 use style::{counter_style::CounterStyleRule, stylesheets::PageSelectors};
 
@@ -96,7 +103,7 @@ impl NativeStylesheetRule {
                 None,
                 AllowImportRules::No,
             )
-            .map_err(css_rule_insert_error)
+            .map_err(Into::into)
     }
 
     pub(crate) fn insert_child(
@@ -151,7 +158,7 @@ impl NativeStylesheetRule {
         children
             .write_with(&mut guard)
             .remove_rule(index)
-            .map_err(css_rule_insert_error)
+            .map_err(Into::into)
     }
 
     pub(crate) fn replace_child(
