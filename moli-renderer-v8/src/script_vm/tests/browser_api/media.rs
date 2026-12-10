@@ -2216,6 +2216,67 @@ async fn media_active_cues_update_after_media_load_and_play() {
 
     assert_eq!(after, "true|0:2|1:first|2:third:first");
 }
+
+#[tokio::test]
+async fn media_text_track_lists_follow_atomic_moves_and_removal() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-text-track-list-moves.test/",
+        &loader,
+    );
+
+    let before = vm
+        .eval(
+            r#"
+(() => {
+  const from = document.body.appendChild(document.createElement('video'));
+  const to = document.body.appendChild(document.createElement('video'));
+  const first = from.textTracks;
+  const second = to.textTracks;
+  const element = document.createElement('track');
+  const track = element.track;
+  const events = [];
+  globalThis.__trackMembershipEvents = events;
+  for (const [label, list] of [['first', first], ['second', second]]) {
+    for (const type of ['addtrack', 'removetrack']) {
+      list.addEventListener(type, event => {
+        events.push([
+          label, event.type, event.target === list, event instanceof TrackEvent,
+          event.isTrusted, event.track === track
+        ].join(':'));
+      });
+    }
+  }
+  from.appendChild(element);
+  const added = first[0] === track && first.length === 1;
+  to.moveBefore(element, null);
+  const moved = first.length === 0 && second[0] === track && second.length === 1;
+  element.remove();
+  return [added, moved, second.length === 0, events.length].join(':');
+})()
+"#,
+        )
+        .expect("retained lists should update as the track moves");
+    assert_eq!(before, "true:true:true:0");
+
+    for phase in [
+        "addition",
+        "old media removal",
+        "new media addition",
+        "removal",
+    ] {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, phase).await;
+    }
+
+    assert_eq!(
+        vm.eval("__trackMembershipEvents.join('|')").unwrap(),
+        concat!(
+            "first:addtrack:true:true:true:true|first:removetrack:true:true:true:true|",
+            "second:addtrack:true:true:true:true|second:removetrack:true:true:true:true"
+        )
+    );
+}
+
 #[tokio::test]
 async fn default_track_inserted_while_playing_refreshes_active_cues() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
