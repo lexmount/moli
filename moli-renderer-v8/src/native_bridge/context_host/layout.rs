@@ -1112,33 +1112,32 @@ impl PageScriptHost {
         let Ok(mut services) = services.try_borrow_mut() else {
             return use_services(None);
         };
-        self.with_inline_svg_font_declarations(document, &mut services, |services| {
-            use_services(Some(services))
-        })
+        self.with_layout_font_declarations(document, &mut services, use_services)
     }
 
-    pub(super) fn with_inline_svg_font_declarations<R>(
+    pub(crate) fn with_layout_font_declarations<R>(
         &self,
         document: DomHandle,
         services: &mut DocumentLayoutServices,
-        use_services: impl FnOnce(&mut DocumentLayoutServices) -> R,
+        use_services: impl FnOnce(Option<&mut DocumentLayoutServices>) -> R,
     ) -> R {
-        if services.has_stylesheet_web_fonts()
-            && let Some(resources) = self.stylesheet_resource_snapshot_for_document(document)
-        {
-            return services.with_stylesheet_font_declarations(
-                resources.web_fonts().iter().filter_map(|resource| {
-                    let font = resource.web_font()?;
-                    Some(moli_layout::WebFontDeclaration {
-                        slot: font.registration_slot(),
-                        source_key: font.resource_key(),
-                        face: font.face(),
-                    })
-                }),
-                use_services,
-            );
+        if !services.has_stylesheet_web_fonts() {
+            return use_services(Some(services));
         }
-        use_services(services)
+        let Some(resources) = self.stylesheet_resource_snapshot_for_document(document) else {
+            return use_services(None);
+        };
+        services.with_stylesheet_font_declarations(
+            resources.web_fonts().iter().filter_map(|resource| {
+                let font = resource.web_font()?;
+                Some(moli_layout::WebFontDeclaration {
+                    slot: font.registration_slot(),
+                    source_key: font.resource_key(),
+                    face: font.face(),
+                })
+            }),
+            |services| use_services(Some(services)),
+        )
     }
 
     pub(crate) fn prepare_svg_query_geometry(
@@ -1226,17 +1225,12 @@ impl PageScriptHost {
                     .as_ref()
                     .and_then(|member| member.work.as_deref());
                 let mut services = slot.layout_services().borrow_mut();
-                resolved.extend(self.with_inline_svg_font_declarations(
+                resolved.extend(self.with_layout_font_declarations(
                     document,
                     &mut services,
                     |services| {
                         crate::layout_renderer::prepare_svg_geometry_for_layout(
-                            self,
-                            document,
-                            viewport,
-                            pending,
-                            work,
-                            Some(services),
+                            self, document, viewport, pending, work, services,
                         )
                     },
                 ));

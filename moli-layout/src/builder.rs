@@ -63,14 +63,17 @@ where
     retained: Option<RetainedBoxes<'a, S::NodeId>>,
 }
 
-enum BoxParticipation {
+pub(crate) enum BoxParticipation {
     Suppressed,
     Transparent,
     Principal,
 }
 
 impl BoxParticipation {
-    fn classify(semantics: &LayoutElementSemantics, style: &ResolvedLayoutStyle) -> Self {
+    pub(crate) fn classify(
+        semantics: &LayoutElementSemantics,
+        style: &ResolvedLayoutStyle,
+    ) -> Self {
         match style.display() {
             _ if semantics.is_hidden_input() => Self::Suppressed,
             LayoutDisplay::None => Self::Suppressed,

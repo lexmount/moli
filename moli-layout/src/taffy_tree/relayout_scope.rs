@@ -7,18 +7,22 @@ use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
     AlignItemsKeyword, CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput,
-    LayoutPartialTree, OofItemStyle, Point, SizingMode, SizingPurpose, round_layout_with_origin,
+    LayoutPartialTree, OofCandidate, OofItemStyle, OofPositioningArea, Point, SizingMode,
+    SizingPurpose, round_layout_with_origin,
 };
 
 use crate::{
-    LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutElementCategory, LayoutError, LayoutNamespace,
-    LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld, overflow::OverflowProjection,
+    DocumentLayoutServices, LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutElementCategory,
+    LayoutError, LayoutNamespace, LayoutReplacedKind, LayoutSize, LayoutSource, LayoutSourceChange,
+    LayoutStyleResolver, LayoutViewport, LayoutWorld, RetainedLayoutWorld, build_layout_world,
+    builder::BoxParticipation, overflow::OverflowProjection, positioned::PhysicalStaticPosition,
     style::LayoutOverflowMode, world::LayoutBoxes,
 };
 
 use super::{
-    DocumentLayoutMode, NumericTree, PositionedStaticSource, finish_inline_positioned_layout,
-    original_parent_uses_block_layout, rebuild_numeric_tree,
+    DocumentLayoutMode, NumericTree, PositionedStaticSource, apply_static_position,
+    finish_inline_positioned_layout, original_parent_uses_block_layout, positioned_containing_area,
+    prepare_world_layout, rebuild_numeric_tree,
 };
 use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
 
@@ -41,12 +45,26 @@ pub(crate) struct BoundarySnapshot<N> {
 #[derive(Debug)]
 pub(crate) struct BoundarySnapshots<N> {
     measurements: HashMap<LayoutBoxId, BoundarySnapshot<N>>,
+    viewport_positioning: Option<ViewportPositioning>,
+}
+
+#[derive(Debug)]
+struct ViewportPositioning {
+    area: OofPositioningArea,
+    candidates: HashMap<LayoutBoxId, PositionedReplay>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PositionedReplay {
+    candidate: OofCandidate,
+    block_static_position: Option<PhysicalStaticPosition>,
 }
 
 impl<N> Default for BoundarySnapshots<N> {
     fn default() -> Self {
         Self {
             measurements: HashMap::new(),
+            viewport_positioning: None,
         }
     }
 }
@@ -66,10 +84,49 @@ impl<N: Copy + Debug + Eq + Hash> BoundarySnapshots<N> {
 
     pub(crate) fn clear(&mut self) {
         self.measurements.clear();
+        self.viewport_positioning = None;
     }
 
     pub(crate) fn retain(&mut self, live: impl Fn(LayoutBoxId) -> bool) {
         self.measurements.retain(|&id, _| live(id));
+        if let Some(positioning) = &mut self.viewport_positioning {
+            positioning.candidates.retain(|&id, _| live(id));
+        }
+    }
+
+    pub(super) fn observe_viewport_positioning(&mut self, output: &LayoutOutput) {
+        self.viewport_positioning = output.oof_positioning_area.and_then(|area| {
+            let candidates: HashMap<_, _> = output
+                .oof_candidates
+                .as_slice()
+                .iter()
+                .filter(|candidate| candidate.position == taffy::Position::Absolute)
+                .map(|&candidate| {
+                    (
+                        LayoutBoxId::from_taffy(candidate.node),
+                        PositionedReplay {
+                            candidate,
+                            block_static_position: None,
+                        },
+                    )
+                })
+                .collect();
+            (!candidates.is_empty()).then_some(ViewportPositioning { area, candidates })
+        });
+    }
+
+    pub(super) fn observe_block_static_position(
+        &mut self,
+        child: LayoutBoxId,
+        position: PhysicalStaticPosition,
+    ) {
+        if let Some(replay) = self
+            .viewport_positioning
+            .as_mut()
+            .and_then(|positioning| positioning.candidates.get_mut(&child))
+        {
+            replay.block_static_position = Some(position);
+        }
     }
 
     pub(crate) fn accept(
@@ -191,11 +248,7 @@ impl BoundaryKind {
             || item.source.is_none()
             || !item.style.uses_horizontal_writing_mode()
             || item.style.has_deferred_intrinsic_sizing()
-            || !item.element_semantics().is_some_and(|element| {
-                element.namespace == LayoutNamespace::Html
-                    && element.replaced.is_none()
-                    && element.category == LayoutElementCategory::Generic
-            })
+            || !has_boundary_semantics(item)
         {
             return false;
         }
@@ -227,6 +280,18 @@ impl BoundaryKind {
             }
         }
     }
+}
+
+fn has_boundary_semantics<N>(item: &LayoutBox<N>) -> bool {
+    item.element_semantics().is_some_and(|element| {
+        element.namespace == LayoutNamespace::Html
+            && element.replaced.is_none()
+            && element.category == LayoutElementCategory::Generic
+            && matches!(
+                BoxParticipation::classify(element, &item.style),
+                BoxParticipation::Principal
+            )
+    })
 }
 
 fn has_fixed_size(style: &impl CoreStyle) -> bool {
@@ -325,6 +390,20 @@ pub(crate) fn scope_members<N: Copy + Debug + Eq + Hash>(
     members
 }
 
+pub(crate) fn source_contributions_are_within<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    source: N,
+    members: &HashSet<LayoutBoxId>,
+) -> bool {
+    world
+        .source_box(source)
+        .is_none_or(|id| members.contains(&id))
+        && world
+            .display_contents_mapping
+            .get(&source)
+            .is_none_or(|ids| ids.iter().all(|id| members.contains(id)))
+}
+
 fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     root: LayoutBoxId,
@@ -353,10 +432,10 @@ fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
         {
             return Err(RelayoutRejection::OpenDependencies);
         }
-        // A direct positioned Grid child gets its anchor and track positions
-        // from the grid being laid out here. Other auto insets can require a
-        // separate static-position pass.
-        if item.style.is_out_of_flow()
+        // The root's placement is supplied by the caller. A direct positioned
+        // Grid child gets its anchor and track positions from the local Grid.
+        if id != root
+            && item.style.is_out_of_flow()
             && item.style.has_auto_inset_axis()
             && !item.parent.is_some_and(|parent| {
                 item.positioned_containing_block == Some(parent)
@@ -369,6 +448,153 @@ fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
         }
     }
     Ok(())
+}
+
+impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
+    pub fn can_measure_subtree_offset_size(&self, source: N) -> bool {
+        self.offset_size_candidate(source).is_some()
+    }
+
+    fn offset_size_candidate(
+        &self,
+        source: N,
+    ) -> Option<(LayoutBoxId, OofPositioningArea, PositionedReplay)> {
+        let accepted = &self.world;
+        let id = accepted.source_box(source)?;
+        let positioning = accepted
+            .relayout_boundaries
+            .as_ref()?
+            .viewport_positioning
+            .as_ref()?;
+        let replay = *positioning.candidates.get(&id)?;
+        let old = &accepted.boxes[id];
+        (is_viewport_positioned_boundary(old)
+            && id != accepted.root
+            && !accepted.is_viewport_defining_body(id)
+            && old.layout_parent.is_none()
+            && old.positioned_containing_block.is_none()
+            && old.inline_context_owner.is_none()
+            && old.parent.is_some_and(|parent| {
+                accepted.boxes[parent].style.uses_horizontal_writing_mode()
+                    && original_parent_uses_block_layout(accepted, parent)
+            }))
+        .then_some((id, positioning.area, replay))
+    }
+
+    /// Replay the containing block of a viewport-positioned subtree for a
+    /// size-only read. The caller supplies all tracked damage against the
+    /// accepted document. Its caches and published geometry stay available.
+    pub fn measure_subtree_offset_size(
+        &self,
+        source: &impl LayoutSource<NodeId = N>,
+        styles: &mut impl LayoutStyleResolver<N>,
+        services: &mut DocumentLayoutServices,
+        changes: &[LayoutSourceChange<N>],
+    ) -> Result<Option<LayoutSize>, LayoutError> {
+        let accepted = &self.world;
+        let Some((id, positioning_area, replay)) = self.offset_size_candidate(source.root()) else {
+            return Ok(None);
+        };
+        let old = &accepted.boxes[id];
+        let members = scope_members(accepted, id);
+        for change in changes {
+            let node = change.node();
+            if !source_contributions_are_within(accepted, node, &members)
+                || !std::iter::successors(Some(node), |&node| source.flat_parent(node))
+                    .enumerate()
+                    .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
+                    .any(|(_, node)| node == source.root())
+            {
+                return Ok(None);
+            }
+        }
+
+        let mut world = build_layout_world(source, styles)?;
+        let root = world.root;
+        let new = &world.boxes[root];
+        if new.source != old.source
+            || !is_viewport_positioned_boundary(new)
+            || new.style.has_auto_inset_axis() != old.style.has_auto_inset_axis()
+        {
+            return Ok(None);
+        }
+        // Static-position probes live in the outside formatting parent. They
+        // can be replayed if their size and placement inputs still match.
+        let static_position = if new.style.has_auto_inset_axis() {
+            if !old.style.same_static_position_inputs(&new.style) {
+                return Ok(None);
+            }
+            let Some(position) = replay.block_static_position else {
+                return Ok(None);
+            };
+            let area = positioned_containing_area(accepted, id, self.viewport);
+            Some((area, position))
+        } else {
+            None
+        };
+
+        // The scratch graph owns all writes from the scoped measurement.
+        world.environment = accepted.environment;
+        for item in world.boxes.values_mut() {
+            if validate_scope_member(item).is_err()
+                || item.is_replaced()
+                || item.style.has_deferred_intrinsic_sizing()
+            {
+                return Ok(None);
+            }
+            item.prepare_element_overflow();
+        }
+        crate::inline::prepare_inline_contexts(&mut world, services);
+        let prepared = prepare_world_layout(&mut world, self.viewport, false)?;
+        if !prepared.tree.positioned_static_sources.is_empty()
+            || world.viewport_layout.children.as_slice() != [root]
+            || validate_numeric_dependencies(&world, root, &scope_members(&world, root)).is_err()
+        {
+            return Ok(None);
+        }
+        let viewport = world.viewport_taffy_node();
+        let candidate = OofCandidate {
+            node: root.to_taffy(),
+            ..replay.candidate
+        };
+        taffy::compute::compute_oof_layout_for_area(
+            &mut world,
+            viewport,
+            &[candidate],
+            positioning_area,
+            accepted.viewport_layout.style.direction,
+            taffy::ContainingBlockClaims::ALL,
+        );
+        if let Some((area, position)) = static_position {
+            apply_static_position(&mut world, root, area, position, Point::ZERO);
+        }
+        finish_inline_positioned_layout(&mut world, self.viewport, Some(root));
+        world.viewport_layout.unrounded_layout.location =
+            accepted.viewport_layout.unrounded_layout.location;
+        round_subtree(&mut world, root);
+        let size = world.boxes[root].final_layout.size;
+        if !size.width.is_finite() || !size.height.is_finite() {
+            return Ok(None);
+        }
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_offset_size_scope",
+                root = ?id, member_count = world.boxes.len());
+        }
+        Ok(Some(LayoutSize::new(size.width, size.height)))
+    }
+}
+
+fn is_viewport_positioned_boundary<N>(item: &LayoutBox<N>) -> bool {
+    matches!(
+        item.kind,
+        LayoutBoxKind::PrincipalBlock
+            | LayoutBoxKind::PrincipalFlowRoot
+            | LayoutBoxKind::PrincipalFlex
+            | LayoutBoxKind::PrincipalGrid
+    ) && has_boundary_semantics(item)
+        && item.style.is_absolute_positioned()
+        && item.style.uses_horizontal_writing_mode()
+        && item.style.effective_zoom() == 1.0
 }
 
 impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {

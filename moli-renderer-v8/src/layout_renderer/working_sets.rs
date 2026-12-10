@@ -1,5 +1,5 @@
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
 };
@@ -53,7 +53,16 @@ pub(crate) struct PublishedDocumentLayout {
     pub(crate) tree: Box<FrozenLayoutTree<DomHandle>>,
     pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     pub(crate) revisions: Option<DocumentLayoutRevisions>,
+    pub(crate) scoped_offset_size: Cell<Option<ScopedOffsetSize>>,
     pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScopedOffsetSize {
+    pub(crate) source: DomHandle,
+    pub(crate) revisions: DocumentLayoutRevisions,
+    pub(crate) style_inputs: u64,
+    pub(crate) size: LayoutSize,
 }
 
 impl PublishedDocumentLayout {
@@ -74,6 +83,7 @@ impl PublishedDocumentLayout {
             tree: Box::new(tree),
             work,
             revisions,
+            scoped_offset_size: Cell::new(None),
             retention,
         }
     }
@@ -111,6 +121,12 @@ impl DocumentLayoutRevisions {
         [self.dom, self.stylesheets, self.resources]
             .into_iter()
             .all(|revision| revision != u64::MAX)
+    }
+
+    pub(crate) fn same_external_inputs(self, other: Self) -> bool {
+        self.environment == other.environment
+            && self.stylesheets == other.stylesheets
+            && self.resources == other.resources
     }
 }
 

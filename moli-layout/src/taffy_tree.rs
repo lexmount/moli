@@ -959,6 +959,11 @@ fn finish_positioned_static_layout<N>(
             .layout_parent
             .map(|parent| unrounded_global_origin(world, parent))
             .unwrap_or(Point::ZERO);
+        if matches!(source, PositionedStaticSource::BlockPlaceholder { .. })
+            && let Some(boundaries) = &mut world.relayout_boundaries
+        {
+            boundaries.observe_block_static_position(child, static_in_area);
+        }
         apply_static_position(world, child, area, static_in_area, numeric_parent_origin);
     }
 }
@@ -1725,6 +1730,11 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             return compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
                 let mut output = compute_block_layout(world, node_id, inputs, None);
                 if inputs.run_mode == RunMode::PerformLayout {
+                    if node_id == world.viewport_taffy_node()
+                        && let Some(boundaries) = &mut world.relayout_boundaries
+                    {
+                        boundaries.observe_viewport_positioning(&output);
+                    }
                     taffy::compute_oof_layout(world, node_id, &mut output);
                 }
                 output

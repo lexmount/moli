@@ -29,8 +29,8 @@ mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
 pub(crate) use working_sets::{
-    DocumentLayout, DocumentLayoutRevisions, PublishedDocumentLayout, ScreenLayoutEnvironment,
-    SvgViewportSample, SvgViewportSampleKey,
+    DocumentLayout, DocumentLayoutRevisions, PublishedDocumentLayout, ScopedOffsetSize,
+    ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
 use std::{
@@ -186,6 +186,32 @@ pub(crate) fn build_screen_document_layout<'host>(
     )
 }
 
+pub(crate) fn measure_subtree_offset_size(
+    runtime: &PageScriptHost,
+    root: DomHandle,
+    viewport: LayoutViewport,
+    retained: &RetainedLayoutWorld<DomHandle>,
+    services: &mut DocumentLayoutServices,
+    changes: &[moli_layout::LayoutSourceChange<DomHandle>],
+) -> Option<moli_layout::LayoutSize> {
+    let document = runtime.document_handle();
+    let source = source_view::NativeLayoutSourceView::with_paint_resources(
+        runtime,
+        root,
+        style_resolver::layout_style_read_scope(runtime, document, viewport, None),
+        false,
+        None,
+    );
+    style_resolver::with_layout_styles(runtime, document, viewport, None, None, |styles| {
+        runtime.with_layout_font_declarations(document, services, |services| {
+            retained
+                .measure_subtree_offset_size(&source, styles, services?, changes)
+                .ok()
+                .flatten()
+        })
+    })
+}
+
 fn build_document_layout_pass<'host>(
     runtime: &'host PageScriptHost,
     root: DomHandle,
@@ -318,29 +344,14 @@ fn build_document_layout_pass<'host>(
                 inputs == LayoutInputRetention::Frozen || collect_screen_styles,
             )
         };
-        if services.has_stylesheet_web_fonts() {
-            let resources = runtime
-                .stylesheet_resource_snapshot_for_document(document)
-                .ok_or_else(|| {
-                    moli_layout::LayoutError::source_contract(
-                        "layout fonts",
-                        "missing current stylesheet resource manifest",
-                    )
-                })?;
-            services.with_stylesheet_font_declarations(
-                resources.web_fonts().iter().filter_map(|resource| {
-                    let font = resource.web_font()?;
-                    Some(moli_layout::WebFontDeclaration {
-                        slot: font.registration_slot(),
-                        source_key: font.resource_key(),
-                        face: font.face(),
-                    })
-                }),
-                finish,
-            )
-        } else {
-            finish(services)
-        }
+        runtime.with_layout_font_declarations(document, services, |services| {
+            finish(services.ok_or_else(|| {
+                LayoutError::source_contract(
+                    "layout fonts",
+                    "missing current stylesheet resource manifest",
+                )
+            })?)
+        })
     })();
     if let (Ok(pass), Some(screen), Some(document_coverage)) =
         (&result, feedback.screen.as_mut(), document_coverage)

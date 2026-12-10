@@ -447,9 +447,9 @@ impl PageScriptHost {
                     ))
                 });
                 let mut services = layouts.slot(document)?.layout_services().borrow_mut();
-                self.with_inline_svg_font_declarations(document, &mut services, |services| {
+                self.with_layout_font_declarations(document, &mut services, |services| {
                     crate::layout_renderer::solve_svg_layout(
-                        self, reads, node, style, size, options, services,
+                        self, reads, node, style, size, options, services?,
                     )
                 })
             };
