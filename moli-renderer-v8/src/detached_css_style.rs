@@ -72,6 +72,18 @@ struct CssStylePropertiesPrototypeDeclaration {
     css_float: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSFunctionDescriptors, enumerable, signature)]
+struct CssFunctionDescriptorsPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = style_named_property_getter_callback,
+        setter = style_named_property_setter_callback,
+        data = crate::util::v8str(scope, "result")
+    )]
+    result: (),
+}
+
 // Install the same public spellings for CSSStyleProperties and lightweight
 // declarations. Derive the callback data once from the CSS spelling, before
 // converting to IDL case. The ordering of generated Stylo IDs is internal.
@@ -176,7 +188,7 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
         "CSSStyleProperties" => {
             crate::native_bridge::element::install_style_indexed_handlers(scope, template)
         }
-        "CSSPageDescriptors" | "CSSFontFaceDescriptors" => {
+        "CSSPageDescriptors" | "CSSFontFaceDescriptors" | "CSSFunctionDescriptors" => {
             let instance = template.instance_template(scope);
             assert!(instance.set_internal_field_count(2));
             instance.set_indexed_property_handler(
@@ -216,6 +228,11 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
                 scope,
                 prototype,
                 moli_css_parse::font_face_descriptor_property_names_with_stylo(),
+            );
+        }
+        "CSSFunctionDescriptors" => {
+            CssFunctionDescriptorsPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
             );
         }
         "CSSPageDescriptors" => {

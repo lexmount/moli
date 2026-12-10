@@ -11,6 +11,7 @@ const OWNER_FIELD: usize = 1;
 pub enum RuleStyle {
     Properties,
     FontFace,
+    Function,
     Page,
 }
 
@@ -23,6 +24,7 @@ impl RuleStyle {
         let interface = match self {
             Self::Properties => web_api_interfaces::CSSStyleProperties::DESCRIPTOR,
             Self::FontFace => web_api_interfaces::CSSFontFaceDescriptors::DESCRIPTOR,
+            Self::Function => web_api_interfaces::CSSFunctionDescriptors::DESCRIPTOR,
             Self::Page => web_api_interfaces::CSSPageDescriptors::DESCRIPTOR,
         };
         let style = interface.new_instance(scope)?;

@@ -37,6 +37,7 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
         | CssRuleType::Scope
         | CssRuleType::LayerBlock
         | CssRuleType::StartingStyle
+        | CssRuleType::Function
         | CssRuleType::Page => Some(CSS_AT_RULE_NESTED_RULES_SLOT),
         _ => None,
     }
@@ -196,6 +197,10 @@ fn css_at_rule_interface(rule_type: CssRuleType) -> moli_webapi_declare::WebApiI
         CssRuleType::Container => web_api_interfaces::CSSContainerRule::DESCRIPTOR,
         CssRuleType::Scope => web_api_interfaces::CSSScopeRule::DESCRIPTOR,
         CssRuleType::StartingStyle => web_api_interfaces::CSSStartingStyleRule::DESCRIPTOR,
+        CssRuleType::Function => web_api_interfaces::CSSFunctionRule::DESCRIPTOR,
+        CssRuleType::FunctionDeclarations => {
+            web_api_interfaces::CSSFunctionDeclarations::DESCRIPTOR
+        }
         _ => web_api_interfaces::CSSRule::DESCRIPTOR,
     }
 }

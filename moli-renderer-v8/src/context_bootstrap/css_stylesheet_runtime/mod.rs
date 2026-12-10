@@ -3,6 +3,7 @@ mod counter_style_rule;
 mod custom_media_rule;
 mod detached_mutations;
 mod font_palette_values;
+pub(crate) mod function_rules;
 mod grouping_rule;
 mod install;
 mod media_list;
