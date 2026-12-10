@@ -15,8 +15,8 @@ fn iir_filters_use_native_coefficients_webidl_and_analytic_frequency_responses()
 }
 
 #[test]
-fn iir_processing_requires_a_backend_before_rendering() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://iir-backend.test/");
+fn offline_iir_processing_preserves_filter_history() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://iir-render.test/");
     vm.eval(&format!("({}).then(value => globalThis.__iirBackendDone = value, error => globalThis.__iirBackendDone = String(error));", include_str!("iir_filter_backend_guards.js"))).unwrap();
     assert_eq!(
         vm.eval_after_selected_page_tasks("JSON.stringify(__nodeReplacementResults.failures)")

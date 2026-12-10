@@ -534,6 +534,9 @@ fn processor<'s>(
             generates_signal: false,
         };
     }
+    if web_api_interfaces::IIRFilterNode::is_instance(scope, node) {
+        return dsp::Processor::Iir(Box::new(iir::render_filter(scope, node)));
+    }
     if let Some(start) = web_audio_number_slot(scope, node, START_TIME) {
         let stop = web_audio_number_slot(scope, node, STOP_TIME).unwrap_or(f64::INFINITY);
         if dsp::first_frame(start, rate) >= dsp::first_frame(stop, rate).min(processing_length) {

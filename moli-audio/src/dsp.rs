@@ -11,7 +11,10 @@ mod render;
 pub use biquad::{BiquadFilterType, BiquadFrequencyResponse};
 pub use compressor::Compressor;
 pub use fft::spectrum;
-pub use iir::frequency_response as iir_frequency_response;
+pub use iir::{
+    IirFilter, MAX_COEFFICIENTS as MAX_IIR_COEFFICIENTS,
+    frequency_response as iir_frequency_response,
+};
 pub use oscillator::{Oscillator, Waveform};
 pub use render::{
     ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,

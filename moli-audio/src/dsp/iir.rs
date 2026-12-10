@@ -1,3 +1,134 @@
+use super::render::Block;
+
+pub const MAX_COEFFICIENTS: usize = 20;
+const MAX_HISTORY: usize = MAX_COEFFICIENTS - 1;
+
+#[derive(Clone, Default)]
+struct History {
+    input: [f64; MAX_HISTORY],
+    output: [f64; MAX_HISTORY],
+}
+
+pub struct IirFilter {
+    feedforward: Vec<Tap>,
+    feedback: Vec<Tap>,
+    input_history: usize,
+    output_history: usize,
+    histories: Vec<History>,
+}
+
+impl IirFilter {
+    pub fn new(feedforward: &[f64], feedback: &[f64]) -> Self {
+        let a0 = feedback[0];
+        let feedforward = normalized_taps(feedforward.iter().copied().enumerate(), a0);
+        let feedback = normalized_taps(feedback.iter().copied().enumerate().skip(1), a0);
+        let input_history = feedforward.last().map_or(0, |tap| tap.delay);
+        let output_history = feedback.last().map_or(0, |tap| tap.delay);
+        Self {
+            feedforward,
+            feedback,
+            input_history,
+            output_history,
+            histories: Vec::new(),
+        }
+    }
+
+    pub(super) fn storage_samples(channels: usize) -> usize {
+        channels * size_of::<History>() / size_of::<f32>()
+    }
+
+    pub(super) fn work_per_channel(&self) -> usize {
+        self.feedforward.len() + self.feedback.len() + self.input_history + self.output_history
+    }
+
+    pub(super) fn render(&mut self, frames: usize, output: &mut [Block]) {
+        self.histories.resize(output.len(), History::default());
+        for (history, channel) in self.histories.iter_mut().zip(output) {
+            for sample in &mut channel[..frames] {
+                let input = f64::from(*sample);
+                let forward: f64 = self
+                    .feedforward
+                    .iter()
+                    .map(|tap| {
+                        let delayed = if tap.delay == 0 {
+                            input
+                        } else {
+                            history.input[tap.delay - 1]
+                        };
+                        tap.coefficient.apply(delayed)
+                    })
+                    .sum();
+                let back: f64 = self
+                    .feedback
+                    .iter()
+                    .map(|tap| tap.coefficient.apply(history.output[tap.delay - 1]))
+                    .sum();
+                let output = forward - back;
+                push_sample(&mut history.input[..self.input_history], input);
+                push_sample(&mut history.output[..self.output_history], output);
+                *sample = output as f32;
+            }
+        }
+    }
+}
+
+fn push_sample(history: &mut [f64], sample: f64) {
+    let len = history.len();
+    if len != 0 {
+        history.copy_within(..len - 1, 1);
+        history[0] = sample;
+    }
+}
+
+struct Tap {
+    delay: usize,
+    coefficient: Coefficient,
+}
+
+fn normalized_taps(entries: impl Iterator<Item = (usize, f64)>, a0: f64) -> Vec<Tap> {
+    entries
+        .filter(|&(_, coefficient)| coefficient != 0.0)
+        .map(|(delay, numerator)| {
+            let normalized = numerator / a0;
+            let coefficient = if normalized.is_finite() && normalized != 0.0 {
+                Coefficient::Normalized(normalized)
+            } else {
+                Coefficient::Ratio {
+                    numerator,
+                    denominator: a0,
+                }
+            };
+            Tap { delay, coefficient }
+        })
+        .collect()
+}
+
+enum Coefficient {
+    Normalized(f64),
+    Ratio { numerator: f64, denominator: f64 },
+}
+
+impl Coefficient {
+    fn apply(&self, sample: f64) -> f64 {
+        match *self {
+            Self::Normalized(value) => value * sample,
+            Self::Ratio {
+                numerator,
+                denominator,
+            } => {
+                // A finite coefficient ratio can overflow or underflow a
+                // double even though its product with this sample fits.
+                let product = numerator * sample;
+                if sample == 0.0 || product.is_normal() || !sample.is_finite() {
+                    product / denominator
+                } else {
+                    (sample / denominator) * numerator
+                }
+            }
+        }
+    }
+}
+
 // Scaling each polynomial avoids overflowing sums of valid finite doubles;
 // coefficients stay immutable and keep double precision, including tiny a0.
 fn polynomial(coefficients: &[f64], z: (f64, f64)) -> ((f64, f64), f64) {
