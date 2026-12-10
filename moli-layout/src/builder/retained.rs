@@ -454,7 +454,8 @@ where
     if snapshot.source_parent.is_none()
         || source.flat_parent(node) != snapshot.source_parent
         || source.element_semantics(node).as_ref() != item.element_semantics()
-        || !styles.can_reuse_element_style(node, &item.style)
+        || (!snapshot.permits_root_style_change()
+            && !styles.can_reuse_element_style(node, &item.style))
     {
         return Err(RelayoutRejection::ExternalInputsChanged);
     }
@@ -534,7 +535,17 @@ where
     builder.retained = Some(retained);
     builder.enter_source(node)?;
     let mut children = ChildBoxes::default();
-    builder.refresh_container(world, root, node, None, false, &mut children)?;
+    let parent = world.boxes[root]
+        .parent
+        .expect("a relayout boundary has a formatting parent");
+    builder.build_element(
+        world,
+        node,
+        ChildStream::principal(parent),
+        Some(root),
+        Some(root),
+        &mut children,
+    )?;
     builder.active_sources.remove(&node);
     if children.boxes.as_slice() != [root] {
         RelayoutRejection::IncompatibleStructure.trace("refresh", None);
@@ -542,6 +553,10 @@ where
     }
     let members = scope_members(world, root);
     for &id in &members {
+        if world.boxes[id].owner == Some(node) && world.boxes[id].pseudo.is_some() {
+            RelayoutRejection::IncompatibleStructure.trace("refresh", None);
+            return Ok(None);
+        }
         if let Err(reason) = validate_scope_member(&world.boxes[id]) {
             reason.trace("refresh", None);
             return Ok(None);

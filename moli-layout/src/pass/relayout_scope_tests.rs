@@ -680,8 +680,7 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(true);
-    // Keep the containing block and the outside Grid ineligible for replay so
-    // these edits exercise the document refresh path.
+    // Include document-root damage below to exercise the document refresh path.
     before.styles.get_mut(&2).unwrap().1.size.height = Dimension::auto();
     before.styles.get_mut(&3).unwrap().1.size.width = Dimension::auto();
     before.children.insert(4, vec![5]);
@@ -715,7 +714,10 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
             &mut after.styles_since(&before),
             request,
             Some(retained),
-            Some(&[LayoutSourceChange::ElementStyle(changed)]),
+            Some(&[
+                LayoutSourceChange::ElementStyle(changed),
+                LayoutSourceChange::Node(0),
+            ]),
         )
         .unwrap();
         assert!(matches!(
@@ -749,7 +751,7 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
 }
 
 #[test]
-fn chooses_a_common_outer_boundary_and_rejects_changed_root_inputs() {
+fn finds_the_common_boundary_and_updates_positioned_root_sizes() {
     let request = request(true);
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(true);
@@ -792,7 +794,7 @@ fn chooses_a_common_outer_boundary_and_rejects_changed_root_inputs() {
         &[LayoutSourceChange::Node(4)],
         request,
         &mut services,
-        ExpectedLayout::Subtree(3),
+        ExpectedLayout::Subtree(4),
     );
     let mut moved = wider.clone();
     moved.children.insert(1, vec![3, 4]);
@@ -824,6 +826,62 @@ fn chooses_a_common_outer_boundary_and_rejects_changed_root_inputs() {
         ExpectedLayout::Document,
     );
     assert!(retained.source_output(3).is_none());
+}
+
+#[test]
+fn replays_auto_positioned_sizes_with_a_static_block_anchor() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    for nested in [false, true] {
+        let mut before = Fixture::panel(true);
+        if nested {
+            before.children.insert(1, vec![10, 11]);
+            before.children.insert(11, vec![3]);
+            before.set_size(10, 25.0, 17.375);
+        }
+        let positioned = &mut before.styles.get_mut(&3).unwrap().1;
+        positioned.size = Size {
+            width: Dimension::auto(),
+            height: Dimension::auto(),
+        };
+        positioned.inset.top = LengthPercentageAuto::auto();
+        positioned.inset.left = LengthPercentageAuto::percent(0.129);
+        let mut previous = before.cold(&mut services, request);
+        let before_width = previous
+            .element_metrics_for_source(3)
+            .unwrap()
+            .offset_size
+            .width;
+
+        let mut wider = before.clone();
+        wider.set_size(4, 97.375, 22.625);
+        let mut updated = relayout(
+            &before,
+            &wider,
+            &mut previous,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+        assert!(
+            updated
+                .element_metrics_for_source(3)
+                .unwrap()
+                .offset_size
+                .width
+                > before_width
+        );
+        let _ = relayout(
+            &wider,
+            &before,
+            &mut updated,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+    }
 }
 
 #[test]

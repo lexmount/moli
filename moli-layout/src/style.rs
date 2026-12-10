@@ -1516,6 +1516,15 @@ impl ResolvedLayoutStyle {
         placeholder
     }
 
+    pub(crate) fn same_static_position_inputs(&self, next: &Self) -> bool {
+        self.writing_mode == next.writing_mode
+            && self.scrollbar_width == next.scrollbar_width
+            && self
+                .positioned_static_placeholder()
+                .numeric()
+                .same_scalar_values(&next.positioned_static_placeholder().numeric())
+    }
+
     pub(crate) const fn sticky_inset(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
         self.sticky_inset
     }
