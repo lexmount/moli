@@ -109,7 +109,6 @@ impl ServiceWorkerRuntimeService {
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
-        evaluating_classic_bootstrap: bool,
     ) -> anyhow::Result<Option<InstalledScriptLookup>> {
         let state = self.inner.state.lock();
         let version = state
@@ -126,41 +125,29 @@ impl ServiceWorkerRuntimeService {
             .main_script_resource
             .iter()
             .chain(version.imported_script_resources.values())
-            .find(|script| script.metadata.request_url == *request_url);
-        anyhow::ensure!(
-            resource.is_some()
-                || (evaluating_classic_bootstrap
-                    && matches!(
-                        version.running_state,
-                        ServiceWorkerVersionRunningState::Starting { .. }
-                    )
-                    && request_url.scheme() == "data"),
-            "Service Worker script `{request_url}` was not installed"
-        );
+            .find(|script| script.metadata.request_url == *request_url)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Service Worker script `{request_url}` was not installed")
+            })?;
         Ok(Some(InstalledScriptLookup {
             version_id,
             request_url: request_url.clone(),
-            digest: resource.map(|resource| resource.metadata.body_sha256.clone()),
+            digest: resource.metadata.body_sha256.clone(),
         }))
     }
 
-    // Legacy JSON versions can still load a known script with no saved body
-    // and recover self-contained data imports omitted by the old writer.
+    // Installing versions still fetch their scripts. Installed versions read their saved bytes.
     pub(crate) fn load_installed_script_for_run(
         &self,
         version_id: ServiceWorkerVersionId,
         request_url: &Url,
-        evaluating_classic_bootstrap: bool,
     ) -> Result<Option<InstalledScript>, String> {
-        let lookup = self
-            .installed_script_lookup(version_id, request_url, evaluating_classic_bootstrap)
-            .map_err(|error| error.to_string())?;
-        let Some(lookup) = lookup else {
-            return Ok(None);
-        };
-        self.inner
-            .resource_store
-            .read_installed_source(lookup)
+        self.installed_script_lookup(version_id, request_url)
+            .and_then(|lookup| {
+                lookup
+                    .map(|lookup| self.inner.resource_store.read_installed_source(lookup))
+                    .transpose()
+            })
             .map_err(|error| error.to_string())
     }
 
@@ -174,7 +161,7 @@ impl ServiceWorkerRuntimeService {
         self.inner
             .resource_store
             .enqueue_installed_source(
-                move || service.installed_script_lookup(version_id, &request_url, false),
+                move || service.installed_script_lookup(version_id, &request_url),
                 move |result| complete(result.map_err(|error| error.to_string())),
             )
             .map_err(|error| error.to_string())

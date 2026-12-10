@@ -1261,11 +1261,8 @@ async fn activation_commit_repeated_storage_failure_retires_waiter() {
 }
 
 async fn check_activation_commit_retry(retry_also_fails: bool) {
-    let temp = TempJsonStorePath::new("activate-retry");
-    let path = temp.store_path();
-    let resource_store =
-        crate::service_worker_runtime::new_shared_json_service_worker_resource_store(&path)
-            .unwrap();
+    let temp = TempSqliteStorePath::new("activate-retry");
+    let resource_store = temp.open();
     let service = new_service_worker_runtime_service_with_resource_store(
         resource_store,
         test_worker_context_runtime(),
@@ -1424,9 +1421,7 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
         // No subsequent database operation is needed for orderly shutdown to
         // finish the retirement. Reopening must keep the original active version.
         store.close().unwrap();
-        let reopened =
-            crate::service_worker_runtime::new_shared_json_service_worker_resource_store(&path)
-                .unwrap();
+        let reopened = temp.open();
         let stored = reopened.versions_for_key(&key);
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].version_id, previous_active_version_id);

@@ -1209,32 +1209,35 @@ mod tests {
         store
     }
 
-    struct TempJsonStorePath {
+    struct TempSqliteStorePath {
         path: std::path::PathBuf,
     }
 
-    impl TempJsonStorePath {
+    impl TempSqliteStorePath {
         fn new(name: &str) -> Self {
             let nonce = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("system clock should be after epoch")
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "moli-service-worker-store-{name}-{}-{nonce}.json",
+                "moli-service-worker-store-{name}-{}-{nonce}.sqlite",
                 std::process::id()
             ));
             Self { path }
         }
 
-        fn store_path(&self) -> std::path::PathBuf {
-            self.path.clone()
+        fn open(&self) -> ServiceWorkerResourceStore {
+            ServiceWorkerResourceStore::open(
+                Some(self.path.clone()),
+                crate::service_worker_runtime::resource_store::standalone_runtime(),
+            )
+            .expect("open test Service Worker store")
         }
     }
 
-    impl Drop for TempJsonStorePath {
+    impl Drop for TempSqliteStorePath {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.path);
-            let _ = std::fs::remove_file(self.path.with_extension("sqlite"));
         }
     }
 

@@ -1777,7 +1777,6 @@ async fn worker_main(
         loader,
         global_kind,
         script_kind,
-        evaluating_classic_bootstrap: false,
         current_script_url,
         referrer_policy,
         module_static_import_origin,
@@ -1950,8 +1949,6 @@ async fn worker_main(
             let referrer_policy = { state.borrow().referrer_policy.clone() };
 
             // ── Evaluate the worker script ─────────────────────────────────────
-            state.borrow_mut().evaluating_classic_bootstrap =
-                script_kind == WorkerScriptKind::Classic;
             let start = evaluate_worker_bootstrap_script(
                 scope,
                 &script_source,
@@ -1971,7 +1968,6 @@ async fn worker_main(
                     pending_module_bootstrap = Some(bootstrap);
                 }
                 WorkerBootstrapStart::Failed { error, phase } => {
-                    state.borrow_mut().evaluating_classic_bootstrap = false;
                     let parent_event_kind = error.event_kind;
                     let error_source = if script_kind == WorkerScriptKind::Classic {
                         WorkerErrorSource::InitialScriptEvaluation
@@ -1994,8 +1990,6 @@ async fn worker_main(
             }
             true
         });
-        // Keep the run in Starting through the bootstrap microtasks so legacy imports can complete.
-        state.borrow_mut().evaluating_classic_bootstrap = false;
         let terminating =
             scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope);
         if bootstrap_completed && !terminating {
