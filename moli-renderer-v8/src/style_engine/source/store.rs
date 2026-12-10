@@ -559,7 +559,7 @@ mod tests {
         assert_ne!(print, screen);
         let matches = |s: &StyloStylesheetSource| {
             crate::style_engine::media_list::evaluate_parsed_media_list(
-                &s.media,
+                s.media(),
                 Default::default(),
                 Default::default(),
                 QuirksMode::NoQuirks,

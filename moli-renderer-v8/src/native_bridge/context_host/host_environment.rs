@@ -1789,6 +1789,26 @@ impl PageScriptHost {
             .script_css_custom_property_registration_records_for_document(document)
     }
 
+    pub(crate) fn custom_property_scope(
+        &self,
+        handle: DomHandle,
+        style: &style::properties::ComputedValues,
+        property: &str,
+    ) -> Option<DomHandle> {
+        self.style_engine
+            .custom_property_scope(self.dom_host(), handle, style, property)
+    }
+
+    pub(crate) fn retained_css_function_results(
+        &self,
+        document: DomHandle,
+        shadow_scopes: &[DomHandle],
+        name: &style::Atom,
+    ) -> Vec<crate::style_engine::CssFunctionResult> {
+        self.style_engine
+            .retained_css_function_results(document, shadow_scopes, name)
+    }
+
     fn style_source_document_context(&self) -> OwnedStyleSourceDocumentContext {
         OwnedStyleSourceDocumentContext::new(self.document_handle()).with_child_documents(
             self.child_browsing_context_document_handles
