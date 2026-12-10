@@ -3447,9 +3447,14 @@ mod tests {
             runtime.apply_ready_stylesheet_networking_tasks_for_test(),
             "the completed import must publish typed Networking work"
         );
+        assert!(
+            runtime.pop_ready_connected_style_load().is_none(),
+            "the import event waits for stylesheet publication"
+        );
+        runtime.settle_ready_stylesheet_imports_for_test();
         let ready = runtime
             .pop_ready_connected_style_load()
-            .expect("the import completion must publish its typed style event");
+            .expect("stylesheet publication must queue its error event");
 
         assert_eq!(ready.owner(), style);
         assert!(!ready.successful());

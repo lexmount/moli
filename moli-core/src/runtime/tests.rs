@@ -6457,7 +6457,12 @@ self.addEventListener("fetch", event => {
 	  } else if (url.pathname === "/app/preload-redirect-to-scope.html") {
 	    event.respondWith(event.preloadResponse);
 	  } else if (url.pathname === "/app/preload-redirect-to-scope-2.html") {
-	    event.respondWith(event.preloadResponse);
+	    event.respondWith(event.preloadResponse.then(preload => {
+	      if (preload.redirected || preload.url !== url.href) {
+	        throw new Error("Navigation preload must expose the current hop");
+	      }
+	      return preload;
+	    }));
 	  } else if (url.pathname === "/app/preload-redirect-to-scope-3.html") {
 	    event.respondWith(event.preloadResponse);
 	  } else if (url.pathname === "/app/preload-body-error.html") {

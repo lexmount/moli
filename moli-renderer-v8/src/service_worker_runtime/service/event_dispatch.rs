@@ -62,8 +62,13 @@ fn navigation_preload_response_head(
     head: moli_fetch::ResponseHead,
     request_url: &Url,
 ) -> MaterializedServiceWorkerFetchResponseHead {
+    let mut metadata = head.fetch_metadata(&request_url.into(), moli_fetch::RequestMode::Navigate);
+    // The manual preload fetch serves one hop. Earlier redirects belong to the navigation.
+    let previous_hops = metadata.url_list.len().saturating_sub(1);
+    metadata.url_list.drain(..previous_hops);
+    metadata.redirected = false;
     moli_fetch_types::FetchResponseHead {
-        metadata: head.fetch_metadata(&request_url.into(), moli_fetch::RequestMode::Navigate),
+        metadata,
         status_text: head.status_text().to_owned(),
         status: head.status,
         headers: head.headers,

@@ -54,6 +54,19 @@ impl DocumentRuntime {
         applied
     }
 
+    /// Publish the fetch graph's outcome in the standalone stylesheet fixture.
+    pub(in crate::document_runtime) fn settle_ready_stylesheet_imports_for_test(&mut self) {
+        for ready in self.take_ready_style_import_graphs() {
+            let (source, roots, graph) = ready.into_parts();
+            assert!(
+                roots.is_empty(),
+                "standalone import graphs have no live CSSOM roots"
+            );
+            let successful = graph.successful();
+            self.complete_ready_style_import_graph(source, successful, graph);
+        }
+    }
+
     pub(in crate::document_runtime) async fn wait_for_stylesheet_networking_task_for_test(
         &mut self,
     ) -> bool {
