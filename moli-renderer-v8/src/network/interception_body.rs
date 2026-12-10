@@ -3,7 +3,7 @@ use std::{io, ops::Range, sync::Arc};
 use anyhow::{Result, anyhow, ensure};
 use moli_fetch::{FetchCancelHandle, StreamingRawResponse};
 use moli_file_api::{BlobData, BlobReadCompletion, BlobSource, body_data::read_body_on_worker};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::types::{SubresourceResponseBody, SubresourceResponseBodyWriter};
 
@@ -27,9 +27,38 @@ impl Eq for ResourceInterceptionBody {}
 
 #[derive(Debug)]
 enum BodyState {
-    Receiving(Box<StreamingRawResponse>),
+    Receiving(BodyTransport),
     Complete,
     Failed(String),
+}
+
+#[derive(Debug)]
+enum BodyTransport {
+    Network(Box<StreamingRawResponse>),
+    Pipe {
+        chunks: mpsc::Receiver<Vec<u8>>,
+        completion: oneshot::Receiver<Result<()>>,
+    },
+}
+
+impl BodyTransport {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Network(response) => {
+                if let Some(bytes) = response.next_chunk().await {
+                    return Ok(Some(bytes));
+                }
+                response.finish().await?;
+            }
+            Self::Pipe { chunks, completion } => {
+                if let Some(bytes) = chunks.recv().await {
+                    return Ok(Some(bytes));
+                }
+                completion.await??;
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Capture is separately accessible without waiting for a transport read.
@@ -122,9 +151,27 @@ impl ResourceInterceptionBody {
                 BodyCapture::Receiving(SubresourceResponseBodyWriter::with_disk_pool(disk_pool))
             }
         };
+        let cancel = response.cancellation_handle();
+        Self::receiving(BodyTransport::Network(Box::new(response)), cancel, capture)
+    }
+
+    pub(crate) fn from_pipe(
+        chunks: mpsc::Receiver<Vec<u8>>,
+        completion: oneshot::Receiver<Result<()>>,
+        cancel: FetchCancelHandle,
+        disk_pool: Option<moli_disk_pool::DiskPool>,
+    ) -> Self {
+        Self::receiving(
+            BodyTransport::Pipe { chunks, completion },
+            cancel,
+            BodyCapture::Receiving(SubresourceResponseBodyWriter::with_disk_pool(disk_pool)),
+        )
+    }
+
+    fn receiving(body: BodyTransport, cancel: FetchCancelHandle, capture: BodyCapture) -> Self {
         Self {
-            cancel: response.cancellation_handle(),
-            state: Arc::new(Mutex::new(BodyState::Receiving(Box::new(response)))),
+            cancel,
+            state: Arc::new(Mutex::new(BodyState::Receiving(body))),
             captured: Arc::new(parking_lot::Mutex::new(capture)),
         }
     }
@@ -141,6 +188,10 @@ impl ResourceInterceptionBody {
             Arc::new(CapturedBodySource(self.captured.clone())),
             delivered,
         )
+    }
+
+    pub(crate) fn captured_len(&self) -> usize {
+        self.captured.lock().len()
     }
 
     pub(crate) fn from_complete(body: SubresourceResponseBody) -> Self {
@@ -161,10 +212,12 @@ impl ResourceInterceptionBody {
     /// client already started reading, continue through the shared capture.
     pub async fn take_unread_response(&self) -> Option<StreamingRawResponse> {
         let mut state = self.state.lock().await;
-        if self.captured.lock().len() != 0 || !matches!(*state, BodyState::Receiving(_)) {
+        if self.captured.lock().len() != 0
+            || !matches!(*state, BodyState::Receiving(BodyTransport::Network(_)))
+        {
             return None;
         }
-        let BodyState::Receiving(response) = std::mem::replace(
+        let BodyState::Receiving(BodyTransport::Network(response)) = std::mem::replace(
             &mut *state,
             BodyState::Failed("response body transferred to download".into()),
         ) else {
@@ -186,10 +239,23 @@ impl ResourceInterceptionBody {
         self.captured.lock().finish();
     }
 
+    pub(crate) fn cancel_unfinished(&self) {
+        let complete = matches!(*self.captured.lock(), BodyCapture::Complete(_));
+        if !complete {
+            self.cancel();
+        }
+    }
+
     /// Share the existing capture, bounded by bytes accepted by the consumer.
     /// This remains synchronous even if a protocol reader is waiting for EOF.
     pub(crate) fn finish_capture(&self, delivered: usize) -> SubresourceResponseBody {
         self.cancel();
+        self.captured_response_body(delivered)
+    }
+
+    /// Share a prefix after the producer reached EOF, leaving other readers
+    /// of the completed capture free to consume it independently.
+    pub(crate) fn captured_response_body(&self, delivered: usize) -> SubresourceResponseBody {
         self.captured.lock().finish().prefix(delivered)
     }
 
@@ -268,13 +334,7 @@ impl ResourceInterceptionBody {
         let next = tokio::select! {
             biased;
             () = self.cancel.cancelled() => Err(anyhow!("net::ERR_ABORTED")),
-            next = async {
-                if let Some(bytes) = response.next_chunk().await {
-                    return Ok(Some(bytes));
-                }
-                response.finish().await?;
-                Ok(None)
-            } => next,
+            next = response.next_chunk() => next,
         };
         match next {
             Ok(Some(bytes)) => {

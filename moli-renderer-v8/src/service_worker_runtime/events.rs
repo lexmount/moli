@@ -630,22 +630,21 @@ pub(crate) use moli_fetch_types::FetchResponse as ServiceWorkerFetchResponse;
 pub(crate) enum ServiceWorkerFetchResult {
     Fallback,
     Response(ServiceWorkerFetchResponse),
+    Streamed {
+        head: MaterializedServiceWorkerFetchResponseHead,
+        body_len: usize,
+    },
     Failure(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ServiceWorkerFetchStreamStarted {
     pub(crate) event_id: ServiceWorkerEventId,
     pub(crate) owner: ServiceWorkerRunOwner,
     pub(crate) body_source_id: NetworkBodySourceId,
     pub(crate) response_head: MaterializedServiceWorkerFetchResponseHead,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ServiceWorkerFetchStreamChunk {
-    pub(crate) event_id: ServiceWorkerEventId,
-    pub(crate) body_source_id: NetworkBodySourceId,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) body: crate::network::ResourceInterceptionBody,
+    pub(crate) drained: Option<tokio::sync::oneshot::Sender<Result<usize, String>>>,
 }
 
 #[derive(Clone, Debug)]

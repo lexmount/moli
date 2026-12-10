@@ -10,18 +10,18 @@ use crate::runtime::{
     ServiceWorkerClientMessage, ServiceWorkerClientNavigate, ServiceWorkerClientNavigateResult,
     ServiceWorkerClientQuery, ServiceWorkerClientQueryResult, ServiceWorkerClientsOpenWindow,
     ServiceWorkerClientsOpenWindowResult, ServiceWorkerCloseNotification,
-    ServiceWorkerFetchCompletion, ServiceWorkerFetchEvent, ServiceWorkerFetchStreamChunk,
-    ServiceWorkerFetchStreamStarted, ServiceWorkerGetNotifications,
-    ServiceWorkerGetNotificationsResult, ServiceWorkerLifecycleCompletion,
-    ServiceWorkerLifecycleEvent, ServiceWorkerMessageCompletion, ServiceWorkerMessageEvent,
-    ServiceWorkerNavigationPreloadFailure, ServiceWorkerNavigationPreloadResponseStarted,
-    ServiceWorkerNavigationPreloadStreamChunk, ServiceWorkerNavigationPreloadStreamFinished,
-    ServiceWorkerNotificationCompletion, ServiceWorkerNotificationEvent,
-    ServiceWorkerPeriodicSyncCompletion, ServiceWorkerPeriodicSyncEvent,
-    ServiceWorkerPeriodicSyncGetTags, ServiceWorkerPeriodicSyncGetTagsResult,
-    ServiceWorkerPeriodicSyncRegistration, ServiceWorkerPeriodicSyncRegistrationResult,
-    ServiceWorkerPeriodicSyncUnregistration, ServiceWorkerPeriodicSyncUnregistrationResult,
-    ServiceWorkerPushCompletion, ServiceWorkerPushEvent, ServiceWorkerPushGetSubscription,
+    ServiceWorkerFetchCompletion, ServiceWorkerFetchEvent, ServiceWorkerFetchStreamStarted,
+    ServiceWorkerGetNotifications, ServiceWorkerGetNotificationsResult,
+    ServiceWorkerLifecycleCompletion, ServiceWorkerLifecycleEvent, ServiceWorkerMessageCompletion,
+    ServiceWorkerMessageEvent, ServiceWorkerNavigationPreloadFailure,
+    ServiceWorkerNavigationPreloadResponseStarted, ServiceWorkerNavigationPreloadStreamChunk,
+    ServiceWorkerNavigationPreloadStreamFinished, ServiceWorkerNotificationCompletion,
+    ServiceWorkerNotificationEvent, ServiceWorkerPeriodicSyncCompletion,
+    ServiceWorkerPeriodicSyncEvent, ServiceWorkerPeriodicSyncGetTags,
+    ServiceWorkerPeriodicSyncGetTagsResult, ServiceWorkerPeriodicSyncRegistration,
+    ServiceWorkerPeriodicSyncRegistrationResult, ServiceWorkerPeriodicSyncUnregistration,
+    ServiceWorkerPeriodicSyncUnregistrationResult, ServiceWorkerPushCompletion,
+    ServiceWorkerPushEvent, ServiceWorkerPushGetSubscription,
     ServiceWorkerPushGetSubscriptionResult, ServiceWorkerPushSubscribe,
     ServiceWorkerPushSubscribeResult, ServiceWorkerPushUnsubscribe,
     ServiceWorkerPushUnsubscribeResult, ServiceWorkerRegistrationUpdate,
@@ -114,6 +114,11 @@ pub(crate) enum WorkerMessage {
     ServiceWorkerFetchStreamCancel {
         event_id: crate::runtime::ServiceWorkerEventId,
         body_source_id: NetworkBodySourceId,
+    },
+    ServiceWorkerResponseBodyProgress {
+        event_id: crate::runtime::ServiceWorkerEventId,
+        body_source_id: NetworkBodySourceId,
+        progress: ServiceWorkerResponseBodyProgress,
     },
     /// Abort the Service Worker `FetchEvent.request.signal` for a caller-aborted fetch.
     ServiceWorkerFetchRequestSignalAbort {
@@ -231,6 +236,12 @@ pub(crate) struct WorkerResourceOwnerSlotDiagnostics {
     pub(crate) storage_bucket_manager_materialized: bool,
 }
 
+#[derive(Debug)]
+pub(crate) enum ServiceWorkerResponseBodyProgress {
+    Written(Result<usize, String>),
+    Drained(Result<usize, String>),
+}
+
 /// Message from the worker back to the parent context.
 #[derive(Debug)]
 pub(crate) enum WorkerToParentMessage {
@@ -258,8 +269,6 @@ pub(crate) enum WorkerToParentMessage {
     ServiceWorkerFetchCompleted(ServiceWorkerFetchCompletion),
     /// A Service Worker fetch event started forwarding a streaming `respondWith()` body.
     ServiceWorkerFetchStreamStarted(ServiceWorkerFetchStreamStarted),
-    /// A Service Worker streaming `respondWith()` body produced a chunk.
-    ServiceWorkerFetchStreamChunk(ServiceWorkerFetchStreamChunk),
     /// A Service Worker message event finished dispatch and all `waitUntil()` promises.
     ServiceWorkerMessageCompleted(ServiceWorkerMessageCompletion),
     /// A Service Worker notification event finished dispatch and all `waitUntil()` promises.

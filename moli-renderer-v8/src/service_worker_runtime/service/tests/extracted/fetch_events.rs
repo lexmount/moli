@@ -798,7 +798,7 @@ fn pending_unregistration_waits_for_active_fetch_to_complete_before_delete() {
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
-                streaming_body_source_id: None,
+                body_transfer: None,
                 direct_completion_tx: None,
             },
         );
@@ -1264,7 +1264,7 @@ fn restart_start_failure_rejects_pending_fetch_job() {
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
-                streaming_body_source_id: None,
+                body_transfer: None,
                 direct_completion_tx: None,
             },
         );
@@ -1750,7 +1750,14 @@ fn abort_controlled_fetch_cancels_running_stream_reader() {
             completion_queue.sender(),
             cancel_handle.clone(),
         );
-        job.streaming_body_source_id = Some(body_source_id);
+        let (_, completion) = tokio::sync::oneshot::channel();
+        job.body_transfer = Some(
+            crate::service_worker_runtime::state::ServiceWorkerFetchBodyTransfer {
+                source_id: body_source_id,
+                forwarded: true,
+                completion,
+            },
+        );
         state.pending_fetch_jobs.insert(event_id, job);
     }
 
@@ -2349,7 +2356,7 @@ fn empty_fetch_handler_pending_start_fetch_falls_back_after_worker_start() {
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
-                streaming_body_source_id: None,
+                body_transfer: None,
                 direct_completion_tx: Some(direct_completion_tx),
             },
         );
@@ -2479,7 +2486,7 @@ fn fetch_completion_schedules_idle_timeout_for_running_active_worker() {
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
-                streaming_body_source_id: None,
+                body_transfer: None,
                 direct_completion_tx: None,
             },
         );
@@ -2718,7 +2725,7 @@ fn active_fetch_completion_queues_waiting_activation_after_controllees_are_gone(
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
-                streaming_body_source_id: None,
+                body_transfer: None,
                 direct_completion_tx: None,
             },
         );
@@ -2916,7 +2923,7 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
                     resource_task_runner: test_resource_task_runner(),
                     cancel_handle: moli_fetch::FetchCancelHandle::new(),
                     navigation_preload_cancel_handle: None,
-                    streaming_body_source_id: None,
+                    body_transfer: None,
                     direct_completion_tx: None,
                 },
             );

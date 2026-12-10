@@ -22,6 +22,7 @@ use crate::context_bootstrap::{
 };
 use crate::diagnostics::ErrorReportOutcome;
 use crate::exception_reporting::{V8ExceptionReport, log_unhandled_promise_rejection};
+use crate::network::ResourceInterceptionBody;
 use crate::network_host::{
     BodyChunkSink, MaterializedResponseBody, MaterializedResponseHead,
     build_navigation_preload_response_object_from_stream_with_metadata,
@@ -31,18 +32,17 @@ use crate::network_host::{
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, new_network_body_source_id,
 };
+use crate::network_host::{ServiceWorkerNativeBody, take_service_worker_native_body};
 use crate::runtime::{
-    MaterializedServiceWorkerFetchResponseHead, ServiceWorkerEventId, ServiceWorkerFetchCompletion,
-    ServiceWorkerFetchEvent, ServiceWorkerFetchResponse, ServiceWorkerFetchResult,
-    ServiceWorkerFetchStreamChunk, ServiceWorkerFetchStreamStarted,
-    ServiceWorkerLifecycleCompletion, ServiceWorkerLifecycleEvent, ServiceWorkerLifecycleEventKind,
-    ServiceWorkerMessageCompletion, ServiceWorkerMessageEvent,
-    ServiceWorkerNavigationPreloadFailure, ServiceWorkerNavigationPreloadResponseStarted,
-    ServiceWorkerNavigationPreloadStreamChunk, ServiceWorkerNavigationPreloadStreamFinished,
-    ServiceWorkerNotificationCompletion, ServiceWorkerNotificationEvent,
-    ServiceWorkerPeriodicSyncCompletion, ServiceWorkerPeriodicSyncEvent,
-    ServiceWorkerPushCompletion, ServiceWorkerPushEvent, ServiceWorkerSyncCompletion,
-    ServiceWorkerSyncEvent, service_worker_exposed_client_id,
+    ServiceWorkerEventId, ServiceWorkerFetchCompletion, ServiceWorkerFetchEvent,
+    ServiceWorkerFetchResult, ServiceWorkerFetchStreamStarted, ServiceWorkerLifecycleCompletion,
+    ServiceWorkerLifecycleEvent, ServiceWorkerLifecycleEventKind, ServiceWorkerMessageCompletion,
+    ServiceWorkerMessageEvent, ServiceWorkerNavigationPreloadFailure,
+    ServiceWorkerNavigationPreloadResponseStarted, ServiceWorkerNavigationPreloadStreamChunk,
+    ServiceWorkerNavigationPreloadStreamFinished, ServiceWorkerNotificationCompletion,
+    ServiceWorkerNotificationEvent, ServiceWorkerPeriodicSyncCompletion,
+    ServiceWorkerPeriodicSyncEvent, ServiceWorkerPushCompletion, ServiceWorkerPushEvent,
+    ServiceWorkerSyncCompletion, ServiceWorkerSyncEvent, service_worker_exposed_client_id,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{BroadcastChannelId, MessagePortId, NetworkBodySourceId};
@@ -51,6 +51,7 @@ use crate::webidl::v8_string;
 use crate::worker::abort::{
     abort_worker_signal_by_id, worker_abort_error_value, worker_abort_signal_id,
 };
+use crate::worker::global_scope::{ServiceWorkerResponsePipe, ServiceWorkerResponseStream};
 use tracing::trace;
 
 use super::super::global_scope::{
@@ -62,8 +63,8 @@ use super::super::global_scope::{
     register_shared_worker_connection_port, worker_exception_report_target,
 };
 use super::super::handle::{
-    WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource, WorkerMessage,
-    WorkerParentErrorEventKind, WorkerToParentMessage,
+    ServiceWorkerResponseBodyProgress, WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource,
+    WorkerMessage, WorkerParentErrorEventKind, WorkerToParentMessage,
 };
 use super::super::timer_callback::WorkerTimerCallbackOutcome;
 use super::WorkerGlobalKind;
@@ -2351,64 +2352,57 @@ fn service_worker_respond_with_settled<'s>(
                     );
                     return;
                 }
+                if let Some(native) = take_service_worker_native_body(scope, response) {
+                    if start_native_service_worker_response(scope, event_id, &head, native) {
+                        return;
+                    }
+                    return service_worker_respond_with_settled_for_event(
+                        scope,
+                        event_id,
+                        ServiceWorkerFetchResult::Failure(
+                            "FetchEvent.respondWith could not forward the native body".to_owned(),
+                        ),
+                    );
+                }
+
                 let body_source_id = new_network_body_source_id();
                 let sink = BodyChunkSink {
                     write: Rc::new(move |scope, _, bytes| {
-                        if let Some(state) = get_worker_state(scope)
-                            && service_worker_stream_chunk_matches_pending_event(
-                                &state,
-                                event_id,
-                                body_source_id,
-                            )
-                        {
-                            let parent_tx = state.borrow().parent_tx.clone();
-                            let _ = parent_tx.send(
-                                WorkerToParentMessage::ServiceWorkerFetchStreamChunk(
-                                    ServiceWorkerFetchStreamChunk {
-                                        event_id,
-                                        body_source_id,
-                                        bytes,
-                                    },
-                                ),
-                            );
-                        }
-                        Ok(None)
+                        write_service_worker_response_chunk(scope, event_id, body_source_id, bytes)
                     }),
                     admission: None,
-                    collect_body: true,
+                    collect_body: false,
                 };
-                let (body, stream_cancel_handle) = materialize_response_object_body_with_chunk_sink(
-                    scope,
-                    response,
-                    "FetchEvent.respondWith",
-                    sink,
+                let (body, reader) = materialize_response_object_body_with_chunk_sink(
+                    scope, response, "FetchEvent.respondWith", sink,
                 );
                 match body {
-                    MaterializedResponseBody::Ready(body) => ServiceWorkerFetchResult::Response(
-                        service_worker_fetch_response_from_materialized(head, body),
-                    ),
+                    MaterializedResponseBody::Ready(body) => {
+                        ServiceWorkerFetchResult::Response(head.with_body(body))
+                    }
                     MaterializedResponseBody::Pending(promise) => {
-                        let stream_body = stream_cancel_handle.is_some();
-                        let started_head = stream_body
-                            .then(|| service_worker_fetch_response_head_from_materialized(&head));
-                        let stream_cancel_handle =
-                            stream_cancel_handle.map(|handle| (body_source_id, handle));
                         if service_worker_respond_with_pending_body(
                             scope,
                             event_id,
-                            head,
+                            head.clone(),
                             promise,
-                            stream_cancel_handle,
                         ) {
-                            if stream_body {
-                                resolve_service_worker_fetch_handled_for_event(scope, event_id);
-                            }
-                            if let Some(started_head) = started_head {
-                                send_service_worker_fetch_stream_started(
+                            if let Some(reader) = reader
+                                && let Some(state) = get_worker_state(scope)
+                            {
+                                let disk_pool = state.borrow().loader.request_client().disk_pool();
+                                let (body, pipe) = service_worker_response_pipe(disk_pool);
+                                start_service_worker_response_body(
                                     scope,
                                     event_id,
-                                    body_source_id,
-                                    started_head,
+                                    &head,
+                                    body,
+                                    ServiceWorkerResponseStream {
+                                        body_source_id,
+                                        reader: Some(reader),
+                                        pipe: Some(pipe),
+                                    },
+                                    None,
                                 );
                             }
                             return;
@@ -2516,51 +2510,154 @@ fn service_worker_respond_with_lifetime_settled_for_event(
     maybe_send_service_worker_fetch_completion(&state, event_id, scope);
 }
 
-fn service_worker_fetch_response_from_materialized(
-    head: MaterializedResponseHead,
-    body: Vec<u8>,
-) -> ServiceWorkerFetchResponse {
-    head.with_body(body)
+const SERVICE_WORKER_RESPONSE_CHUNK_SIZE: usize = 64 * 1024;
+
+fn service_worker_response_pipe(
+    disk_pool: Option<moli_disk_pool::DiskPool>,
+) -> (ResourceInterceptionBody, ServiceWorkerResponsePipe) {
+    let (chunks, body_chunks) = tokio::sync::mpsc::channel(1);
+    let (completion, finished) = tokio::sync::oneshot::channel();
+    let cancel = moli_fetch::FetchCancelHandle::new();
+    (
+        ResourceInterceptionBody::from_pipe(body_chunks, finished, cancel.clone(), disk_pool),
+        ServiceWorkerResponsePipe {
+            chunks,
+            completion,
+            cancel,
+            pending_write: None,
+            written: 0,
+        },
+    )
 }
 
-fn service_worker_fetch_response_head_from_materialized(
-    head: &MaterializedResponseHead,
-) -> MaterializedServiceWorkerFetchResponseHead {
-    head.clone()
-}
-
-fn send_service_worker_fetch_stream_started(
+fn start_native_service_worker_response(
     scope: &mut v8::PinScope<'_, '_>,
     event_id: ServiceWorkerEventId,
-    body_source_id: NetworkBodySourceId,
-    response_head: MaterializedServiceWorkerFetchResponseHead,
-) {
+    head: &MaterializedResponseHead,
+    native: ServiceWorkerNativeBody,
+) -> bool {
     let Some(state) = get_worker_state(scope) else {
-        return;
+        return false;
     };
-    let Some((parent_tx, version_id, run)) = ({
+    let (wake, disk_pool) = {
         let state = state.borrow();
-        state
-            .pending_service_worker_fetch_events
-            .get(&event_id)
-            .map(|pending| {
-                (
-                    state.parent_tx.clone(),
-                    pending.completion.owner.version_id(),
-                    pending.completion.owner.cloned_run_identity(),
-                )
-            })
-    }) else {
-        return;
+        (
+            state.worker_wake_tx.clone(),
+            state.loader.request_client().disk_pool(),
+        )
     };
-    let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerFetchStreamStarted(
-        ServiceWorkerFetchStreamStarted {
+    let body_source_id = new_network_body_source_id();
+    let body = match native {
+        ServiceWorkerNativeBody::Captured(body) => body,
+        ServiceWorkerNativeBody::Blob(blob) => {
+            let (body, pipe) = service_worker_response_pipe(disk_pool);
+            tokio::task::spawn_local(async move {
+                let result = forward_service_worker_blob(blob, &pipe.chunks, &pipe.cancel).await;
+                let _ = pipe.completion.send(result);
+            });
+            body
+        }
+    };
+    let (drained, received) = tokio::sync::oneshot::channel();
+    tokio::task::spawn_local(async move {
+        let result = received
+            .await
+            .unwrap_or_else(|_| Err("FetchEvent.respondWith body consumer closed".to_owned()));
+        let _ = wake.send(WorkerMessage::ServiceWorkerResponseBodyProgress {
             event_id,
-            owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
-            response_head,
+            progress: ServiceWorkerResponseBodyProgress::Drained(result),
+        });
+    });
+    start_service_worker_response_body(
+        scope,
+        event_id,
+        head,
+        body,
+        ServiceWorkerResponseStream {
+            body_source_id,
+            reader: None,
+            pipe: None,
         },
-    ));
+        Some(drained),
+    )
+}
+
+async fn forward_service_worker_blob(
+    blob: moli_file_api::BlobData,
+    chunks: &tokio::sync::mpsc::Sender<Vec<u8>>,
+    cancel: &moli_fetch::FetchCancelHandle,
+) -> anyhow::Result<()> {
+    for offset in (0..blob.len()).step_by(SERVICE_WORKER_RESPONSE_CHUNK_SIZE) {
+        let permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(moli_fetch::FetchCancelled.into()),
+            permit = chunks.reserve() => permit?,
+        };
+        let (ready, bytes) = tokio::sync::oneshot::channel();
+        let end = offset
+            .saturating_add(SERVICE_WORKER_RESPONSE_CHUNK_SIZE)
+            .min(blob.len());
+        blob.read(
+            offset..end,
+            Box::new(move |result| {
+                let _ = ready.send(result);
+            }),
+        );
+        let bytes = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(moli_fetch::FetchCancelled.into()),
+            bytes = bytes => bytes??,
+        };
+        permit.send(bytes);
+    }
+    Ok(())
+}
+
+fn start_service_worker_response_body(
+    scope: &mut v8::PinScope<'_, '_>,
+    event_id: ServiceWorkerEventId,
+    head: &MaterializedResponseHead,
+    body: ResourceInterceptionBody,
+    stream: ServiceWorkerResponseStream,
+    drained: Option<tokio::sync::oneshot::Sender<Result<usize, String>>>,
+) -> bool {
+    let Some(state) = get_worker_state(scope) else {
+        return false;
+    };
+    let body_source_id = stream.body_source_id;
+    let (parent, owner) = {
+        let mut state = state.borrow_mut();
+        let parent = state.parent_tx.clone();
+        let Some(pending) = state.pending_service_worker_fetch_events.get_mut(&event_id) else {
+            return false;
+        };
+        pending.pending_respond_with_response = Some(head.clone());
+        pending.pending_respond_with_stream = Some(stream);
+        (parent, pending.completion.owner.clone())
+    };
+    if parent
+        .send(WorkerToParentMessage::ServiceWorkerFetchStreamStarted(
+            ServiceWorkerFetchStreamStarted {
+                event_id,
+                owner,
+                body_source_id,
+                response_head: head.clone(),
+                body,
+                drained,
+            },
+        ))
+        .is_err()
+    {
+        service_worker_respond_with_body_settled_for_event(
+            scope,
+            event_id,
+            Err("FetchEvent.respondWith body consumer closed".into()),
+        );
+        return true;
+    }
+    resolve_service_worker_fetch_handled_for_event(scope, event_id);
+    true
 }
 
 fn service_worker_respond_with_pending_body<'s>(
@@ -2568,7 +2665,6 @@ fn service_worker_respond_with_pending_body<'s>(
     event_id: ServiceWorkerEventId,
     head: MaterializedResponseHead,
     promise: v8::Local<'s, v8::Promise>,
-    stream_cancel_handle: Option<(NetworkBodySourceId, v8::Global<v8::Object>)>,
 ) -> bool {
     let Some(on_fulfilled) = build_service_worker_respond_with_body_callback(
         scope,
@@ -2593,13 +2689,6 @@ fn service_worker_respond_with_pending_body<'s>(
             return true;
         };
         pending.pending_respond_with_response = Some(head);
-        if let Some((body_source_id, cancel_handle)) = stream_cancel_handle {
-            pending.pending_respond_with_stream_body_source_id = Some(body_source_id);
-            pending.pending_respond_with_stream_cancel_handle = Some(cancel_handle);
-        } else {
-            pending.pending_respond_with_stream_body_source_id = None;
-            pending.pending_respond_with_stream_cancel_handle = None;
-        }
     }
     if promise.then2(scope, on_fulfilled, on_rejected).is_some() {
         return true;
@@ -2611,8 +2700,7 @@ fn service_worker_respond_with_pending_body<'s>(
             .get_mut(&event_id)
     {
         pending.pending_respond_with_response = None;
-        pending.pending_respond_with_stream_body_source_id = None;
-        pending.pending_respond_with_stream_cancel_handle = None;
+        pending.pending_respond_with_stream = None;
     }
     false
 }
@@ -2628,22 +2716,26 @@ fn cancel_service_worker_fetch_stream_in_context(
         let Some(pending) = state.pending_service_worker_fetch_events.get_mut(&event_id) else {
             return;
         };
-        if pending.pending_respond_with_stream_body_source_id != Some(body_source_id) {
+        let Some(stream) = &mut pending.pending_respond_with_stream else {
+            return;
+        };
+        if stream.body_source_id != body_source_id {
             return;
         }
-        pending.pending_respond_with_stream_body_source_id = None;
-        pending.pending_respond_with_stream_cancel_handle.take()
+        if let Some(pipe) = &stream.pipe {
+            pipe.cancel.cancel();
+        }
+        stream.reader.take()
     };
-    let Some(cancel_handle) = cancel_handle else {
-        return;
-    };
-    let stream = v8::Local::new(scope, &cancel_handle);
     let reason = "The operation was aborted.";
     let reason_value: v8::Local<'_, v8::Value> = match v8_string(scope, reason) {
         Some(reason) => reason.into(),
         None => v8::undefined(scope).into(),
     };
-    crate::context_bootstrap::cancel_readable_stream(scope, stream, reason_value);
+    if let Some(cancel_handle) = cancel_handle {
+        let stream = v8::Local::new(scope, &cancel_handle);
+        crate::context_bootstrap::cancel_readable_stream(scope, stream, reason_value);
+    }
     service_worker_respond_with_body_settled_for_event(
         scope,
         event_id,
@@ -2860,18 +2952,131 @@ fn reject_service_worker_navigation_preload_response(
     true
 }
 
-fn service_worker_stream_chunk_matches_pending_event(
+fn write_service_worker_response_chunk<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_id: ServiceWorkerEventId,
+    body_source_id: NetworkBodySourceId,
+    bytes: Vec<u8>,
+) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
+    let Some(state) = get_worker_state(scope) else {
+        return Ok(None);
+    };
+    let resolver = v8::PromiseResolver::new(scope).ok_or_else(|| {
+        v8::Exception::type_error(scope, v8str(scope, "Could not write Service Worker response body"))
+    })?;
+    let resolver_handle = v8::Global::new(scope, resolver);
+    let (wake, chunks, cancel) = {
+        let mut state = state.borrow_mut();
+        let wake = state.worker_wake_tx.clone();
+        let Some(stream) = state
+            .pending_service_worker_fetch_events
+            .get_mut(&event_id)
+            .and_then(|pending| pending.pending_respond_with_stream.as_mut())
+            .filter(|stream| stream.body_source_id == body_source_id)
+        else {
+            return Ok(None);
+        };
+        let Some(pipe) = &mut stream.pipe else {
+            return Ok(None);
+        };
+        debug_assert!(pipe.pending_write.is_none());
+        pipe.pending_write = Some(resolver_handle);
+        (wake, pipe.chunks.clone(), pipe.cancel.clone())
+    };
+    tokio::task::spawn_local(async move {
+        let count = bytes.len();
+        let write = async {
+            if count <= SERVICE_WORKER_RESPONSE_CHUNK_SIZE {
+                chunks
+                    .send(bytes)
+                    .await
+                    .map_err(|_| "response body consumer closed".to_owned())?;
+            } else {
+                for piece in bytes.chunks(SERVICE_WORKER_RESPONSE_CHUNK_SIZE) {
+                    chunks
+                        .send(piece.to_vec())
+                        .await
+                        .map_err(|_| "response body consumer closed".to_owned())?;
+                }
+            }
+            Ok(count)
+        };
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err("response body was canceled".to_owned()),
+            written = write => written,
+        };
+        let _ = wake.send(WorkerMessage::ServiceWorkerResponseBodyProgress {
+            event_id,
+            body_source_id,
+            progress: ServiceWorkerResponseBodyProgress::Written(result),
+        });
+    });
+    Ok(Some(resolver.get_promise(scope)))
+}
+
+pub(super) fn service_worker_response_body_progress(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     event_id: ServiceWorkerEventId,
     body_source_id: NetworkBodySourceId,
-) -> bool {
-    state
-        .borrow()
-        .pending_service_worker_fetch_events
-        .get(&event_id)
-        .is_some_and(|pending| {
-            pending.pending_respond_with_stream_body_source_id == Some(body_source_id)
-        })
+    progress: ServiceWorkerResponseBodyProgress,
+) {
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        let mut state = state.borrow_mut();
+        let Some(stream) = state
+            .pending_service_worker_fetch_events
+            .get_mut(&event_id)
+            .and_then(|pending| pending.pending_respond_with_stream.as_mut())
+            .filter(|stream| stream.body_source_id == body_source_id)
+        else {
+            return false;
+        };
+        match progress {
+            ServiceWorkerResponseBodyProgress::Written(result) => {
+                let Some(pipe) = &mut stream.pipe else {
+                    return false;
+                };
+                let Some(resolver) = pipe.pending_write.take() else {
+                    return false;
+                };
+                if let Ok(count) = &result {
+                    pipe.written += count;
+                }
+                drop(state);
+                let resolver = v8::Local::new(scope, resolver);
+                match result {
+                    Ok(_) => {
+                        let value = v8::undefined(scope);
+                        let _ = resolver.resolve(scope, value.into());
+                    }
+                    Err(error) => {
+                        let error = crate::context_bootstrap::new_dom_exception_value(
+                            scope,
+                            &error,
+                            "NetworkError",
+                        );
+                        let _ = resolver.reject(scope, error);
+                    }
+                }
+            }
+            ServiceWorkerResponseBodyProgress::Drained(result) => {
+                drop(state);
+                service_worker_respond_with_body_settled_for_event(
+                    scope,
+                    event_id,
+                    result.map(ServiceWorkerBodyCompletion::Streamed),
+                );
+            }
+        }
+        true
+    });
+}
+
+enum ServiceWorkerBodyCompletion {
+    Bytes(Vec<u8>),
+    Streamed(usize),
 }
 
 fn build_service_worker_respond_with_body_callback<'s>(
@@ -2897,8 +3102,22 @@ fn service_worker_respond_with_body_fulfilled_callback<'s>(
     let Some(event_id) = service_worker_respond_with_body_callback_event_id(scope, &args) else {
         return;
     };
-    let body = materialized_body_bytes_from_value(scope, args.get(0))
-        .map_err(|error| format!("FetchEvent.respondWith {error}"));
+    let written = get_worker_state(scope).and_then(|state| {
+        state
+            .borrow()
+            .pending_service_worker_fetch_events
+            .get(&event_id)
+            .and_then(|pending| pending.pending_respond_with_stream.as_ref())
+            .and_then(|stream| stream.pipe.as_ref())
+            .map(|pipe| pipe.written)
+    });
+    let body = if let Some(written) = written {
+        Ok(ServiceWorkerBodyCompletion::Streamed(written))
+    } else {
+        materialized_body_bytes_from_value(scope, args.get(0))
+            .map(ServiceWorkerBodyCompletion::Bytes)
+            .map_err(|error| format!("FetchEvent.respondWith {error}"))
+    };
     service_worker_respond_with_body_settled_for_event(scope, event_id, body);
 }
 
@@ -2936,7 +3155,7 @@ fn service_worker_respond_with_body_callback_event_id<'s>(
 fn service_worker_respond_with_body_settled_for_event(
     scope: &mut v8::PinScope<'_, '_>,
     event_id: ServiceWorkerEventId,
-    body: Result<Vec<u8>, String>,
+    body: Result<ServiceWorkerBodyCompletion, String>,
 ) {
     let Some(state) = get_worker_state(scope) else {
         return;
@@ -2946,23 +3165,28 @@ fn service_worker_respond_with_body_settled_for_event(
         let Some(pending) = state.pending_service_worker_fetch_events.get_mut(&event_id) else {
             return;
         };
+        let Some(head) = pending.pending_respond_with_response.take() else {
+            return;
+        };
+        if let Some(pipe) = pending
+            .pending_respond_with_stream
+            .take()
+            .and_then(|stream| stream.pipe)
+        {
+            let result = body
+                .as_ref()
+                .map(|_| ())
+                .map_err(|error| anyhow::anyhow!(error.clone()));
+            let _ = pipe.completion.send(result);
+        }
         let result = match body {
-            Ok(body) => {
-                let Some(head) = pending.pending_respond_with_response.take() else {
-                    return;
-                };
-                pending.pending_respond_with_stream_body_source_id = None;
-                pending.pending_respond_with_stream_cancel_handle = None;
-                ServiceWorkerFetchResult::Response(service_worker_fetch_response_from_materialized(
-                    head, body,
-                ))
+            Ok(ServiceWorkerBodyCompletion::Bytes(body)) => {
+                ServiceWorkerFetchResult::Response(head.with_body(body))
             }
-            Err(error) => {
-                pending.pending_respond_with_response = None;
-                pending.pending_respond_with_stream_body_source_id = None;
-                pending.pending_respond_with_stream_cancel_handle = None;
-                ServiceWorkerFetchResult::Failure(error)
+            Ok(ServiceWorkerBodyCompletion::Streamed(body_len)) => {
+                ServiceWorkerFetchResult::Streamed { head, body_len }
             }
+            Err(error) => ServiceWorkerFetchResult::Failure(error),
         };
         pending.pending_respond_with = false;
         pending.completion.result = result;
@@ -2988,8 +3212,7 @@ fn service_worker_respond_with_settled_for_event(
             return;
         };
         pending.pending_respond_with_response = None;
-        pending.pending_respond_with_stream_body_source_id = None;
-        pending.pending_respond_with_stream_cancel_handle = None;
+        pending.pending_respond_with_stream = None;
         pending.pending_respond_with = false;
         pending.completion.result = result;
         settle_service_worker_fetch_handled_for_pending(scope, pending)
@@ -3009,7 +3232,9 @@ fn settle_service_worker_fetch_handled_for_pending(
     };
     let resolver = v8::Local::new(scope, resolver);
     match &pending.completion.result {
-        ServiceWorkerFetchResult::Response(_) | ServiceWorkerFetchResult::Fallback => {
+        ServiceWorkerFetchResult::Response(_)
+        | ServiceWorkerFetchResult::Streamed { .. }
+        | ServiceWorkerFetchResult::Fallback => {
             let value = v8::undefined(scope);
             let _ = resolver.resolve(scope, value.into());
         }

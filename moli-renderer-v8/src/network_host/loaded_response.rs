@@ -45,7 +45,42 @@ impl LoadedResponse {
 
 impl Drop for LoadedResponse {
     fn drop(&mut self) {
-        // Also retire body capabilities retained by a protocol reader.
-        self.body.cancel();
+        // Retire a transport still held by a reader. A completed capture
+        // can outlive this hop when the body was forwarded to a client.
+        self.body.cancel_unfinished();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn releasing_a_finished_hop_keeps_the_forwarded_body_readable() {
+        let (chunks, body_chunks) = tokio::sync::mpsc::channel(1);
+        let (finished, completion) = tokio::sync::oneshot::channel();
+        let raw = StreamingRawResponse::new(
+            "https://capture.test/body".parse().unwrap(),
+            200,
+            Vec::new(),
+            None,
+            Vec::new(),
+            false,
+            Vec::new(),
+            body_chunks,
+            moli_fetch::FetchCancelHandle::new(),
+            completion,
+        );
+        let loaded = LoadedResponse::from_stream(raw, None);
+        let forwarded = loaded.body.clone();
+        chunks.try_send(b"forwarded body".to_vec()).unwrap();
+        drop(chunks);
+        finished.send(Ok(())).unwrap();
+        loaded.body.capture(usize::MAX).await.unwrap();
+        drop(loaded);
+
+        let (bytes, eof) = forwarded.read_chunk(0, 64 * 1024).await.unwrap();
+        assert_eq!(bytes, b"forwarded body");
+        assert!(eof);
     }
 }

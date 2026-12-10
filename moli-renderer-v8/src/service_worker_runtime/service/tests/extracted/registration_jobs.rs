@@ -431,7 +431,7 @@ fn pending_unregistration_deletion_clears_owner_state() {
                     resource_task_runner: test_resource_task_runner(),
                     cancel_handle: moli_fetch::FetchCancelHandle::new(),
                     navigation_preload_cancel_handle: None,
-                    streaming_body_source_id: None,
+                    body_transfer: None,
                     direct_completion_tx: None,
                 },
             );

@@ -2309,6 +2309,20 @@ async fn worker_main(
                     *failure,
                 );
             }
+            WorkerLoopWake::Message(Some(WorkerMessage::ServiceWorkerResponseBodyProgress {
+                event_id,
+                body_source_id,
+                progress,
+            })) => {
+                dispatch::service_worker_response_body_progress(
+                    worker_isolate.worker_isolate_mut(),
+                    &context,
+                    &state,
+                    event_id,
+                    body_source_id,
+                    progress,
+                );
+            }
             WorkerLoopWake::Message(Some(WorkerMessage::ServiceWorkerFetchStreamCancel {
                 event_id,
                 body_source_id,

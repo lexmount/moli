@@ -110,17 +110,6 @@ impl ServiceWorkerRuntimeService {
         self.signal_service_lane_wake();
     }
 
-    pub(in crate::service_worker_runtime) fn enqueue_fetch_stream_chunk(
-        &self,
-        chunk: ServiceWorkerFetchStreamChunk,
-    ) {
-        self.enqueue_service_lane_completion(ServiceWorkerRuntimeCompletion::fetch_stream_chunk(
-            self.downgrade(),
-            chunk,
-        ));
-        self.signal_service_lane_wake();
-    }
-
     pub(in crate::service_worker_runtime) fn enqueue_message_event_completed(
         &self,
         completion: ServiceWorkerMessageCompletion,
@@ -593,16 +582,6 @@ impl WeakServiceWorkerRuntimeService {
             return;
         };
         service.finish_fetch_stream_started(started);
-    }
-
-    pub(in crate::service_worker_runtime) fn finish_fetch_stream_chunk(
-        &self,
-        chunk: ServiceWorkerFetchStreamChunk,
-    ) {
-        let Some(service) = self.upgrade() else {
-            return;
-        };
-        service.finish_fetch_stream_chunk(chunk);
     }
 
     pub(in crate::service_worker_runtime) fn finish_message_event_completed(

@@ -426,7 +426,6 @@ async fn dispatch_service_worker_lifecycle_event_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -500,13 +499,41 @@ async fn dispatch_service_worker_fetch_event_with_request_for_test(
         request,
         navigation_preload_sent: false,
     });
+    let mut streamed = None;
     loop {
         let message = timeout(TIMEOUT, handle.recv())
             .await
             .expect("timed out waiting for service worker fetch event")
             .expect("service worker channel closed");
         match message {
-            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => return completion,
+            WorkerToParentMessage::ServiceWorkerFetchStreamStarted(started) => {
+                let captured = timeout(TIMEOUT, started.body.capture(usize::MAX))
+                    .await
+                    .expect("test response pipe must finish")
+                    .map_err(|error| error.to_string());
+                if let Some(drained) = started.drained {
+                    drained
+                        .send(
+                            captured
+                                .as_ref()
+                                .map(|body| body.len())
+                                .map_err(Clone::clone),
+                        )
+                        .unwrap();
+                }
+                streamed = captured.ok();
+            }
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(mut completion) => {
+                if let ServiceWorkerFetchResult::Streamed { head, body_len } = completion.result {
+                    let body = streamed
+                        .expect("streamed completion has a body")
+                        .materialize_bytes()
+                        .unwrap();
+                    assert_eq!(body.len(), body_len);
+                    completion.result = ServiceWorkerFetchResult::Response(head.with_body(body));
+                }
+                return completion;
+            }
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!(
                     "unexpected service worker error while waiting for fetch completion: {message}"
@@ -519,8 +546,6 @@ async fn dispatch_service_worker_fetch_event_with_request_for_test(
             | WorkerToParentMessage::Console(_)
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -605,7 +630,6 @@ async fn dispatch_service_worker_message_event_object_for_test(
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushSubscribe(_)
@@ -666,7 +690,6 @@ async fn dispatch_service_worker_notification_event_for_test(
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerRegistrationUpdate(_)
             | WorkerToParentMessage::ServiceWorkerShowNotification(_)
@@ -733,7 +756,6 @@ async fn dispatch_service_worker_push_event_for_test(
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushSubscribe(_)
@@ -802,7 +824,6 @@ async fn dispatch_service_worker_sync_event_for_test(
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -872,7 +893,6 @@ async fn dispatch_service_worker_periodic_sync_event_for_test(
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)

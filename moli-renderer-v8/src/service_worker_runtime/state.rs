@@ -814,9 +814,17 @@ pub(super) struct ServiceWorkerFetchJob {
     pub(super) resource_task_runner: crate::network::RendererResourceTaskRunner,
     pub(super) cancel_handle: moli_fetch::FetchCancelHandle,
     pub(super) navigation_preload_cancel_handle: Option<moli_fetch::FetchCancelHandle>,
-    pub(super) streaming_body_source_id: Option<crate::types::NetworkBodySourceId>,
+    pub(super) body_transfer: Option<ServiceWorkerFetchBodyTransfer>,
     pub(super) direct_completion_tx:
         Option<tokio::sync::oneshot::Sender<ServiceWorkerDirectFetchResult>>,
+}
+
+pub(super) struct ServiceWorkerFetchBodyTransfer {
+    pub(super) source_id: crate::types::NetworkBodySourceId,
+    pub(super) forwarded: bool,
+    pub(super) completion: tokio::sync::oneshot::Receiver<
+        Result<Option<crate::types::SubresourceResponseBody>, String>,
+    >,
 }
 
 impl ServiceWorkerFetchJob {

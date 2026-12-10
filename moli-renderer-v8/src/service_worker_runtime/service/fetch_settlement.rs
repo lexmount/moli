@@ -5,8 +5,7 @@ use crate::service_worker_runtime::{
 };
 use crate::types::{
     AsyncSubresourceFetchEvent, AsyncSubresourceFetchResponseFilter,
-    AsyncSubresourceStreamingChunk, AsyncSubresourceStreamingFinished,
-    AsyncSubresourceStreamingStarted,
+    AsyncSubresourceStreamingFinished, AsyncSubresourceStreamingStarted,
 };
 
 const MAX_SERVICE_WORKER_SYNTHETIC_REDIRECTS: usize = 20;
@@ -354,46 +353,48 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn finish_fetch_stream_started(&self, started: ServiceWorkerFetchStreamStarted) {
-        let stream_rejection = {
+        let forward = {
             let state = self.inner.state.lock();
-            state
-                .pending_fetch_jobs
-                .get(&started.event_id)
-                .and_then(|job| {
-                    if !job.is_bound_to_owner(&started.owner) {
-                        return None;
+            let Some(job) = state.pending_fetch_jobs.get(&started.event_id) else {
+                return;
+            };
+            if !job.is_bound_to_owner(&started.owner) || job.body_transfer.is_some() {
+                return;
+            }
+            service_worker_fetch_can_forward_stream(job, &started.response_head).and_then(
+                |forward| {
+                    // Buffered responses still use the navigation and redirect
+                    // admission in complete_fetch_with_service_worker_response.
+                    if forward
+                        && let Some(message) =
+                            service_worker_fetch_response_rejection(job, &started.response_head)
+                    {
+                        return Err(message);
                     }
-                    service_worker_fetch_can_forward_stream(job, &started.response_head).err()
-                })
+                    Ok(forward)
+                },
+            )
         };
-        if let Some(message) = stream_rejection {
-            self.reject_fetch_stream_started(started, message);
-            return;
-        }
-
-        let Some((completion_tx, streaming_started)) = ({
+        let forward = match forward {
+            Ok(forward) => forward,
+            Err(message) => {
+                self.reject_fetch_stream_started(started, message);
+                return;
+            }
+        };
+        let (finished, completion) = tokio::sync::oneshot::channel();
+        let (runner, cancel, completion_tx, event) = {
             let mut state = self.inner.state.lock();
             let Some(job) = state.pending_fetch_jobs.get_mut(&started.event_id) else {
                 return;
             };
-            if !job.is_bound_to_owner(&started.owner) {
+            if !job.is_bound_to_owner(&started.owner) || job.body_transfer.is_some() {
                 return;
             }
-            match service_worker_fetch_can_forward_stream(job, &started.response_head) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return;
-                }
-                Err(_) => {
-                    return;
-                }
-            }
-            job.streaming_body_source_id = Some(started.body_source_id);
-            Some((
-                job.completion_tx.clone(),
+            let event = forward.then(|| {
                 AsyncSubresourceFetchEvent::StreamingStarted(Box::new(
                     AsyncSubresourceStreamingStarted {
-                        capture: None,
+                        capture: Some(started.body.clone()),
                         skip_fetch_security_validation: true,
                         response_filter: service_worker_response_type_filter(
                             &started.response_head.metadata,
@@ -410,12 +411,88 @@ impl ServiceWorkerRuntimeService {
                             &started.response_head,
                         ),
                     },
-                )),
-            ))
-        }) else {
+                ))
+            });
+            job.body_transfer = Some(super::super::state::ServiceWorkerFetchBodyTransfer {
+                source_id: started.body_source_id,
+                forwarded: forward,
+                completion,
+            });
+            (
+                job.resource_task_runner.clone(),
+                job.cancel_handle.clone(),
+                job.completion_tx.clone(),
+                event,
+            )
+        };
+        if let Some(event) = event
+            && completion_tx.send_async_subresource_event(event).is_err()
+        {
+            cancel.cancel();
+        }
+        runner.spawn(async move {
+            let result = if forward {
+                crate::network_host::deliver_document_body(
+                    &completion_tx, started.body_source_id, &started.body, Some(&cancel),
+                ).await.map(|()| None)
+            } else {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        started.body.cancel();
+                        Err(crate::network_host::ABORTED_ERROR_TEXT.to_owned())
+                    }
+                    body = started.body.capture(usize::MAX) => body.map(Some).map_err(|error| error.to_string()),
+                }
+            };
+            if let Some(drained) = started.drained {
+                let result = result.as_ref()
+                    .map(|body| body.as_ref().map_or_else(|| started.body.captured_len(), |body| body.len()))
+                    .map_err(Clone::clone);
+                let _ = drained.send(result);
+            }
+            let _ = finished.send(result);
+        });
+    }
+
+    pub(super) fn complete_fetch_with_streamed_response(
+        &self,
+        mut job: ServiceWorkerFetchJob,
+        head: MaterializedServiceWorkerFetchResponseHead,
+    ) {
+        let Some(transfer) = job.body_transfer.take() else {
+            self.complete_fetch_with_failure(
+                job,
+                "Service Worker response body was not transferred".to_owned(),
+            );
             return;
         };
-        let _ = completion_tx.send_async_subresource_event(streaming_started);
+        let runner = job.resource_task_runner.clone();
+        let service = self.clone();
+        runner.spawn(async move {
+            let result = transfer
+                .completion
+                .await
+                .unwrap_or_else(|_| Err("Service Worker response body reader closed".to_owned()));
+            if transfer.forwarded {
+                finish_forwarded_service_worker_body(&job, transfer.source_id, result.map(|_| ()));
+                return;
+            }
+            let result = match result {
+                Ok(Some(body)) => tokio::task::spawn_blocking(move || body.materialize_bytes())
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string())),
+                Ok(None) => Err("Service Worker response body was not captured".to_owned()),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(body) => {
+                    service.complete_fetch_with_service_worker_response(job, head.with_body(body))
+                }
+                Err(error) => service.complete_fetch_with_failure(job, error),
+            }
+        });
     }
 
     fn reject_fetch_stream_started(
@@ -457,6 +534,7 @@ impl ServiceWorkerRuntimeService {
                 version.in_flight_event_count = version.in_flight_event_count.saturating_sub(1);
             }
             job.cancel_handle.cancel();
+            started.body.cancel();
             let unregistration_progress = self.unregistration_progress_for_version_if_ready_locked(
                 &mut state,
                 started.owner.version_id(),
@@ -498,28 +576,6 @@ impl ServiceWorkerRuntimeService {
         self.complete_fetch_with_failure(job, message);
     }
 
-    pub(super) fn finish_fetch_stream_chunk(&self, chunk: ServiceWorkerFetchStreamChunk) {
-        let Some(completion_tx) = ({
-            let state = self.inner.state.lock();
-            state
-                .pending_fetch_jobs
-                .get(&chunk.event_id)
-                .and_then(|job| {
-                    (job.streaming_body_source_id == Some(chunk.body_source_id))
-                        .then(|| job.completion_tx.clone())
-                })
-        }) else {
-            return;
-        };
-        let _ = completion_tx.send_async_subresource_event(
-            AsyncSubresourceFetchEvent::StreamingChunk(AsyncSubresourceStreamingChunk {
-                capacity: None,
-                body_source_id: chunk.body_source_id,
-                bytes: chunk.bytes,
-            }),
-        );
-    }
-
     pub(super) fn complete_fetch_with_service_worker_response(
         &self,
         mut job: ServiceWorkerFetchJob,
@@ -528,7 +584,7 @@ impl ServiceWorkerRuntimeService {
         job.cancel_pending_navigation_preload();
         // Navigation FetchEvents use manual redirects. The navigation owner
         // consumes the underlying response and admits the next request.
-        if let Some(message) = service_worker_fetch_response_rejection(&job, &response) {
+        if let Some(message) = service_worker_fetch_response_rejection(&job, &response.head) {
             self.complete_fetch_with_network_failure(
                 job,
                 message,
@@ -631,16 +687,6 @@ impl ServiceWorkerRuntimeService {
             ));
             return;
         }
-        if let Some(body_source_id) = job.streaming_body_source_id.take() {
-            let _ = job.completion_tx.send_async_subresource_event(
-                AsyncSubresourceFetchEvent::StreamingFinished(AsyncSubresourceStreamingFinished {
-                    internal_id: job.internal_id,
-                    body_source_id,
-                    result: Ok(()),
-                }),
-            );
-            return;
-        }
         let _ = job
             .completion_tx
             .send_async_subresource(AsyncSubresourceFetchCompletion {
@@ -680,18 +726,18 @@ impl ServiceWorkerRuntimeService {
         if network_error_text.is_none() {
             network_error_text = service_worker_fetch_failure_network_error_text(&message);
         }
+        if let Some(transfer) = job.body_transfer.take() {
+            if transfer.forwarded {
+                job.resource_task_runner.clone().spawn(async move {
+                    let _ = transfer.completion.await;
+                    finish_forwarded_service_worker_body(&job, transfer.source_id, Err(message));
+                });
+                return;
+            }
+            job.cancel_handle.cancel();
+        }
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Failure(message));
-            return;
-        }
-        if let Some(body_source_id) = job.streaming_body_source_id.take() {
-            let _ = job.completion_tx.send_async_subresource_event(
-                AsyncSubresourceFetchEvent::StreamingFinished(AsyncSubresourceStreamingFinished {
-                    internal_id: job.internal_id,
-                    body_source_id,
-                    result: Err(message),
-                }),
-            );
             return;
         }
         let _ = job
@@ -709,6 +755,20 @@ impl ServiceWorkerRuntimeService {
                 result: Err(message).into(),
             });
     }
+}
+
+fn finish_forwarded_service_worker_body(
+    job: &ServiceWorkerFetchJob,
+    body_source_id: crate::types::NetworkBodySourceId,
+    result: Result<(), String>,
+) {
+    let _ = job.completion_tx.send_async_subresource_event(
+        AsyncSubresourceFetchEvent::StreamingFinished(AsyncSubresourceStreamingFinished {
+            internal_id: job.internal_id,
+            body_source_id,
+            result,
+        }),
+    );
 }
 
 fn service_worker_fetch_failure_network_error_text(message: &str) -> Option<String> {
@@ -823,9 +883,9 @@ fn validate_service_worker_fetch_response_head_security_policy(
 
 fn service_worker_fetch_response_rejection(
     job: &ServiceWorkerFetchJob,
-    response: &ServiceWorkerFetchResponse,
+    head: &MaterializedServiceWorkerFetchResponseHead,
 ) -> Option<String> {
-    match response.head.metadata.response_type.as_str() {
+    match head.metadata.response_type.as_str() {
         "error" => {
             return Some("FetchEvent.respondWith rejected an error Response".to_owned());
         }
@@ -855,7 +915,7 @@ fn service_worker_fetch_response_rejection(
         }
         _ => {}
     }
-    if response.head.metadata.redirected
+    if head.metadata.redirected
         && job.request.redirect_mode() != moli_fetch::RequestRedirectMode::Follow
     {
         return Some(
@@ -1170,7 +1230,7 @@ mod tests {
                 resource_task_runner: test_resource_task_runner(),
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
-                streaming_body_source_id: None,
+                body_transfer: None,
                 direct_completion_tx: None,
             },
         );
@@ -1336,8 +1396,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn streaming_fetch_events_project_to_subresource_stream_queue() {
+    fn test_body_pipe() -> (
+        crate::network::ResourceInterceptionBody,
+        tokio::sync::mpsc::Sender<Vec<u8>>,
+        tokio::sync::oneshot::Sender<anyhow::Result<()>>,
+    ) {
+        let (send, receive) = tokio::sync::mpsc::channel(1);
+        let (finish, completion) = tokio::sync::oneshot::channel();
+        (
+            crate::network::ResourceInterceptionBody::from_pipe(
+                receive,
+                completion,
+                moli_fetch::FetchCancelHandle::new(),
+                None,
+            ),
+            send,
+            finish,
+        )
+    }
+
+    async fn wait_for_stream_event(
+        queue: &mut crate::page_task_queue::RendererResourceCompletionTestHarness,
+    ) -> AsyncSubresourceFetchEvent {
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                queue.wait_for_arrival_without_timeout()
+            )
+            .await
+            .unwrap()
+        );
+        pop_async_subresource_event(queue)
+    }
+
+    #[tokio::test]
+    async fn streaming_fetch_events_project_to_subresource_stream_queue() {
         let service = new_service_worker_runtime_service();
         let event_id = ServiceWorkerEventId(211);
         let version_id = ServiceWorkerVersionId(1);
@@ -1355,7 +1448,10 @@ mod tests {
         );
         let final_url = url("https://example.test/app/final.txt");
 
+        let (body, chunks, finish) = test_body_pipe();
         service.finish_fetch_stream_started(ServiceWorkerFetchStreamStarted {
+            body,
+            drained: None,
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(
                 version_id,
@@ -1375,7 +1471,7 @@ mod tests {
             },
         });
 
-        match pop_async_subresource_event(&mut completion_queue) {
+        match wait_for_stream_event(&mut completion_queue).await {
             AsyncSubresourceFetchEvent::StreamingStarted(started) => {
                 assert_eq!(started.internal_id, 301);
                 assert_eq!(started.request_url, request_url);
@@ -1386,13 +1482,9 @@ mod tests {
             other => panic!("expected streaming start, got {other:?}"),
         }
 
-        service.finish_fetch_stream_chunk(ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id,
-            bytes: b"AB".to_vec(),
-        });
+        chunks.send(b"AB".to_vec()).await.unwrap();
 
-        match pop_async_subresource_event(&mut completion_queue) {
+        match wait_for_stream_event(&mut completion_queue).await {
             AsyncSubresourceFetchEvent::StreamingChunk(chunk) => {
                 assert_eq!(chunk.body_source_id, body_source_id);
                 assert_eq!(chunk.bytes, b"AB".to_vec());
@@ -1400,10 +1492,12 @@ mod tests {
             other => panic!("expected streaming chunk, got {other:?}"),
         }
 
+        drop(chunks);
+        finish.send(Ok(())).unwrap();
         service.finish_fetch_event_completed(ServiceWorkerFetchCompletion {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
-            result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
+            result: ServiceWorkerFetchResult::Streamed {
                 head: moli_fetch_types::FetchResponseHead {
                     metadata: moli_fetch_types::FetchResponseMetadata {
                         response_type: moli_fetch_types::FetchResponseType::Default,
@@ -1415,11 +1509,11 @@ mod tests {
                     status_text: "Accepted".to_owned(),
                     headers: vec![("content-type".to_owned(), b"text/plain".to_vec())],
                 },
-                body: b"AB".to_vec(),
-            }),
+                body_len: 2,
+            },
         });
 
-        match pop_async_subresource_event(&mut completion_queue) {
+        match wait_for_stream_event(&mut completion_queue).await {
             AsyncSubresourceFetchEvent::StreamingFinished(finished) => {
                 assert_eq!(finished.internal_id, 301);
                 assert_eq!(finished.body_source_id, body_source_id);
@@ -1429,8 +1523,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn streaming_fetch_failure_projects_to_subresource_stream_error() {
+    #[tokio::test]
+    async fn streaming_fetch_failure_projects_to_subresource_stream_error() {
         let service = new_service_worker_runtime_service();
         let event_id = ServiceWorkerEventId(212);
         let version_id = ServiceWorkerVersionId(1);
@@ -1448,7 +1542,10 @@ mod tests {
         );
         let final_url = url("https://example.test/app/stream.txt");
 
+        let (body, chunks, finish) = test_body_pipe();
         service.finish_fetch_stream_started(ServiceWorkerFetchStreamStarted {
+            body,
+            drained: None,
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(
                 version_id,
@@ -1467,7 +1564,7 @@ mod tests {
                 headers: vec![("content-type".to_owned(), b"text/plain".to_vec())],
             },
         });
-        match pop_async_subresource_event(&mut completion_queue) {
+        match wait_for_stream_event(&mut completion_queue).await {
             AsyncSubresourceFetchEvent::StreamingStarted(started) => {
                 assert_eq!(started.internal_id, 302);
                 assert_eq!(started.body_source_id, body_source_id);
@@ -1475,12 +1572,8 @@ mod tests {
             other => panic!("expected streaming start, got {other:?}"),
         }
 
-        service.finish_fetch_stream_chunk(ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id,
-            bytes: b"partial".to_vec(),
-        });
-        match pop_async_subresource_event(&mut completion_queue) {
+        chunks.send(b"partial".to_vec()).await.unwrap();
+        match wait_for_stream_event(&mut completion_queue).await {
             AsyncSubresourceFetchEvent::StreamingChunk(chunk) => {
                 assert_eq!(chunk.body_source_id, body_source_id);
                 assert_eq!(chunk.bytes, b"partial".to_vec());
@@ -1488,6 +1581,12 @@ mod tests {
             other => panic!("expected streaming chunk, got {other:?}"),
         }
 
+        drop(chunks);
+        finish
+            .send(Err(anyhow::anyhow!(
+                "FetchEvent.respondWith stream aborted"
+            )))
+            .unwrap();
         service.finish_fetch_event_completed(ServiceWorkerFetchCompletion {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
@@ -1496,7 +1595,7 @@ mod tests {
             ),
         });
 
-        match pop_async_subresource_event(&mut completion_queue) {
+        match wait_for_stream_event(&mut completion_queue).await {
             AsyncSubresourceFetchEvent::StreamingFinished(finished) => {
                 assert_eq!(finished.internal_id, 302);
                 assert_eq!(finished.body_source_id, body_source_id);
@@ -2048,7 +2147,7 @@ mod tests {
             resource_task_runner: test_resource_task_runner(),
             cancel_handle: moli_fetch::FetchCancelHandle::new(),
             navigation_preload_cancel_handle: None,
-            streaming_body_source_id: None,
+            body_transfer: None,
             direct_completion_tx: None,
         };
         let origin = moli_url::WebOrigin::from_url(&url("https://initiator.test/"));
@@ -3213,7 +3312,10 @@ mod tests {
                 crate::cross_origin_isolation::CrossOriginEmbedderPolicy::RequireCorp;
         }
 
+        let (body, chunks, finish) = test_body_pipe();
         service.finish_fetch_stream_started(ServiceWorkerFetchStreamStarted {
+            body,
+            drained: None,
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
@@ -3244,11 +3346,8 @@ mod tests {
                 .contains("Cross-Origin-Embedder-Policy")
         );
 
-        service.finish_fetch_stream_chunk(ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id,
-            bytes: b"late".to_vec(),
-        });
+        assert!(chunks.is_closed());
+        drop(finish);
         assert!(!completion_queue.has_ready_completion());
     }
 
@@ -3286,7 +3385,10 @@ mod tests {
             job.request.credentials_mode = moli_fetch::RequestCredentialsMode::Include;
         }
 
+        let (body, chunks, finish) = test_body_pipe();
         service.finish_fetch_stream_started(ServiceWorkerFetchStreamStarted {
+            body,
+            drained: None,
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
@@ -3316,11 +3418,8 @@ mod tests {
         assert!(error.contains("Cross-Origin-Embedder-Policy"));
         assert!(error.contains("credentialless"));
 
-        service.finish_fetch_stream_chunk(ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id,
-            bytes: b"late".to_vec(),
-        });
+        assert!(chunks.is_closed());
+        drop(finish);
         assert!(!completion_queue.has_ready_completion());
     }
 
@@ -3356,7 +3455,10 @@ mod tests {
             job.request.credentials_mode = moli_fetch::RequestCredentialsMode::Include;
         }
 
+        let (body, chunks, finish) = test_body_pipe();
         service.finish_fetch_stream_started(ServiceWorkerFetchStreamStarted {
+            body,
+            drained: None,
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
             body_source_id,
@@ -3386,11 +3488,8 @@ mod tests {
         assert!(error.contains("Document-Isolation-Policy"));
         assert!(error.contains("isolate-and-credentialless"));
 
-        service.finish_fetch_stream_chunk(ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id,
-            bytes: b"late".to_vec(),
-        });
+        assert!(chunks.is_closed());
+        drop(finish);
         assert!(!completion_queue.has_ready_completion());
     }
 

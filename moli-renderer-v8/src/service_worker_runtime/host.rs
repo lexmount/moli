@@ -774,9 +774,6 @@ fn spawn_parent_message_pump(
                     WorkerToParentMessage::ServiceWorkerFetchStreamStarted(started) => {
                         service.enqueue_fetch_stream_started(started);
                     }
-                    WorkerToParentMessage::ServiceWorkerFetchStreamChunk(chunk) => {
-                        service.enqueue_fetch_stream_chunk(chunk);
-                    }
                     WorkerToParentMessage::ServiceWorkerMessageCompleted(completion) => {
                         service.enqueue_message_event_completed(completion);
                     }
