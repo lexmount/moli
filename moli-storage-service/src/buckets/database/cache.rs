@@ -25,7 +25,6 @@ CREATE TABLE cache_bodies (
     state INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2))
 ) STRICT;
 CREATE INDEX cache_bodies_unreferenced ON cache_bodies(id) WHERE state != 1;
-CREATE INDEX cache_bodies_staged ON cache_bodies(bucket_id) WHERE state = 0;
 
 CREATE TABLE cache_body_chunks (
     body_id INTEGER NOT NULL REFERENCES cache_bodies(id) ON DELETE CASCADE,

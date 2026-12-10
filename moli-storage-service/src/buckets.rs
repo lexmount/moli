@@ -1522,88 +1522,6 @@ fn decode_storage_bucket_cache_component(value: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-fn load_storage_bucket_cache_file(
-    path: &Path,
-) -> Result<BTreeMap<String, StorageBucketCacheEntry>> {
-    let bytes = fs::read(path).with_context(|| {
-        format!(
-            "failed to read StorageBucket CacheStorage file `{}`",
-            path.display()
-        )
-    })?;
-    let json: StorageBucketCacheJson = serde_json::from_slice(&bytes).with_context(|| {
-        format!(
-            "failed to parse StorageBucket CacheStorage file `{}`",
-            path.display()
-        )
-    })?;
-    if json.version != STORAGE_BUCKET_CACHE_JSON_VERSION {
-        bail!(
-            "unsupported StorageBucket CacheStorage version {} in `{}`; this Moli supports version {}",
-            json.version,
-            path.display(),
-            STORAGE_BUCKET_CACHE_JSON_VERSION
-        );
-    }
-    json.entries
-        .into_iter()
-        .enumerate()
-        .map(|(index, (request_key, entry))| {
-            let response_type = entry.response_type;
-            let metadata = moli_fetch_types::FetchResponseMetadata {
-                response_type,
-                timing_allow_passed: entry
-                    .timing_allow_passed
-                    .unwrap_or_else(|| response_type.default_timing_allow_passed()),
-                url_list: entry
-                    .url_list
-                    .unwrap_or_else(|| {
-                        if entry.url.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![entry.url]
-                        }
-                    })
-                    .into_iter()
-                    .map(|url| url.parse())
-                    .collect::<std::result::Result<_, _>>()?,
-                redirected: entry.redirected,
-            };
-            let body = BASE64_STANDARD
-                .decode(entry.body_base64.as_bytes())
-                .with_context(|| {
-                    format!(
-                        "failed to decode StorageBucket CacheStorage body in `{}`",
-                        path.display()
-                    )
-                })?;
-            Ok((
-                request_key,
-                StorageBucketCacheEntry {
-                    usage_bytes: entry.usage_bytes,
-                    request: StorageBucketCachedRequest {
-                        method: entry.request_method,
-                        headers: entry.request_headers,
-                    },
-                    response: moli_fetch_types::FetchResponseHead {
-                        metadata,
-                        status: entry.status,
-                        status_text: entry.status_text,
-                        headers: entry.headers,
-                    }
-                    .with_body(body),
-                    insertion_order: if entry.insertion_order == 0 {
-                        (index as u64).saturating_add(1)
-                    } else {
-                        entry.insertion_order
-                    },
-                },
-            ))
-        })
-        .collect()
-}
-
-#[cfg(test)]
 fn save_storage_bucket_cache_file(
     path: &Path,
     entries: &BTreeMap<String, StorageBucketCacheEntry>,
@@ -3025,8 +2943,28 @@ mod tests {
         Ok(())
     }
 
+    fn import_timing_cache_fixture(
+        temp: &TempStorePath,
+        write: impl FnOnce(&std::path::Path) -> Result<()>,
+    ) -> Result<super::SharedStorageBucketStore> {
+        let cache_root = temp.cache_root();
+        let path = super::storage_bucket_cache_file_path(
+            &cache_root,
+            "https://a.test",
+            StorageBucketId::new(1).unwrap(),
+            "cache",
+        );
+        fs::create_dir_all(path.parent().unwrap())?;
+        write(&path)?;
+        fs::write(
+            &temp.path,
+            br#"{"version":5,"nextBucketId":2,"cachePathsUseBucketIds":true,"origins":{"https://a.test":{"bucket":{"bucketId":1}}}}"#,
+        )?;
+        new_shared_sqlite_storage_bucket_store_with_cache_root(&temp.path, &cache_root)
+    }
+
     #[test]
-    fn cache_file_preserves_timing_authorization_without_tao_headers() -> Result<()> {
+    fn legacy_cache_import_preserves_timing_authorization_without_tao_headers() -> Result<()> {
         let temp = TempStorePath::new("cache-timing");
         let entries: BTreeMap<_, _> = [
             ("default", true),
@@ -3067,16 +3005,23 @@ mod tests {
             )
         })
         .collect();
-        save_storage_bucket_cache_file(&temp.path, &entries)?;
-        let reopened = super::load_storage_bucket_cache_file(&temp.path)?;
+        let reopened = import_timing_cache_fixture(&temp, |path| {
+            save_storage_bucket_cache_file(path, &entries)
+        })?;
+        let store = reopened.lock();
+        let identity = store.bucket_identity("https://a.test", "bucket").unwrap();
         for (key, expected) in entries {
-            assert_eq!(reopened[&key].response, expected.response, "{key}");
+            assert_eq!(
+                store.match_cache_entry_for_identity(&identity, "cache", &key),
+                Some(Some(expected.response)),
+                "{key}"
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn cache_file_without_timing_flag_preserves_response_type_defaults() -> Result<()> {
+    fn legacy_cache_import_without_timing_flag_preserves_response_type_defaults() -> Result<()> {
         let temp = TempStorePath::new("cache-unmarked-timing");
         let entries: serde_json::Map<_, _> = ["default", "basic", "cors", "opaque"]
             .into_iter()
@@ -3090,13 +3035,17 @@ mod tests {
                 )
             })
             .collect();
-        fs::write(
-            &temp.path,
-            serde_json::to_vec(&serde_json::json!({
-                "version":super::STORAGE_BUCKET_CACHE_JSON_VERSION, "entries":entries
-            }))?,
-        )?;
-        let reopened = super::load_storage_bucket_cache_file(&temp.path)?;
+        let reopened = import_timing_cache_fixture(&temp, |path| {
+            fs::write(
+                path,
+                serde_json::to_vec(&serde_json::json!({
+                    "version":super::STORAGE_BUCKET_CACHE_JSON_VERSION, "entries":entries
+                }))?,
+            )?;
+            Ok(())
+        })?;
+        let store = reopened.lock();
+        let identity = store.bucket_identity("https://a.test", "bucket").unwrap();
         for (response_type, allowed) in [
             ("default", true),
             ("basic", true),
@@ -3104,8 +3053,10 @@ mod tests {
             ("opaque", false),
         ] {
             assert_eq!(
-                reopened[response_type]
-                    .response
+                store
+                    .match_cache_entry_for_identity(&identity, "cache", response_type)
+                    .flatten()
+                    .expect("imported cache response")
                     .head
                     .metadata
                     .timing_allow_passed,

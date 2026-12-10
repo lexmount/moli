@@ -1317,28 +1317,33 @@ pub(in crate::network_host) fn clone_filtered_response_internal_body_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     from: v8::Local<'s, v8::Object>,
     to: v8::Local<'s, v8::Object>,
-) {
+) -> Result<(), ()> {
     let Some(source) = filtered_response_internal_body_source_from_object(scope, from) else {
-        return;
+        return Ok(());
     };
     let source_kind = network_body_source_kind(scope, source);
-    if source_kind.as_deref() == Some(BODY_SOURCE_KIND_PENDING_STREAM) {
-        if let Some((clone_source, stream)) =
-            clone_pending_network_body_source_and_stream(scope, source, to)
-        {
-            set_filtered_response_internal_body_source_and_stream_object(
-                scope,
-                to,
-                clone_source,
-                stream,
-            );
+    let (clone_source, stream) = match source_kind.as_deref() {
+        Some(BODY_SOURCE_KIND_BLOB) => {
+            let blob = network_body_source_slot_value(scope, source, BODY_SOURCE_BLOB_SLOT)
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+                .ok_or(())?;
+            (source, blob::stream_blob(scope, blob).ok_or(())?)
         }
-        return;
-    }
-    if let Ok(Some(bytes)) = try_network_body_bytes_from_storage(scope, source, false) {
-        let clone_source = network_body_source_object_from_bytes(scope, Some(to), bytes);
-        set_filtered_response_internal_body_source_object(scope, to, clone_source);
-    }
+        Some(BODY_SOURCE_KIND_PENDING_STREAM) => {
+            clone_pending_network_body_source_and_stream(scope, source, to).ok_or(())?
+        }
+        _ => {
+            if let Some(bytes) =
+                try_network_body_bytes_from_storage(scope, source, false).map_err(|_| ())?
+            {
+                let clone_source = network_body_source_object_from_bytes(scope, Some(to), bytes);
+                set_filtered_response_internal_body_source_object(scope, to, clone_source);
+            }
+            return Ok(());
+        }
+    };
+    set_filtered_response_internal_body_source_and_stream_object(scope, to, clone_source, stream);
+    Ok(())
 }
 
 struct ClonePendingBodySourceOutcome {
