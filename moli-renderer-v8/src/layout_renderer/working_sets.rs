@@ -48,12 +48,8 @@ impl DocumentLayout {
     }
 
     pub(crate) fn clear_work(&mut self) {
-        if matches!(self.work.take(), Some(DocumentLayoutWork::Measured(_)))
-            && let Some(published) = &mut self.published
-        {
-            // The measurement may have consumed style damage for newer geometry.
-            published.revisions = None;
-        }
+        drop(self.take_measurement());
+        self.work = None;
     }
 
     pub(crate) fn is_owned_by(&self, owner: FrameDocumentTaskOwner) -> bool {
@@ -217,7 +213,13 @@ impl DocumentLayout {
 
     fn take_measurement(&mut self) -> Option<Box<MeasuredDocumentLayout>> {
         match self.work.take() {
-            Some(DocumentLayoutWork::Measured(measurement)) => Some(measurement),
+            Some(DocumentLayoutWork::Measured(measurement)) => {
+                if let Some(published) = &mut self.published {
+                    // The measurement may have consumed style damage for newer geometry.
+                    published.revisions = None;
+                }
+                Some(measurement)
+            }
             work => {
                 self.work = work;
                 None

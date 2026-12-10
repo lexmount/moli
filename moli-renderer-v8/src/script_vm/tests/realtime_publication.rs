@@ -108,6 +108,118 @@ fn realtime_paint_consumes_the_numeric_result_after_offset_reads() {
     );
 }
 
+#[test]
+fn realtime_canonical_capture_resumes_layout_with_the_latest_scroll() {
+    let (mut vm, viewport) = fixture(
+        r#"<!doctype html><style>
+        html, body { margin: 0 }
+        #scroller { width: 64px; height: 20px; overflow: hidden }
+        #scroller div { height: 20px }
+        #containing { position: relative; width: 200px; height: 50px }
+        #sample { position: absolute; left: 0; top: 0 }
+        #content { width: 20px; height: 30px }
+        </style>
+        <div id=scroller><div style="background:red"></div><div style="background:blue"></div></div>
+        <section id=containing><div id=sample><div id=content></div></div></section>"#,
+    );
+    vm.publish_layout_for_test().unwrap();
+    let publications = vm.layout_snapshot_cache_observability_for_test().2;
+    assert_eq!(
+        vm.eval("content.style.width='140px';sample.offsetWidth")
+            .unwrap(),
+        "140"
+    );
+    assert_eq!(
+        vm.layout_snapshot_cache_observability_for_test().2,
+        publications
+    );
+    // Sample a native scroll commit before its observable work publishes geometry.
+    let scroller = vm.document_runtime.get_element_by_id("scroller").unwrap();
+    assert!(
+        vm.document_runtime
+            .dom_host_mut()
+            .node_mut(scroller)
+            .unwrap()
+            .data_mut()
+            .as_element_mut()
+            .unwrap()
+            .set_scroll_top(20.0)
+    );
+    vm._context_host
+        .borrow()
+        .note_realtime_scroll_change(Some(scroller));
+
+    let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+    let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
+    assert_eq!(&painted.rgba[..4], [0, 0, 255, 255]);
+    assert_eq!(
+        vm.layout_pass_observability_for_test()
+            .3
+            .unwrap()
+            .subtree_layout_root_count,
+        1
+    );
+    assert_eq!(
+        vm.eval("document.elementFromPoint(120,25).id").unwrap(),
+        "content"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn realtime_failed_capture_cannot_revalidate_geometry_after_style_only_layout() {
+    let (mut vm, viewport) = fixture(
+        r#"<!doctype html><style>
+        #containing { position: relative; width: 200px; height: 50px }
+        #sample { position: absolute; top: 0; left: 0; width: 20px; height: 30px }
+        #sample:hover { width: 140px }
+        </style>
+        <section id=containing><div id=sample></div></section>"#,
+    );
+    vm.publish_layout_for_test().unwrap();
+    let host = vm._context_host.clone();
+    let sample = vm.document_runtime.get_element_by_id("sample").unwrap();
+    let version = || {
+        let host = host.borrow();
+        host.dom_host()
+            .document_layout_version(host.document_handle())
+    };
+    let revision = version();
+    let original = host.borrow().published_offset_size_for_test(sample);
+    let publications = vm.layout_snapshot_cache_observability_for_test().2;
+    assert!(
+        host.borrow_mut()
+            .set_hovered_element_for_input(Some(sample))
+    );
+    assert_eq!(version(), revision);
+    assert_eq!(vm.eval("sample.offsetWidth").unwrap(), "140");
+    assert_eq!(
+        vm.layout_snapshot_cache_observability_for_test().2,
+        publications
+    );
+
+    let result = vm.with_fresh_layout_pass::<()>(
+        LayoutPassRequest::with_paint(viewport, LayoutFlushReason::Screenshot),
+        LayoutPublicationRequest::Screen,
+        |pass| {
+            assert_eq!(pass.metrics.subtree_layout_root_count, 1);
+            Err(LayoutError::source_contract(
+                "test capture",
+                "output consumption failed",
+            ))
+        },
+    );
+    assert!(matches!(result, Err(LayoutError::SourceContract { .. })));
+    assert_eq!(
+        host.borrow().published_offset_size_for_test(sample),
+        original
+    );
+    assert_eq!(
+        vm.eval("sample.getBoundingClientRect().width").unwrap(),
+        "140"
+    );
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_paint_refreshes_selection_changed_after_a_scoped_size_read() {

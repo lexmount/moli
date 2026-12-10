@@ -81,6 +81,8 @@ impl PreparedLayoutPublication {
             request
                 .with_frame_coverage(moli_layout::LayoutFrameCoverage::AllLayoutBoxes)
                 .with_scroll_projection(true)
+                .with_retained_layout_world()
+                .with_published_paint(cfg!(feature = "devtools"))
                 .with_screen_paint(*retain_paint)
         } else {
             request

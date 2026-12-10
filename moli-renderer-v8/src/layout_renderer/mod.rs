@@ -41,8 +41,8 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
-    LayoutPassRequest, LayoutPassResult, LayoutSource, LayoutViewport, RetainedLayoutWorld,
-    finish_measured_layout_pass, measure_prepared_layout_pass,
+    LayoutPassRequest, LayoutPassResult, LayoutSource, LayoutViewport, MeasuredLayoutPass,
+    RetainedLayoutWorld, finish_measured_layout_pass, measure_prepared_layout_pass,
     prepare_layout_pass_reusing_with_updates,
 };
 use moli_page_types::ViewportSurface;
@@ -82,12 +82,12 @@ pub(crate) struct ScreenLayoutFeedback {
 }
 
 impl LayoutPassFeedback<'_> {
-    pub(crate) fn screen_update(host: &PageScriptHost) -> LayoutPassFeedback<'_> {
+    pub(crate) fn new(host: &PageScriptHost, screen: bool) -> LayoutPassFeedback<'_> {
         LayoutPassFeedback {
             host,
             previous: HashMap::new(),
             embedded: HashMap::new(),
-            screen: Some(ScreenLayoutFeedback::default()),
+            screen: screen.then(ScreenLayoutFeedback::default),
         }
     }
 
@@ -145,18 +145,14 @@ pub(crate) fn build_native_layout_pass<'a>(
     request: LayoutPassRequest,
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     inputs: LayoutInputRetention,
+    feedback: &mut LayoutPassFeedback<'a>,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
-) -> Result<(LayoutPassResult<DomHandle>, LayoutPassFeedback<'a>), moli_layout::LayoutError> {
-    let mut feedback = LayoutPassFeedback {
-        host: runtime,
-        previous: HashMap::new(),
-        embedded: HashMap::new(),
-        screen: (inputs == LayoutInputRetention::Realtime).then(ScreenLayoutFeedback::default),
-    };
+    measured: Option<MeasuredLayoutPass<DomHandle>>,
+) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     let css_images = request
         .requests_paint()
         .then(|| runtime.css_image_paint_snapshot());
-    let pass = build_page_document_layout(
+    build_page_document_layout(
         runtime,
         root,
         services,
@@ -165,11 +161,11 @@ pub(crate) fn build_native_layout_pass<'a>(
         css_images.as_ref(),
         environment_override,
         &mut Vec::new(),
-        &mut feedback,
+        feedback,
         inputs,
         retained,
-    )?;
-    Ok((pass, feedback))
+        measured,
+    )
 }
 
 /// Solve a single screen Document. The resulting iframe placements tell the
@@ -537,6 +533,7 @@ fn build_page_document_layout<'host>(
     feedback: &mut LayoutPassFeedback<'host>,
     inputs: LayoutInputRetention,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    measured: Option<MeasuredLayoutPass<DomHandle>>,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     const MAX_EMBEDDED_DOCUMENT_DEPTH: usize = 32;
 
@@ -555,7 +552,7 @@ fn build_page_document_layout<'host>(
         feedback,
         inputs,
         retained,
-        None,
+        measured,
         |feedback, frame, viewport, paint| {
             let Some(document) = runtime.child_browsing_context_document_handle(frame) else {
                 return Ok(None);
@@ -632,6 +629,7 @@ fn build_page_document_layout<'host>(
                     inputs
                 },
                 retained,
+                None,
             )?
             .into_embedded_snapshot();
             feedback.embedded.insert(
