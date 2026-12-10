@@ -633,6 +633,48 @@ fn offline_audio_finishes_the_last_quantum_and_trims_destination_pcm() {
 }
 
 #[test]
+fn web_audio_compressor_constructor_initializes_options_and_parameter_realms() {
+    let mut vm = new_storage_html_test_vm("https://audio-compressor-constructor.test/");
+    let result = vm.eval(r#"
+(() => {
+  const assert = (ok, message) => { if (!ok) throw Error(message); };
+  const thrown = fn => { try { fn(); } catch (error) { return error; } };
+  const context = new OfflineAudioContext(1, 64, 44100);
+  const realm = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const Constructor = realm.DynamicsCompressorNode;
+  class Compressor extends Constructor {}
+  const node = new Compressor(context, {
+    channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+    attack: -1, knee: 100, ratio: 0, release: 10, threshold: -120,
+  });
+  assert(Constructor.length === 1 && node instanceof Compressor, 'constructor metadata and prototype');
+  assert(node.context === context && node.reduction === 0, 'context and initial reduction');
+  assert(node.channelCount === 1 && node.channelCountMode === 'explicit' &&
+    node.channelInterpretation === 'discrete', 'inherited channel options');
+  const defaults = context.createDynamicsCompressor();
+  for (const [name, clampedValue] of Object.entries({attack: 0, knee: 40, ratio: 1, release: 1, threshold: -100})) {
+    const param = node[name];
+    assert(param instanceof realm.AudioParam && param === node[name], 'parameter identity and realm');
+    assert(param.defaultValue === defaults[name].value && param.value === clampedValue, 'default and clamped initial value');
+    assert(param.automationRate === 'k-rate' && thrown(() => { param.automationRate = 'a-rate'; })?.name === 'InvalidStateError',
+      'fixed k-rate parameter');
+  }
+  const order = [];
+  const options = new Proxy({}, {get(target, key) { order.push(key); return key === 'channelCount' ? 3 : undefined; }});
+  assert(thrown(() => new Constructor(context, options))?.name === 'NotSupportedError', 'channel count limit');
+  assert(order.join(',') === 'channelCount,channelCountMode,channelInterpretation,attack,knee,ratio,release,threshold',
+    'inherited and own dictionary members convert before channel validation');
+  const sentinel = {};
+  assert(thrown(() => new Constructor(context, {channelCount: 3, get threshold() { throw sentinel; }})) === sentinel,
+    'conversion exception propagates');
+  assert(thrown(() => new Constructor(context, {ratio: Infinity})) instanceof realm.TypeError, 'restricted float conversion');
+  return 'ok';
+})()
+"#).expect("DynamicsCompressorNode should initialize through its public constructor");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn offline_audio_compressor_negotiates_input_separately_from_its_stereo_output() {
     let mut vm = new_storage_test_vm("https://offline-audio-compressor-channels.test/");
     vm.exec(

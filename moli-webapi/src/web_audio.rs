@@ -14,7 +14,7 @@ pub mod audio_param;
 pub mod biquad;
 pub mod buffer;
 pub mod channel_nodes;
-mod compressor;
+pub mod compressor;
 pub mod convolver;
 mod filter_response;
 pub mod format;
