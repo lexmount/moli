@@ -1,6 +1,12 @@
 use super::*;
 use crate::style_engine::{CssFunctionBody, CssFunctionGroup};
-use style::stylesheets::function_rule::FunctionDeclarations;
+use cssparser::{CowRcStr, ParseError, Token, TokenSerializationType};
+use std::ops::Range;
+use style::{
+    properties::CustomFunctionInvocation,
+    stylesheets::function_rule::{FunctionDeclarations, FunctionParameter},
+    values::Parser,
+};
 
 pub(super) fn resolve_computed_custom_function_calls(
     runtime: &PageScriptHost,
@@ -14,13 +20,13 @@ pub(super) fn resolve_computed_custom_function_calls(
     let Ok(property_name) = style::custom_properties::parse_name(property) else {
         return value.to_owned();
     };
-    if !value.contains("--") || !value.contains("()") {
-        return value.to_owned();
-    }
-    let calls = dashed_no_arg_function_calls(value);
+    let calls = dashed_function_calls(value);
     if calls.is_empty() {
         return value.to_owned();
     }
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return value.to_owned();
+    };
     let scope = computed_custom_property_source_scope(
         runtime,
         handle,
@@ -29,13 +35,8 @@ pub(super) fn resolve_computed_custom_function_calls(
         inputs,
         context.viewport_width(),
     )
-    .or_else(|| runtime.dom_host().containing_shadow_root(handle));
-    let Some(scope) = scope else {
-        return value.to_owned();
-    };
-    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
-        return value.to_owned();
-    };
+    .or_else(|| runtime.dom_host().containing_shadow_root(handle))
+    .unwrap_or(document);
     let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
     let viewport = StyleViewport {
         width: context
@@ -56,65 +57,120 @@ pub(super) fn resolve_computed_custom_function_calls(
         return value.to_owned();
     };
     let caller_property = style::Atom::from(property_name);
-    let mut resolved = value.to_owned();
+    let mut resolved = String::new();
+    let mut previous_token = TokenSerializationType::Nothing;
+    let mut offset = 0;
     for call in calls {
-        let Some(body) = runtime.retained_css_function_body(
-            document,
-            &shadow_chain,
-            &style::Atom::from(call.as_str()),
-        ) else {
-            continue;
-        };
-        let declarations = applicable_function_declarations(runtime, handle, body, context);
-        match runtime.compute_css_function_body(
-            handle,
-            &caller_style,
-            &caller_property,
-            &declarations,
-        ) {
-            Some(Ok(result)) => resolved = resolved.replace(&format!("{call}()"), &result),
+        let computed = runtime
+            .retained_css_function_body(
+                document,
+                &shadow_chain,
+                &style::Atom::from(call.name.as_ref()),
+            )
+            .and_then(|body| {
+                let (parameters, declarations) =
+                    applicable_function_declarations(runtime, handle, body, context);
+                runtime.compute_css_function_body(
+                    handle,
+                    &caller_style,
+                    &caller_property,
+                    CustomFunctionInvocation {
+                        parameters: &parameters,
+                        arguments: call.arguments,
+                        body: &declarations,
+                    },
+                )
+            });
+        let result = match &computed {
+            Some(Ok(result)) => result.as_str(),
             Some(Err(())) => return String::new(),
-            None => {}
-        }
+            None => &value[call.range.clone()],
+        };
+        append_css_tokens(
+            &mut resolved,
+            &mut previous_token,
+            &value[offset..call.range.start],
+        );
+        append_css_tokens(&mut resolved, &mut previous_token, result);
+        offset = call.range.end;
+    }
+    append_css_tokens(&mut resolved, &mut previous_token, &value[offset..]);
+    if resolved.is_empty() {
+        // An empty token sequence is a valid custom property value.
+        resolved.push(' ');
     }
     resolved
 }
 
-pub(super) fn dashed_no_arg_function_calls(value: &str) -> Vec<String> {
+pub(super) struct CssFunctionCall<'i> {
+    name: CowRcStr<'i>,
+    range: Range<usize>,
+    arguments: &'i str,
+}
+
+pub(super) fn dashed_function_calls(value: &str) -> Vec<CssFunctionCall<'_>> {
     let mut calls = Vec::new();
-    let bytes = value.as_bytes();
-    let mut index = 0;
-    while index + 4 <= bytes.len() {
-        if bytes[index] != b'-' || bytes.get(index + 1) != Some(&b'-') {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        index += 2;
-        while index < bytes.len() && css_identifier_byte(bytes[index]) {
-            index += 1;
-        }
-        if index == start + 2 || bytes.get(index) != Some(&b'(') {
-            continue;
-        }
-        let mut close = index + 1;
-        while close < bytes.len() && bytes[close].is_ascii_whitespace() {
-            close += 1;
-        }
-        if bytes.get(close) != Some(&b')') {
-            continue;
-        }
-        let name = &value[start..index];
-        if !calls.iter().any(|call| call == name) {
-            calls.push(name.to_owned());
-        }
-        index = close + 1;
+    if value.contains('(')
+        && (value.contains("--") || value.contains('\\'))
+        && collect_dashed_function_calls(&mut Parser::new(value), &mut calls).is_err()
+    {
+        calls.clear();
     }
     calls
 }
 
-fn css_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+fn collect_dashed_function_calls<'i>(
+    input: &mut cssparser::Parser<'i>,
+    calls: &mut Vec<CssFunctionCall<'i>>,
+) -> Result<(), ParseError<()>> {
+    while !input.is_exhausted() {
+        input.skip_whitespace();
+        let start = input.position().byte_index();
+        match input.next()?.clone() {
+            Token::Function(name) if style::custom_properties::parse_name(&name).is_ok() => {
+                let arguments = input.parse_nested_block(|input| {
+                    let start = input.position();
+                    while input.next_including_whitespace_and_comments().is_ok() {}
+                    Ok(input.slice_from(start))
+                })?;
+                calls.push(CssFunctionCall {
+                    name,
+                    range: start..input.position().byte_index(),
+                    arguments,
+                });
+            }
+            Token::Function(_)
+            | Token::ParenthesisBlock
+            | Token::SquareBracketBlock
+            | Token::CurlyBracketBlock => {
+                input.parse_nested_block(|input| collect_dashed_function_calls(input, calls))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn append_css_tokens(output: &mut String, previous: &mut TokenSerializationType, value: &str) {
+    let mut parser = Parser::new(value);
+    let Ok(first) = parser.next_including_whitespace_and_comments() else {
+        return;
+    };
+    if previous.needs_separator_when_before(first.serialization_type()) {
+        output.push_str("/**/");
+    }
+    let end_token = |token: &Token<'_>| match token {
+        Token::Function(_)
+        | Token::ParenthesisBlock
+        | Token::SquareBracketBlock
+        | Token::CurlyBracketBlock => TokenSerializationType::Other,
+        _ => token.serialization_type(),
+    };
+    *previous = end_token(first);
+    while let Ok(token) = parser.next_including_whitespace_and_comments() {
+        *previous = end_token(token);
+    }
+    output.push_str(value);
 }
 
 fn computed_custom_property_source_scope(
@@ -214,7 +270,7 @@ fn applicable_function_declarations(
     handle: DomHandle,
     body: CssFunctionBody,
     context: StyleComputationContext,
-) -> FunctionDeclarations {
+) -> (Vec<FunctionParameter>, FunctionDeclarations) {
     let mut descriptors = Vec::new();
     for group in body.groups {
         match group {
@@ -233,10 +289,13 @@ fn applicable_function_declarations(
             }
         }
     }
-    FunctionDeclarations {
-        descriptors,
-        return_type: body.return_type,
-    }
+    (
+        body.parameters,
+        FunctionDeclarations {
+            descriptors,
+            return_type: body.return_type,
+        },
+    )
 }
 
 fn named_container_width(

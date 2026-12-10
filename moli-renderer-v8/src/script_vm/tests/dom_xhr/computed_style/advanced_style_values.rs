@@ -1704,6 +1704,43 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
+fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-arguments.test/",
+        r#"<!doctype html>
+        <style>
+          @function --f(--width <length>, --next <length>: calc(var(--width) + 1px)) {
+            --width: 99px;
+            result: var(--next);
+          }
+          @function --list(--items) { result: var(--items); }
+          #target { --input: 12px; --width: 8px; }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.querySelector('#target');
+  target.style.setProperty('--typed', '--f(calc(var(--input) + 1px), red)');
+  target.style.setProperty('--escaped', String.raw`"--f(2px)" \2d\2d f(4px)`);
+  target.style.setProperty('--list', '--list({1, 2})--list(3)');
+  target.style.setProperty('--missing', '--f()');
+  const style = getComputedStyle(target);
+  return ['--typed', '--escaped', '--list', '--missing']
+    .map(name => style.getPropertyValue(name))
+    .join('|');
+})()
+"#,
+        )
+        .expect("custom function arguments should evaluate");
+
+    assert_eq!(result, r#"14px|"--f(2px)" 5px|1, 2/**/3|"#);
+}
+
+#[test]
 fn custom_function_definitions_follow_layer_order_across_stylesheets_and_cssom_edits() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-layers.test/",
