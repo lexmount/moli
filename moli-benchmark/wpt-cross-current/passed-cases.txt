@@ -953,6 +953,7 @@ css/css-color/parsing/color-invalid-rgb.html
 css/css-color/parsing/color-invalid.html
 css/css-color/parsing/color-mix-out-of-gamut.html
 css/css-color/parsing/color-valid-color-function.html
+css/css-color/parsing/color-valid-color-layers-function.html
 css/css-color/parsing/color-valid-color-mix-function.html
 css/css-color/parsing/color-valid-hsl.html
 css/css-color/parsing/color-valid-hwb.html
