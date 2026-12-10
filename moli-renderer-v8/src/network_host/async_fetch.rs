@@ -3,6 +3,7 @@ use super::response_hop::{
     redirect_mode_error_message,
 };
 use super::*;
+use crate::types::NetworkBodySourceId;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, NetworkFetchResult, NetworkResponseExtraInfo,
     RedirectInfo, RequestCredentialsMode, RequestMode, RequestRedirectMode, ResponseHead,
@@ -836,8 +837,6 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     let (response, request_observation) = observed.into_parts();
     let head = response.head();
     let body = crate::network::ResourceInterceptionBody::new(response, loader.disk_pool());
-    let cancel = body.cancellation_handle();
-    let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let started = completion_tx.send_async_subresource_event(
         AsyncSubresourceFetchEvent::StreamingStarted(Box::new(AsyncSubresourceStreamingStarted {
             capture: Some(body.clone()),
@@ -859,33 +858,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
         return Ok(());
     }
 
-    let mut delivered = 0;
-    let result = loop {
-        let permit = tokio::select! {
-            () = cancel.cancelled() => break Err(ABORTED_ERROR_TEXT.to_owned()),
-            permit = capacity.clone().acquire_owned() => permit.expect("stream capacity stays open"),
-        };
-        match body.read_chunk(delivered, usize::MAX).await {
-            Ok((bytes, true)) if bytes.is_empty() => break Ok(()),
-            Ok((bytes, _)) => {
-                delivered += bytes.len();
-                if completion_tx
-                    .send_async_subresource_event(AsyncSubresourceFetchEvent::StreamingChunk(
-                        AsyncSubresourceStreamingChunk {
-                            capacity: Some(permit),
-                            body_source_id,
-                            bytes,
-                        },
-                    ))
-                    .is_err()
-                {
-                    body.cancel();
-                    return Ok(());
-                }
-            }
-            Err(error) => break Err(format_network_error(error)),
-        }
-    };
+    let result = deliver_document_body(&completion_tx, body_source_id, &body, None).await;
     let _ = completion_tx.send_async_subresource_event(
         AsyncSubresourceFetchEvent::StreamingFinished(AsyncSubresourceStreamingFinished {
             internal_id,
@@ -894,6 +867,61 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
         }),
     );
     Ok(())
+}
+
+/// Read only after the Page's networking queue has room for another chunk.
+/// The queued task holds the permit until the owner consumes or retires it.
+pub(super) async fn deliver_document_body(
+    completion_tx: &RendererResourceCompletionSender,
+    body_source_id: NetworkBodySourceId,
+    body: &crate::network::ResourceInterceptionBody,
+    request_cancel: Option<&FetchCancelHandle>,
+) -> Result<(), String> {
+    let body_cancel = body.cancellation_handle();
+    let request_cancel = request_cancel.unwrap_or(&body_cancel);
+    let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let mut delivered = 0;
+    loop {
+        let (permit, bytes, eof) = tokio::select! {
+            biased;
+            () = request_cancel.cancelled() => {
+                body.cancel();
+                return Err(ABORTED_ERROR_TEXT.to_owned());
+            }
+            () = body_cancel.cancelled() => return Err(ABORTED_ERROR_TEXT.to_owned()),
+            chunk = async {
+                let permit = capacity
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("stream capacity stays open");
+                let (bytes, eof) = body
+                    .read_chunk(delivered, 64 * 1024)
+                    .await
+                    .map_err(format_network_error)?;
+                Ok::<_, String>((permit, bytes, eof))
+            } => chunk?,
+        };
+        if !bytes.is_empty() {
+            delivered += bytes.len();
+            if completion_tx
+                .send_async_subresource_event(AsyncSubresourceFetchEvent::StreamingChunk(
+                    AsyncSubresourceStreamingChunk {
+                        capacity: Some(permit),
+                        body_source_id,
+                        bytes,
+                    },
+                ))
+                .is_err()
+            {
+                body.cancel();
+                return Err("body delivery owner is closed".to_owned());
+            }
+        }
+        if eof {
+            return Ok(());
+        }
+    }
 }
 
 async fn fetch_once(

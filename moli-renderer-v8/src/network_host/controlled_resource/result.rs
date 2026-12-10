@@ -221,7 +221,11 @@ mod tests {
                 },
                 body: ResourceInterceptionBody::from_complete(captured),
             };
-            let delivered = loaded.deliver(&info, None, None).await.unwrap().unwrap();
+            let delivered = loaded
+                .deliver(&info, None, None, &moli_fetch::FetchCancelHandle::new())
+                .await
+                .unwrap()
+                .unwrap();
             let completed = ResourceLoadResult::new(info, Ok(delivered), None);
             drop(loaded);
 
