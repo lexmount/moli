@@ -1546,6 +1546,27 @@ impl PageScriptHost {
         self.set_character_data_utf16_units_with_options(scope, host_ptr, handle, units, false)
     }
 
+    /// Keep a DOMString override in step with the native parser's text merge.
+    pub(crate) fn merge_parser_text_utf16_override(
+        &mut self,
+        handle: DomHandle,
+        text: &str,
+        prepend: bool,
+        effects: &crate::dom::native::DomMutationEffects,
+    ) {
+        if effects.did_change()
+            && let Some(value) = self.character_data_utf16_overrides.get_mut(&handle)
+        {
+            if prepend {
+                let mut merged = U16String::from_str(text);
+                merged.push(&*value);
+                *value = merged;
+            } else {
+                value.push_str(text);
+            }
+        }
+    }
+
     pub(crate) fn set_character_data_utf16_units_for_edit(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
