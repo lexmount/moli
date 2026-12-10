@@ -1439,18 +1439,6 @@ pub(in crate::network_host) fn consume_network_body_value_from_object_with_chunk
     consume_network_body_value_from_object_inner(scope, object, kind, Some(sink), None)
 }
 
-pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    kind: NetworkBodyConsumptionKind,
-) -> Option<NetworkBodyConsumption<'s>> {
-    let source = filtered_response_internal_body_source_from_object(scope, object)?;
-    Some(
-        consume_network_body_value_from_source_inner(scope, object, Some(source), kind, None, None)
-            .0,
-    )
-}
-
 pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object_with_chunk_sink<
     's,
 >(
@@ -1658,11 +1646,11 @@ fn readable_body_stream_from_object<'s>(
     readable_body_stream_from_value(scope, value)
 }
 
-pub(crate) fn stream_response_into_cache<'s>(
+pub(crate) fn consume_response_body_into_sink<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     response: v8::Local<'s, v8::Object>,
     owner: v8::Local<'s, v8::Object>,
-    admission: v8::Local<'s, v8::Promise>,
+    sink: BodyChunkSink<'s>,
 ) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
     set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
     let stream = readable_body_stream_from_object(scope, response)
@@ -1675,13 +1663,21 @@ pub(crate) fn stream_response_into_cache<'s>(
     let Some(stream) = stream else {
         return Ok(None);
     };
-    match stream_consumer::forward_readable_body_chunks(scope, response, stream, owner, admission) {
+    let (consumption, _) = consume_readable_body_stream(
+        scope,
+        owner,
+        stream,
+        NetworkBodyConsumptionKind::Bytes,
+        Some(sink),
+        None,
+    );
+    match consumption {
         NetworkBodyConsumption::Pending(promise) => Ok(Some(promise)),
         NetworkBodyConsumption::Ready(_) => Ok(None),
         NetworkBodyConsumption::Rejected(reason) => Err(reason),
         NetworkBodyConsumption::Failed => Err(v8::Exception::type_error(
             scope,
-            v8str(scope, "Could not read the cache response body"),
+            v8str(scope, "Could not read the response body"),
         )),
     }
 }

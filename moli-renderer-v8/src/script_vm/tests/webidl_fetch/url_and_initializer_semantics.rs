@@ -1510,7 +1510,7 @@ fn webidl_initializer_unions_convert_platform_objects_without_iterators_as_recor
 
 #[test]
 fn fetched_null_bodies_discard_payloads_without_registering_pending_streams() {
-    use crate::network_host::{FetchResponseRequest, MaterializedResponseBody};
+    use crate::network_host::{BodyChunkSink, FetchResponseRequest, MaterializedResponseBody};
 
     let vm = new_storage_test_vm("https://null-response.test/");
     let context_ptr: *const v8::Global<v8::Context> =
@@ -1572,7 +1572,15 @@ fn fetched_null_bodies_discard_payloads_without_registering_pending_streams() {
                         crate::network_host::enqueue_pending_network_body_chunk(scope, id, b"late bytes".to_vec());
                         crate::network_host::error_pending_network_body_stream(scope, id, "late error".to_owned());
                         crate::network_host::close_pending_network_body_stream(scope, id);
-                        match crate::network_host::materialize_response_object_body_preserving_error(scope, response, "null body").expect("null body materializes") {
+                        let sink = BodyChunkSink {
+                            write: std::rc::Rc::new(|_, _, _| panic!("null body produced a chunk")),
+                            admission: None,
+                            collect_body: false,
+                        };
+                        let (body, _) = crate::network_host::materialize_response_object_body_with_chunk_sink(
+                            scope, response, "null body", sink,
+                        );
+                        match body {
                             MaterializedResponseBody::Ready(bytes) => assert!(bytes.is_empty()),
                             _ => panic!("null internal body must materialize immediately: {method}/{status}/{opaque}/{source}"),
                         }

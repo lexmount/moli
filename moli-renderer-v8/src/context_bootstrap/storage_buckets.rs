@@ -83,12 +83,3 @@ pub(in crate::context_bootstrap) fn storage_bucket_quota_owner_for_locator(
     let store = current_storage_bucket_store(scope)?;
     storage_bucket_quota_owner(&store, locator)
 }
-
-pub(in crate::context_bootstrap) fn complete_storage_bucket_deletion_for_context(
-    scope: &mut v8::PinScope<'_, '_>,
-    identity: &StorageBucketIdentity,
-) -> anyhow::Result<bool> {
-    let store = current_storage_bucket_store(scope)
-        .ok_or_else(|| anyhow::anyhow!("storage bucket store is unavailable"))?;
-    moli_storage_service::complete_storage_bucket_deletion(&store, identity)
-}

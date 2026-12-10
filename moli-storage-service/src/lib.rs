@@ -13,6 +13,8 @@ mod opfs_executor;
 mod opfs_leases;
 mod quota;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use buckets::StorageBucketCachedResponse;
 pub use buckets::{
     CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
     CacheStorageRequest, CacheStorageResponse, CacheStorageResult, CacheStorageWrite,
@@ -21,10 +23,10 @@ pub use buckets::{
     SqlBucketDeletion, SqlBucketDeletionResult, SqlBucketMaintenance, SqlBucketOperation,
     SqlBucketOperationResult, SqlBucketOperationValue, StorageBucketCacheId,
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
-    StorageBucketCachedResponse, StorageBucketDurability, StorageBucketIdentity,
-    StorageBucketQuotaOwner, StorageBucketRegistry, StorageBucketStore, StorageBucketUsageSnapshot,
-    complete_storage_bucket_deletion, new_partition_storage_bucket_store,
-    new_shared_sqlite_storage_bucket_store, new_shared_sqlite_storage_bucket_store_with_cache_root,
+    StorageBucketDurability, StorageBucketIdentity, StorageBucketQuotaOwner, StorageBucketRegistry,
+    StorageBucketStore, StorageBucketUsageSnapshot, complete_storage_bucket_deletion,
+    new_partition_storage_bucket_store, new_shared_sqlite_storage_bucket_store,
+    new_shared_sqlite_storage_bucket_store_with_cache_root,
     new_shared_sqlite_storage_bucket_store_with_cache_root_and_indexed_db_manager,
     new_shared_sqlite_storage_bucket_store_with_storage_service, new_shared_storage_bucket_store,
     new_shared_storage_bucket_store_with_indexed_db_manager,

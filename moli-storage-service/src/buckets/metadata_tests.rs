@@ -140,7 +140,7 @@ fn metadata_updates_preserve_cache_payloads_and_handle_identity() -> Result<()> 
         },
         body: vec![17; 1_048_576],
     };
-    registry.put_cache_entry_for_identity(
+    registry.seed_cache_entry_for_test(
         &identity,
         "assets",
         request_url,

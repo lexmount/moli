@@ -905,7 +905,7 @@ mod tests {
         let identity = registry.open_bucket(origin, "bucket")?;
         let bucket = identity.bucket_id();
         assert_eq!(
-            registry.put_cache_entry_for_identity(
+            registry.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "https://bucket-gc.test/entry",

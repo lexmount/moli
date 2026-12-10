@@ -247,6 +247,7 @@ async fn cache_storage_quota_rejection_releases_only_its_fetch_branch() {
         .head();
         vm.start_streaming_async_subresource_fetch(
             crate::types::AsyncSubresourceStreamingStarted {
+                capture: None,
                 internal_id: request.internal_id,
                 request_url: request.url,
                 request_method: request.method,

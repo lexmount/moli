@@ -5,6 +5,9 @@ version = "0.1.0"
 edition = "2024"
 description = "Renderer-neutral Moli storage service and bucket identity"
 
+[features]
+test-support = []
+
 [dependencies]
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
 moli-header-field = { path = "../moli-header-field" }

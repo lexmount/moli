@@ -2713,7 +2713,7 @@ async fn storage_get_usage_and_quota_reports_only_first_party_storage_bucket_usa
                 };
                 assert_eq!(
                     store
-                        .put_cache_entry_for_identity(
+                        .seed_cache_entry_for_test(
                             &identity,
                             "receipts",
                             "/receipt.txt",

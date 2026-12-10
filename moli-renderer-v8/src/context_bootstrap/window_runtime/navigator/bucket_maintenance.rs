@@ -3,37 +3,39 @@ use moli_storage_service::{
     SqlBucketOperationResult, SqlBucketOperationValue, prepare_sql_bucket_maintenance,
 };
 
-pub(super) fn dispatch_sql_bucket_operation<'s>(
+pub(super) fn execute_storage_bucket_operation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
     operation: SqlBucketOperation,
-) -> bool {
+    method: &str,
+) {
     let Some(store) = current_storage_bucket_store(scope) else {
-        return false;
+        reject_type_error(
+            scope,
+            resolver,
+            &format!("{method} storage bucket store is unavailable."),
+        );
+        return;
     };
     match prepare_sql_bucket_maintenance(&store, operation) {
-        Ok(Some(operation)) => {
+        Ok(operation) if operation.needs_background_dispatch() => {
             crate::context_bootstrap::opfs::dispatch_storage_bucket_operation(
                 scope, resolver, operation,
             );
-            true
         }
-        Ok(None) => false,
-        Err(error) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            true
-        }
+        Ok(operation) => settle_storage_bucket_operation(scope, resolver, operation.execute()),
+        Err(error) => reject_type_error(scope, resolver, &error.to_string()),
     }
 }
 
-/// Expired handles fail immediately; accepted cleanup survives owner retirement.
-/// Opening the same name runs later on this same maintenance sequence.
-pub(super) fn dispatch_sql_expired_bucket_cleanup<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+/// Expired handles fail immediately when cleanup goes onto the maintenance
+/// sequence. A standalone caller can check the identity again after cleanup.
+pub(super) fn expire_storage_bucket_handle(
+    scope: &mut v8::PinScope<'_, '_>,
     identity: &StorageBucketIdentity,
-) -> bool {
+) -> Result<bool, String> {
     let Some(store) = current_storage_bucket_store(scope) else {
-        return false;
+        return Err("Storage bucket store is unavailable.".to_owned());
     };
     match prepare_sql_bucket_maintenance(
         &store,
@@ -41,16 +43,19 @@ pub(super) fn dispatch_sql_expired_bucket_cleanup<'s>(
             identity: identity.clone(),
         },
     ) {
-        Ok(Some(operation)) => {
+        Ok(operation) if operation.needs_background_dispatch() => {
             if let Err(error) = operation.dispatch(|_| {}) {
                 tracing::warn!(error = %error, "failed to schedule expired storage bucket cleanup");
             }
-            true
+            Ok(false)
         }
-        Ok(None) => false,
+        Ok(operation) => {
+            operation.execute().result?;
+            Ok(store.lock().bucket_identity_is_live(identity))
+        }
         Err(error) => {
             tracing::warn!(error = %error, "failed to schedule expired storage bucket cleanup");
-            true
+            Ok(false)
         }
     }
 }

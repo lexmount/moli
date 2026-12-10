@@ -53,6 +53,7 @@ pub(in crate::network_host) use self::body::{
     PreparedBodyInit, PreparedBodySource, body_init, body_stream_object,
     readable_body_stream_unusable,
 };
+pub(crate) use self::body_source::consume_response_body_into_sink;
 #[cfg(test)]
 pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
 pub(crate) use self::body_source::{
@@ -65,7 +66,6 @@ pub(crate) use self::body_source::{
 pub(in crate::network_host) use self::body_source::{
     NetworkBodyConsumption, NetworkBodyConsumptionKind,
     clone_filtered_response_internal_body_source, consume_fetch_body_value_from_object,
-    consume_filtered_response_internal_body_value_from_object,
     consume_filtered_response_internal_body_value_from_object_with_chunk_sink,
     consume_network_body_value_from_object, consume_network_body_value_from_object_with_chunk_sink,
     network_body_source_from_object, network_body_source_object_from_bytes,
@@ -74,7 +74,6 @@ pub(in crate::network_host) use self::body_source::{
     set_filtered_response_internal_body_from_response_body, set_network_body_owned_bytes,
     take_network_body_bytes_from_object, try_network_body_bytes_from_object,
 };
-pub(crate) use self::body_source::stream_response_into_cache;
 pub(crate) use self::browser_response::{
     LocalUrlError, local_url_response, local_url_response_result,
 };
@@ -169,8 +168,8 @@ pub(crate) use self::response::{
     build_fetch_response_object_from_stream_with_metadata, build_filtered_cached_response_object,
     build_navigation_preload_response_object_from_stream_with_metadata,
     cors_preflight_request_headers, filter_cors_exposed_response_headers,
-    is_cors_policy_failure_message, materialize_response_object_body_preserving_error,
-    materialize_response_object_body_with_chunk_sink, materialize_response_object_head,
+    is_cors_policy_failure_message, materialize_response_object_body_with_chunk_sink,
+    materialize_response_object_head,
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, network_response_filter, response_constructor_callback,
     validate_cors_preflight_response, validate_cors_response_chain,
