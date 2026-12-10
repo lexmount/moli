@@ -47,6 +47,8 @@ impl HostResolveOverrides {
     }
 
     fn entry_for(&self, host: &str, port: u16) -> Option<&HostResolveEntry> {
+        // Request URLs spell IPv6 literals `[::1]`; parsed entries store `::1`.
+        let host = host.trim_matches(['[', ']']);
         let mut exact_match = None;
         let mut wildcard_match = None;
         for entry in &self.entries {
@@ -196,6 +198,44 @@ mod tests {
             "a wildcard match keeps the wildcard entry itself"
         );
         assert_eq!(overrides.curl_entry_for("example.test", 80), None);
+    }
+
+    #[test]
+    fn ipv6_lookup_hosts_match_without_brackets() {
+        let overrides = HostResolveOverrides::parse(&[
+            "[2001:db8::1]:80:203.0.113.1".to_owned(),
+            "[2001:db8::9]:443:203.0.113.9".to_owned(),
+            "*:8000:192.0.2.1".to_owned(),
+        ])
+        .unwrap();
+
+        // Request URLs spell IPv6 literals with brackets; parsed entries do
+        // not. Both spellings must find the entry.
+        for host in ["[2001:db8::1]", "2001:db8::1", "[2001:DB8::1]"] {
+            assert_eq!(
+                overrides.curl_entry_for(host, 80).as_deref(),
+                Some("[2001:db8::1]:80:203.0.113.1"),
+                "host {host}"
+            );
+            assert_eq!(
+                overrides.addresses_for(host, 80),
+                Some(&["203.0.113.1".parse::<IpAddr>().unwrap()][..]),
+                "host {host}"
+            );
+        }
+        // An exact IPv6 entry beats the wildcard for its own port.
+        let wildcard_only = HostResolveOverrides::parse(&["*:8000:192.0.2.1".to_owned()]).unwrap();
+        assert_eq!(
+            wildcard_only
+                .curl_entry_for("[2001:db8::2]", 8000)
+                .as_deref(),
+            Some("*:8000:192.0.2.1")
+        );
+        assert_eq!(overrides.curl_entry_for("[2001:db8::1]", 443), None);
+        assert_eq!(
+            overrides.curl_entry_for("[2001:db8::9]", 443).as_deref(),
+            Some("[2001:db8::9]:443:203.0.113.9")
+        );
     }
 
     #[test]

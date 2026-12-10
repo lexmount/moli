@@ -895,4 +895,37 @@ mod tests {
             "a proxied transfer dials the proxy endpoint, not the target"
         );
     }
+
+    #[test]
+    fn resolve_entries_match_ipv6_endpoints() {
+        let overrides = HostResolveOverrides::parse(&[
+            "[2001:db8::1]:80:203.0.113.1".to_owned(),
+            "[::1]:8321:127.0.0.6".to_owned(),
+            "*:80:192.0.2.1".to_owned(),
+        ])
+        .unwrap();
+        let direct = ProxyRoute::Direct;
+        let entries = |route: &ProxyRoute, url: &str| {
+            route.curl_resolve_entries(&Url::parse(url).unwrap(), &overrides)
+        };
+
+        assert_eq!(
+            entries(&direct, "http://[2001:db8::1]/path"),
+            ["[2001:db8::1]:80:203.0.113.1"],
+            "a bracketed IPv6 request target must find its entry"
+        );
+        assert_eq!(
+            entries(&direct, "http://other.test/path"),
+            ["*:80:192.0.2.1"],
+            "hosts without an exact entry fall back to the wildcard"
+        );
+        assert!(entries(&direct, "http://[2001:db8::1]:8080/path").is_empty());
+
+        let proxy = ProxyRoute::from_proxy_url("http://[::1]:8321").unwrap();
+        assert_eq!(
+            entries(&proxy, "http://a.test/path"),
+            ["[::1]:8321:127.0.0.6"],
+            "an IPv6 proxy endpoint must find its entry"
+        );
+    }
 }
