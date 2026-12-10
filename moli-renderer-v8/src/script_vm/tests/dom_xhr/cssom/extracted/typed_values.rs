@@ -406,6 +406,48 @@ fn css_color_normalizes_non_finite_computed_lch_hues() {
 }
 
 #[test]
+fn css_color_specified_math_preserves_absolute_expressions() {
+    let mut vm = new_parsed_test_vm(
+        "https://specified-color-math.test/",
+        "<!doctype html><div id=target style='font-size:20px'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['color(display-p3 calc(20% + 30%) 25% 0.75 / calc(50% * 3))',
+      'color(display-p3 calc(50%) 0.25 0.75 / calc(150%))', 'color(display-p3 0.5 0.25 0.75)'],
+    ['color(srgb calc(NaN) 0 0)', 'color(srgb calc(NaN) 0 0)', 'color(srgb 0 0 0)'],
+    ['lab(200 calc(50%) 0.5 / 25%)', 'lab(100 calc(50%) 0.5 / 0.25)', 'lab(100 62.5 0.5 / 0.25)'],
+    ['lab(calc(0 / 0) 0 0)', 'lab(calc(NaN) 0 0)', 'lab(0 0 0)'],
+    ['lch(50 10 calc(-infinity))', 'lch(50 10 calc(-infinity))', 'lch(50 10 0)'],
+    ['oklab(calc(50%) 0.2 none / calc(1))', 'oklab(calc(50%) 0.2 none / calc(1))', 'oklab(0.5 0.2 none)'],
+    ['oklch(calc(0.5 + (sign(1em - 10px) * 0.1)) 0.3 50deg / 50%)',
+      'oklch(calc(0.5 + (0.1 * sign(1em - 10px))) 0.3 50 / 0.5)', 'oklch(0.6 0.3 50 / 0.5)'],
+  ];
+  for (const [source, specified, resolved] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    if (target.style.color !== specified) {
+      throw new Error(source + ': expected specified ' + specified + ', got ' + target.style.color);
+    }
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      if (actual !== resolved) throw new Error(source + ': expected computed ' + resolved + ', got ' + actual);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
