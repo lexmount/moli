@@ -223,12 +223,6 @@ impl LatestLayoutTreeCache {
         }
     }
 
-    pub(super) fn replace_projection(&mut self, tree: FrozenLayoutTree<DomHandle>) {
-        let member = self.main_mut().expect("projection needs published layout");
-        member.retention = tree.retention_metrics();
-        *member.tree = tree;
-    }
-
     pub(super) fn take_document_work(
         &mut self,
         document: DomHandle,

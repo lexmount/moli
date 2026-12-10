@@ -491,13 +491,7 @@ where
         let is_flattened = layout_box.inline_flattened;
         let is_fixed = layout_box.style.is_fixed_positioned();
         let is_positioned = layout_box.style.is_absolute_positioned() || is_fixed;
-        let positioned_containing_block = if is_fixed {
-            nearest_fixed_containing_block(world, Some(original_parent))
-        } else if world.boxes[id].style.is_absolute_positioned() {
-            nearest_positioned_ancestor(world, Some(original_parent))
-        } else {
-            None
-        };
+        let positioned_containing_block = out_of_flow_containing_block(world, layout_box);
         let layout_parent = if world.boxes[id].outside_list_marker {
             nearest_list_item_ancestor(world, Some(original_parent))
         } else if inline_owner.is_some() && (is_flattened || !is_positioned) {
@@ -871,6 +865,22 @@ fn push_layout_diagnostic<N>(
     let diagnostics = &mut world.boxes[id].capability_diagnostics;
     if !diagnostics.contains(&diagnostic) {
         diagnostics.push(diagnostic);
+    }
+}
+
+pub(crate) fn out_of_flow_containing_block<N>(
+    world: &LayoutWorld<N>,
+    layout_box: &crate::LayoutBox<N>,
+) -> Option<LayoutBoxId>
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    if layout_box.style.is_fixed_positioned() {
+        nearest_fixed_containing_block(world, layout_box.parent)
+    } else if layout_box.style.is_absolute_positioned() {
+        nearest_positioned_ancestor(world, layout_box.parent)
+    } else {
+        None
     }
 }
 

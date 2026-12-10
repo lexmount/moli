@@ -318,14 +318,18 @@ impl DocumentLayoutState {
         let Some(member) = self.latest_layout.main_mut() else {
             return false;
         };
-        let Some(tree) = member
-            .work
-            .as_mut()
-            .and_then(|work| work.project_screen_styles(&member.tree, styles, scroll_offset))
-        else {
+        let Some(work) = member.work.as_deref_mut() else {
             return false;
         };
-        self.latest_layout.replace_projection(tree);
+        if !work.project_screen_styles(
+            &mut member.tree,
+            styles,
+            scroll_offset,
+            crate::style_engine::visual_style_preserves_fragments,
+        ) {
+            return false;
+        }
+        member.retention = member.tree.retention_metrics();
         self.mark_visual_state_dirty();
         true
     }

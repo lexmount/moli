@@ -706,7 +706,8 @@ impl PageScriptHost {
             }
             self.style_engine.consume_screen_style_work(document);
             if inline_update {
-                self.dom_host().track_layout_changes(Some(document));
+                self.dom_host()
+                    .consume_tracked_inline_style_changes(document);
             }
         }
         true
@@ -748,21 +749,33 @@ impl PageScriptHost {
         if updates.styles.is_empty() {
             return true;
         }
-        if ServoRestyleDamage::REPAINT.contains(updates.damage) {
-            return self
+        if ServoRestyleDamage::REPAINT.contains(updates.damage)
+            && self
                 .document_layout_state
                 .borrow_mut()
-                .update_repaint_styles(updates.styles);
+                .update_repaint_styles(updates.styles.clone())
+        {
+            return true;
         }
 
+        let started = moli_trace::cpu_profile_enabled().then(Instant::now);
+        let changes = updates.styles.len();
         let reprojected = self
             .document_layout_state
             .borrow_mut()
             .update_screen_style_projection(updates.styles, |source| {
                 crate::layout_renderer::native_scroll_offset(self.dom_host(), source)
             });
+        if let Some(started) = started {
+            tracing::info!(
+                target: "moli_cpu_profile", stage = "screen_visual_projection",
+                elapsed_us = started.elapsed().as_micros(), changes, updated = reprojected,
+            );
+        }
         if reprojected {
             self.clear_layout_rect_cache();
+            #[cfg(feature = "devtools")]
+            self.publish_scroll_frame_geometry();
         }
         reprojected
     }

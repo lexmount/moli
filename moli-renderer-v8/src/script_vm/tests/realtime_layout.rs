@@ -1698,6 +1698,40 @@ fn realtime_nested_local_scroll_matches_full_coordinate_projection() {
 }
 
 #[test]
+fn realtime_projects_visual_styles_without_a_paint_consumer() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}",
+        "#target{width:20px;height:20px;transform:translateX(0)}</style>",
+        "<div id=target></div>",
+    ));
+    vm.set_scrollbars_hidden(true);
+    let geometry =
+        "[target.getBoundingClientRect().left,document.elementFromPoint(45,5).id].join(',')";
+    assert_eq!(vm.eval(geometry).unwrap(), "0,");
+    let publications = vm.layout_pass_observability_for_test().1;
+    for (edit, expected) in [
+        ("target.style.transform='translateX(40px)'", "40,target"),
+        ("target.style.transform='none'", "0,"),
+    ] {
+        vm.eval(edit).unwrap();
+        assert_eq!(vm.eval(geometry).unwrap(), expected);
+        assert_eq!(vm.layout_pass_observability_for_test().1, publications);
+    }
+    #[cfg(feature = "devtools")]
+    {
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        assert!(!host.borrow().has_screencast_paint_for_test());
+    }
+
+    assert_eq!(
+        vm.eval("target.style.width='52px'; String(target.offsetWidth)")
+            .unwrap(),
+        "52"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, publications + 1);
+}
+
+#[test]
 fn realtime_plain_scroll_matches_a_fresh_layout_without_rebuilding() {
     let mut vm = realtime_vm(
         r#"<!doctype html>
