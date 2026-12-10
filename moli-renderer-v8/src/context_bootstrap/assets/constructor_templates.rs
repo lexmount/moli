@@ -1120,6 +1120,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(2)
             .build(scope)
         }
+        ConstructorKind::AnalyserNode => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::AnalyserNode,
+                moli_webapi::web_audio::analyser::constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::PeriodicWave => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::PeriodicWave,
@@ -1202,7 +1210,6 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::BaseAudioContext
         | ConstructorKind::AudioDestinationNode
-        | ConstructorKind::AnalyserNode
         | ConstructorKind::AudioParam => {
             v8::FunctionTemplate::builder(illegal_constructor_callback)
                 .length(0)
