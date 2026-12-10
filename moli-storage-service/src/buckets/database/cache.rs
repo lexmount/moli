@@ -75,7 +75,6 @@ pub(crate) struct StagedCacheEntry<'a> {
     pub request: &'a StorageBucketCachedRequest,
     pub response_head: &'a FetchResponseHead,
     pub usage_bytes: u64,
-    pub legacy_position: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -338,19 +337,33 @@ impl BucketDatabase {
         &mut self,
         entry: StagedCacheEntry<'_>,
     ) -> Result<Option<CacheBodyId>> {
+        let tx = self.connection_mut()?.transaction()?;
+        let position = tx.query_row(
+            "SELECT coalesce(max(position), 0) + 1 FROM cache_entries WHERE cache_id = ?1",
+            [i64::try_from(entry.cache.get())?],
+            |row| row.get(0),
+        )?;
+        Self::publish_cache_entry_at(tx, entry, position)
+    }
+
+    pub(crate) fn publish_imported_cache_entry(
+        &mut self,
+        entry: StagedCacheEntry<'_>,
+        position: u64,
+    ) -> Result<Option<CacheBodyId>> {
+        let position = i64::try_from(position)?;
+        let tx = self.connection_mut()?.transaction()?;
+        Self::publish_cache_entry_at(tx, entry, position)
+    }
+
+    fn publish_cache_entry_at(
+        tx: rusqlite::Transaction<'_>,
+        entry: StagedCacheEntry<'_>,
+        position: i64,
+    ) -> Result<Option<CacheBodyId>> {
         let request = postcard::to_allocvec(entry.request)?;
         let response_head = postcard::to_allocvec(entry.response_head)?;
-        let tx = self.connection_mut()?.transaction()?;
         let cache_id = i64::try_from(entry.cache.get())?;
-        let position = if let Some(position) = entry.legacy_position {
-            i64::try_from(position)?
-        } else {
-            tx.query_row(
-                "SELECT coalesce(max(position), 0) + 1 FROM cache_entries WHERE cache_id = ?1",
-                [cache_id],
-                |row| row.get(0),
-            )?
-        };
         let old_body = tx
             .query_row(
                 "DELETE FROM cache_entries WHERE cache_id = ?1 AND url_without_fragment = ?2

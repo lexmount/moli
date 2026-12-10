@@ -438,7 +438,6 @@ impl CacheStorageClient {
                 request: &state.request,
                 response_head: &state.head,
                 usage_bytes,
-                legacy_position: None,
             },
         )?;
         Ok(CacheStorageResult::WriteFinished(outcome))
@@ -846,7 +845,6 @@ mod tests {
                     request: &request,
                     response_head: &head,
                     usage_bytes: 3,
-                    legacy_position: None,
                 },
             )
         };

@@ -1155,7 +1155,6 @@ impl StorageBucketRegistry {
                     request: &request,
                     response_head: &response.head,
                     usage_bytes,
-                    legacy_position: None,
                 },
             )
         })();
@@ -4048,15 +4047,20 @@ mod tests {
             },
             body: b"legacy cache path".to_vec(),
         };
-        let entries = BTreeMap::from([(
-            "/cached".to_owned(),
-            StorageBucketCacheEntry {
-                usage_bytes: 17,
-                request: StorageBucketCachedRequest::default(),
-                response: response.clone(),
-                insertion_order: 1,
-            },
-        )]);
+        let entries = [("/cached", 9), ("/first", 3)]
+            .into_iter()
+            .map(|(key, insertion_order)| {
+                (
+                    key.to_owned(),
+                    StorageBucketCacheEntry {
+                        usage_bytes: 17,
+                        request: StorageBucketCachedRequest::default(),
+                        response: response.clone(),
+                        insertion_order,
+                    },
+                )
+            })
+            .collect();
         let legacy_dir =
             legacy_storage_bucket_cache_bucket_dir(&cache_root, storage_key, bucket_name);
         fs::create_dir_all(&legacy_dir)?;
@@ -4081,6 +4085,18 @@ mod tests {
             .flatten()
             .expect("legacy CacheStorage path should be recovered");
         assert_eq!(matched, response);
+        assert_eq!(
+            store.put_cache_entry_for_identity(&identity, "cache", "/added", response, 17, 0)?,
+            StorageBucketCachePutOutcome::Stored
+        );
+        assert_eq!(
+            store.cache_request_keys_for_identity(&identity, "cache"),
+            Some(vec![
+                "/first".to_owned(),
+                "/cached".to_owned(),
+                "/added".to_owned()
+            ])
+        );
         drop(store);
 
         assert_eq!(identity.bucket_id(), bucket_id);

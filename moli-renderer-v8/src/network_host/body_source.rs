@@ -1653,12 +1653,12 @@ fn readable_body_stream_from_object<'s>(
     readable_body_stream_from_value(scope, value)
 }
 
-pub(in crate::network_host) fn forward_response_body_chunks<'s>(
+pub(crate) fn stream_response_into_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     response: v8::Local<'s, v8::Object>,
     owner: v8::Local<'s, v8::Object>,
     admission: v8::Local<'s, v8::Promise>,
-) -> NetworkBodyConsumption<'s> {
+) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
     set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
     let stream = readable_body_stream_from_object(scope, response)
         .or_else(|| filtered_response_internal_body_stream_from_object(scope, response))
@@ -1667,12 +1667,18 @@ pub(in crate::network_host) fn forward_response_body_chunks<'s>(
             registry_body_source_id(scope, source)?;
             Some(new_readable_stream_from_source(scope, source))
         });
-    if let Some(stream) = stream {
-        return stream_consumer::forward_readable_body_chunks(
-            scope, response, stream, owner, admission,
-        );
+    let Some(stream) = stream else {
+        return Ok(None);
+    };
+    match stream_consumer::forward_readable_body_chunks(scope, response, stream, owner, admission) {
+        NetworkBodyConsumption::Pending(promise) => Ok(Some(promise)),
+        NetworkBodyConsumption::Ready(_) => Ok(None),
+        NetworkBodyConsumption::Rejected(reason) => Err(reason),
+        NetworkBodyConsumption::Failed => Err(v8::Exception::type_error(
+            scope,
+            v8str(scope, "Could not read the cache response body"),
+        )),
     }
-    NetworkBodyConsumption::Ready(v8::undefined(scope).into())
 }
 
 fn readable_body_stream_from_value<'s>(
