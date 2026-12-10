@@ -1,4 +1,37 @@
 use super::{rule_operations::*, *};
+use style::stylesheets::{FunctionDeclarations, FunctionRule};
+
+pub(crate) enum FunctionDescriptorMutation<'text> {
+    Replace(&'text str),
+    Set { name: &'text str, value: &'text str },
+}
+
+impl FunctionDescriptorMutation<'_> {
+    pub(crate) fn apply(
+        self,
+        context: &mut ParserContext<'_>,
+        declarations: &mut FunctionDeclarations,
+    ) -> bool {
+        match self {
+            Self::Replace(text) => {
+                let mut input = Parser::new(text);
+                *declarations = FunctionDeclarations::parse_descriptors(
+                    context,
+                    &declarations.return_type,
+                    &mut input,
+                );
+                true
+            }
+            Self::Set { name, value: "" } => declarations.remove_descriptor(name).is_some(),
+            Self::Set { name, value } => {
+                let mut input = Parser::new(value);
+                declarations
+                    .set_descriptor(context, name, &mut input)
+                    .is_ok()
+            }
+        }
+    }
+}
 
 impl LiveStylesheet {
     pub(crate) fn insert_rule(
@@ -660,6 +693,33 @@ impl LiveStylesheet {
         Ok(())
     }
 
+    pub(crate) fn mutate_function_declarations(
+        &self,
+        rule_path: &[usize],
+        mutation: FunctionDescriptorMutation<'_>,
+    ) -> bool {
+        let Some(NativeStylesheetRule::Css(CssRule::FunctionDeclarations(block))) =
+            self.native_rule_at_path(rule_path)
+        else {
+            return false;
+        };
+        let mut declarations = block.read_with(&self.stylesheet.shared_lock.read()).clone();
+        if !self.with_parser_context(CssRuleType::Function, None, |context| {
+            mutation.apply(context, &mut declarations)
+        }) {
+            return false;
+        }
+        self.ensure_owned_contents_for_mutation();
+        let Some(NativeStylesheetRule::Css(CssRule::FunctionDeclarations(block))) =
+            self.native_rule_at_path(rule_path)
+        else {
+            return false;
+        };
+        *block.write_with(&mut self.stylesheet.shared_lock.write()) = declarations;
+        self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
+        true
+    }
+
     pub(crate) fn set_page_rule_descriptors(
         &self,
         rule_path: &[usize],
@@ -948,6 +1008,31 @@ impl LiveStylesheet {
             .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         let lock = &self.stylesheet.shared_lock;
+        if let Some(function) = self
+            .css_rule_ancestors_at_path(parent_path)
+            .and_then(|rules| {
+                rules.into_iter().rev().find_map(|rule| match rule {
+                    CssRule::Function(rule) => Some(rule),
+                    _ => None,
+                })
+            })
+        {
+            let count = parent
+                .nested_rule_count(&lock.read())
+                .ok_or(CssRuleInsertError::HierarchyRequest)?;
+            if index > count || (replacing && index == count) {
+                return Err(CssRuleInsertError::IndexSize);
+            }
+            return self.with_parser_context(CssRuleType::Function, None, |context| {
+                FunctionRule::parse_conditional_rule(
+                    context,
+                    lock,
+                    &function.signature.return_type,
+                    &mut Parser::new(rule_text),
+                )
+                .map_err(|_| CssRuleInsertError::Syntax)
+            });
+        }
         if replacing
             && index
                 >= parent
