@@ -80,8 +80,6 @@ struct ResourceDatabase {
     next_version_id: AtomicU64,
     path: Option<PathBuf>,
     #[cfg(test)]
-    revision: AtomicU64,
-    #[cfg(test)]
     pending_persist_failures: std::sync::atomic::AtomicUsize,
 }
 
@@ -94,8 +92,6 @@ impl ResourceDatabase {
                 [version_id],
             )?;
             pending.remove(&version_id);
-            #[cfg(test)]
-            self.revision.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -164,8 +160,6 @@ impl ServiceWorkerResourceStore {
                 next_version_id: AtomicU64::new(next_version_id),
                 path,
                 #[cfg(test)]
-                revision: AtomicU64::new(0),
-                #[cfg(test)]
                 pending_persist_failures: Default::default(),
             }),
             runtime,
@@ -233,10 +227,7 @@ impl ServiceWorkerResourceStore {
         self.query(move |connection| {
             #[cfg(test)]
             database.check_persist_failure()?;
-            operation(connection)?;
-            #[cfg(test)]
-            database.revision.fetch_add(1, Ordering::Relaxed);
-            Ok(())
+            operation(connection)
         })
     }
 
@@ -368,11 +359,6 @@ impl ServiceWorkerResourceStore {
         self.database
             .pending_persist_failures
             .store(count, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    pub(in super::super) fn revision(&self) -> u64 {
-        self.database.revision.load(Ordering::Relaxed)
     }
 
     pub(in super::super) fn versions_for_key(
