@@ -195,18 +195,25 @@ impl Attribute {
 pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNodeId) -> String {
     let mut out = String::new();
     let mut pending_space = false;
+    visit_option_text_content(dom, handle, |_, text| {
+        append_normalized_option_text(text, &mut out, &mut pending_space);
+    });
+    out
+}
+
+pub(super) fn visit_option_text_content(
+    dom: &NativeDom,
+    handle: NativeNodeId,
+    mut visit: impl FnMut(NativeNodeId, &str),
+) {
     let mut stack = vec![handle];
     while let Some(handle) = stack.pop() {
         let Some(node) = dom.node(handle) else {
             continue;
         };
         match node.data() {
-            NodeData::Text(text) => {
-                append_normalized_option_text(text.data(), &mut out, &mut pending_space)
-            }
-            NodeData::CDataSection(cdata) => {
-                append_normalized_option_text(cdata.data(), &mut out, &mut pending_space)
-            }
+            NodeData::Text(text) => visit(handle, text.data()),
+            NodeData::CDataSection(cdata) => visit(handle, cdata.data()),
             NodeData::Element(element)
                 if element.local_name() == "script"
                     && matches!(
@@ -222,7 +229,6 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
             | NodeData::DocumentType(_) => {}
         }
     }
-    out
 }
 
 fn append_normalized_option_text(text: &str, out: &mut String, pending_space: &mut bool) {

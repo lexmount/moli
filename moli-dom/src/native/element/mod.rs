@@ -1285,6 +1285,15 @@ impl Element {
         normalized_option_text_content(dom, handle)
     }
 
+    pub fn visit_option_text_content(
+        &self,
+        dom: &NativeDom,
+        handle: NativeNodeId,
+        visit: impl FnMut(NativeNodeId, &str),
+    ) {
+        attribute::visit_option_text_content(dom, handle, visit);
+    }
+
     pub fn option_label(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
         self.attribute_ns("", "label")
             .map(str::to_owned)
