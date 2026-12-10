@@ -12,8 +12,6 @@
 
 #[cfg(unix)]
 use std::ffi::c_void;
-#[cfg(unix)]
-use std::sync::OnceLock;
 
 #[cfg(unix)]
 const MMAP_THRESHOLD: usize = 1 << 20;
@@ -23,14 +21,6 @@ struct FallibleAllocator;
 
 #[cfg(unix)]
 static FALLIBLE_ALLOCATOR: FallibleAllocator = FallibleAllocator;
-
-#[cfg(unix)]
-static PAGE_SIZE: OnceLock<usize> = OnceLock::new();
-
-#[cfg(unix)]
-fn page_size() -> usize {
-    *PAGE_SIZE.get_or_init(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE).max(0) as usize })
-}
 
 /// The isolate create-params allocator used by every renderer agent isolate.
 pub fn fallible_allocator() -> v8::UniqueRef<v8::Allocator> {
@@ -49,7 +39,7 @@ pub fn fallible_allocator() -> v8::UniqueRef<v8::Allocator> {
     }
     #[cfg(not(unix))]
     {
-        v8::array_buffer::new_default_allocator()
+        v8::new_default_allocator()
     }
 }
 
@@ -103,16 +93,14 @@ fn large_mapping(length: usize) -> *mut c_void {
 
 /// Free the backing store through the path that produced it.
 ///
-/// V8 passes the byte length recorded when the backing store was allocated,
-/// and every mapping this allocator hands out starts on a page boundary, so a
-/// non-page-aligned pointer can only have come from the allocator shim.
+/// V8 passes the byte length it recorded when the backing store was
+/// allocated, so the same threshold selects between `munmap` and `free`.
 #[cfg(unix)]
 unsafe extern "C" fn free(_: &FallibleAllocator, data: *mut c_void, length: usize) {
     if data.is_null() {
         return;
     }
-    let page_aligned = page_size() > 0 && data.addr().is_multiple_of(page_size());
-    if length >= MMAP_THRESHOLD && page_aligned {
+    if length >= MMAP_THRESHOLD {
         unsafe { libc::munmap(data, length) };
     } else {
         unsafe { libc::free(data) };
@@ -130,10 +118,12 @@ mod tests {
         Some(value.to_string(scope)?.to_rust_string_lossy(scope))
     }
 
-    fn with_fallible_isolate(run: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
-        let mut isolate = v8::Isolate::new(
-            v8::CreateParams::default().array_buffer_allocator(fallible_allocator()),
-        );
+    fn with_isolate_allocator(
+        allocator: v8::UniqueRef<v8::Allocator>,
+        run: impl FnOnce(&mut v8::PinScope<'_, '_>),
+    ) {
+        let mut isolate =
+            v8::Isolate::new(v8::CreateParams::default().array_buffer_allocator(allocator));
         let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
@@ -141,26 +131,22 @@ mod tests {
         run(scope);
     }
 
+    fn with_fallible_isolate(run: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
+        with_isolate_allocator(fallible_allocator(), run);
+    }
+
     #[test]
-    fn oversized_typed_array_backing_store_succeeds_and_throws_beyond_address_space() {
+    fn wpt_crashtest_int32_array_allocation_succeeds() {
         crate::ensure_v8_for_test();
         with_fallible_isolate(|scope| {
-            // The WPT crashtest allocation: ~2 GiB, one element past the end.
+            // The WPT crashtest allocation, one element past the end: a
+            // 2,147,483,644-byte backing store.
             assert_eq!(
                 run_script(
                     scope,
-                    "const a = new Uint8Array(536870911); a[536870910] = 7; a[536870910]",
+                    "const a = new Int32Array(536870911); a[536870910] = 7; a[0] = 9; a[536870910] + a[0]",
                 ),
-                Some("7".to_owned()),
-            );
-            // Far beyond the address space: the mmap fails and V8 must raise
-            // instead of terminating the process.
-            assert_eq!(
-                run_script(
-                    scope,
-                    "try { new Uint8Array(8796093022208); 'no-throw' } catch (e) { e.name }",
-                ),
-                Some("RangeError".to_owned()),
+                Some("16".to_owned()),
             );
             assert_eq!(
                 run_script(scope, "new ArrayBuffer(0).byteLength"),
@@ -174,6 +160,38 @@ mod tests {
                     "const b = new Uint8Array(97); b.every(value => value === 0)",
                 ),
                 Some("true".to_owned()),
+            );
+        });
+    }
+
+    #[test]
+    fn failed_backing_store_allocation_raises_range_error() {
+        crate::ensure_v8_for_test();
+        struct NullAllocator;
+        static NULL_ALLOCATOR: NullAllocator = NullAllocator;
+        unsafe extern "C" fn null_allocate(_: &NullAllocator, _: usize) -> *mut c_void {
+            std::ptr::null_mut()
+        }
+        unsafe extern "C" fn ignore_free(_: &NullAllocator, _: *mut c_void, _: usize) {}
+        extern "C" fn ignore_drop(_: *const NullAllocator) {}
+        static NULL_VTABLE: v8::RustAllocatorVtable<NullAllocator> = v8::RustAllocatorVtable {
+            allocate: null_allocate,
+            allocate_uninitialized: null_allocate,
+            free: ignore_free,
+            drop: ignore_drop,
+        };
+        // SAFETY: `NULL_ALLOCATOR` is a valid `&'static NullAllocator` matching
+        // `NULL_VTABLE`, and the callbacks never call back into V8.
+        let allocator = unsafe { v8::new_rust_allocator(&NULL_ALLOCATOR, &NULL_VTABLE) };
+        with_isolate_allocator(allocator, |scope| {
+            // A null from the allocator must surface as a catchable exception,
+            // never as process termination, whatever the requested size.
+            assert_eq!(
+                run_script(
+                    scope,
+                    "try { new Uint8Array(1024); 'no-throw' } catch (e) { e.name }",
+                ),
+                Some("RangeError".to_owned()),
             );
         });
     }
