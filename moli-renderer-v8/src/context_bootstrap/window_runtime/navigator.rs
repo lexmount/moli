@@ -10,7 +10,7 @@ use moli_webapi::storage_values::new_storage_estimate;
 use moli_webapi::window_values::{
     PERMISSION_STATUS_NAME_SLOT, PERMISSION_STATUS_STATE_SLOT, new_permission_status,
 };
-use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use crate::context_bootstrap::navigator_runtime::{
     STORAGE_BUCKET_MANAGER_CHILD_HANDLE_SLOT, STORAGE_BUCKET_MANAGER_POPUP_ID_SLOT,
@@ -30,6 +30,7 @@ use crate::util::{get_private_value, set_private_value};
 use crate::webidl;
 
 mod bucket_maintenance;
+mod cache_results;
 mod legacy_storage_quota;
 pub(in crate::context_bootstrap) use bucket_maintenance::settle_storage_bucket_operation;
 use bucket_maintenance::{dispatch_sql_bucket_operation, dispatch_sql_expired_bucket_cleanup};
@@ -1288,6 +1289,8 @@ fn storage_bucket_cache_storage_open_callback<'s>(
         reject_type_error(scope, resolver, "CacheStorage.open requires a cache name.");
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) =
         storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "open")
     else {
@@ -1330,6 +1333,8 @@ fn storage_bucket_cache_storage_match_callback<'s>(
     };
     let options = parsed.options;
     let query = storage_bucket_cache_query(request, &options.base);
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) =
         storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "match")
     else {
@@ -1390,6 +1395,8 @@ fn storage_bucket_cache_storage_has_callback<'s>(
         reject_type_error(scope, resolver, "CacheStorage.has requires a cache name.");
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) =
         storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "has")
     else {
@@ -1421,6 +1428,8 @@ fn storage_bucket_cache_storage_keys_callback<'s>(
     else {
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) =
         storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "keys")
     else {
@@ -1461,6 +1470,8 @@ fn storage_bucket_cache_storage_delete_callback<'s>(
         );
         return;
     };
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) =
         storage_bucket_cache_storage_live_handle(scope, args.this(), resolver, "delete")
     else {
@@ -1780,6 +1791,8 @@ fn storage_bucket_cache_match_callback<'s>(
     };
     let options = parsed.options;
     let query = storage_bucket_cache_query(request, &options);
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "match")
     else {
         return;
@@ -1837,6 +1850,8 @@ fn storage_bucket_cache_match_all_callback<'s>(
     };
     let options = parsed.options;
     let query = request.map(|request| storage_bucket_cache_query(request, &options));
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "matchAll")
     else {
         return;
@@ -1877,14 +1892,14 @@ fn storage_bucket_cache_match_all_callback<'s>(
                     return;
                 }
             }
-            if responses.set_integrity_level(scope, v8::IntegrityLevel::Frozen) != Some(true) {
+            let Some(responses) = cache_results::freeze_array(scope, responses) else {
                 reject_type_error(
                     scope,
                     resolver,
                     "Cache.matchAll failed to freeze its result.",
                 );
                 return;
-            }
+            };
             let _ = resolver.resolve(scope, responses.into());
         }
         Some(None) => reject_storage_bucket_unknown_error(scope, resolver, "cache.matchAll"),
@@ -1918,6 +1933,8 @@ fn storage_bucket_cache_keys_callback<'s>(
     };
     let options = parsed.options;
     let query = request.map(|request| storage_bucket_cache_query(request, &options));
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "keys")
     else {
         return;
@@ -1972,6 +1989,8 @@ fn storage_bucket_cache_delete_callback<'s>(
     };
     let options = parsed.options;
     let query = storage_bucket_cache_query(request, &options);
+    let (owner, resolver) = cache_results::owner_resolver(scope, args.this(), resolver, &mut rv);
+    let scope = &mut v8::ContextScope::new(scope, owner);
     let Some(handle) = storage_bucket_cache_live_handle(scope, args.this(), resolver, "delete")
     else {
         return;
@@ -2722,22 +2741,14 @@ fn build_storage_bucket_cached_response_object<'s>(
     } else {
         crate::blob::array_buffer_from_bytes(scope, body)?.into()
     };
-    let init = ObjectLiteralDeclaration::bind(scope);
-    init.set_string_property(
-        scope,
-        "status",
-        v8::Integer::new(scope, head.status as i32).into(),
-    );
-    let status_text = v8_string(scope, &head.status_text)?;
-    init.set_string_property(scope, "statusText", status_text.into());
+    let init = cache_results::response_init(scope, head.status, &head.status_text)?;
     let headers =
         headers_entries_to_init_array(scope, &moli_fetch::headers_to_byte_strings(&head.headers));
-    init.set_string_property(scope, "headers", headers.into());
-    let global = scope.get_current_context().global(scope);
-    let constructor = global
-        .get(scope, v8str(scope, "Response").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let response_obj = constructor.new_instance(scope, &[body, init.into_value()])?;
+    init.set(scope, v8str(scope, "headers").into(), headers.into())?;
+    let constructor =
+        crate::context_bootstrap::ensure_intrinsic_interface_constructor(scope, "Response").ok()?;
+    let response_obj =
+        crate::script_execution::construct(scope, constructor, &[body, init.into()])?;
     crate::network_host::set_response_metadata(scope, response_obj, &head.metadata);
     Some(response_obj)
 }
@@ -2758,7 +2769,7 @@ fn cache_entries_to_request_array<'s>(
             return None;
         }
     }
-    Some(requests)
+    cache_results::freeze_array(scope, requests)
 }
 
 fn headers_entries_to_init_array<'s>(
