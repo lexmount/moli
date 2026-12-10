@@ -2440,14 +2440,19 @@ fn pending_body_source_cancel_callback<'s>(
                 let _ = host.cancel_streaming_subresource_body_source(root_id);
             }
         } else if let Some(worker_state) = get_worker_state(scope) {
-            let mut worker_state = worker_state.borrow_mut();
-            let worker_state = &mut *worker_state;
-            let _ = cancel_pending_network_body_source_in_maps(
-                scope,
-                &mut worker_state.pending_network_body_sources,
-                &mut worker_state.pending_network_body_clones,
-                id,
-            );
+            let canceled_load = {
+                let state = &mut *worker_state.borrow_mut();
+                cancel_pending_network_body_source_in_maps(
+                    scope,
+                    &mut state.pending_network_body_sources,
+                    &mut state.pending_network_body_clones,
+                    id,
+                )
+                .and_then(|root_id| state.fetch_body_load(root_id))
+            };
+            if let Some(load) = canceled_load {
+                load.cancel();
+            }
         }
     }
     mark_registry_body_source_used(scope, args.this());

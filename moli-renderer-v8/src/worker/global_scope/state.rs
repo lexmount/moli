@@ -11,6 +11,16 @@ impl WorkerGlobalState {
         self.secure_context && self.policy_context.cross_origin_isolated
     }
 
+    pub(crate) fn fetch_body_load(
+        &self,
+        body_source_id: NetworkBodySourceId,
+    ) -> Option<ResourceLoadLease> {
+        self.pending_fetches
+            .values()
+            .find(|pending| pending.streaming_body_source_id == Some(body_source_id))
+            .map(|pending| pending.load.clone())
+    }
+
     /// The execution origin belongs to the Worker, independently of its script URL.
     pub(in crate::worker) fn request_origin(&self) -> moli_url::WebOrigin {
         moli_url::WebOrigin::from_serialized(
