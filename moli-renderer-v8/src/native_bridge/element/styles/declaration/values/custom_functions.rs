@@ -1,6 +1,12 @@
 use super::*;
 use crate::style_engine::{CssFunctionBody, CssFunctionGroup};
-use style::stylesheets::function_rule::FunctionDeclarations;
+use cssparser::{CowRcStr, ParseError, Token};
+use std::ops::Range;
+use style::{
+    properties::CustomFunctionInvocation,
+    stylesheets::function_rule::{FunctionDeclarations, FunctionParameter},
+    values::Parser,
+};
 
 impl ComputedStyleRead<'_> {
     /// Evaluate the token stream already selected by the style sample. Only
@@ -15,12 +21,10 @@ impl ComputedStyleRead<'_> {
     ) -> Option<String> {
         let property_name = style::custom_properties::parse_name(property).ok()?;
         let runtime = self.runtime;
-        let mut calls = Vec::new();
-        collect_custom_calls(&mut Parser::new(value), &mut calls).ok()?;
+        let calls = dashed_function_calls(value);
         if calls.is_empty() {
             return None;
         }
-
         let caller_style = style?;
         let document = runtime.dom_host().owner_document_handle(handle)?;
         let scope = runtime
@@ -29,78 +33,102 @@ impl ComputedStyleRead<'_> {
             .unwrap_or(document);
         let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
         let caller_property = style::Atom::from(property_name);
-        // A definition with container queries can require a style walk.
-        // Evaluate each distinct name once, including failed lookups.
-        let mut evaluated = HashMap::new();
-        for (_, name) in &calls {
-            evaluated.entry(name.as_ref()).or_insert_with(|| {
-                let function = self.runtime.retained_css_function_body(
+        // Keep replacements alive until all token boundaries have been joined.
+        let mut replacements = Vec::new();
+        for call in &calls {
+            let computed = runtime
+                .retained_css_function_body(
                     document,
                     &shadow_chain,
-                    &style::Atom::from(name.as_ref()),
-                )?;
-                let declarations =
-                    applicable_function_declarations(runtime, handle, function, self);
-                runtime.compute_css_function_body(
-                    handle,
-                    caller_style,
-                    &caller_property,
-                    &declarations,
+                    &style::Atom::from(call.name.as_ref()),
                 )
-            });
-        }
-        let mut parts = Vec::new();
-        let mut offset = 0;
-        for (range, name) in &calls {
-            if let Some(result) = &evaluated[name.as_ref()] {
-                let Ok(replacement) = result else {
-                    return Some(String::new());
-                };
-                parts.push(&value[offset..range.start]);
-                parts.push(replacement);
-                offset = range.end;
+                .and_then(|body| {
+                    let (parameters, declarations) =
+                        applicable_function_declarations(runtime, handle, body, self);
+                    runtime.compute_css_function_body(
+                        handle,
+                        caller_style,
+                        &caller_property,
+                        CustomFunctionInvocation {
+                            parameters: &parameters,
+                            arguments: call.arguments,
+                            body: &declarations,
+                        },
+                    )
+                });
+            match computed {
+                Some(Ok(result)) => replacements.push((call.range.clone(), result)),
+                Some(Err(())) => return Some(String::new()),
+                None => {}
             }
         }
-        if offset == 0 {
+        if replacements.is_empty() {
             return None;
         }
+        let mut parts = Vec::with_capacity(2 * replacements.len() + 1);
+        let mut offset = 0;
+        for (range, result) in &replacements {
+            parts.push(&value[offset..range.start]);
+            parts.push(result);
+            offset = range.end;
+        }
         parts.push(&value[offset..]);
-        Some(serialize(&parts))
+        let mut resolved = serialize(&parts);
+        if resolved.is_empty() {
+            // An empty token sequence is a valid custom property value.
+            resolved.push(' ');
+        }
+        Some(resolved)
     }
 }
 
-// Keep source offsets so substitution never touches strings, comments, or
-// longer identifiers, including when they contain the same spelling.
-fn collect_custom_calls<'i>(
-    input: &mut Parser<'i>,
-    calls: &mut Vec<(std::ops::Range<usize>, cssparser::CowRcStr<'i>)>,
-) -> Result<(), cssparser::ParseError<()>> {
-    loop {
+struct CssFunctionCall<'i> {
+    name: CowRcStr<'i>,
+    range: Range<usize>,
+    arguments: &'i str,
+}
+
+fn dashed_function_calls(value: &str) -> Vec<CssFunctionCall<'_>> {
+    let mut calls = Vec::new();
+    if value.contains('(')
+        && (value.contains("--") || value.contains('\\'))
+        && collect_dashed_function_calls(&mut Parser::new(value), &mut calls).is_err()
+    {
+        calls.clear();
+    }
+    calls
+}
+
+fn collect_dashed_function_calls<'i>(
+    input: &mut cssparser::Parser<'i>,
+    calls: &mut Vec<CssFunctionCall<'i>>,
+) -> Result<(), ParseError<()>> {
+    while !input.is_exhausted() {
+        input.skip_whitespace();
         let start = input.position().byte_index();
-        let name = match input.next_including_whitespace_and_comments() {
-            Ok(Token::Function(name)) if name.starts_with("--") && name.len() > 2 => {
-                Some(name.clone())
+        match input.next()?.clone() {
+            Token::Function(name) if style::custom_properties::parse_name(&name).is_ok() => {
+                let arguments = input.parse_nested_block(|input| {
+                    let start = input.position();
+                    while input.next_including_whitespace_and_comments().is_ok() {}
+                    Ok(input.slice_from(start))
+                })?;
+                calls.push(CssFunctionCall {
+                    name,
+                    range: start..input.position().byte_index(),
+                    arguments,
+                });
             }
-            Ok(
-                Token::Function(_)
-                | Token::ParenthesisBlock
-                | Token::SquareBracketBlock
-                | Token::CurlyBracketBlock,
-            ) => None,
-            Ok(_) => continue,
-            Err(_) => return Ok(()),
-        };
-        let empty = input.parse_nested_block(|nested| {
-            if nested.is_exhausted() {
-                return Ok(true);
+            Token::Function(_)
+            | Token::ParenthesisBlock
+            | Token::SquareBracketBlock
+            | Token::CurlyBracketBlock => {
+                input.parse_nested_block(|input| collect_dashed_function_calls(input, calls))?;
             }
-            collect_custom_calls(nested, calls)?;
-            Ok(false)
-        })?;
-        if empty && let Some(name) = name {
-            calls.push((start..input.position().byte_index(), name));
+            _ => {}
         }
     }
+    Ok(())
 }
 
 fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec<DomHandle> {
@@ -124,7 +152,7 @@ fn applicable_function_declarations(
     handle: DomHandle,
     body: CssFunctionBody,
     read: &ComputedStyleRead<'_>,
-) -> FunctionDeclarations {
+) -> (Vec<FunctionParameter>, FunctionDeclarations) {
     if body
         .groups
         .iter()
@@ -157,8 +185,11 @@ fn applicable_function_declarations(
             }
         }
     }
-    FunctionDeclarations {
-        descriptors,
-        return_type: body.return_type,
-    }
+    (
+        body.parameters,
+        FunctionDeclarations {
+            descriptors,
+            return_type: body.return_type,
+        },
+    )
 }
