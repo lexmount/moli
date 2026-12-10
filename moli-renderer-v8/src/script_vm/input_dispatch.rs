@@ -1962,6 +1962,7 @@ impl ScriptVm {
                                 )?
                             };
                             if scrolled {
+                                runtime().notify_screencast_scroll_commit();
                                 RendererWheelDispatchOutcome::Scrolled
                             } else {
                                 RendererWheelDispatchOutcome::Unconsumed
