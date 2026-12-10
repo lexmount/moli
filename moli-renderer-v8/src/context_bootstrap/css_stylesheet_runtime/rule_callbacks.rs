@@ -41,7 +41,8 @@ pub(crate) fn css_at_rule_stylo_rule_type(kind: CssAtRuleKind) -> CssRuleType {
         CssAtRuleKind::Scope => CssRuleType::Scope,
         CssAtRuleKind::StartingStyle => CssRuleType::StartingStyle,
         CssAtRuleKind::Property => CssRuleType::Property,
-        CssAtRuleKind::Unknown | CssAtRuleKind::Function => CssRuleType::LayerStatement,
+        CssAtRuleKind::Function => CssRuleType::Function,
+        CssAtRuleKind::Unknown => CssRuleType::LayerStatement,
     }
 }
 
@@ -65,6 +66,7 @@ pub(crate) fn css_at_rule_kind_for_stylo_rule_type(
         CssRuleType::Scope => Some(CssAtRuleKind::Scope),
         CssRuleType::StartingStyle => Some(CssAtRuleKind::StartingStyle),
         CssRuleType::Property => Some(CssAtRuleKind::Property),
+        CssRuleType::Function => Some(CssAtRuleKind::Function),
         _ => None,
     }
 }
@@ -311,9 +313,6 @@ fn bind_css_at_rule_declaration<'s>(
 pub(crate) fn css_at_rule_kind(css_text: &str) -> CssAtRuleKind {
     css_text_single_stylo_rule_type(css_text)
         .and_then(css_at_rule_kind_for_stylo_rule_type)
-        .or_else(|| {
-            single_custom_css_function_projection(css_text).map(|_| CssAtRuleKind::Function)
-        })
         .unwrap_or(CssAtRuleKind::Unknown)
 }
 
