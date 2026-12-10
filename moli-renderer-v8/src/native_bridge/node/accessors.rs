@@ -319,21 +319,7 @@ pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
     let units = match node {
         NativeNodeReference::Attr(attr) => Some(attr.value(scope).utf16_units().into_owned()),
         NativeNodeReference::Tree { node, .. } => {
-            let runtime = unsafe { &*node.runtime_ptr };
-            runtime
-                .dom_host()
-                .node(node.handle)
-                .filter(|node| !node.is_document() && node.as_document_type().is_none())
-                .map(|native| {
-                    runtime
-                        .character_data_utf16_units(node.handle)
-                        .unwrap_or_else(|| {
-                            native
-                                .text_content(runtime.dom_host().dom())
-                                .encode_utf16()
-                                .collect()
-                        })
-                })
+            unsafe { &*node.runtime_ptr }.node_text_content_utf16(node.handle)
         }
     };
     match units.and_then(|units| v8_string_from_utf16_units(scope, &units)) {

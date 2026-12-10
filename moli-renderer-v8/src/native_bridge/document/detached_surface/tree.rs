@@ -351,13 +351,17 @@ pub(in crate::native_bridge) fn bridge_detached_text_content_callback<'a>(
         rv.set(v8::null(scope).into());
         return;
     };
-    let Some(text_content) = detached_text_content(scope, node) else {
-        rv.set(v8::null(scope).into());
-        return;
+    let text = if let Ok((host, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, node)
+    {
+        unsafe { &*host }
+            .node_text_content_utf16(handle)
+            .and_then(|units| crate::util::v8_string_from_utf16_units(scope, &units))
+    } else {
+        detached_text_content(scope, node).and_then(|value| v8_string(scope, &value))
     };
-    let Some(text) = v8_string(scope, &text_content) else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
-    rv.set(text.into());
+    match text {
+        Some(text) => rv.set(text.into()),
+        None => rv.set_null(),
+    }
 }

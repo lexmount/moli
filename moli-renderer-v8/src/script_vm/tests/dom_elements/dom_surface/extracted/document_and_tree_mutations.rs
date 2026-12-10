@@ -165,6 +165,47 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
     assert_eq!(result, "ok");
 }
 #[test]
+fn descendant_text_content_preserves_dom_string_utf16() {
+    let mut vm = new_storage_html_test_vm("https://descendant-text-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  function text(doc, value) {
+    const node = doc.createTextNode('');
+    node.data = value;
+    return node;
+  }
+  const element = document.createElement('div');
+  const nested = element.appendChild(document.createElement('span'));
+  nested.append(text(document, 'a\uD83D'), document.createComment('ignored'));
+  element.appendChild(text(document, '\uDE00b'));
+  element.attachShadow({mode:'open'}).append(text(document, 'shadow'));
+  const fragment = document.createDocumentFragment();
+  fragment.append(element, text(document, '\uD800'));
+  const xml = document.implementation.createDocument(null, 'root', null);
+  const root = xml.documentElement;
+  const data = xml.createCDATASection('');
+  data.data = 'x\uD800';
+  root.append(data, xml.createProcessingInstruction('demo', 'ignored'), text(xml, 'y'));
+  const html = document.implementation.createHTMLDocument('');
+  const section = html.createElement('section');
+  section.append(text(html, 'h\uD800'));
+  return JSON.stringify([
+    element.textContent === 'a😀b',
+    fragment.textContent === 'a😀b\uD800',
+    root.textContent === 'x\uD800y',
+    document.textContent === null && fragment.firstChild.firstChild.textContent === 'a\uD83D',
+    section.textContent === 'h\uD800',
+  ]);
+})()
+"#,
+        )
+        .expect("container textContent should concatenate DOMString code units");
+    assert_eq!(result, "[true,true,true,true,true]");
+}
+
+#[test]
 fn main_document_static_nodelist_reads_preserve_wrapper_identity() {
     let markup = format!(
         "<!doctype html><html><body>{}</body></html>",
