@@ -1908,6 +1908,110 @@ async fn navigator_service_worker_fetch_response_body_abort_uses_abort_reason() 
         .expect("service worker body abort reason server should finish");
 }
 #[tokio::test]
+async fn service_worker_last_native_response_branch_abort_cancels_upstream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async move {
+        let (mut script, _) = listener.accept().await.unwrap();
+        let request = read_storage_bucket_partition_request_head(&mut script)
+            .await
+            .unwrap();
+        assert!(request.starts_with("GET /app/worker.js "));
+        let worker = r#"
+          self.addEventListener("install", event => event.waitUntil(Promise.resolve()));
+          self.addEventListener("activate", event => event.waitUntil(clients.claim()));
+          self.addEventListener("fetch", event => {
+            if (!new URL(event.request.url).pathname.endsWith("/abort-clone")) return;
+            event.respondWith((async () => {
+              // This fetch has its own signal. Only the body branch can cancel it.
+              const response = await fetch("/slow-body");
+              const forwarded = response.clone();
+              void response.body.cancel();
+              return forwarded;
+            })());
+          });
+        "#;
+        script
+            .write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{worker}",
+                worker.len(),
+            ).as_bytes())
+            .await
+            .unwrap();
+        drop(script);
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request = read_storage_bucket_partition_request_head(&mut stream)
+            .await
+            .unwrap();
+        assert!(request.starts_with("GET /slow-body "), "{request}");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        // Keep the response incomplete. EOF on the request socket now
+        // requires the client to stop the transport.
+        assert_eq!(stream.read(&mut [0_u8; 1]).await.unwrap(), 0);
+    });
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, browser_context_runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &format!("{base_url}/app/page.html"),
+            &loader,
+        );
+
+    vm.eval(
+        r#"
+          globalThis.abortCloneResult = "registering";
+          (async () => {
+            await navigator.serviceWorker.register("worker.js", {scope: "./"});
+            globalThis.abortCloneResult = "activating";
+            await navigator.serviceWorker.ready;
+            globalThis.abortCloneResult = "fetching";
+            const controller = new AbortController();
+            const response = await fetch("abort-clone", {signal: controller.signal});
+            globalThis.abortClone = () => controller.abort();
+            globalThis.abortCloneResult = "headers:" + response.status;
+            const reader = response.body.getReader();
+            globalThis.abortCloneResult = await reader.read().then(() => "resolved", error => error.name);
+          })().catch(error => { globalThis.abortCloneResult = String(error); });
+        "#,
+    )
+    .unwrap();
+
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &browser_context_runtime,
+        &loader,
+        "globalThis.abortCloneResult",
+        "headers:200",
+    )
+    .await;
+    assert!(
+        !upstream.is_finished(),
+        "the first cancel closed both branches"
+    );
+    vm.eval("abortClone()").unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &browser_context_runtime,
+        &loader,
+        "globalThis.abortCloneResult",
+        "AbortError",
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while !upstream.is_finished() {
+            drain_service_worker_test_turn(&mut vm, &browser_context_runtime, &loader).await;
+        }
+        upstream.await.unwrap();
+    })
+    .await
+    .expect("canceling the last response branch must close the upstream transport");
+}
+
+#[tokio::test]
 async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
     use crate::network_host::{BodyChunkSink, MaterializedResponseBody, ServiceWorkerNativeBody};
     use crate::util::v8str;
