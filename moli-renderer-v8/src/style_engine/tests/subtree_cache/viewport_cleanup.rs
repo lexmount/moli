@@ -1082,8 +1082,8 @@ fn retired_document_world_releases_heavy_state_without_losing_its_generation_bar
     );
     assert!(
         engine
-            .retained_css_function_results(document, &[], &style::Atom::from("--test"))
-            .is_empty()
+            .retained_css_function_body(document, &[], &style::Atom::from("--test"))
+            .is_none()
     );
     assert_eq!(engine.active_document_style_world_count_for_test(), 0);
 
