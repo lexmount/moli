@@ -123,6 +123,20 @@ impl ComputedStyleRead<'_> {
             }
             if matches!(id, PropertyId::Custom(_)) {
                 if let Some(custom) = custom {
+                    if let Some(value) = custom.as_universal()
+                        && let Some(text) = self.resolve_custom_functions(
+                            self.handle,
+                            property,
+                            Some(values),
+                            &value.css,
+                            moli_css_parse::join_css_token_streams,
+                        )
+                    {
+                        let segment = style::typed_om::UnparsedSegment::String(text);
+                        return vec![StyleMapValue::Typed(TypedValue::Unparsed(
+                            std::iter::once(segment).collect(),
+                        ))];
+                    }
                     let _ = custom.visit_computed_items(&mut visit);
                 }
                 return items;

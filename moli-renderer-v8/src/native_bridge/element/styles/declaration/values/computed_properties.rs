@@ -90,9 +90,19 @@ pub(super) fn computed_style_property_value_after_style_update(
                 .or_else(|| resolved_longhand(snapshot, property))
         })
         .or_else(|| computed_style_property_value_from_moli(runtime, handle, property));
-    raw_value
+    let value = raw_value
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| computed_style_default_value(runtime, handle, property))
+        .unwrap_or_else(|| computed_style_default_value(runtime, handle, property));
+    resolution
+        .observation
+        .resolve_custom_functions(
+            handle,
+            property,
+            prepared_style.map(StyloComputedStyleSnapshot::computed_values_ref),
+            &value,
+            moli_css_parse::join_css_token_streams,
+        )
+        .unwrap_or(value)
 }
 
 pub(super) fn resolved_longhand(

@@ -511,6 +511,7 @@ mod specified_values;
 mod typed_om;
 use self::specified_values::*;
 mod computed_properties;
+mod custom_functions;
 use self::computed_properties::*;
 fn flat_tree_element_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
     if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {

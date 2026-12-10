@@ -80,6 +80,21 @@ fn hover_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -
 }
 
 impl PageScriptHost {
+    pub(crate) fn with_query_containers<R>(
+        &self,
+        handle: DomHandle,
+        read: impl FnOnce(&style::stylist::Stylist, moli_selector::StyloElement<'_>) -> R,
+    ) -> Option<R> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        self.style_engine.with_query_containers(
+            self.dom_host(),
+            document,
+            handle,
+            self.sampled_container_sizes(document),
+            read,
+        )
+    }
+
     pub(crate) fn style_environment_for_document(
         &self,
         document: DomHandle,

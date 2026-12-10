@@ -170,6 +170,18 @@ fn screen_damage_supported(
 }
 
 impl MoliStyleEngine {
+    pub(crate) fn custom_property_scope(
+        &self,
+        host: &DomHost,
+        handle: DomHandle,
+        style: &style::properties::ComputedValues,
+        property: &str,
+    ) -> Option<DomHandle> {
+        let name = style::custom_properties::parse_name(property).ok()?;
+        self.dom_adapter
+            .custom_property_scope(host, handle, style, &style::Atom::from(name))
+    }
+
     pub(crate) fn new() -> Self {
         Self::new_with_author_styles_disabled(false)
     }

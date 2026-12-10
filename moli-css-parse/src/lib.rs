@@ -49,7 +49,9 @@ pub use media::{
     delete_media_query_list_medium, media_list_matches, parse_media_query_list,
     parse_media_query_list_with_context, parse_source_size_list, screen_media_query_matches,
 };
-pub use numeric_serialization::{css_numeric_token_value, serialize_css_token};
+pub use numeric_serialization::{
+    css_numeric_token_value, join_css_token_streams, serialize_css_token,
+};
 pub use root_margin::ObserverMargin;
 pub use style::moli_declaration_block::{CssRemoveResult, CssSetResult, ParsedCssomProperty};
 pub use style::moli_numeric::{

@@ -74,6 +74,27 @@ pub(crate) struct StyloComputedStyleSnapshot {
 }
 
 impl MoliStyleEngine {
+    pub(crate) fn with_query_containers<R>(
+        &self,
+        host: &DomHost,
+        document: DomHandle,
+        handle: DomHandle,
+        sizes: Option<std::rc::Rc<moli_selector::QueryContainerSizes>>,
+        read: impl FnOnce(&style::stylist::Stylist, moli_selector::StyloElement<'_>) -> R,
+    ) -> Option<R> {
+        let world = self.world_for_document(document);
+        self.dom_adapter.with_bound_host(host, |adapter| {
+            let _thread = moli_selector::StyloLayoutThreadGuard::enter();
+            let element = adapter.element(host, handle)?;
+            if let Some(sizes) = sizes {
+                adapter.use_frozen_container_sizes(document, sizes);
+            }
+            world
+                .document_state
+                .try_with_retained_style_system(|retained| read(&retained.stylist, element))
+        })
+    }
+
     /// The validated Stylo path includes slots and shadow hosts. It also
     /// covers ancestors whose CSS effects have not been observed yet.
     pub(crate) fn has_animated_ancestor(&self, document: DomHandle, handle: DomHandle) -> bool {
