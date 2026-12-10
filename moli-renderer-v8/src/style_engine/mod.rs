@@ -26,12 +26,14 @@ mod cache;
 mod cause;
 mod cleanup;
 mod computed;
+mod custom_functions;
 #[cfg(test)]
 pub(crate) use computed::take_style_resolution_context_count_for_test;
 pub(crate) use computed::{
     AnimationStyleTarget, CssAnimationPosition, ScriptAnimationSample,
     stylo_pseudo_element_for_computed_style,
 };
+pub(crate) use custom_functions::CssFunctionResult;
 mod document_world;
 mod drain;
 mod invalidation;
