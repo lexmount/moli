@@ -1354,7 +1354,6 @@ css/css-mixins/function-shadow.html
 css/css-mixins/local-attr-substitution.html
 css/css-mixins/local-if-substitution.html
 css/css-mixins/local-inherit-substitution.html
-css/css-mixins/local-var-substitution.html
 css/css-mixins/mixin-basic.html
 css/css-mixins/mixin-conditionals.html
 css/css-mixins/mixin-cross-stylesheet.html
