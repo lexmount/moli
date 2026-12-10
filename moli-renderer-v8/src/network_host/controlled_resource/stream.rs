@@ -1,10 +1,10 @@
-use moli_fetch::ResponseHead;
+use moli_fetch::{FetchCancelHandle, ResponseHead};
 
 use crate::{
     page_task_queue::RendererResourceCompletionSender,
     types::{
-        AsyncSubresourceFetchEvent, AsyncSubresourceStreamingChunk,
-        AsyncSubresourceStreamingStarted, NetworkBodySourceId, PendingSubresourceFetchInfo,
+        AsyncSubresourceFetchEvent, AsyncSubresourceStreamingStarted, NetworkBodySourceId,
+        PendingSubresourceFetchInfo,
     },
 };
 
@@ -64,18 +64,19 @@ impl DocumentResourceStream {
         self.body_source_id = Some(body_source_id);
         Ok(())
     }
-    pub(crate) fn chunk(&self, bytes: Vec<u8>) -> Result<(), String> {
-        self.completion
-            .send_async_subresource_event(AsyncSubresourceFetchEvent::StreamingChunk(
-                AsyncSubresourceStreamingChunk {
-                    capacity: None,
-                    body_source_id: self
-                        .body_source_id
-                        .expect("stream must start before chunks"),
-                    bytes,
-                },
-            ))
-            .map_err(|_| "XHR stream delivery owner is closed".to_owned())
+    pub(super) async fn deliver_body(
+        &self,
+        body: &crate::network::ResourceInterceptionBody,
+        cancel: &FetchCancelHandle,
+    ) -> Result<(), String> {
+        super::super::async_fetch::deliver_document_body(
+            &self.completion,
+            self.body_source_id
+                .expect("stream must start before chunks"),
+            body,
+            Some(cancel),
+        )
+        .await
     }
 }
 
@@ -135,10 +136,47 @@ impl ControlledResourceStream {
             Self::WorkerFetch(stream) => stream.start(info, head, headers, body),
         }
     }
-    pub(super) fn chunk(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        match self {
-            Self::Document(stream) => stream.chunk(bytes),
-            Self::WorkerFetch(stream) => stream.chunk(bytes),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        page_task_queue::RendererPageNetworkingSource, runtime::RendererDocumentToken,
+        types::SubresourceResponseBody,
+    };
+
+    #[tokio::test]
+    async fn intercepted_xhr_bounds_unconsumed_body_and_cancels_when_full() {
+        let mut queue = RendererPageNetworkingSource::new_for_test();
+        let root = RendererDocumentToken::new_for_testing(crate::PageId::new_for_testing(1), 1);
+        let stream = DocumentResourceStream {
+            completion: RendererResourceCompletionSender::for_page_resource_test(
+                queue.sender(),
+                root,
+            ),
+            body_source_id: Some(crate::network_host::new_network_body_source_id()),
+        };
+        let body = crate::network::ResourceInterceptionBody::from_complete(
+            SubresourceResponseBody::from_bytes(vec![b'x'; 1024 * 1024]),
+        );
+        let cancel = FetchCancelHandle::new();
+        let delivery = stream.deliver_body(&body, &cancel);
+        tokio::pin!(delivery);
+        tokio::select! {
+            biased;
+            result = &mut delivery => panic!("stream completed while Page was paused: {result:?}"),
+            () = std::future::ready(()) => {}
         }
+
+        assert!(queue.has_ready_completion());
+        cancel.cancel();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), delivery)
+                .await
+                .expect("cancellation must wake delivery without a consumer"),
+            Err(crate::network_host::ABORTED_ERROR_TEXT.to_owned())
+        );
+        assert_eq!(std::iter::from_fn(|| queue.pop_front()).count(), 8);
     }
 }

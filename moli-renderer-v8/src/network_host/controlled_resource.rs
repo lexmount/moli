@@ -57,6 +57,7 @@ impl LoadedResponse {
         info: &PendingSubresourceFetchInfo,
         stream: Option<&mut ControlledResourceStream>,
         network_request_headers: Option<Vec<(String, String)>>,
+        cancel: &FetchCancelHandle,
     ) -> Result<Option<BufferedResourceResponse>, String> {
         if let Some(stream) = stream {
             stream.start(
@@ -65,19 +66,26 @@ impl LoadedResponse {
                 network_request_headers,
                 self.body.clone(),
             )?;
-            let mut offset = 0;
-            loop {
-                let (bytes, eof) = self
-                    .body
-                    .read_chunk(offset, 64 * 1024)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
-                if !bytes.is_empty() {
-                    offset += bytes.len();
-                    stream.chunk(bytes)?;
+            match stream {
+                ControlledResourceStream::Document(stream) => {
+                    stream.deliver_body(&self.body, cancel).await?;
                 }
-                if eof {
-                    break;
+                ControlledResourceStream::WorkerFetch(stream) => {
+                    let mut offset = 0;
+                    loop {
+                        let (bytes, eof) = self
+                            .body
+                            .read_chunk(offset, 64 * 1024)
+                            .await
+                            .map_err(|error| format!("{error:#}"))?;
+                        if !bytes.is_empty() {
+                            offset += bytes.len();
+                            stream.chunk(bytes)?;
+                        }
+                        if eof {
+                            break;
+                        }
+                    }
                 }
             }
             // The stream consumer already owns delivery; no buffered Response is needed.
@@ -840,6 +848,7 @@ impl ControlledResourceLoad {
                             stream.as_deref_mut()
                         },
                         network_request_headers.clone(),
+                        &self.cancel,
                     )
                     .await?;
                 return Ok((delivered, network_request_headers));
