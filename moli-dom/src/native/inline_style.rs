@@ -195,15 +195,17 @@ impl CssInlineStyleDeclarationState {
         let Some(compatibility) = &self.compatibility else {
             return self.block.css_text();
         };
+        let has_projection =
+            css_style_entries_have_renderer_projection(&compatibility.entries, &self.block);
         if compatibility
             .entries
             .iter()
             .any(|entry| entry.name == "all")
-            || css_style_entries_have_renderer_projection(&compatibility.entries)
+            || has_projection
         {
             return serialize_css_style_entries(&compatibility.entries);
         }
-        if compatibility.side_entries.is_empty() {
+        if compatibility.side_entries.is_empty() && !has_projection {
             return self.block.css_text();
         }
         let entries = self.entries();
@@ -220,7 +222,8 @@ impl CssInlineStyleDeclarationState {
         let Some(compatibility) = &self.compatibility else {
             return (css_text, None);
         };
-        let has_projection = css_style_entries_have_renderer_projection(&compatibility.entries);
+        let has_projection =
+            css_style_entries_have_renderer_projection(&compatibility.entries, &self.block);
         if (!has_projection && compatibility.side_entries.is_empty())
             || compatibility
                 .entries
@@ -264,7 +267,7 @@ impl CssInlineStyleDeclarationState {
                     .entries
                     .iter()
                     .any(|entry| entry.name == "all")
-                && !css_style_entries_have_renderer_projection(&compatibility.entries)
+                && !css_style_entries_have_renderer_projection(&compatibility.entries, &self.block)
         }) {
             self.compatibility = None;
         }
@@ -408,11 +411,21 @@ fn pdb_value_fragment_is_supported(property: &str, value: &str) -> bool {
         != moli_css_parse::CssSetResult::ParseError
 }
 
-fn css_style_entries_have_renderer_projection(entries: &[CssStyleEntry]) -> bool {
+fn native_pending_substitution_entry(
+    entry: &CssStyleEntry,
+    block: &moli_css_parse::CssDeclarationBlock,
+) -> bool {
+    entry.value.is_empty() && block.property_has_serializable_pending_shorthand(&entry.name)
+}
+
+fn css_style_entries_have_renderer_projection(
+    entries: &[CssStyleEntry],
+    block: &moli_css_parse::CssDeclarationBlock,
+) -> bool {
     entries.iter().any(|entry| {
         let name = canonical_style_property_name(&entry.name);
         !moli_css_parse::is_cssom_custom_property_name(&name)
-            && (entry.value.is_empty()
+            && (entry.value.is_empty() && !native_pending_substitution_entry(entry, block)
                 || moli_css_parse::css_value_may_contain_var_function(&entry.value)
                 || moli_css_parse::css_value_may_contain_env_function(&entry.value))
     })
@@ -473,7 +486,11 @@ fn serialize_css_style_entries_with_pdb_runs(
     block: &moli_css_parse::CssDeclarationBlock,
 ) -> Option<String> {
     let ordered_entries = ordered_css_style_entries_with_pdb_block(entries, side_entries, block)?;
-    if ordered_entries_need_renderer_projection(&ordered_entries) {
+    if ordered_entries_need_renderer_projection(&ordered_entries)
+        && !ordered_entries.iter().any(|entry| {
+            matches!(entry, OrderedCssStyleEntry::Pdb(entry) if native_pending_substitution_entry(entry, block))
+        })
+    {
         let entries = ordered_entries
             .into_iter()
             .map(OrderedCssStyleEntry::into_entry)
@@ -481,7 +498,7 @@ fn serialize_css_style_entries_with_pdb_runs(
         let css_text = serialize_css_style_entries(&entries);
         return (!css_text.is_empty()).then_some(css_text);
     }
-    serialize_ordered_css_style_entries_with_pdb_runs(&ordered_entries)
+    serialize_ordered_css_style_entries_with_pdb_runs(&ordered_entries, block)
 }
 
 fn ordered_entries_need_renderer_projection(entries: &[OrderedCssStyleEntry]) -> bool {
@@ -571,7 +588,11 @@ fn ordered_css_style_entries_with_pdb_block(
             continue;
         }
 
-        let normalized_entries = normalized_pdb_entries_for_style_entry(entry)?;
+        let normalized_entries = if native_pending_substitution_entry(entry, block) {
+            vec![entry.clone()]
+        } else {
+            normalized_pdb_entries_for_style_entry(entry)?
+        };
         if normalized_entries.is_empty() {
             return None;
         }
@@ -717,6 +738,7 @@ pub fn pdb_mutation_value_for_style_entry(entry: &CssStyleEntry) -> std::borrow:
 
 fn serialize_ordered_css_style_entries_with_pdb_runs(
     entries: &[OrderedCssStyleEntry],
+    block: &moli_css_parse::CssDeclarationBlock,
 ) -> Option<String> {
     let mut parts = Vec::new();
     let mut pdb_run = Vec::new();
@@ -728,18 +750,34 @@ fn serialize_ordered_css_style_entries_with_pdb_runs(
                 pdb_run.push(entry.clone());
             }
             OrderedCssStyleEntry::Side(entry) => {
-                flush_pdb_run(&mut parts, &mut pdb_run)?;
+                flush_pdb_run(&mut parts, &mut pdb_run, block)?;
                 side_run.push(entry.clone());
             }
         }
     }
-    flush_pdb_run(&mut parts, &mut pdb_run)?;
+    flush_pdb_run(&mut parts, &mut pdb_run, block)?;
     flush_side_run(&mut parts, &mut side_run);
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-fn flush_pdb_run(parts: &mut Vec<String>, entries: &mut Vec<CssStyleEntry>) -> Option<()> {
+fn flush_pdb_run(
+    parts: &mut Vec<String>,
+    entries: &mut Vec<CssStyleEntry>,
+    source: &moli_css_parse::CssDeclarationBlock,
+) -> Option<()> {
     if entries.is_empty() {
+        return Some(());
+    }
+    if entries
+        .iter()
+        .any(|entry| native_pending_substitution_entry(entry, source))
+    {
+        let selected = source.select_properties(entries.iter().map(|entry| entry.name.as_str()))?;
+        let text = selected.css_text();
+        entries.clear();
+        if !text.is_empty() {
+            parts.push(text);
+        }
         return Some(());
     }
     let mut block = moli_css_parse::CssDeclarationBlock::default();

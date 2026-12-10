@@ -1412,6 +1412,38 @@ fn live_inline_pdb_mutations_replace_fully_covered_side_entries() {
     );
 }
 #[test]
+fn inline_compatibility_writes_keep_pending_declarations() {
+    let mut vm = new_storage_test_vm("https://pending-inline-declarations.test/");
+    let result = vm.eval(
+        r#"
+(() => {
+  const inert = document.implementation.createHTMLDocument();
+  return [document, inert].every(doc => {
+    const style = doc.createElement('div').style;
+    style.cssText = 'background: var(--color) !important; --color: red; outline-color: invert;';
+    const hasPending = () => style.getPropertyValue('background') === 'var(--color)' &&
+      style.getPropertyPriority('background') === 'important' &&
+      style.getPropertyValue('background-color') === '';
+    style.setProperty('-webkit-transform-origin', '20px 30px 0px');
+    if (!hasPending() || style.getPropertyValue('-webkit-transform-origin') !== '20px 30px 0px') {
+      return false;
+    }
+    const copy = doc.createElement('div').style;
+    copy.cssText = style.cssText;
+    if (copy.getPropertyValue('background') !== 'var(--color)' ||
+        copy.getPropertyPriority('background') !== 'important') return false;
+    const origin = style.removeProperty('-webkit-transform-origin');
+    style.removeProperty('--color');
+    return hasPending() && origin === '20px 30px 0px' &&
+      style.getPropertyValue('-webkit-transform-origin') === '' && style.getPropertyValue('--color') === '';
+  });
+})()
+"#,
+    ).expect("compatibility edits should retain native pending values");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_inline_pdb_mutations_preserve_partially_covered_side_entries() {
     let mut vm = new_storage_test_vm("https://inline-style-pdb-partial-side-entry.test/");
 
