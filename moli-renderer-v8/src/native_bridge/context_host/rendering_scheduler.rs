@@ -654,6 +654,8 @@ impl PageScriptHost {
         succeeded: bool,
     ) {
         let state = &self.rendering;
+        #[cfg(feature = "devtools")]
+        let presentation;
         {
             let mut frame = state.frame.borrow_mut();
             let Some(running) = frame
@@ -665,6 +667,14 @@ impl PageScriptHost {
                 return;
             };
             let current_root = running.documents[0];
+            #[cfg(feature = "devtools")]
+            {
+                presentation = if succeeded && running.sample_all_intersections {
+                    frame.last_deadline
+                } else {
+                    None
+                };
+            }
             frame.phase = FramePhase::Idle;
             if !succeeded
                 && self.window_document_owner_is_current_for_dispatch_scope(
@@ -685,6 +695,10 @@ impl PageScriptHost {
         self.prune_rendering_events();
         if self.layout_policy().is_realtime() {
             crate::observer_runtime::prune_realtime_resize_observers(self);
+        }
+        #[cfg(feature = "devtools")]
+        if let (Some(state), Some(deadline)) = (&self.realtime_layout_state, presentation) {
+            state.notify_screencast_frame_ready(deadline);
         }
         self.refresh_rendering_opportunity();
     }
