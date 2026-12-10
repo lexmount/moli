@@ -239,7 +239,7 @@ pub(crate) fn register_worker_websocket<'s>(
             .request_client()
             .http_no_proxy()
             .map(ToOwned::to_owned),
-        http_host_resolve: loader.request_client().http_host_resolve().to_vec(),
+        http_host_resolve: Vec::new(),
         proxy_bearer_token: loader
             .request_client()
             .proxy_bearer_token()
@@ -286,7 +286,10 @@ pub(crate) fn register_worker_websocket<'s>(
             None,
         )?;
         let connection = spawn_connection(
-            loader.request_client().websocket_connector(),
+            loader
+                .request_client()
+                .websocket_connector()
+                .with_host_resolve_config(loader.request_client().host_resolve_config().clone()),
             socket_id,
             url.to_string(),
             protocols,

@@ -4,11 +4,8 @@ use crate::{
     proxy::websocket_proxy_route,
     request::PreparedWebSocketRequest,
 };
-use moli_curl::{
-    CurlDnsResolution, HostResolveOverrides,
-    websocket::{
-        CurlWebSocketConnection, CurlWebSocketConnector, CurlWebSocketEvent, CurlWebSocketRequest,
-    },
+use moli_curl::websocket::{
+    CurlWebSocketConnection, CurlWebSocketConnector, CurlWebSocketEvent, CurlWebSocketRequest,
 };
 
 pub(crate) struct HandshakeInfo {
@@ -27,18 +24,8 @@ pub(crate) async fn open_websocket_connection(
     context: &ConnectOptions,
 ) -> Result<OpenedConnection, String> {
     let proxy_route = websocket_proxy_route(&request.url, context)?;
-    let host_resolve = HostResolveOverrides::parse(&context.http_host_resolve)
-        .map_err(|error| error.to_string())?;
-    // Resolve exactly the endpoint this process will connect to: the target
-    // when direct, or the proxy when target DNS belongs to that proxy.
-    let dns_endpoint = proxy_route
-        .connection_dns_endpoint(&request.url, &host_resolve)
-        .map_err(|error| error.to_string())?;
-    let resolve_entries = host_resolve.normalized_entries();
     let mut native = CurlWebSocketRequest::new(request.url.to_string());
     native.headers = request.headers;
-    native.proxy = proxy_route.proxy().map(|proxy| proxy.curl_url().to_owned());
-    native.resolve_entries = resolve_entries.clone();
     // WebSocket opening handshakes use credentials=include, including across
     // origins: https://websockets.spec.whatwg.org/#opening-handshake
     native.tls = context.tls.clone();
@@ -56,12 +43,8 @@ pub(crate) async fn open_websocket_connection(
             return Err("proxy bearer authentication requires an HTTP(S) proxy".to_owned());
         }
     }
-    if let Some(endpoint) = dns_endpoint {
-        native.dns_resolution =
-            CurlDnsResolution::resolve_endpoint(endpoint.target().clone(), resolve_entries);
-    }
     let mut connection = connector
-        .connect(native)
+        .connect_on_route(native, &proxy_route, &context.http_host_resolve)
         .map_err(|error| error.to_string())?;
     match connection.recv().await {
         Some(CurlWebSocketEvent::Handshake {

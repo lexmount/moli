@@ -10,7 +10,7 @@ use tokio::{sync::oneshot, time::timeout};
 use tokio_tungstenite::tungstenite::{self, Message, handshake::derive_accept_key};
 
 use super::*;
-use crate::NetworkAddressPolicy;
+use crate::{NetworkAddressPolicy, ProxyRoute};
 use moli_dns_resolver::DnsTarget;
 
 mod readiness;
@@ -94,6 +94,23 @@ fn strict_connector_checks_fixed_websocket_target_before_connecting() {
             .to_string()
             .contains("blocked private network address")
     );
+}
+
+#[test]
+fn browser_connector_applies_admission_to_shared_and_explicit_overrides() {
+    let runtime = CurlWebSocketRuntime::new().unwrap();
+    let connector = runtime
+        .connector()
+        .with_network_address_policy(NetworkAddressPolicy::new(true, Vec::new()))
+        .with_host_resolve_config(vec!["example.test:80:127.0.0.1".to_owned()].into());
+    let explicit = ["example.test:80:127.0.0.2".to_owned()];
+    for (entries, address) in [(&[][..], "127.0.0.1"), (&explicit[..], "127.0.0.2")] {
+        let request = CurlWebSocketRequest::new("ws://example.test/socket".to_owned());
+        let error = connector
+            .connect_on_route(request, &ProxyRoute::Direct, entries)
+            .expect_err("the selected fixed address must pass admission before dialing");
+        assert!(error.to_string().contains(address));
+    }
 }
 
 #[tokio::test]

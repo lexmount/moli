@@ -5,7 +5,7 @@ use curl::easy::{Easy2, Handler};
 use moli_curl::{CurlMultiJob, CurlMultiRuntime, CurlTlsCertificateExceptions};
 use url::Url;
 
-use crate::{FetchConfig, Request, RequestCredentialsMode, blocking, dns, proxy};
+use crate::{FetchConfig, Request, RequestCredentialsMode, blocking, dns};
 
 struct CertificateProbe;
 
@@ -21,15 +21,14 @@ pub(crate) fn approve(
         "certificate exception requires HTTPS"
     );
     let origin = Url::parse(&url.origin().ascii_serialization())?;
-    let route = proxy::resolve_http_proxy_route(config, &origin)?;
-    let dns_resolution = dns::curl_dns_resolution(config, &origin, &route)?;
+    let connection = dns::resolve_http_connection(config, &origin)?;
     let request =
         Request::get(origin.as_str())?.with_credentials_mode(RequestCredentialsMode::Omit);
     let mut easy = Easy2::new(CertificateProbe);
     blocking::configure_easy(
         &mut easy,
         config,
-        &route,
+        &connection,
         &request,
         &origin,
         None,
@@ -50,7 +49,7 @@ pub(crate) fn approve(
             context: (),
             origin: None,
             deadline: Some(Instant::now() + Duration::from_secs(5)),
-            dns_resolution,
+            dns_resolution: connection.endpoint.dns_resolution,
             priority: 0,
             label: origin.to_string(),
         })

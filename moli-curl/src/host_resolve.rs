@@ -1,6 +1,42 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::Arc};
 
 use anyhow::{Context, Result, bail};
+
+/// Parsed once at configuration time and shared by HTTP and WebSocket requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostResolveConfig(Arc<HostResolveConfigInner>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct HostResolveConfigInner {
+    entries: Vec<String>,
+    overrides: Result<HostResolveOverrides, String>,
+}
+
+impl From<Vec<String>> for HostResolveConfig {
+    fn from(entries: Vec<String>) -> Self {
+        let overrides = HostResolveOverrides::parse(&entries).map_err(|error| format!("{error:#}"));
+        Self(Arc::new(HostResolveConfigInner { entries, overrides }))
+    }
+}
+
+impl Default for HostResolveConfig {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl HostResolveConfig {
+    pub fn entries(&self) -> &[String] {
+        &self.0.entries
+    }
+
+    pub fn overrides(&self) -> Result<&HostResolveOverrides> {
+        self.0
+            .overrides
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostResolveOverrides {
@@ -8,10 +44,10 @@ pub struct HostResolveOverrides {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HostResolveEntry {
+pub(crate) struct HostResolveEntry {
     host: String,
     port: u16,
-    addresses: Vec<IpAddr>,
+    pub(crate) addresses: Vec<IpAddr>,
 }
 
 impl HostResolveOverrides {
@@ -46,7 +82,7 @@ impl HostResolveOverrides {
             .map(|entry| entry.addresses.as_slice())
     }
 
-    fn entry_for(&self, host: &str, port: u16) -> Option<&HostResolveEntry> {
+    pub(crate) fn entry_for(&self, host: &str, port: u16) -> Option<&HostResolveEntry> {
         // Request URLs spell IPv6 literals `[::1]`; parsed entries store `::1`.
         let host = host.trim_matches(['[', ']']);
         let mut exact_match = None;
@@ -71,13 +107,21 @@ pub fn validate_http_host_resolve_entries(entries: &[String]) -> Result<()> {
 
 impl HostResolveEntry {
     fn curl_entry(&self) -> String {
+        self.curl_entry_for_host(&self.host)
+    }
+
+    pub(crate) fn curl_entry_for_host(&self, host: &str) -> String {
         let addresses = self
             .addresses
             .iter()
             .map(format_ip)
             .collect::<Vec<_>>()
             .join(",");
-        format!("{}:{}:{addresses}", format_host(&self.host), self.port)
+        format!(
+            "{}:{}:{addresses}",
+            format_host(host.trim_matches(['[', ']'])),
+            self.port
+        )
     }
 }
 

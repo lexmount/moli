@@ -4,8 +4,8 @@ use super::{
     CurlWebSocketConnection, CurlWebSocketRequest, SESSION_CAPACITY, connection::SessionIo,
 };
 use crate::{
-    CurlTransferId, HostResolveOverrides, NetworkAddressPolicy, SelectedProxy,
-    runtime::identity::next_transfer_id,
+    CurlTransferId, HostResolveConfig, HostResolveOverrides, NetworkAddressPolicy, ProxyRoute,
+    SelectedProxy, runtime::identity::next_transfer_id,
 };
 use anyhow::{Context, Result, bail};
 use curl::multi::MultiWaker;
@@ -28,6 +28,7 @@ pub(crate) struct Submission {
 pub struct CurlWebSocketConnector {
     inner: Arc<ConnectorInner>,
     network_address_policy: NetworkAddressPolicy,
+    host_resolve: Option<HostResolveConfig>,
 }
 
 #[derive(Debug)]
@@ -64,6 +65,7 @@ impl CurlWebSocketConnector {
                 shutdown,
             }),
             network_address_policy: NetworkAddressPolicy::default(),
+            host_resolve: None,
         }
     }
 
@@ -75,11 +77,59 @@ impl CurlWebSocketConnector {
         self
     }
 
-    pub fn connect(&self, mut request: CurlWebSocketRequest) -> Result<CurlWebSocketConnection> {
+    /// Supplies a browser's parsed defaults for requests with no explicit overrides.
+    pub fn with_host_resolve_config(mut self, host_resolve: HostResolveConfig) -> Self {
+        self.host_resolve = Some(host_resolve);
+        self
+    }
+
+    pub fn connect(&self, request: CurlWebSocketRequest) -> Result<CurlWebSocketConnection> {
+        self.submit(request, |request| {
+            self.apply_network_address_policy(request)
+        })
+    }
+
+    /// Resolves the selected browser route and admits the same addresses that
+    /// are handed to curl. Raw curl callers can continue to use `connect`.
+    pub fn connect_on_route(
+        &self,
+        request: CurlWebSocketRequest,
+        route: &ProxyRoute,
+        resolve_entries: &[String],
+    ) -> Result<CurlWebSocketConnection> {
+        self.submit(request, |request| {
+            let url = Url::parse(&request.url)
+                .with_context(|| format!("failed to parse WebSocket URL `{}`", request.url))?;
+            let parsed;
+            let host_resolve = if let Some(config) = &self.host_resolve
+                && resolve_entries.is_empty()
+            {
+                config.overrides()?
+            } else {
+                parsed = HostResolveOverrides::parse(resolve_entries)?;
+                &parsed
+            };
+            let resolution = route.resolve_connection(
+                &url,
+                host_resolve,
+                self.network_address_policy.clone(),
+            )?;
+            request.proxy = route.proxy().map(|proxy| proxy.curl_url().to_owned());
+            request.resolve_entries = resolution.resolve_entry.into_iter().collect();
+            request.dns_resolution = resolution.dns_resolution;
+            Ok(())
+        })
+    }
+
+    fn submit(
+        &self,
+        mut request: CurlWebSocketRequest,
+        configure: impl FnOnce(&mut CurlWebSocketRequest) -> Result<()>,
+    ) -> Result<CurlWebSocketConnection> {
         if self.inner.shutdown.load(Ordering::Acquire) {
             bail!("curl WebSocket runtime is closed");
         }
-        self.apply_network_address_policy(&mut request)?;
+        configure(&mut request)?;
         let slot = self
             .inner
             .slots

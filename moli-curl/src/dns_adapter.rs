@@ -89,7 +89,7 @@ impl CurlDnsResolution {
         }
     }
 
-    pub(crate) fn target(&self) -> Option<&DnsTarget> {
+    pub fn target(&self) -> Option<&DnsTarget> {
         self.endpoint.as_ref().map(|resolution| &resolution.target)
     }
 

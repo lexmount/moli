@@ -1211,6 +1211,10 @@ impl ResourceRequestClient {
         self.resource_runtime.client().http_host_resolve()
     }
 
+    pub(crate) fn host_resolve_config(&self) -> &moli_fetch::HostResolveConfig {
+        self.resource_runtime.client().host_resolve_config()
+    }
+
     pub fn http_no_proxy(&self) -> Option<&str> {
         self.resource_runtime.client().http_no_proxy()
     }

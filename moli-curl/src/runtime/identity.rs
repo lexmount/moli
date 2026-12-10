@@ -21,7 +21,8 @@ impl CurlTransferId {
         Self(value)
     }
 
-    pub(crate) fn from_token(token: usize) -> Option<Self> {
+    /// Recovers an id from a raw token previously obtained via `token`.
+    pub fn from_token(token: usize) -> Option<Self> {
         Some(Self::new(NonZeroUsize::new(token)?))
     }
 
