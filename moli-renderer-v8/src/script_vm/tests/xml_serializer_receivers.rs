@@ -192,7 +192,7 @@ fn xml_serialization_uses_one_attribute_prefix_allocator() {
 }
 
 #[test]
-fn xml_serialization_preserves_ordinary_xmlns_spelling_and_generated_prefix_collisions() {
+fn xml_serialization_preserves_ordinary_xmlns_spelling_and_reserves_generated_prefixes() {
     let mut vm = new_storage_html_test_vm("https://xml-namespace-collisions.test/");
     let result = vm
         .eval(
@@ -212,18 +212,18 @@ fn xml_serialization_preserves_ordinary_xmlns_spelling_and_generated_prefix_coll
         for (let i = 0; i < roots.length; ++i) {
             if (snapshot(roots[i]) !== before[i]) throw Error('serializer mutated source');
             const parsed = new DOMParser().parseFromString(serialized[i], 'application/xml');
-            const hasError = parsed.getElementsByTagName('parsererror').length !== 0;
-            if (hasError !== (i === 1)) throw Error('unexpected namespace collision result');
+            if (parsed.getElementsByTagName('parsererror').length)
+                throw Error('serialized namespace bindings must parse');
+            if (i === 1 && parsed.documentElement.getAttributeNS('urn:b', 'value') !== 'b')
+                throw Error('generated attribute namespace must round-trip');
         }
         return JSON.stringify(serialized);
     })()"#,
         )
         .unwrap();
-    // The literal prefix is reserved for the ordinary attribute. The generated
-    // attribute case still follows the nsN counter from DOM Parsing issue #44.
     assert_eq!(
         result,
-        r#"["<ns1:root xmlns:ns1=\"urn:a\" xmlns:p=\"urn:b\"/>","<root xmlns:ns1=\"urn:reserved\" xmlns:ns1=\"urn:b\" ns1:value=\"b\"/>"]"#
+        r#"["<ns1:root xmlns:ns1=\"urn:a\" xmlns:p=\"urn:b\"/>","<root xmlns:ns1=\"urn:reserved\" xmlns:ns2=\"urn:b\" ns2:value=\"b\"/>"]"#
     );
 }
 
