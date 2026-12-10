@@ -251,6 +251,10 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         }
     }
 
+    fn records_display_suppression(&self) -> bool {
+        self.screen_style_coverage.is_some()
+    }
+
     fn element_styles(
         &mut self,
         node: DomHandle,

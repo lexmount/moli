@@ -1,15 +1,38 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use style::{
     invalidation::element::restyle_hints::RestyleHint, servo::restyle_damage::ServoRestyleDamage,
 };
 
 use crate::{
-    document_runtime::DomHandle, native_bridge::PageScriptHost,
+    document_runtime::DomHandle, dom::native::DomHost, native_bridge::PageScriptHost,
     style_engine::StyleInvalidationScope,
 };
 
 use super::style_resolver::layout_style_read_scope;
+
+/// Visible SVG can resolve definitions inside suppressed DOM or slot content.
+pub(super) fn subtree_may_supply_svg(host: &DomHost, root: DomHandle) -> bool {
+    let mut remaining = vec![root];
+    let mut visited = HashSet::new();
+    while let Some(root) = remaining.pop() {
+        if !visited.insert(root) {
+            continue;
+        }
+        for node in host.shadow_including_subtree(root) {
+            if host
+                .element(node)
+                .is_some_and(|element| element.namespace() == moli_svg::SVG_NAMESPACE)
+            {
+                return true;
+            }
+            if host.is_html_element_named(node, "slot") {
+                remaining.extend(host.assigned_nodes_for_slot_with_options(node, false));
+            }
+        }
+    }
+    false
+}
 
 /// Settle outstanding selector work while the current screen layout may still
 /// be reused. The caller checks canonical paint damage after settling the paths.
@@ -55,7 +78,8 @@ pub(crate) fn screen_targets_allow_layout_reuse(
             };
             let subtree =
                 scope == StyleInvalidationScope::Subtree || child_hint.will_recascade_subtree();
-            if subtree || !child_hint.is_empty() {
+            if (subtree || !child_hint.is_empty()) && !pass.screen_subtree_stays_suppressed(handle)
+            {
                 let child_scope = if subtree {
                     StyleInvalidationScope::Subtree
                 } else {

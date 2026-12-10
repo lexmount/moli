@@ -200,6 +200,10 @@ struct FixtureStyles<'a> {
 }
 
 impl LayoutStyleResolver<u8> for FixtureStyles<'_> {
+    fn records_display_suppression(&self) -> bool {
+        true
+    }
+
     fn element_styles(
         &mut self,
         node: u8,
@@ -235,6 +239,60 @@ fn request(scrollbars_hidden: bool) -> LayoutPassRequest {
     LayoutPassRequest::new(LayoutViewport::new(320, 200, 1.0), LayoutFlushReason::Test)
         .with_retained_layout_world()
         .with_environment(crate::LayoutEnvironment { scrollbars_hidden })
+}
+
+#[test]
+fn retained_child_streams_publish_current_display_suppression() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(true);
+    before.children.insert(3, vec![4, 8]);
+    before.children.insert(2, vec![7, 9]);
+    for hidden in [8, 9] {
+        before
+            .styles
+            .insert(hidden, (LayoutDisplay::None, Style::default()));
+    }
+    let prepared =
+        prepare_layout_pass(&before, &mut before.styles_since(&before), request).unwrap();
+    let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+    let mut suppressed = measured.display_suppressed_sources().collect::<Vec<_>>();
+    suppressed.sort_unstable();
+    assert_eq!(suppressed, [8, 9]);
+    let mut initial = finish_and_compare(measured, &before, request, &mut services);
+
+    let mut after = before.clone();
+    after
+        .styles
+        .insert(8, (LayoutDisplay::Block, Style::default()));
+    let prepared = prepare_layout_pass_reusing(
+        &after,
+        &mut after.styles_since(&before),
+        request,
+        initial.take_retained_layout(),
+        Some(&[LayoutSourceChange::ElementStyle(8)]),
+    )
+    .unwrap();
+    let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+    assert!(measured.numeric_metrics.relayout_root.is_some());
+    assert_eq!(
+        measured.display_suppressed_sources().collect::<Vec<_>>(),
+        [9]
+    );
+    let mut current = finish_and_compare(measured, &after, request, &mut services);
+
+    let mut without_grid = after.clone();
+    without_grid.children.insert(0, vec![1]);
+    let prepared = prepare_layout_pass_reusing(
+        &without_grid,
+        &mut without_grid.styles_since(&after),
+        request,
+        current.take_retained_layout(),
+        Some(&[LayoutSourceChange::Subtree(0)]),
+    )
+    .unwrap();
+    let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+    assert!(measured.display_suppressed_sources().next().is_none());
 }
 
 #[test]
