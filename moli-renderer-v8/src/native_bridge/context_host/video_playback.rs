@@ -462,13 +462,7 @@ impl PageScriptHost {
         // Retained document wrappers can keep the host alive past page teardown.
         self.video_playbacks.clear();
         self.media_source_urls.clear();
-        self.media_element_events.retain(|pending| {
-            !matches!(
-                pending.payload(),
-                PendingMediaElementEventPayload::VideoUpdate(_)
-                    | PendingMediaElementEventPayload::MediaSource(_)
-            )
-        });
+        self.media_element_events.discard_video_playback_events();
     }
 
     fn remove_video_playback(&mut self, media: DomHandle) -> Option<VideoPlayback> {
