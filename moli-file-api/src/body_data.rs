@@ -1,6 +1,7 @@
 //! Byte backing shared by browser body captures and Blob consumers.
 use std::{
     fs::File,
+    future::Future,
     io::{self, Read, Seek, SeekFrom, Write},
     ops::Range,
     sync::{Arc, OnceLock},
@@ -176,20 +177,30 @@ impl BlobSource for BodyData {
 
 /// Storage-backed readers also run on Worker threads without a Tokio context.
 pub fn read_body_on_worker(work: impl FnOnce() + Send + 'static) {
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        drop(runtime.spawn_blocking(work));
-    } else {
-        static EXECUTOR: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-        let runtime = EXECUTOR.get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .max_blocking_threads(3)
-                .thread_name("moli-body-read")
-                .build()
-                .expect("create shared body reader")
-        });
-        drop(runtime.spawn_blocking(work));
-    }
+    drop(body_read_runtime().spawn_blocking(work));
+}
+
+/// Run a storage-backed body producer without occupying a disk worker while
+/// the consumer is applying backpressure.
+pub fn spawn_body_read_task(work: impl Future<Output = ()> + Send + 'static) {
+    drop(body_read_runtime().spawn(work));
+}
+
+fn body_read_runtime() -> tokio::runtime::Handle {
+    static EXECUTOR: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
+        EXECUTOR
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .max_blocking_threads(3)
+                    .thread_name("moli-body-read")
+                    .build()
+                    .expect("create shared body reader")
+            })
+            .handle()
+            .clone()
+    })
 }
 
 #[derive(Debug)]
