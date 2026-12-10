@@ -33,7 +33,7 @@ pub(crate) use computed::{
     AnimationStyleTarget, CssAnimationPosition, ScriptAnimationSample,
     stylo_pseudo_element_for_computed_style,
 };
-pub(crate) use custom_functions::CssFunctionResult;
+pub(crate) use custom_functions::{CssFunctionBody, CssFunctionGroup};
 mod document_world;
 mod drain;
 mod invalidation;

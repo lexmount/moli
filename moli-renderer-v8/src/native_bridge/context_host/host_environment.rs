@@ -1751,14 +1751,30 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn retained_css_function_results(
+    pub(crate) fn retained_css_function_body(
         &self,
         document: DomHandle,
         shadow_scopes: &[DomHandle],
         name: &style::Atom,
-    ) -> Vec<crate::style_engine::CssFunctionResult> {
+    ) -> Option<crate::style_engine::CssFunctionBody> {
         self.style_engine
-            .retained_css_function_results(document, shadow_scopes, name)
+            .retained_css_function_body(document, shadow_scopes, name)
+    }
+
+    pub(crate) fn compute_css_function_body(
+        &self,
+        handle: DomHandle,
+        caller_style: &style::properties::ComputedValues,
+        caller_property: &style::Atom,
+        body: &style::stylesheets::function_rule::FunctionDeclarations,
+    ) -> Option<Result<String, ()>> {
+        self.style_engine.compute_css_function_body(
+            self.dom_host(),
+            handle,
+            caller_style,
+            caller_property,
+            body,
+        )
     }
 
     fn style_source_document_context(&self) -> OwnedStyleSourceDocumentContext {

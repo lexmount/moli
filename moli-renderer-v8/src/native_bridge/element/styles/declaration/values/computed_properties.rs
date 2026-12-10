@@ -211,7 +211,13 @@ pub(super) fn computed_style_property_value_after_style_update(
     let value = inputs
         .map(|inputs| {
             resolve_computed_custom_function_calls(
-                runtime, handle, property, &value, inputs, context,
+                runtime,
+                handle,
+                property,
+                &value,
+                inputs,
+                context,
+                prepared_style,
             )
         })
         .unwrap_or(value);
