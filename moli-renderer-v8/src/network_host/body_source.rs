@@ -1189,6 +1189,60 @@ pub(crate) fn try_network_body_bytes_from_object<'s>(
     try_network_body_bytes_from_storage(scope, object, false)
 }
 
+pub(crate) enum ServiceWorkerNativeBody {
+    Captured(ResourceInterceptionBody),
+    Blob(BlobData),
+}
+
+/// Transfer an untouched native source. A clone's tee or an author stream
+/// must still be read through its selected branch.
+pub(crate) fn take_service_worker_native_body<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    response: v8::Local<'s, v8::Object>,
+) -> Option<ServiceWorkerNativeBody> {
+    let internal = filtered_response_internal_body_source_from_object(scope, response);
+    let source = internal.or_else(|| network_body_source_from_object(scope, response))?;
+    let body = match network_body_source_kind(scope, source).as_deref()? {
+        BODY_SOURCE_KIND_BLOB => {
+            let blob = v8::Local::<v8::Object>::try_from(network_body_source_slot_value(
+                scope,
+                source,
+                BODY_SOURCE_BLOB_SLOT,
+            )?)
+            .ok()?;
+            ServiceWorkerNativeBody::Blob(blob::blob_data_from_object(scope, blob)?)
+        }
+        BODY_SOURCE_KIND_PENDING_STREAM => {
+            let id = registry_body_source_id(scope, source)?;
+            let worker = get_worker_state(scope)?;
+            let worker = worker.borrow();
+            let pending = worker.pending_network_body_sources.get(&id)?;
+            if pending.tee.is_some() || pending.stream_offset != 0 || pending.error.is_some() {
+                return None;
+            }
+            ServiceWorkerNativeBody::Captured((*pending.capture()?).clone())
+        }
+        _ => return None,
+    };
+    let stream = if internal.is_some() {
+        filtered_response_internal_body_stream_from_object(scope, response)
+    } else {
+        body_stream_object(scope, response)
+    };
+    if let Some(stream) = stream
+        && !crate::context_bootstrap::begin_readable_stream_body_consumption(scope, stream)
+    {
+        return None;
+    }
+    set_response_slot_bool(
+        scope,
+        response,
+        super::fetch_surface::RESPONSE_BODY_USED_SLOT,
+        true,
+    );
+    Some(body)
+}
+
 pub(in crate::network_host) fn take_network_body_bytes_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,

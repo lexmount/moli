@@ -213,7 +213,6 @@ impl ScriptVm {
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)

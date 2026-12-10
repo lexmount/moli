@@ -7,16 +7,15 @@ use super::{
     events::{
         ServiceWorkerClientFocus, ServiceWorkerClientMessage, ServiceWorkerClientNavigate,
         ServiceWorkerClientsOpenWindow, ServiceWorkerCloseNotification,
-        ServiceWorkerFetchCompletion, ServiceWorkerFetchStreamChunk,
-        ServiceWorkerFetchStreamStarted, ServiceWorkerGetNotifications,
-        ServiceWorkerLifecycleCompletion, ServiceWorkerMessageCompletion,
-        ServiceWorkerNotificationCompletion, ServiceWorkerPeriodicSyncCompletion,
-        ServiceWorkerPeriodicSyncGetTags, ServiceWorkerPeriodicSyncRegistration,
-        ServiceWorkerPeriodicSyncUnregistration, ServiceWorkerPushCompletion,
-        ServiceWorkerPushGetSubscription, ServiceWorkerPushSubscribe, ServiceWorkerPushUnsubscribe,
-        ServiceWorkerRegistrationUpdate, ServiceWorkerShowNotification,
-        ServiceWorkerSyncCompletion, ServiceWorkerSyncGetTags, ServiceWorkerSyncRegistration,
-        ServiceWorkerWorkerMessage,
+        ServiceWorkerFetchCompletion, ServiceWorkerFetchStreamStarted,
+        ServiceWorkerGetNotifications, ServiceWorkerLifecycleCompletion,
+        ServiceWorkerMessageCompletion, ServiceWorkerNotificationCompletion,
+        ServiceWorkerPeriodicSyncCompletion, ServiceWorkerPeriodicSyncGetTags,
+        ServiceWorkerPeriodicSyncRegistration, ServiceWorkerPeriodicSyncUnregistration,
+        ServiceWorkerPushCompletion, ServiceWorkerPushGetSubscription, ServiceWorkerPushSubscribe,
+        ServiceWorkerPushUnsubscribe, ServiceWorkerRegistrationUpdate,
+        ServiceWorkerShowNotification, ServiceWorkerSyncCompletion, ServiceWorkerSyncGetTags,
+        ServiceWorkerSyncRegistration, ServiceWorkerWorkerMessage,
     },
     host::SharedRendererServiceWorkerHost,
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
@@ -62,9 +61,6 @@ enum ServiceWorkerRuntimeCompletionKind {
     },
     FetchStreamStarted {
         started: ServiceWorkerFetchStreamStarted,
-    },
-    FetchStreamChunk {
-        chunk: ServiceWorkerFetchStreamChunk,
     },
     MessageEventCompleted {
         completion: ServiceWorkerMessageCompletion,
@@ -259,16 +255,6 @@ impl ServiceWorkerRuntimeCompletion {
         Self {
             runtime_service,
             kind: ServiceWorkerRuntimeCompletionKind::FetchStreamStarted { started },
-        }
-    }
-
-    pub(super) fn fetch_stream_chunk(
-        runtime_service: WeakServiceWorkerRuntimeService,
-        chunk: ServiceWorkerFetchStreamChunk,
-    ) -> Self {
-        Self {
-            runtime_service,
-            kind: ServiceWorkerRuntimeCompletionKind::FetchStreamChunk { chunk },
         }
     }
 
@@ -673,9 +659,6 @@ impl ServiceWorkerRuntimeCompletion {
             ServiceWorkerRuntimeCompletionKind::FetchStreamStarted { started } => {
                 self.runtime_service.finish_fetch_stream_started(started);
             }
-            ServiceWorkerRuntimeCompletionKind::FetchStreamChunk { chunk } => {
-                self.runtime_service.finish_fetch_stream_chunk(chunk);
-            }
             ServiceWorkerRuntimeCompletionKind::MessageEventCompleted { completion } => {
                 self.runtime_service
                     .finish_message_event_completed(completion);
@@ -907,12 +890,6 @@ impl fmt::Debug for ServiceWorkerRuntimeCompletion {
                 .field("event_id", &started.event_id)
                 .field("owner", &started.owner)
                 .field("body_source_id", &started.body_source_id)
-                .finish_non_exhaustive(),
-            ServiceWorkerRuntimeCompletionKind::FetchStreamChunk { chunk } => f
-                .debug_struct("ServiceWorkerRuntimeCompletion::FetchStreamChunk")
-                .field("event_id", &chunk.event_id)
-                .field("body_source_id", &chunk.body_source_id)
-                .field("bytes_len", &chunk.bytes.len())
                 .finish_non_exhaustive(),
             ServiceWorkerRuntimeCompletionKind::MessageEventCompleted { completion } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::MessageEventCompleted")

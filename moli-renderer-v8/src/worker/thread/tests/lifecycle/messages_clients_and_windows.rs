@@ -570,7 +570,6 @@ async fn service_worker_skip_waiting_posts_runtime_request() {
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -672,7 +671,6 @@ async fn service_worker_clients_claim_waits_for_runtime_result() {
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -940,7 +938,6 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
@@ -1300,7 +1297,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushSubscribe(_)
@@ -1439,7 +1435,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushSubscribe(_)

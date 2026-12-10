@@ -354,7 +354,7 @@ async fn service_worker_fetch_respond_with_readable_stream_body_materializes() {
 }
 
 #[tokio::test]
-async fn service_worker_fetch_respond_with_readable_stream_body_posts_stream_chunks() {
+async fn service_worker_fetch_respond_with_readable_stream_body_publishes_one_handle() {
     ensure_v8();
     let mut handle = spawn_service_worker_for_test(
         r#"
@@ -414,20 +414,20 @@ async fn service_worker_fetch_respond_with_readable_stream_body_posts_stream_chu
                         .any(|(name, value)| name == "x-stream" && value == b"yes")
                 );
                 body_source_id = Some(started.body_source_id);
-            }
-            WorkerToParentMessage::ServiceWorkerFetchStreamChunk(chunk) => {
-                let id = body_source_id.expect("stream chunks must follow stream start");
-                assert_eq!(chunk.event_id, event_id);
-                assert_eq!(chunk.body_source_id, id);
-                chunks.extend(chunk.bytes);
+                let captured = timeout(TIMEOUT, started.body.capture(usize::MAX))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                chunks = captured.materialize_bytes().unwrap();
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => {
                 assert_eq!(completion.event_id, event_id);
-                let ServiceWorkerFetchResult::Response(response) = completion.result else {
+                let ServiceWorkerFetchResult::Streamed { head, body_len } = completion.result
+                else {
                     panic!("expected final service worker response");
                 };
-                assert_eq!(response.head.status, 202);
-                assert_eq!(response.body, b"ABC".to_vec());
+                assert_eq!(head.status, 202);
+                assert_eq!(body_len, chunks.len());
                 break;
             }
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
@@ -472,6 +472,7 @@ async fn service_worker_fetch_respond_with_readable_stream_body_posts_stream_chu
         }
     }
 
+    assert!(body_source_id.is_some());
     assert_eq!(chunks, b"ABC".to_vec());
     handle.terminate_and_join();
 }
@@ -516,12 +517,17 @@ async fn service_worker_fetch_respond_with_readable_stream_error_fails_open_stre
                 assert_eq!(started.event_id, event_id);
                 assert_eq!(started.response_head.status, 206);
                 body_source_id = Some(started.body_source_id);
-            }
-            WorkerToParentMessage::ServiceWorkerFetchStreamChunk(chunk) => {
-                let id = body_source_id.expect("stream chunks must follow stream start");
-                assert_eq!(chunk.event_id, event_id);
-                assert_eq!(chunk.body_source_id, id);
-                chunks.extend(chunk.bytes);
+                let (partial, at_end) = timeout(TIMEOUT, started.body.read_chunk(0, 64))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!at_end);
+                chunks = partial;
+                let error = timeout(TIMEOUT, started.body.read_chunk(chunks.len(), 64))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert!(!error.to_string().is_empty());
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
@@ -590,12 +596,17 @@ async fn service_worker_fetch_respond_with_invalid_readable_stream_chunk_fails_o
                 assert_eq!(started.event_id, event_id);
                 assert_eq!(started.response_head.status, 207);
                 body_source_id = Some(started.body_source_id);
-            }
-            WorkerToParentMessage::ServiceWorkerFetchStreamChunk(chunk) => {
-                let id = body_source_id.expect("stream chunks must follow stream start");
-                assert_eq!(chunk.event_id, event_id);
-                assert_eq!(chunk.body_source_id, id);
-                chunks.extend(chunk.bytes);
+                let (partial, at_end) = timeout(TIMEOUT, started.body.read_chunk(0, 64))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!at_end);
+                chunks = partial;
+                let error = timeout(TIMEOUT, started.body.read_chunk(chunks.len(), 64))
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert!(!error.to_string().is_empty());
             }
             WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => break completion,
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
@@ -623,6 +634,99 @@ async fn service_worker_fetch_respond_with_invalid_readable_stream_chunk_fails_o
         message.contains("ReadableStream body chunks must be Uint8Array"),
         "unexpected failure message: {message}"
     );
+    handle.terminate_and_join();
+}
+
+#[tokio::test]
+async fn service_worker_fetch_response_pipe_blocks_producer_until_consumed() {
+    ensure_v8();
+    let mut handle = spawn_service_worker_for_test(
+        r#"
+        self.addEventListener("fetch", event => {
+            let pulls = 0;
+            event.respondWith(new Response(new ReadableStream({
+                pull(controller) {
+                    console.log("body-pull:" + ++pulls);
+                    controller.enqueue(new Uint8Array(64 * 1024));
+                },
+                cancel() { console.log("body-cancelled"); }
+            }, {highWaterMark: 0})));
+        });
+        "#,
+    );
+    let event_id = ServiceWorkerEventId::from_u64_for_worker(23);
+    handle.dispatch_service_worker_fetch_event(ServiceWorkerFetchEvent {
+        event_id,
+        owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(
+            ServiceWorkerVersionId::from_u64_for_test(1),
+            crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
+        ),
+        request: service_worker_fetch_request_for_test(),
+        navigation_preload_sent: false,
+    });
+
+    let mut started = None;
+    let mut second_pull = false;
+    while started.is_none() || !second_pull {
+        match timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap() {
+            WorkerToParentMessage::ServiceWorkerFetchStreamStarted(response) => {
+                assert_eq!(response.event_id, event_id);
+                started = Some(response);
+            }
+            WorkerToParentMessage::Console(message) => match message.message.as_str() {
+                "log: body-pull:1" => {}
+                "log: body-pull:2" => second_pull = true,
+                other => panic!("unexpected pull while the receiver is unread: {other}"),
+            },
+            other => panic!("unexpected response progress: {other:?}"),
+        }
+    }
+
+    let started = started.unwrap();
+    assert_eq!(started.body.captured_len(), 0);
+    handle.cancel_service_worker_fetch_stream(event_id, started.body_source_id);
+    let mut cancelled = false;
+    let mut failed = false;
+    while !cancelled || !failed {
+        match timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap() {
+            WorkerToParentMessage::Console(message) => {
+                assert_eq!(message.message, "log: body-cancelled");
+                cancelled = true;
+            }
+            WorkerToParentMessage::ServiceWorkerFetchCompleted(completion) => {
+                assert_eq!(completion.event_id, event_id);
+                assert!(matches!(
+                    completion.result,
+                    ServiceWorkerFetchResult::Failure(_)
+                ));
+                failed = true;
+            }
+            other => panic!("unexpected cancellation progress: {other:?}"),
+        }
+    }
+    handle.terminate_and_join();
+}
+
+#[tokio::test]
+async fn service_worker_fetch_response_reads_shared_blob_parts() {
+    ensure_v8();
+    let mut handle = spawn_service_worker_for_test(
+        r#"
+        self.addEventListener("fetch", event => {
+            event.respondWith(new Response(new Blob([
+                "a".repeat(64 * 1024), "b".repeat(64 * 1024)
+            ])));
+        });
+        "#,
+    );
+    let completion = dispatch_service_worker_fetch_event_for_test(&mut handle, 24).await;
+    let ServiceWorkerFetchResult::Response(response) = completion.result else {
+        panic!("expected response from Blob backing");
+    };
+    assert_eq!(response.body.len(), 128 * 1024);
+    let (a, b) = response.body.split_at(64 * 1024);
+    assert!(a.iter().all(|byte| *byte == b'a'));
+    assert!(b.iter().all(|byte| *byte == b'b'));
     handle.terminate_and_join();
 }
 
@@ -661,8 +765,7 @@ async fn service_worker_fetch_stream_cancel_from_parent_notifies_source_and_fail
             assert_eq!(started.event_id, event_id);
             started.body_source_id
         }
-        WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
-        | WorkerToParentMessage::ServiceWorkerFetchCompleted(_) => {
+        WorkerToParentMessage::ServiceWorkerFetchCompleted(_) => {
             panic!("stream body completed before stream start was reported");
         }
         WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
@@ -704,7 +807,7 @@ async fn service_worker_fetch_stream_cancel_from_parent_notifies_source_and_fail
                     break;
                 }
             }
-            WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_) => {}
+
             WorkerToParentMessage::Error(WorkerErrorReport { ref message, .. }) => {
                 panic!(
                     "unexpected service worker error while waiting for stream cancel: {message}"

@@ -334,7 +334,7 @@ impl ServiceWorkerRuntimeService {
             resource_task_runner: dispatch.resource_task_runner,
             cancel_handle: dispatch.cancel_handle,
             navigation_preload_cancel_handle: None,
-            streaming_body_source_id: None,
+            body_transfer: None,
             direct_completion_tx: dispatch.direct_completion_tx,
         };
         self.dispatch_controlled_fetch_job(fetch_job, request)

@@ -871,7 +871,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
 
 /// Read only after the Page's networking queue has room for another chunk.
 /// The queued task holds the permit until the owner consumes or retires it.
-pub(super) async fn deliver_document_body(
+pub(crate) async fn deliver_document_body(
     completion_tx: &RendererResourceCompletionSender,
     body_source_id: NetworkBodySourceId,
     body: &crate::network::ResourceInterceptionBody,

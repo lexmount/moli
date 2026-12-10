@@ -127,7 +127,6 @@ async fn dispatch_service_worker_fetch_event_and_handled_console_for_test(
             | WorkerToParentMessage::RuntimeInspectorMessages(_)
             | WorkerToParentMessage::ServiceWorkerLifecycleCompleted(_)
             | WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_)
             | WorkerToParentMessage::ServiceWorkerMessageCompleted(_)
             | WorkerToParentMessage::ServiceWorkerNotificationCompleted(_)
             | WorkerToParentMessage::ServiceWorkerPushCompleted(_)

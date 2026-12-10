@@ -57,8 +57,7 @@ impl RendererSharedWorkerHost {
             WorkerToParentMessage::ServiceWorkerFetchCompleted(_) => {
                 trace!(url = %script_url, ?message, "dropping service worker fetch message on shared worker host");
             }
-            WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_)
-            | WorkerToParentMessage::ServiceWorkerFetchStreamChunk(_) => {
+            WorkerToParentMessage::ServiceWorkerFetchStreamStarted(_) => {
                 trace!(url = %script_url, ?message, "dropping service worker fetch stream message on shared worker host");
             }
             WorkerToParentMessage::ServiceWorkerMessageCompleted(_) => {

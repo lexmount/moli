@@ -46,7 +46,8 @@ impl ServiceWorkerRuntimeService {
                 }
                 should_update_lifecycle = true;
             }
-            let stream_cancel = job.streaming_body_source_id.and_then(|body_source_id| {
+            let stream_cancel = job.body_transfer.as_ref().and_then(|transfer| {
+                let body_source_id = transfer.source_id;
                 let version = state.versions.get(&job.version_id())?;
                 if version.run_owner() != *job.owner() {
                     return None;
@@ -188,6 +189,9 @@ impl ServiceWorkerRuntimeService {
             }
             ServiceWorkerFetchResult::Response(response) => {
                 self.complete_fetch_with_service_worker_response(job, response);
+            }
+            ServiceWorkerFetchResult::Streamed { head, .. } => {
+                self.complete_fetch_with_streamed_response(job, head);
             }
             ServiceWorkerFetchResult::Failure(message) => {
                 self.complete_fetch_with_failure(job, message);
@@ -400,19 +404,10 @@ pub(super) fn service_worker_fetch_diagnostic_from_job_result(
             crate::runtime::RendererServiceWorkerFetchDiagnosticResult::Fallback
         }
         ServiceWorkerFetchResult::Response(response) => {
-            crate::runtime::RendererServiceWorkerFetchDiagnosticResult::Response {
-                final_url: response
-                    .head
-                    .metadata
-                    .final_url()
-                    .unwrap_or(&job.request.url)
-                    .as_str()
-                    .to_owned(),
-                status: response.head.status,
-                status_text: response.head.status_text.clone(),
-                response_headers: response.head.headers.clone(),
-                body_len: response.body.len(),
-            }
+            service_worker_response_diagnostic(job, &response.head, response.body.len())
+        }
+        ServiceWorkerFetchResult::Streamed { head, body_len } => {
+            service_worker_response_diagnostic(job, head, *body_len)
         }
         ServiceWorkerFetchResult::Failure(message) => {
             crate::runtime::RendererServiceWorkerFetchDiagnosticResult::Failure {
@@ -492,5 +487,24 @@ impl ServiceWorkerRuntimeService {
         if let Some(idle_timeout) = idle_timeout {
             self.schedule_idle_timeout(idle_timeout);
         }
+    }
+}
+
+fn service_worker_response_diagnostic(
+    job: &ServiceWorkerFetchJob,
+    head: &moli_fetch_types::FetchResponseHead,
+    body_len: usize,
+) -> crate::runtime::RendererServiceWorkerFetchDiagnosticResult {
+    crate::runtime::RendererServiceWorkerFetchDiagnosticResult::Response {
+        final_url: head
+            .metadata
+            .final_url()
+            .unwrap_or(&job.request.url)
+            .as_str()
+            .to_owned(),
+        status: head.status,
+        status_text: head.status_text.clone(),
+        response_headers: head.headers.clone(),
+        body_len,
     }
 }

@@ -180,7 +180,11 @@ impl ControlledFetchStream {
             .take()
             .expect("streamed response must have headers");
         let handle = response.handle;
-        let body = response.body.finish_capture(self.delivered);
+        let body = if result.is_ok() {
+            response.body.captured_response_body(self.delivered)
+        } else {
+            response.body.finish_capture(self.delivered)
+        };
         let terminal = match &result {
             Ok(()) => SubresourceBodyFinished::ready_after_streaming(handle, body.clone()),
             Err(error) => SubresourceBodyFinished::failed_with_partial_body(

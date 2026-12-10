@@ -49,10 +49,10 @@ use super::events::{
     ServiceWorkerClientsOpenWindowError, ServiceWorkerClientsOpenWindowResult,
     ServiceWorkerCloseNotification, ServiceWorkerDirectFetchResult, ServiceWorkerFetchCompletion,
     ServiceWorkerFetchDispatch, ServiceWorkerFetchEvent, ServiceWorkerFetchResponse,
-    ServiceWorkerFetchResult, ServiceWorkerFetchStreamChunk, ServiceWorkerFetchStreamStarted,
-    ServiceWorkerGetNotifications, ServiceWorkerGetNotificationsResult,
-    ServiceWorkerLifecycleCompletion, ServiceWorkerLifecycleEvent, ServiceWorkerLifecycleEventKind,
-    ServiceWorkerMessageCompletion, ServiceWorkerMessageEvent, ServiceWorkerNotificationAction,
+    ServiceWorkerFetchResult, ServiceWorkerFetchStreamStarted, ServiceWorkerGetNotifications,
+    ServiceWorkerGetNotificationsResult, ServiceWorkerLifecycleCompletion,
+    ServiceWorkerLifecycleEvent, ServiceWorkerLifecycleEventKind, ServiceWorkerMessageCompletion,
+    ServiceWorkerMessageEvent, ServiceWorkerNotificationAction,
     ServiceWorkerNotificationCompletion, ServiceWorkerNotificationEvent,
     ServiceWorkerNotificationEventKind, ServiceWorkerNotificationMetadata,
     ServiceWorkerNotificationSnapshot, ServiceWorkerPeriodicSyncCompletion,
@@ -959,7 +959,7 @@ mod tests {
             resource_task_runner: test_resource_task_runner(),
             cancel_handle,
             navigation_preload_cancel_handle: None,
-            streaming_body_source_id: None,
+            body_transfer: None,
             direct_completion_tx: None,
         }
     }

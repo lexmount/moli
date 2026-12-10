@@ -84,12 +84,25 @@ pub(in crate::worker) struct PendingServiceWorkerFetchEvent {
     pub(in crate::worker) request_destination: ServiceWorkerRequestDestination,
     pub(in crate::worker) pending_respond_with_response:
         Option<crate::network_host::MaterializedResponseHead>,
-    pub(in crate::worker) pending_respond_with_stream_body_source_id: Option<NetworkBodySourceId>,
-    pub(in crate::worker) pending_respond_with_stream_cancel_handle: Option<v8::Global<v8::Object>>,
+    pub(in crate::worker) pending_respond_with_stream: Option<ServiceWorkerResponseStream>,
     pub(in crate::worker) respond_with_called: bool,
     pub(in crate::worker) pending_respond_with: bool,
     pub(in crate::worker) pending_wait_until_count: usize,
     pub(in crate::worker) dispatch_finished: bool,
+}
+
+pub(in crate::worker) struct ServiceWorkerResponseStream {
+    pub(in crate::worker) body_source_id: NetworkBodySourceId,
+    pub(in crate::worker) reader: Option<v8::Global<v8::Object>>,
+    pub(in crate::worker) pipe: Option<ServiceWorkerResponsePipe>,
+}
+
+pub(in crate::worker) struct ServiceWorkerResponsePipe {
+    pub(in crate::worker) chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+    pub(in crate::worker) completion: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
+    pub(in crate::worker) cancel: moli_fetch::FetchCancelHandle,
+    pub(in crate::worker) pending_write: Option<v8::Global<v8::PromiseResolver>>,
+    pub(in crate::worker) written: usize,
 }
 
 impl PendingServiceWorkerFetchEvent {
@@ -108,8 +121,7 @@ impl PendingServiceWorkerFetchEvent {
             request_mode,
             request_destination,
             pending_respond_with_response: None,
-            pending_respond_with_stream_body_source_id: None,
-            pending_respond_with_stream_cancel_handle: None,
+            pending_respond_with_stream: None,
             respond_with_called: false,
             pending_respond_with: false,
             pending_wait_until_count: 0,
