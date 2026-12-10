@@ -758,6 +758,52 @@ fn offline_audio_compressor_negotiates_input_separately_from_its_stereo_output()
 }
 
 #[test]
+fn offline_audio_params_render_linear_ramps_at_each_automation_rate() {
+    let mut vm = new_storage_test_vm("https://offline-audio-ramp.test/");
+    vm.exec(
+        r#"
+(async () => {
+  const rate = 8192, length = 270, end = 150.25;
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  async function render(automationRate, schedule) {
+    const context = new OfflineAudioContext(1, length, rate);
+    const oscillator = context.createOscillator();
+    oscillator.frequency.automationRate = automationRate;
+    schedule(oscillator.frequency);
+    oscillator.connect(context.destination);
+    oscillator.start();
+    return (await context.startRendering()).getChannelData(0);
+  }
+  for (const automationRate of ['a-rate', 'k-rate']) {
+    const ramp = await render(automationRate, frequency => {
+      frequency.setValueAtTime(128, 0);
+      assert(frequency.linearRampToValueAtTime(512, end / rate) === frequency, 'chainable return');
+      frequency.setValueAtTime(256, 200 / rate);
+    });
+    const steps = await render(automationRate, frequency => {
+      for (let frame = 0; frame < length; frame++) {
+        const value = frame >= 200 ? 256 : 128 + (512 - 128) * Math.min(frame / end, 1);
+        frequency.setValueAtTime(value, frame / rate);
+      }
+    });
+    assert(ramp.every((value, frame) => Math.abs(value - steps[frame]) < 1e-6), automationRate);
+  }
+  const context = new OfflineAudioContext(1, length, rate);
+  const frequency = context.createOscillator().frequency;
+  let error;
+  try { frequency.linearRampToValueAtTime(2, -1); } catch (caught) { error = caught; }
+  assert(error instanceof RangeError, 'negative end time');
+  return 'passed';
+})().then(value => globalThis.linearRampResult = value,
+           error => globalThis.linearRampResult = String(error));
+"#,
+        None,
+    )
+    .expect("schedule offline linear ramps");
+    assert_eq!(vm.eval("linearRampResult").unwrap(), "passed");
+}
+
+#[test]
 fn offline_analyser_starts_silent_and_retains_the_rendered_input_snapshot() {
     let mut vm = new_storage_test_vm("https://audio-analyser-silence.test/");
     vm.exec(r#"
