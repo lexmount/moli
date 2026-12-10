@@ -363,6 +363,62 @@ fn css_color_conversions_retain_low_chroma_precision() {
 }
 
 #[test]
+fn css_color_calculations_preserve_extended_lab_lightness() {
+    let mut vm = new_parsed_test_vm(
+        "https://extended-lab-lightness.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const colors = source => {
+    target.style.color = '';
+    target.style.color = source;
+    return [computed.color, String(computedMap.get('color'))];
+  };
+  for (const [source, space, expected] of [
+    ['color-mix(in lch, oklch(0 0.2 0))', 'lch', [-0.00996014, 2.6503948, 1.20369565]],
+    ['color-mix(in oklch, lch(0 20 180), oklch(0.11 0.33 0.44))', 'oklch', [0.02666949, 0.29706278, 87.85566456]],
+    ['color-mix(in oklch, lch(0 20 180))', 'oklch', [-0.05666101, 0.26412556, 175.27132911]],
+    ['color-mix(in lab, color(xyz-d65 1 1 1))', 'lab', [100.115438, 9.064489, 5.801761]],
+    ['color-mix(in lab, color(xyz-d65 1 1 1), black)', 'lab', [50.057719, 4.532245, 2.900881]],
+    ['color-mix(in oklab, color(srgb-linear 8 8 8))', 'oklab', [2, 0, 0]],
+    ['lab(from color(xyz-d65 1 1 1) calc(l * 0.5) a b)', 'lab', [50.057719, 9.064489, 5.801761]],
+  ]) {
+    for (const actual of colors(source)) {
+      const channels = actual.slice(space.length + 1, -1).split(' ').map(Number);
+      if (!actual.startsWith(space + '(') || !actual.endsWith(')') ||
+          channels.length !== expected.length ||
+          !channels.every((channel, i) => Math.abs(channel - expected[i]) < 0.001)) {
+        throw new Error(source + ': unexpected computed color ' + actual);
+      }
+    }
+  }
+  for (const [source, expected] of [
+    ['lab(120 1 2)', 'lab(100 1 2)'],
+    ['lch(-10 -2 3)', 'lch(0 0 3)'],
+    ['lch(none -2 180 / none)', 'lch(none 0 180 / none)'],
+    ['oklab(-0.2 0.1 0.2)', 'oklab(0 0.1 0.2)'],
+    ['oklch(1.3 -0.15 270)', 'oklch(1 0 270)'],
+    ['lab(from lab(55 2 3) 120 a b)', 'lab(100 2 3)'],
+  ]) {
+    for (const actual of colors(source)) {
+      if (actual !== expected) throw new Error(source + ': unexpected computed color ' + actual);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_color_conversion_uses_rec2020_display_gamma() {
     let mut vm = new_parsed_test_vm(
         "https://rec2020-color-conversion.test/",
