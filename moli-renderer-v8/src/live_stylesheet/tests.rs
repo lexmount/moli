@@ -1382,8 +1382,8 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
         first
             .native_rule_at_path(&[1])
             .unwrap()
-            .grouping_prelude(&first.stylesheet.shared_lock)
-            .map(|(_, prelude)| prelude)
+            .condition_rule_read(&first.stylesheet.shared_lock)
+            .map(|view| view.condition_text)
             .as_deref(),
         Some("print and (min-width: 10px)")
     );
@@ -1633,6 +1633,18 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
     assert!(rule_text.contains("layer(theme)"));
     assert!(rule_text.contains("supports(display: grid)"));
     assert!(rule_text.contains("print and (width)"));
+
+    root.delete_rule(0).unwrap();
+    let detached = registry
+        .retained_rule_wrapper_for_detach(lease_id)
+        .unwrap()
+        .for_detached_subtree();
+    detached.replace_media_text("speech").unwrap();
+    assert!(detached.css_text().ends_with(" speech;"));
+    assert_eq!(
+        original_import_rule.css_text(&root.stylesheet.shared_lock),
+        rule_text
+    );
 }
 
 fn stylesheet_with_rule_count(
@@ -1731,4 +1743,70 @@ fn rule_wrapper_path_scaling_evidence() {
             }
         }
     }
+}
+
+#[test]
+fn isolated_rule_lease_leaves_other_stylesheet_owners_and_the_removal_record_intact() {
+    let registry = LiveStylesheetRegistry::default();
+    let lock = SharedRwLock::new();
+    let url = url::Url::parse("https://example.test/inline.css").unwrap();
+    let text = ".shared { color: red; }";
+    let first = registry.create_inline_with_shared_initial_contents(
+        text,
+        url.clone(),
+        QuirksMode::NoQuirks,
+        lock.clone(),
+    );
+    let other =
+        registry.create_inline_with_shared_initial_contents(text, url, QuirksMode::NoQuirks, lock);
+    let old_rule = other.native_rule_at_path(&[0]).unwrap();
+    assert!(old_rule.ptr_eq(&first.native_rule_at_path(&[0]).unwrap()));
+    let (id, lease) = registry.bind_rule_wrapper(None, &first, vec![0]).unwrap();
+    let lease = lease.unwrap();
+
+    first.delete_rule(0).unwrap();
+    let isolated = registry
+        .rule_wrapper_binding(id)
+        .unwrap()
+        .for_detached_subtree();
+    assert!(!isolated.native_rule().ptr_eq(&old_rule));
+    let declarations =
+        isolated.detached_parser_context(CssRuleType::Style, &Default::default(), |context| {
+            rule_operations::parse_rule_declarations(context, "color: blue")
+        });
+    isolated
+        .native_rule()
+        .replace_declarations(isolated.shared_lock(), declarations)
+        .unwrap();
+    let (rebound_id, new_lease) = registry.retain_rule_wrapper(Some(id), isolated).unwrap();
+    assert_eq!(rebound_id, id);
+    assert!(new_lease.is_none());
+    assert_eq!(
+        registry.rule_wrapper_binding(id).unwrap().css_text(),
+        ".shared { color: blue; }"
+    );
+    assert_eq!(
+        other
+            .native_rule_at_path(&[0])
+            .unwrap()
+            .css_text(&other.stylesheet.shared_lock),
+        text
+    );
+    assert_eq!(first.top_level_rule_count(), 0);
+    let journal = first.cascade_mutation_journal();
+    let journal = journal.lock();
+    let LiveStylesheetCascadeMutation::Rules(changes) = journal.back().unwrap().mutation() else {
+        panic!("expected a rule removal");
+    };
+    assert_eq!(changes[0].change_kind(), RuleChangeKind::Removal);
+    assert_eq!(
+        changes[0]
+            .rule()
+            .to_css_string(&first.stylesheet.shared_lock.read()),
+        text
+    );
+
+    drop(journal);
+    drop(lease);
+    assert!(registry.rule_wrapper_binding(id).is_none());
 }

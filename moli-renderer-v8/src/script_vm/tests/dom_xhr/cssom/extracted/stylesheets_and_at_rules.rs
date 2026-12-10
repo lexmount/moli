@@ -1738,8 +1738,7 @@ fn css_import_rule_media_mutation_retains_loaded_child_stylesheet() {
   const child = rule.styleSheet;
   const childRule = child.cssRules[0];
   media.mediaText = 'print';
-
-  return [
+  const attached = [
     style.sheet.cssRules[0] === rule,
     rule.media === media,
     rule.styleSheet === child,
@@ -1747,6 +1746,16 @@ fn css_import_rule_media_mutation_retains_loaded_child_stylesheet() {
     media.mediaText,
     child.media.mediaText,
     childRule.cssText,
+  ];
+  style.sheet.deleteRule(0);
+  media.mediaText = 'speech';
+  return [...attached,
+    rule.parentStyleSheet === null,
+    rule.styleSheet === child,
+    child.cssRules[0] === childRule,
+    rule.media === media,
+    media.mediaText,
+    rule.cssText.endsWith(' speech;')
   ].join('|');
 })()
 "#,
@@ -1755,7 +1764,7 @@ fn css_import_rule_media_mutation_retains_loaded_child_stylesheet() {
 
     assert_eq!(
         result,
-        "true|true|true|true|print||.child { color: green; }"
+        "true|true|true|true|print||.child { color: green; }|true|true|true|true|speech|true"
     );
 }
 #[test]
@@ -2678,7 +2687,7 @@ fn detached_css_page_selector_mutation_preserves_unmaterialized_margin_rules() {
 })()
 "#,
         )
-        .expect("detached CSSPageRule selector mutation should preserve margin snapshots");
+        .expect("detached CSSPageRule selector mutation should preserve margin rules");
 
     assert_eq!(
         result,

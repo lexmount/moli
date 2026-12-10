@@ -634,6 +634,7 @@ impl LiveStylesheetRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn bind_rule_wrapper(
         &self,
         existing_id: Option<StylesheetRuleWrapperLeaseId>,
@@ -643,14 +644,38 @@ impl LiveStylesheetRegistry {
         StylesheetRuleWrapperLeaseId,
         Option<StylesheetRuleWrapperLease>,
     )> {
-        let rule = stylesheet.native_rule_at_path(&path)?;
-        let binding = StylesheetRuleWrapperBinding {
-            stylesheet_id: Some(stylesheet.id()),
-            path,
-            rule,
-            shared_lock: stylesheet.stylesheet.shared_lock.clone(),
-        };
+        self.retain_rule_wrapper(existing_id, stylesheet.rule_binding_at_path(path)?)
+    }
 
+    pub(crate) fn retain_rule_wrapper(
+        &self,
+        existing_id: Option<StylesheetRuleWrapperLeaseId>,
+        binding: StylesheetRuleWrapperBinding,
+    ) -> Option<(
+        StylesheetRuleWrapperLeaseId,
+        Option<StylesheetRuleWrapperLease>,
+    )> {
+        let owner = match binding.stylesheet_id {
+            Some(id) => Some(self.get(id)?),
+            None if binding.is_isolated() => None,
+            None => return None,
+        };
+        let (id, lease, created) = self.register_rule_wrapper(existing_id, binding);
+        if let Some(owner) = owner {
+            owner.track_rule_wrapper_lease(id, &lease);
+        }
+        Some((id, created.then_some(lease)))
+    }
+
+    fn register_rule_wrapper(
+        &self,
+        existing_id: Option<StylesheetRuleWrapperLeaseId>,
+        binding: StylesheetRuleWrapperBinding,
+    ) -> (
+        StylesheetRuleWrapperLeaseId,
+        StylesheetRuleWrapperLease,
+        bool,
+    ) {
         if let Some(id) = existing_id {
             let lease = self
                 .rule_wrapper_leases
@@ -659,12 +684,10 @@ impl LiveStylesheetRegistry {
                 .and_then(RcWeak::upgrade);
             if let Some(lease) = lease {
                 *lease.borrow_mut() = Some(binding);
-                stylesheet.track_rule_wrapper_lease(id, &lease);
-                return Some((id, None));
+                return (id, lease, false);
             }
             self.rule_wrapper_leases.borrow_mut().remove(&id);
         }
-
         if self.next_rule_wrapper_lease_id.get().is_multiple_of(256) {
             self.rule_wrapper_leases
                 .borrow_mut()
@@ -675,8 +698,7 @@ impl LiveStylesheetRegistry {
         self.rule_wrapper_leases
             .borrow_mut()
             .insert(id, Rc::downgrade(&lease));
-        stylesheet.track_rule_wrapper_lease(id, &lease);
-        Some((id, Some(lease)))
+        (id, lease, true)
     }
 
     #[cfg(test)]
@@ -696,6 +718,7 @@ impl LiveStylesheetRegistry {
         lease.borrow().as_ref().cloned()
     }
 
+    #[cfg(test)]
     pub(crate) fn release_rule_wrapper(&self, id: StylesheetRuleWrapperLeaseId) -> bool {
         let lease = self
             .rule_wrapper_leases
@@ -705,6 +728,7 @@ impl LiveStylesheetRegistry {
         lease.is_some_and(|lease| lease.borrow_mut().take().is_some())
     }
 
+    #[cfg(test)]
     pub(crate) fn retained_rule_wrapper_for_detach(
         &self,
         id: StylesheetRuleWrapperLeaseId,

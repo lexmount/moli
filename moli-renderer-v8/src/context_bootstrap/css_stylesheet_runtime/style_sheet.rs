@@ -625,21 +625,6 @@ pub(crate) fn css_style_sheet_insert_rule_callback<'s>(
     }
 }
 
-pub(crate) fn css_rule_list_item_path_in_parent_style_sheet<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-    parent_rule: Option<v8::Local<'s, v8::Object>>,
-    index: usize,
-) -> Option<Vec<usize>> {
-    let parent_style_sheet = parent_style_sheet?;
-    if let Some(parent_rule) = parent_rule {
-        let mut path = css_rule_path_in_parent_style_sheet(scope, parent_rule, parent_style_sheet)?;
-        path.push(index);
-        return Some(path);
-    }
-    Some(vec![index])
-}
-
 pub(crate) fn css_style_sheet_delete_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -705,19 +690,6 @@ pub(crate) fn css_style_sheet_remove_rule_callback<'s>(
     }
     sync_css_style_sheet_change(scope, this);
     rv.set_undefined();
-}
-
-pub(crate) fn parent_style_sheet_current_rule_texts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-) -> Vec<String> {
-    // Local detached-state refresh happens after wrapper slots were just updated;
-    // do not consult a still-valid live stylesheet here.
-    parent_style_sheet
-        .and_then(|sheet| get_private_value(scope, sheet, CSS_STYLE_SHEET_RULES_SLOT))
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|rules| css_rule_list_current_css_texts(scope, rules))
-        .unwrap_or_default()
 }
 
 pub(crate) fn css_rule_path_in_parent_style_sheet<'s>(

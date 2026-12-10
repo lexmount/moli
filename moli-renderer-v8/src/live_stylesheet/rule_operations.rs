@@ -9,62 +9,6 @@ use super::*;
 use style::{counter_style::CounterStyleRule, stylesheets::PageSelectors};
 
 impl NativeStylesheetRule {
-    pub(super) fn wrapper_seed(&self, lock: &SharedRwLock) -> LiveStylesheetRuleWrapperSeed {
-        let guard = lock.read();
-        match self {
-            NativeStylesheetRule::Css(CssRule::Style(rule)) => {
-                let rule = rule.read_with(&guard);
-                LiveStylesheetRuleWrapperSeed::Style {
-                    selector_text: cssparser::ToCss::to_css_string(&rule.selectors),
-                }
-            }
-            NativeStylesheetRule::Keyframe(rule) => {
-                let rule = rule.read_with(&guard);
-                LiveStylesheetRuleWrapperSeed::Keyframe {
-                    key_text: rule.selector.to_css_string(),
-                }
-            }
-            NativeStylesheetRule::Css(CssRule::NestedDeclarations(_)) => {
-                LiveStylesheetRuleWrapperSeed::NestedDeclarations
-            }
-            NativeStylesheetRule::Css(CssRule::Media(rule)) => {
-                LiveStylesheetRuleWrapperSeed::Media {
-                    media_text: rule.media_queries.read_with(&guard).to_css_string(),
-                }
-            }
-            NativeStylesheetRule::Css(CssRule::Page(rule)) => LiveStylesheetRuleWrapperSeed::Page {
-                declaration_text: serialize_declaration_block(
-                    &rule.read_with(&guard).block,
-                    &guard,
-                ),
-            },
-            NativeStylesheetRule::Css(
-                rule @ (CssRule::FontFace(_)
-                | CssRule::FontFeatureValues(_)
-                | CssRule::Margin(_)
-                | CssRule::Property(_)),
-            ) => LiveStylesheetRuleWrapperSeed::TypedAtRule(rule.rule_type()),
-            NativeStylesheetRule::Css(
-                rule @ (CssRule::Namespace(_)
-                | CssRule::Import(_)
-                | CssRule::CustomMedia(_)
-                | CssRule::Container(_)
-                | CssRule::FontPaletteValues(_)
-                | CssRule::CounterStyle(_)
-                | CssRule::Keyframes(_)
-                | CssRule::Supports(_)
-                | CssRule::Document(_)
-                | CssRule::LayerBlock(_)
-                | CssRule::LayerStatement(_)
-                | CssRule::Scope(_)
-                | CssRule::StartingStyle(_)
-                | CssRule::AppearanceBase(_)
-                | CssRule::PositionTry(_)
-                | CssRule::ViewTransition(_)),
-            ) => LiveStylesheetRuleWrapperSeed::GenericAtRule(rule.rule_type()),
-        }
-    }
-
     fn nested_rules(
         &self,
         guard: &SharedRwLockReadGuard<'_>,
@@ -131,7 +75,7 @@ impl NativeStylesheetRule {
             .rposition(|rule| rule.read_with(&guard).selector == selector)
     }
 
-    pub(super) fn parse_nested_rule(
+    pub(crate) fn parse_nested_rule(
         &self,
         lock: &SharedRwLock,
         contents: &StylesheetContents,
@@ -162,7 +106,7 @@ impl NativeStylesheetRule {
             .map_err(Into::into)
     }
 
-    pub(super) fn insert_child(
+    pub(crate) fn insert_child(
         &self,
         lock: &SharedRwLock,
         index: usize,
@@ -193,7 +137,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn remove_child(
+    pub(crate) fn remove_child(
         &self,
         lock: &SharedRwLock,
         index: usize,
@@ -217,7 +161,7 @@ impl NativeStylesheetRule {
             .map_err(Into::into)
     }
 
-    pub(super) fn replace_child(
+    pub(crate) fn replace_child(
         &self,
         lock: &SharedRwLock,
         index: usize,
@@ -246,7 +190,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn replace_declarations(
+    pub(crate) fn replace_declarations(
         &self,
         lock: &SharedRwLock,
         declarations: PropertyDeclarationBlock,
@@ -262,7 +206,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn replace_font_face_descriptors(
+    pub(crate) fn replace_font_face_descriptors(
         &self,
         lock: &SharedRwLock,
         parsed: FontFaceRule,
@@ -277,7 +221,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn replace_style_selectors(
+    pub(crate) fn replace_style_selectors(
         &self,
         lock: &SharedRwLock,
         selectors: SelectorList<SelectorImpl>,
@@ -289,7 +233,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn replace_page_selectors(
+    pub(crate) fn replace_page_selectors(
         &self,
         lock: &SharedRwLock,
         selectors: PageSelectors,
@@ -301,7 +245,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn replace_keyframe_selectors(
+    pub(crate) fn replace_keyframe_selectors(
         &self,
         lock: &SharedRwLock,
         selectors: KeyframeSelectors,
@@ -313,7 +257,7 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn replace_keyframes_name(
+    pub(crate) fn replace_keyframes_name(
         &self,
         lock: &SharedRwLock,
         name: &str,
@@ -345,7 +289,7 @@ impl NativeStylesheetRule {
         }
     }
 
-    pub(super) fn replace_media(
+    pub(crate) fn replace_media(
         &self,
         lock: &SharedRwLock,
         media: MediaList,
@@ -357,14 +301,14 @@ impl NativeStylesheetRule {
         Ok(())
     }
 
-    pub(super) fn counter_style(&self, lock: &SharedRwLock) -> Option<CounterStyleRule> {
+    pub(crate) fn counter_style(&self, lock: &SharedRwLock) -> Option<CounterStyleRule> {
         let Self::Css(CssRule::CounterStyle(rule)) = self else {
             return None;
         };
         Some(rule.read_with(&lock.read()).clone())
     }
 
-    pub(super) fn replace_counter_style(
+    pub(crate) fn replace_counter_style(
         &self,
         lock: &SharedRwLock,
         updated: CounterStyleRule,
@@ -383,13 +327,33 @@ pub(super) fn with_rule_parser_context<R>(
     parse_relative_rule_type: Option<CssRuleType>,
     f: impl FnOnce(&mut ParserContext<'_>) -> R,
 ) -> R {
-    let mut context = ParserContext::new(
+    with_native_parser_context(
         contents.origin,
         &contents.url_data,
+        contents.quirks_mode,
+        &contents.namespaces,
+        rule_type,
+        parse_relative_rule_type,
+        f,
+    )
+}
+
+pub(super) fn with_native_parser_context<R>(
+    origin: Origin,
+    url: &UrlExtraData,
+    quirks_mode: QuirksMode,
+    namespaces: &style::stylesheets::Namespaces,
+    rule_type: CssRuleType,
+    parse_relative_rule_type: Option<CssRuleType>,
+    f: impl FnOnce(&mut ParserContext<'_>) -> R,
+) -> R {
+    let mut context = ParserContext::new(
+        origin,
+        url,
         Some(rule_type),
         ParsingMode::DEFAULT,
-        contents.quirks_mode,
-        Cow::Borrowed(&contents.namespaces),
+        quirks_mode,
+        Cow::Borrowed(namespaces),
         None,
         None,
         AttrTaint::default(),
@@ -399,7 +363,7 @@ pub(super) fn with_rule_parser_context<R>(
     f(&mut context)
 }
 
-pub(super) fn parse_rule_declarations(
+pub(crate) fn parse_rule_declarations(
     context: &ParserContext<'_>,
     text: &str,
 ) -> PropertyDeclarationBlock {
@@ -407,7 +371,7 @@ pub(super) fn parse_rule_declarations(
     parse_property_declaration_list(context, &mut input, &[])
 }
 
-pub(super) fn parse_rule_selectors(
+pub(crate) fn parse_rule_selectors(
     context: &ParserContext<'_>,
     text: &str,
 ) -> Result<SelectorList<SelectorImpl>, CssRuleInsertError> {
@@ -428,7 +392,7 @@ pub(super) fn parse_rule_selectors(
         .map_err(|_| CssRuleInsertError::Syntax)
 }
 
-pub(super) fn parse_margin_declarations(
+pub(crate) fn parse_margin_declarations(
     lock: &SharedRwLock,
     contents: &StylesheetContents,
     rule_name: &str,
@@ -455,7 +419,7 @@ pub(super) fn parse_margin_declarations(
     Ok(rule.block.read_with(&guard).clone())
 }
 
-pub(super) enum FontFeatureValuesEntryEdit {
+pub(crate) enum FontFeatureValuesEntryEdit {
     Annotation(style::Atom, SingleValue),
     Ornaments(style::Atom, SingleValue),
     Stylistic(style::Atom, SingleValue),
@@ -465,7 +429,7 @@ pub(super) enum FontFeatureValuesEntryEdit {
 }
 
 impl FontFeatureValuesEntryEdit {
-    pub(super) fn parse(
+    pub(crate) fn parse(
         group: FontFeatureValuesMapGroup,
         name: &str,
         values: &[u32],
@@ -488,7 +452,7 @@ impl FontFeatureValuesEntryEdit {
         })
     }
 
-    pub(super) fn apply(self, rule: &mut FontFeatureValuesRule) {
+    pub(crate) fn apply(self, rule: &mut FontFeatureValuesRule) {
         match self {
             Self::Annotation(name, value) => {
                 update_font_feature_values_entry(&mut rule.annotation, name, value)
@@ -513,7 +477,7 @@ impl FontFeatureValuesEntryEdit {
 }
 
 impl FontFeatureValuesMapGroup {
-    pub(super) fn delete_entry(self, rule: &mut FontFeatureValuesRule, name: &style::Atom) -> bool {
+    pub(crate) fn delete_entry(self, rule: &mut FontFeatureValuesRule, name: &style::Atom) -> bool {
         match self {
             Self::Annotation => delete_font_feature_values_entry(&mut rule.annotation, name),
             Self::Ornaments => delete_font_feature_values_entry(&mut rule.ornaments, name),
@@ -526,7 +490,7 @@ impl FontFeatureValuesMapGroup {
         }
     }
 
-    pub(super) fn is_empty(self, rule: &FontFeatureValuesRule) -> bool {
+    pub(crate) fn is_empty(self, rule: &FontFeatureValuesRule) -> bool {
         match self {
             Self::Annotation => rule.annotation.is_empty(),
             Self::Ornaments => rule.ornaments.is_empty(),
@@ -537,7 +501,7 @@ impl FontFeatureValuesMapGroup {
         }
     }
 
-    pub(super) fn clear_entries(self, rule: &mut FontFeatureValuesRule) {
+    pub(crate) fn clear_entries(self, rule: &mut FontFeatureValuesRule) {
         match self {
             Self::Annotation => rule.annotation.clear(),
             Self::Ornaments => rule.ornaments.clear(),

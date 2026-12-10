@@ -258,41 +258,24 @@ impl PageScriptHost {
         self.live_stylesheets.replace_wrapper_lease(id, stylesheet)
     }
 
-    pub(crate) fn bind_live_stylesheet_rule_wrapper(
+    pub(crate) fn retain_native_css_rule_wrapper(
         &self,
         existing_id: Option<crate::live_stylesheet::StylesheetRuleWrapperLeaseId>,
-        stylesheet: &crate::live_stylesheet::LiveStylesheetRef,
-        path: Vec<usize>,
+        binding: crate::live_stylesheet::StylesheetRuleWrapperBinding,
     ) -> Option<(
         crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
         Option<crate::live_stylesheet::StylesheetRuleWrapperLease>,
     )> {
         self.live_stylesheets
-            .bind_rule_wrapper(existing_id, stylesheet, path)
+            .retain_rule_wrapper(existing_id, binding)
     }
 
-    pub(crate) fn release_live_stylesheet_rule_wrapper(
+    pub(crate) fn with_native_css_rule_wrapper<R>(
         &self,
         id: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
-    ) -> bool {
-        self.live_stylesheets.release_rule_wrapper(id)
-    }
-
-    pub(crate) fn retained_live_stylesheet_rule_wrapper_for_detach(
-        &self,
-        id: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
-    ) -> Option<crate::live_stylesheet::StylesheetRuleWrapperBinding> {
-        self.live_stylesheets.retained_rule_wrapper_for_detach(id)
-    }
-
-    pub(crate) fn with_attached_live_stylesheet_rule_wrapper<R>(
-        &self,
-        id: crate::live_stylesheet::StylesheetRuleWrapperLeaseId,
-        expected_stylesheet_id: crate::live_stylesheet::StylesheetId,
         read: impl FnOnce(&crate::live_stylesheet::StylesheetRuleWrapperBinding) -> R,
     ) -> Option<R> {
-        self.live_stylesheets
-            .with_attached_rule_wrapper(id, expected_stylesheet_id, read)
+        self.live_stylesheets.with_rule_wrapper(id, read)
     }
 
     pub(crate) fn attached_live_stylesheet_rule_wrapper_path(

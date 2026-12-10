@@ -1,5 +1,10 @@
 pub(crate) use self::apply_live_stylesheet_css_rule_replacement_mutation as apply_live_stylesheet_style_rule_replacement_mutation;
 use super::*;
+use crate::live_stylesheet::{NativeStylesheetRule, StylesheetRuleWrapperBinding, rule_operations};
+use style::{
+    parser::NestingContext,
+    stylesheets::{CssRule, CssRuleTypes},
+};
 
 pub(crate) fn apply_stylo_top_level_insert_rule_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -39,166 +44,60 @@ pub(crate) fn throw_insert_rule_error(scope: &mut v8::PinScope<'_, '_>, error: C
     }
 }
 
-pub(crate) fn build_css_rule_object_from_live_stylesheet_typed_rule_path<'s>(
+pub(crate) fn build_css_rule_object_from_native_binding<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    rule_type: CssRuleType,
+    binding: &crate::live_stylesheet::StylesheetRuleWrapperBinding,
     parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
     parent_rule: Option<v8::Local<'s, v8::Object>>,
-    rule_path: Option<&[usize]>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let parent_style_sheet = parent_style_sheet?;
-    let rule_path = rule_path?;
-    match rule_type {
-        CssRuleType::FontFace => css_style_sheet_live_typed_rule_read(
-            scope,
+    let rule_type = binding.rule_type();
+    let rule = match rule_type {
+        CssRuleType::Style => CssStyleRuleDeclaration {
             parent_style_sheet,
-            rule_path,
-            native_stylesheet_font_face_rule_read_with_stylo,
-        )
-        .map(|view| {
-            build_css_font_face_rule_object_from_stylo_view(
-                scope,
-                view,
-                Some(parent_style_sheet),
-                parent_rule,
-            )
-        }),
-        CssRuleType::FontFeatureValues => css_style_sheet_live_typed_rule_read(
-            scope,
+            parent_rule,
+        }
+        .bind(scope)
+        .ok()?,
+        CssRuleType::Keyframe => CssKeyframeRuleDeclaration {
             parent_style_sheet,
-            rule_path,
-            native_stylesheet_font_feature_values_rule_read_with_stylo,
-        )
-        .map(|view| {
+            parent_rule,
+        }
+        .bind(scope)
+        .ok()?,
+        CssRuleType::NestedDeclarations => CssNestedDeclarationsRuleDeclaration {
+            parent_style_sheet,
+            parent_rule: parent_rule?,
+        }
+        .bind(scope)
+        .ok()?,
+        CssRuleType::FontFeatureValues => {
             build_css_font_feature_values_rule_object_from_stylo_view(
                 scope,
-                view,
-                Some(parent_style_sheet),
+                binding.font_feature_values_view()?,
+                parent_style_sheet,
                 parent_rule,
             )
-        }),
-        CssRuleType::Property => css_style_sheet_live_typed_rule_read(
-            scope,
+        }
+        CssRuleType::Property => CssPropertyRuleDeclaration {
+            rule_type: CSS_RULE_UNKNOWN_RULE_TYPE,
             parent_style_sheet,
-            rule_path,
-            native_stylesheet_property_rule_read_with_stylo,
-        )
-        .map(|view| {
-            build_css_property_rule_object_from_stylo_view(
-                scope,
-                view,
-                Some(parent_style_sheet),
-                parent_rule,
-            )
-        }),
-        CssRuleType::Margin => css_style_sheet_live_typed_rule_read(
-            scope,
+            parent_rule,
+        }
+        .bind(scope)
+        .ok()?,
+        CssRuleType::Margin => CssMarginRuleDeclaration {
             parent_style_sheet,
-            rule_path,
-            native_stylesheet_margin_rule_read_with_stylo,
-        )
-        .map(|view| {
-            build_css_margin_rule_object_from_stylo_view(
-                scope,
-                view,
-                Some(parent_style_sheet),
-                parent_rule,
-            )
-        }),
-        _ => None,
-    }
-}
-
-pub(crate) fn build_css_rule_object_from_live_stylesheet_rule_path<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_style_sheet: v8::Local<'s, v8::Object>,
-    parent_rule: Option<v8::Local<'s, v8::Object>>,
-    rule_path: &[usize],
-) -> Option<v8::Local<'s, v8::Object>> {
-    let seed =
-        css_style_sheet_live_rule_wrapper_seed_at_path(scope, parent_style_sheet, rule_path)?;
-    let rule = match seed {
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Style { selector_text } => {
-            let selector_context =
-                css_style_sheet_selector_namespace_context(scope, parent_style_sheet);
-            let style_rule_context =
-                css_style_rule_selector_context_for_parent_rule(scope, parent_rule);
-            let selector_text = canonicalize_cssom_style_rule_selector_text(
-                &selector_text,
-                &selector_context.style_rule_namespace_context(),
-                style_rule_context,
-            )
-            .ok()?;
-            Some(bind_css_style_rule_object(
-                scope,
-                CssStyleRuleTextParts {
-                    css_text: String::new(),
-                    selector_text,
-                    style_text: String::new(),
-                },
-                Some(parent_style_sheet),
-                parent_rule,
-            ))
+            parent_rule,
         }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Keyframe { key_text } => {
-            let key_text = normalize_keyframe_selector_text_with_stylo(&key_text)?;
-            CssKeyframeRuleDeclaration {
-                css_text: String::new(),
-                key_text,
-                style_text: String::new(),
-                parent_rule,
-                parent_style_sheet: Some(parent_style_sheet),
-            }
-            .bind(scope)
-            .ok()
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::NestedDeclarations => {
-            CssNestedDeclarationsRuleDeclaration {
-                css_text: String::new(),
-                style_text: String::new(),
-                parent_rule: parent_rule?,
-                parent_style_sheet: Some(parent_style_sheet),
-            }
-            .bind(scope)
-            .ok()
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Media { .. } => {
-            Some(build_css_generic_at_rule_object_from_stylo_rule_type(
-                scope,
-                CssRuleType::Media,
-                String::new(),
-                Some(parent_style_sheet),
-                parent_rule,
-            ))
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Page { .. } => {
-            Some(build_css_generic_at_rule_object_from_stylo_rule_type(
-                scope,
-                CssRuleType::Page,
-                String::new(),
-                Some(parent_style_sheet),
-                parent_rule,
-            ))
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::GenericAtRule(rule_type) => {
-            Some(build_css_generic_at_rule_object_from_stylo_rule_type(
-                scope,
-                rule_type,
-                String::new(),
-                Some(parent_style_sheet),
-                parent_rule,
-            ))
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::TypedAtRule(rule_type) => {
-            build_css_rule_object_from_live_stylesheet_typed_rule_path(
-                scope,
-                rule_type,
-                Some(parent_style_sheet),
-                parent_rule,
-                Some(rule_path),
-            )
-        }
-    }?;
+        .bind(scope)
+        .ok()?,
+        rule_type => build_css_generic_at_rule_object_from_stylo_rule_type(
+            scope,
+            rule_type,
+            parent_style_sheet,
+            parent_rule,
+        ),
+    };
     note_css_rule_wrapper_construction();
     Some(rule)
 }
@@ -317,349 +216,77 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_delete_mutation<'s>(
     Ok(())
 }
 
-pub(crate) fn css_style_sheet_live_typed_rule_read<'s, T>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    read_at_path: impl FnOnce(&CssNativeStylesheet, &[usize]) -> Option<T>,
-) -> Option<T> {
-    with_css_style_sheet_live_stylesheet(scope, sheet, |native_stylesheet| {
-        read_at_path(native_stylesheet, rule_path)
-    })
-}
-
-pub(crate) fn css_rule_live_stylesheet_typed_rule_read<'s, T>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    read_at_path: impl FnOnce(&CssNativeStylesheet, &[usize]) -> Option<T>,
-) -> Option<T> {
-    let parent_style_sheet = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    let rule_path = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)?;
-    css_style_sheet_live_typed_rule_read(scope, parent_style_sheet, &rule_path, read_at_path)
-}
-
-pub(crate) fn css_rule_live_stylesheet_font_face_rule_read<'s>(
+pub(crate) fn css_rule_native_font_face_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssFontFaceRuleView> {
-    css_rule_live_stylesheet_typed_rule_read(
+    with_css_rule_native_binding(
         scope,
         rule,
-        native_stylesheet_font_face_rule_read_with_stylo,
-    )
+        crate::live_stylesheet::StylesheetRuleWrapperBinding::font_face_view,
+    )?
 }
 
-pub(crate) fn css_rule_live_stylesheet_import_rule_read<'s>(
+pub(crate) fn css_rule_native_import_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssImportRuleView> {
-    css_rule_live_stylesheet_typed_rule_read(
+    with_css_rule_native_binding(
         scope,
         rule,
-        native_stylesheet_import_rule_read_with_stylo,
-    )
+        crate::live_stylesheet::StylesheetRuleWrapperBinding::import_view,
+    )?
 }
 
-pub(crate) fn css_rule_live_stylesheet_namespace_rule_read<'s>(
+pub(crate) fn css_rule_native_namespace_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssNamespaceRuleView> {
-    css_rule_live_stylesheet_typed_rule_read(
+    with_css_rule_native_binding(
         scope,
         rule,
-        native_stylesheet_namespace_rule_read_with_stylo,
-    )
+        crate::live_stylesheet::StylesheetRuleWrapperBinding::namespace_view,
+    )?
 }
 
-pub(crate) fn css_rule_live_stylesheet_margin_rule_read<'s>(
+pub(crate) fn css_rule_native_margin_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssMarginRuleView> {
-    css_rule_live_stylesheet_typed_rule_read(
+    with_css_rule_native_binding(
         scope,
         rule,
-        native_stylesheet_margin_rule_read_with_stylo,
-    )
+        crate::live_stylesheet::StylesheetRuleWrapperBinding::margin_view,
+    )?
 }
 
-pub(crate) fn css_rule_live_stylesheet_property_rule_read<'s>(
+pub(crate) fn css_rule_native_property_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssPropertyRuleView> {
-    css_rule_live_stylesheet_typed_rule_read(
+    with_css_rule_native_binding(
         scope,
         rule,
-        native_stylesheet_property_rule_read_with_stylo,
-    )
+        crate::live_stylesheet::StylesheetRuleWrapperBinding::property_view,
+    )?
 }
 
-pub(crate) fn css_rule_live_stylesheet_font_feature_values_rule_read<'s>(
+pub(crate) fn css_rule_native_font_feature_values_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssFontFeatureValuesRuleView> {
-    css_rule_live_stylesheet_typed_rule_read(
+    with_css_rule_native_binding(
         scope,
         rule,
-        native_stylesheet_font_feature_values_rule_read_with_stylo,
-    )
-}
-
-pub(crate) fn css_rule_has_attached_native_binding<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    css_rule_attached_native_path(scope, rule, parent_style_sheet).is_some()
-}
-
-pub(crate) fn css_rule_detached_snapshot_typed_view<'s, T>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    parser: impl FnOnce(&str) -> Option<T>,
-) -> Option<T> {
-    if css_rule_has_attached_native_binding(scope, rule) {
-        return None;
-    }
-    parser(&css_rule_detached_snapshot_text(scope, rule))
-}
-
-pub(crate) fn sync_css_rule_object_from_native_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    snapshot: &CssRuleSnapshot,
-    selector_context: &CssomSelectorNamespaceContext,
-) {
-    if snapshot.rule_type == CssRuleType::Style {
-        if let (Some(selector_text), Some(style_text)) = (
-            snapshot.selector_text.as_deref(),
-            style_rule_snapshot_style_text(snapshot),
-        ) {
-            set_private_string(
-                scope,
-                rule,
-                CSS_STYLE_RULE_SELECTOR_TEXT_SLOT,
-                selector_text,
-            );
-            set_private_string(scope, rule, CSS_STYLE_RULE_STYLE_TEXT_SLOT, &style_text);
-        }
-    } else if snapshot.rule_type == CssRuleType::NestedDeclarations
-        || get_private_value(scope, rule, CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT).is_some()
-    {
-        set_private_string(
-            scope,
-            rule,
-            CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT,
-            &snapshot.css_text,
-        );
-    } else if get_private_value(scope, rule, CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT).is_some()
-        && let Some(kind) = css_at_rule_kind_for_stylo_rule_type(snapshot.rule_type)
-    {
-        let parent_rule = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-        let style_rule_context =
-            css_style_rule_selector_context_for_parent_rule(scope, parent_rule);
-        if matches!(
-            kind,
-            CssAtRuleKind::Media
-                | CssAtRuleKind::Scope
-                | CssAtRuleKind::Supports
-                | CssAtRuleKind::Container
-                | CssAtRuleKind::Layer
-        ) && let Some(block) =
-            nested_at_rule_block_text_from_snapshot(snapshot, selector_context, style_rule_context)
-        {
-            set_private_string(scope, rule, CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT, &block);
-        }
-    } else if snapshot.rule_type == CssRuleType::Margin
-        && let Some(view) = css_rule_live_stylesheet_margin_rule_read(scope, rule)
-    {
-        sync_css_margin_rule_slots_from_stylo_view(scope, rule, &view);
-    } else if snapshot.rule_type == CssRuleType::FontFace {
-        sync_css_font_face_rule_style_wrapper_from_native_snapshot(scope, rule, snapshot);
-    } else if snapshot.rule_type == CssRuleType::Page {
-        sync_css_page_rule_style_wrapper_from_live_stylesheet(scope, rule);
-    }
-    sync_css_at_rule_wrapper_slots_from_native_snapshot(scope, rule, snapshot);
-}
-
-pub(crate) fn sync_css_at_rule_wrapper_slots_from_native_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    snapshot: &CssRuleSnapshot,
-) {
-    match snapshot.rule_type {
-        CssRuleType::Property => {
-            if let Some(view) = css_rule_live_stylesheet_property_rule_read(scope, rule) {
-                sync_css_property_rule_slots_from_stylo_view(scope, rule, &view);
-            }
-        }
-        CssRuleType::FontFeatureValues => {
-            if let Some(view) = css_rule_live_stylesheet_font_feature_values_rule_read(scope, rule)
-            {
-                sync_css_font_feature_values_rule_slots_from_stylo_view(scope, rule, &view);
-            }
-        }
-        CssRuleType::Import => {
-            if let Some(import) = css_rule_live_stylesheet_import_rule_read(scope, rule)
-                && let Some(list) = get_private_value(scope, rule, CSS_IMPORT_RULE_MEDIA_LIST_SLOT)
-                    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            {
-                set_media_list_from_text(scope, list, &import.media_text, false);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn css_page_rule_public_mutation_parts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> (String, String, String) {
-    let native_read = css_rule_attached_native_page_read(scope, rule);
-    let detached_view = native_read
-        .is_none()
-        .then(|| css_page_rule_view_from_object(scope, rule))
-        .flatten();
-    let fallback_parts = (native_read.is_none() && detached_view.is_none())
-        .then(|| css_at_rule_text_parts_from_object(scope, rule))
-        .flatten();
-    let selector_text = native_read
-        .as_ref()
-        .map(|read| read.selector_text.clone())
-        .or_else(|| {
-            detached_view
-                .as_ref()
-                .map(|view| view.selector_text.clone())
-        })
-        .or_else(|| fallback_parts.as_ref().map(|parts| parts.prelude.clone()))
-        .unwrap_or_default();
-    let style_text = get_private_value(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|style| lightweight_css_style_object_css_text(scope, style))
-        .or_else(|| {
-            native_read
-                .as_ref()
-                .map(|read| read.declaration_text.clone())
-        })
-        .or_else(|| detached_view.as_ref().map(|view| view.style_text.clone()))
-        .or_else(|| {
-            fallback_parts
-                .as_ref()
-                .and_then(|parts| parts.block.clone())
-        })
-        .unwrap_or_default();
-    let nested_rule_text = get_private_value(scope, rule, CSS_AT_RULE_NESTED_RULES_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|rules| css_rule_list_current_css_text(scope, rules))
-        .or_else(|| {
-            detached_view.as_ref().map(|view| {
-                view.child_rules
-                    .iter()
-                    .map(|rule| rule.css_text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-        })
-        .unwrap_or_default();
-    (selector_text, style_text, nested_rule_text)
+        crate::live_stylesheet::StylesheetRuleWrapperBinding::font_feature_values_view,
+    )?
 }
 
 pub(crate) fn css_style_rule_selector_text_from_live_stylesheet_rule<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    let selector_text = css_rule_attached_native_style_selector_text(scope, object)?;
-    let parent_rule = get_private_value(scope, object, CSS_RULE_PARENT_RULE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, parent_rule);
-    let selector_context = css_style_rule_selector_namespace_context(scope, object);
-    canonicalize_cssom_style_rule_selector_text(
-        &selector_text,
-        &selector_context.style_rule_namespace_context(),
-        style_rule_context,
-    )
-    .ok()
-}
-
-fn freeze_css_rule_wrapper_from_native_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    snapshot: &CssRuleSnapshot,
-    child_snapshots: v8::Local<'s, v8::Array>,
-    exposed_parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-) {
-    set_css_rule_snapshot_type(scope, rule, Some(snapshot.rule_type));
-    if snapshot.rule_type == CssRuleType::Keyframe {
-        sync_css_keyframe_rule_object_from_native_snapshot(scope, rule, snapshot);
-    } else {
-        let selector_context = exposed_parent_style_sheet
-            .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-            .unwrap_or_default();
-        sync_css_rule_object_from_native_snapshot(scope, rule, snapshot, &selector_context);
-    }
-
-    let _ = set_detached_css_rule_snapshot_text(scope, rule, &snapshot.css_text);
-    set_detached_css_rule_child_snapshot_array(scope, rule, child_snapshots);
-
-    let Some(slot) = css_rule_nested_rules_slot_for_stylo_rule_type(snapshot.rule_type) else {
-        return;
-    };
-    let Some(rules) = get_private_object(scope, rule, slot) else {
-        return;
-    };
-    bind_css_rule_list_to_detached_snapshot_array(
-        scope,
-        rules,
-        exposed_parent_style_sheet,
-        Some(rule),
-        child_snapshots,
-    );
-    for (index, child) in css_rule_list_materialized_entries(scope, rules) {
-        let Some(entry) = css_rule_list_detached_snapshot_at(scope, rules, index) else {
-            debug_assert!(
-                false,
-                "materialized detached CSSRule must have a native snapshot"
-            );
-            let _ = freeze_css_rule_wrapper_from_retained_native_binding(scope, child);
-            continue;
-        };
-        entry.take_declarations(scope);
-        let child_snapshots = entry.child_snapshots;
-        let child_snapshot = entry.complete_snapshot(scope);
-        freeze_css_rule_wrapper_from_native_snapshot(
-            scope,
-            child,
-            &child_snapshot,
-            child_snapshots,
-            exposed_parent_style_sheet,
-        );
-    }
-}
-
-pub(crate) fn freeze_css_rule_wrapper_from_retained_native_binding<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(binding) = css_rule_retained_native_binding_for_detach(scope, rule) else {
-        return false;
-    };
-    let parent_style_sheet = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let snapshot = binding.snapshot();
-    let child_snapshots = encode_rule_snapshots(scope, &snapshot.child_rules, Some(&binding));
-    freeze_css_rule_wrapper_from_native_snapshot(
-        scope,
-        rule,
-        &snapshot,
-        child_snapshots,
-        parent_style_sheet,
-    );
-    true
+    css_rule_native_style_selector_text(scope, object)
 }
 
 pub(crate) fn nested_rule_block_text_from_stylo_mutation(
@@ -683,27 +310,27 @@ pub(crate) fn apply_live_stylesheet_rule_declaration_block_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     rule_type: CssRuleType,
+    declaration_text: &str,
 ) -> bool {
-    let Some(sheet_object) = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-    else {
+    let Some(sheet) = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT) else {
         return false;
     };
-    let Some(sheet) = css_style_sheet_live_stylesheet(scope, sheet_object) else {
+    let Some(path) = css_rule_attached_native_path(scope, rule, sheet) else {
         return false;
     };
-    let Some(path) = css_rule_attached_native_path(scope, rule, sheet_object) else {
+    let Some(stylesheet) = css_style_sheet_live_stylesheet(scope, sheet) else {
         return false;
     };
-    let Some(block) = take_detached_rule_declarations(scope, rule) else {
-        return false;
-    };
-    if sheet
-        .set_declarations(&path, rule_type, block.into_inner())
+    let block = stylesheet.with_parser_context(rule_type, None, |context| {
+        rule_operations::parse_rule_declarations(context, declaration_text)
+    });
+    if stylesheet
+        .set_declarations(&path, rule_type, block)
         .is_err()
     {
         return false;
     }
-    sync_css_style_sheet_change(scope, sheet_object);
+    sync_css_style_sheet_change(scope, sheet);
     true
 }
 
@@ -718,8 +345,7 @@ pub(crate) fn css_style_rule_css_text_reset_can_use_live_stylesheet_declaration_
     if css_style_rule_current_selector(scope, rule).as_deref() != Some(&parsed.selector_text) {
         return false;
     }
-    let current_style_text = private_string(scope, rule, CSS_STYLE_RULE_STYLE_TEXT_SLOT);
-    if css_style_rule_current_has_nested_rules(scope, rule, &current_style_text) {
+    if css_style_rule_current_has_nested_rules(scope, rule) {
         return false;
     }
     css_style_rule_style_text_has_nested_rules_with_stylo_context(scope, rule, &parsed.style_text)
@@ -734,16 +360,36 @@ pub(crate) fn css_keyframe_rule_css_text_reset_can_use_live_stylesheet_declarati
     if css_rule_current_stylo_rule_type_from_object(scope, rule) != Some(CssRuleType::Keyframe) {
         return false;
     }
-    let current_key_text = css_rule_attached_native_keyframe_selector_text(scope, rule)
-        .unwrap_or_else(|| private_string(scope, rule, CSS_KEYFRAME_RULE_KEY_TEXT_SLOT));
+    let Some(current_key_text) = css_rule_native_keyframe_selector_text(scope, rule) else {
+        return false;
+    };
     keyframe_selector_texts_match_with_stylo(&current_key_text, &parsed.selector_text)
 }
 
-pub(crate) fn apply_live_stylesheet_font_face_rule_descriptor_block_mutation<'s>(
+pub(crate) fn apply_css_font_face_rule_descriptor_block_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     descriptor_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let descriptors = binding.detached_parser_context(
+            CssRuleType::FontFace,
+            &Default::default(),
+            |context| {
+                moli_css_parse::parse_font_face_cssom_rule_with_stylo_context(
+                    context,
+                    descriptor_text,
+                )
+            },
+        );
+        return descriptors
+            .and_then(|descriptors| {
+                binding
+                    .native_rule()
+                    .replace_font_face_descriptors(binding.shared_lock(), descriptors)
+            })
+            .is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -765,11 +411,21 @@ pub(crate) fn apply_live_stylesheet_font_face_rule_descriptor_block_mutation<'s>
     true
 }
 
-pub(crate) fn apply_live_stylesheet_page_rule_descriptor_block_mutation<'s>(
+pub(crate) fn apply_css_page_rule_descriptor_block_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     descriptor_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let declarations =
+            binding.detached_parser_context(CssRuleType::Page, &Default::default(), |context| {
+                rule_operations::parse_rule_declarations(context, descriptor_text)
+            });
+        return binding
+            .native_rule()
+            .replace_declarations(binding.shared_lock(), declarations)
+            .is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -791,11 +447,30 @@ pub(crate) fn apply_live_stylesheet_page_rule_descriptor_block_mutation<'s>(
     true
 }
 
-pub(crate) fn apply_live_stylesheet_page_margin_rule_descriptor_block_mutation<'s>(
+pub(crate) fn apply_css_page_margin_rule_descriptor_block_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     descriptor_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let NativeStylesheetRule::Css(CssRule::Margin(margin)) = binding.native_rule() else {
+            return false;
+        };
+        let contents = binding.detached_parse_contents(Default::default());
+        let lock = binding.shared_lock();
+        return rule_operations::parse_margin_declarations(
+            lock,
+            &contents,
+            &format!("@{}", margin.name()),
+            descriptor_text,
+        )
+        .and_then(|declarations| {
+            binding
+                .native_rule()
+                .replace_declarations(lock, declarations)
+        })
+        .is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -817,11 +492,20 @@ pub(crate) fn apply_live_stylesheet_page_margin_rule_descriptor_block_mutation<'
     true
 }
 
-pub(crate) fn apply_live_stylesheet_keyframe_rule_selector_mutation<'s>(
+pub(crate) fn apply_css_keyframe_rule_selector_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     selector_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        return crate::live_stylesheet::parse_keyframe_selectors(selector_text)
+            .and_then(|selectors| {
+                binding
+                    .native_rule()
+                    .replace_keyframe_selectors(binding.shared_lock(), selectors)
+            })
+            .is_ok();
+    }
     let Some(parent_rule) = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -854,25 +538,15 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_selector_mutation<'s>(
     ) else {
         return false;
     };
-    set_private_string(scope, rule, CSS_KEYFRAME_RULE_KEY_TEXT_SLOT, selector_text);
     sync_css_style_sheet_change(scope, parent_style_sheet);
     true
 }
 
-pub(crate) fn apply_live_stylesheet_style_rule_selector_mutation<'s>(
+pub(crate) fn apply_css_style_rule_selector_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     selector_text: &str,
 ) -> bool {
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
     let parent_rule = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     let (containing_rule_type_bits, parse_relative_rule_type) =
@@ -891,6 +565,34 @@ pub(crate) fn apply_live_stylesheet_style_rule_selector_mutation<'s>(
         } else {
             (0, None)
         };
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let namespaces =
+            detached_rule_namespaces(&css_style_rule_selector_namespace_context(scope, rule));
+        let selectors =
+            binding.detached_parser_context(CssRuleType::Style, &namespaces, |context| {
+                context.nesting_context = NestingContext::new(
+                    CssRuleTypes::from_bits(containing_rule_type_bits),
+                    parse_relative_rule_type,
+                );
+                rule_operations::parse_rule_selectors(context, selector_text)
+            });
+        return selectors
+            .and_then(|selectors| {
+                binding
+                    .native_rule()
+                    .replace_style_selectors(binding.shared_lock(), selectors)
+            })
+            .is_ok();
+    }
+    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return false;
+    };
+    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
+    else {
+        return false;
+    };
     let Ok(()) = set_css_style_sheet_live_style_rule_selector(
         scope,
         parent_style_sheet,
@@ -905,10 +607,9 @@ pub(crate) fn apply_live_stylesheet_style_rule_selector_mutation<'s>(
     true
 }
 
-fn reset_attached_css_rule_children_after_replacement<'s>(
+fn reset_css_rule_children_after_replacement<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    parent_style_sheet: v8::Local<'s, v8::Object>,
     rule_type: CssRuleType,
 ) {
     let Some(slot) = css_rule_nested_rules_slot_for_stylo_rule_type(rule_type) else {
@@ -922,124 +623,59 @@ fn reset_attached_css_rule_children_after_replacement<'s>(
         detach_css_rule_from_parent(scope, child);
     }
 
-    let child_count = css_rule_live_stylesheet_child_rule_count(scope, rule)
-        .map(|(_, count)| count)
-        .unwrap_or(0);
-    initialize_attached_css_rule_list(scope, rules, parent_style_sheet, Some(rule), child_count);
-}
-
-fn sync_attached_css_rule_root_from_seed<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    seed: crate::live_stylesheet::LiveStylesheetRuleWrapperSeed,
-) -> CssRuleType {
-    let rule_type = match seed {
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Style { selector_text } => {
-            set_private_string(
-                scope,
-                rule,
-                CSS_STYLE_RULE_SELECTOR_TEXT_SLOT,
-                &selector_text,
-            );
-            CssRuleType::Style
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Keyframe { key_text } => {
-            set_private_string(scope, rule, CSS_KEYFRAME_RULE_KEY_TEXT_SLOT, &key_text);
-            CssRuleType::Keyframe
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::NestedDeclarations => {
-            CssRuleType::NestedDeclarations
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Media { media_text } => {
-            sync_media_rule_media_list_slot(scope, rule, &media_text);
-            CssRuleType::Media
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::Page { declaration_text } => {
-            if let Some(style) = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT) {
-                set_style_object_css_text_without_notify(scope, style, &declaration_text);
-            }
-            CssRuleType::Page
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::TypedAtRule(rule_type) => {
-            match rule_type {
-                CssRuleType::FontFace => {
-                    if let Some(view) = css_rule_live_stylesheet_font_face_rule_read(scope, rule) {
-                        sync_css_font_face_rule_style_wrapper_from_stylo_view(scope, rule, &view);
-                    }
-                }
-                CssRuleType::FontFeatureValues => {
-                    if let Some(view) =
-                        css_rule_live_stylesheet_font_feature_values_rule_read(scope, rule)
-                    {
-                        sync_css_font_feature_values_rule_slots_from_stylo_view(scope, rule, &view);
-                    }
-                }
-                CssRuleType::Margin => {
-                    if let Some(view) = css_rule_live_stylesheet_margin_rule_read(scope, rule) {
-                        sync_css_margin_rule_slots_from_stylo_view(scope, rule, &view);
-                    }
-                }
-                CssRuleType::Property => {
-                    if let Some(view) = css_rule_live_stylesheet_property_rule_read(scope, rule) {
-                        sync_css_property_rule_slots_from_stylo_view(scope, rule, &view);
-                    }
-                }
-                _ => {}
-            }
-            rule_type
-        }
-        crate::live_stylesheet::LiveStylesheetRuleWrapperSeed::GenericAtRule(rule_type) => {
-            if rule_type == CssRuleType::Import
-                && let Some(import) = css_rule_live_stylesheet_import_rule_read(scope, rule)
-                && let Some(list) = get_private_object(scope, rule, CSS_IMPORT_RULE_MEDIA_LIST_SLOT)
-            {
-                set_media_list_from_text(scope, list, &import.media_text, false);
-            }
-            rule_type
-        }
-    };
-
-    clear_css_rule_detached_snapshot(scope, rule);
-    rule_type
-}
-
-pub(crate) fn restore_attached_css_rule_wrapper_from_live_stylesheet<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
-    let Some(seed) =
-        css_style_sheet_live_rule_wrapper_seed_at_path(scope, parent_style_sheet, &rule_path)
-    else {
-        return false;
-    };
-
-    sync_attached_css_rule_root_from_seed(scope, rule, seed);
-    true
+    reset_css_rule_list_materialized_items(scope, rules);
+    initialize_native_css_rule_child_list(scope, rule, rules);
 }
 
 fn sync_attached_css_rule_after_replacement<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     parent_style_sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-) {
-    let Some(seed) =
-        css_style_sheet_live_rule_wrapper_seed_at_path(scope, parent_style_sheet, rule_path)
-    else {
-        return;
-    };
+) -> bool {
+    if !sync_native_css_rule_wrapper_after_replacement(scope, rule) {
+        return false;
+    }
+    sync_css_style_sheet_change(scope, parent_style_sheet);
+    true
+}
 
-    let rule_type = sync_attached_css_rule_root_from_seed(scope, rule, seed);
-    reset_attached_css_rule_children_after_replacement(scope, rule, parent_style_sheet, rule_type);
+pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(rule_type) = css_rule_native_rule_type(scope, rule) else {
+        return false;
+    };
+    match rule_type {
+        CssRuleType::FontFace => {
+            if let Some(view) = css_rule_native_font_face_rule_read(scope, rule) {
+                sync_css_font_face_rule_style_wrapper_from_stylo_view(scope, rule, &view);
+            }
+        }
+        CssRuleType::FontFeatureValues => {
+            sync_css_font_feature_values_rule_slots_from_current_rule(scope, rule)
+        }
+        CssRuleType::Margin => {
+            if let Some(style) = get_private_object(scope, rule, CSS_MARGIN_RULE_STYLE_OBJECT_SLOT)
+            {
+                sync_css_margin_rule_style_wrapper_from_current_rule(scope, rule, style);
+            }
+        }
+        CssRuleType::Page => {
+            if let Some(style) = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT) {
+                sync_css_page_rule_style_wrapper_from_current_rule(scope, rule, style);
+            }
+        }
+        CssRuleType::Media => {
+            if let Some(view) = css_rule_native_condition_read(scope, rule) {
+                sync_media_rule_media_list_slot(scope, rule, &view.condition_text);
+            }
+        }
+        CssRuleType::Import => sync_import_rule_media_list_slot_from_current_rule(scope, rule),
+        _ => {}
+    }
+    reset_css_rule_children_after_replacement(scope, rule, rule_type);
+    true
 }
 
 pub(crate) fn apply_live_stylesheet_relative_style_rule_replacement_mutation<'s>(
@@ -1083,7 +719,7 @@ pub(crate) fn apply_live_stylesheet_css_rule_replacement_mutation<'s>(
         else {
             return false;
         };
-        sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet, &rule_path);
+        sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet);
         sync_css_style_sheet_change(scope, parent_style_sheet);
         return true;
     }
@@ -1113,7 +749,7 @@ pub(crate) fn apply_live_stylesheet_css_rule_replacement_mutation<'s>(
     ) else {
         return false;
     };
-    sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet, &rule_path);
+    sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet);
     sync_css_style_sheet_change(scope, parent_style_sheet);
     true
 }
@@ -1157,16 +793,22 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_replacement_mutation<'s>(
     };
     let mut rule_path = parent_path;
     rule_path.push(index as usize);
-    sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet, &rule_path);
+    sync_attached_css_rule_after_replacement(scope, rule, parent_style_sheet);
     sync_css_style_sheet_change(scope, parent_style_sheet);
     true
 }
 
-pub(crate) fn apply_live_stylesheet_keyframes_rule_name_mutation<'s>(
+pub(crate) fn apply_css_keyframes_rule_name_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        return binding
+            .native_rule()
+            .replace_keyframes_name(binding.shared_lock(), name)
+            .is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1185,11 +827,24 @@ pub(crate) fn apply_live_stylesheet_keyframes_rule_name_mutation<'s>(
     true
 }
 
-pub(crate) fn apply_live_stylesheet_page_rule_selector_mutation<'s>(
+pub(crate) fn apply_css_page_rule_selector_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     selector_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let selectors =
+            binding.detached_parser_context(CssRuleType::Page, &Default::default(), |context| {
+                moli_css_parse::parse_page_selectors_with_stylo_context(selector_text, context)
+            });
+        return selectors
+            .and_then(|selectors| {
+                binding
+                    .native_rule()
+                    .replace_page_selectors(binding.shared_lock(), selectors)
+            })
+            .is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1211,48 +866,23 @@ pub(crate) fn apply_live_stylesheet_page_rule_selector_mutation<'s>(
     true
 }
 
-pub(crate) fn sync_css_keyframe_rule_object_from_native_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    snapshot: &CssRuleSnapshot,
-) {
-    if let Some(parsed) = keyframe_rule_text_from_snapshot(snapshot) {
-        set_private_string(
-            scope,
-            rule,
-            CSS_KEYFRAME_RULE_KEY_TEXT_SLOT,
-            &parsed.selector_text,
-        );
-        set_private_string(
-            scope,
-            rule,
-            CSS_KEYFRAME_RULE_STYLE_TEXT_SLOT,
-            &parsed.style_text,
-        );
-    }
-}
-
-pub(crate) fn sync_css_rule_rules_array_from_live_stylesheet<'s>(
+pub(crate) fn initialize_native_css_rule_child_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     rules: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some((parent_style_sheet, child_count)) =
-        css_rule_live_stylesheet_child_rule_count(scope, rule)
-    else {
-        return false;
-    };
-    initialize_attached_css_rule_list(scope, rules, parent_style_sheet, Some(rule), child_count);
-    true
+) {
+    let parent_style_sheet = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT);
+    bind_css_rule_list_to_parent(scope, rules, parent_style_sheet, Some(rule));
 }
 
-pub(crate) use self::sync_css_rule_rules_array_from_live_stylesheet as sync_css_grouping_rule_rules_array_from_live_stylesheet;
-
-pub(crate) fn apply_live_stylesheet_media_rule_media_mutation<'s>(
+pub(crate) fn apply_css_media_rule_media_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     media_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        return binding.replace_media_text(media_text).is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1274,11 +904,14 @@ pub(crate) fn apply_live_stylesheet_media_rule_media_mutation<'s>(
     true
 }
 
-pub(crate) fn apply_live_stylesheet_import_rule_media_mutation<'s>(
+pub(crate) fn apply_css_import_rule_media_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     media_text: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        return binding.replace_media_text(media_text).is_ok();
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1300,11 +933,36 @@ pub(crate) fn apply_live_stylesheet_import_rule_media_mutation<'s>(
     true
 }
 
-pub(crate) fn apply_live_stylesheet_font_feature_values_rule_font_family_mutation<'s>(
+fn edit_isolated_font_feature_values<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    binding: StylesheetRuleWrapperBinding,
+    edit: impl FnOnce(&mut style::stylesheets::font_feature_values_rule::FontFeatureValuesRule) -> bool,
+) -> bool {
+    let NativeStylesheetRule::Css(CssRule::FontFeatureValues(current)) = binding.native_rule()
+    else {
+        return false;
+    };
+    let mut next = current.as_ref().clone();
+    if !edit(&mut next) {
+        return true;
+    }
+    let replacement =
+        NativeStylesheetRule::Css(CssRule::FontFeatureValues(style::servo_arc::Arc::new(next)));
+    replace_detached_native_rule(scope, rule, binding, replacement).is_ok()
+}
+
+pub(crate) fn apply_css_font_feature_values_rule_font_family_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     font_families: Vec<style::values::computed::font::FamilyName>,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        return edit_isolated_font_feature_values(scope, rule, binding, |current| {
+            current.family_names = font_families;
+            true
+        });
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1326,13 +984,23 @@ pub(crate) fn apply_live_stylesheet_font_feature_values_rule_font_family_mutatio
     true
 }
 
-pub(crate) fn apply_live_stylesheet_font_feature_values_rule_map_entry_mutation<'s>(
+pub(crate) fn apply_css_font_feature_values_rule_map_entry_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     group: crate::live_stylesheet::FontFeatureValuesMapGroup,
     name: &str,
     values: &[u32],
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let Ok(edit) = rule_operations::FontFeatureValuesEntryEdit::parse(group, name, values)
+        else {
+            return false;
+        };
+        return edit_isolated_font_feature_values(scope, rule, binding, |current| {
+            edit.apply(current);
+            true
+        });
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1362,6 +1030,12 @@ pub(crate) fn apply_live_stylesheet_font_feature_values_rule_map_entry_delete<'s
     group: crate::live_stylesheet::FontFeatureValuesMapGroup,
     name: &str,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        let name = style::Atom::from(name);
+        return edit_isolated_font_feature_values(scope, rule, binding, |current| {
+            group.delete_entry(current, &name)
+        });
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1386,11 +1060,20 @@ pub(crate) fn apply_live_stylesheet_font_feature_values_rule_map_entry_delete<'s
     true
 }
 
-pub(crate) fn apply_live_stylesheet_font_feature_values_rule_map_clear<'s>(
+pub(crate) fn apply_css_font_feature_values_rule_map_clear<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     group: crate::live_stylesheet::FontFeatureValuesMapGroup,
 ) -> bool {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
+        return edit_isolated_font_feature_values(scope, rule, binding, |current| {
+            if group.is_empty(current) {
+                return false;
+            }
+            group.clear_entries(current);
+            true
+        });
+    }
     let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1414,17 +1097,6 @@ pub(crate) fn apply_live_stylesheet_font_feature_values_rule_map_clear<'s>(
     true
 }
 
-pub(crate) fn sync_css_font_face_rule_style_wrapper_from_native_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    snapshot: &CssRuleSnapshot,
-) {
-    let Some(style_text) = snapshot.declaration_text.as_deref() else {
-        return;
-    };
-    sync_css_font_face_rule_style_wrapper_from_text(scope, rule, style_text);
-}
-
 pub(crate) fn sync_css_font_face_rule_style_wrapper_from_stylo_view<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -1445,17 +1117,3 @@ fn sync_css_font_face_rule_style_wrapper_from_text<'s>(
     };
     set_style_object_css_text_without_notify(scope, style, style_text);
 }
-
-pub(crate) fn sync_css_page_rule_style_wrapper_from_live_stylesheet<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) {
-    let Some(style) = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT) else {
-        return;
-    };
-    if let Some(read) = css_rule_attached_native_page_read(scope, rule) {
-        set_style_object_css_text_without_notify(scope, style, &read.declaration_text);
-    }
-}
-
-pub(crate) use self::sync_css_rule_rules_array_from_live_stylesheet as sync_css_style_rule_rules_array_from_live_stylesheet;

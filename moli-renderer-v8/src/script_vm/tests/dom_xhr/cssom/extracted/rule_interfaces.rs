@@ -26,8 +26,8 @@ fn css_font_palette_values_getters_validate_native_receivers_across_realms() {
 }
 
 #[test]
-fn attached_rule_sync_writes_snapshot_only_when_the_rule_detaches() {
-    crate::context_bootstrap::css_stylesheet_runtime::reset_detached_css_rule_snapshot_write_count_for_test();
+fn rule_detachment_copies_the_native_subtree_once() {
+    crate::live_stylesheet::reset_live_stylesheet_mutation_metrics_for_test();
     let mut vm = new_storage_test_vm("https://css-attached-rule-snapshot.test/");
 
     let attached_text = vm
@@ -45,31 +45,34 @@ __snapshotRule.cssText;
         .expect("attached CSS rule mutation should evaluate");
     assert_eq!(attached_text, ".after { color: blue; }");
     assert_eq!(
-        crate::context_bootstrap::css_stylesheet_runtime::detached_css_rule_snapshot_write_count_for_test(),
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().detached_subtree_clones,
         0,
-        "attached synchronization must not retain a full cssText snapshot"
+        "an attached rule update needs no detached copy"
     );
 
     let detached_text = vm
         .eval("__snapshotSheet.deleteRule(0); __snapshotRule.cssText;")
-        .expect("detaching the CSS rule should freeze its current native state");
+        .expect("detaching the CSS rule should preserve its current native state");
     assert_eq!(detached_text, ".after { color: blue; }");
     assert_eq!(
-        crate::context_bootstrap::css_stylesheet_runtime::detached_css_rule_snapshot_write_count_for_test(),
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().detached_subtree_clones,
         1,
-        "detach should freeze exactly one snapshot for the retained wrapper"
+        "detach makes one native copy for the retained subtree"
     );
 
-    let writes_before_detached_mutation =
-        crate::context_bootstrap::css_stylesheet_runtime::detached_css_rule_snapshot_write_count_for_test();
     let mutated_text = vm
         .eval("__snapshotRule.style.color = 'green'; __snapshotRule.cssText;")
         .expect("detached CSS rule should remain independently mutable");
     assert_eq!(mutated_text, ".after { color: green; }");
     assert_eq!(
-        crate::context_bootstrap::css_stylesheet_runtime::detached_css_rule_snapshot_write_count_for_test(),
-        writes_before_detached_mutation,
-        "declaration writes must not rebuild the rule snapshot"
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().detached_subtree_clones,
+        1,
+        "a detached write updates the existing independent tree"
+    );
+    assert_eq!(
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
+            .recursive_rule_snapshots,
+        0
     );
 }
 #[test]

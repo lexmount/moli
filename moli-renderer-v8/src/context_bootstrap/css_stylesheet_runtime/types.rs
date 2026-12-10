@@ -3,24 +3,17 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_selector::StyleRuleNamespaceContext;
 pub use moli_webapi::css_stylesheet::{
-    CSS_AT_RULE_TYPE_SLOT, CSS_FONT_FEATURE_VALUES_RULE_FONT_FAMILY_SLOT,
-    CSS_KEYFRAME_RULE_KEY_TEXT_SLOT, CSS_KEYFRAME_RULE_STYLE_TEXT_SLOT, CSS_MARGIN_RULE_NAME_SLOT,
-    CSS_MARGIN_RULE_STYLE_TEXT_SLOT, CSS_MEDIA_LIST_OWNER_KIND_SLOT,
-    CSS_MEDIA_LIST_OWNER_RULE_SLOT, CSS_NESTED_DECLARATIONS_STYLE_TEXT_SLOT,
-    CSS_PROPERTY_RULE_INHERITS_SLOT, CSS_PROPERTY_RULE_INITIAL_VALUE_SLOT,
-    CSS_PROPERTY_RULE_NAME_SLOT, CSS_PROPERTY_RULE_SYNTAX_SLOT, CSS_RULE_CONTAINER_RULE_TYPE,
-    CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_DETACHED_SNAPSHOT_TEXT_SLOT,
-    CSS_RULE_FONT_FACE_RULE_TYPE, CSS_RULE_FONT_FEATURE_VALUES_RULE_TYPE,
-    CSS_RULE_IMPORT_RULE_TYPE, CSS_RULE_KEYFRAME_RULE_TYPE, CSS_RULE_KEYFRAMES_RULE_TYPE,
-    CSS_RULE_LIST_LENGTH_SLOT, CSS_RULE_MARGIN_RULE_TYPE, CSS_RULE_MEDIA_RULE_TYPE,
+    CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_KIND_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT,
+    CSS_RULE_CONTAINER_RULE_TYPE, CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_FONT_FACE_RULE_TYPE,
+    CSS_RULE_FONT_FEATURE_VALUES_RULE_TYPE, CSS_RULE_IMPORT_RULE_TYPE, CSS_RULE_KEYFRAME_RULE_TYPE,
+    CSS_RULE_KEYFRAMES_RULE_TYPE, CSS_RULE_MARGIN_RULE_TYPE, CSS_RULE_MEDIA_RULE_TYPE,
     CSS_RULE_NAMESPACE_RULE_TYPE, CSS_RULE_PAGE_RULE_TYPE, CSS_RULE_PARENT_RULE_SLOT,
     CSS_RULE_PARENT_STYLE_SHEET_SLOT, CSS_RULE_STYLE_RULE_TYPE, CSS_RULE_SUPPORTS_RULE_TYPE,
-    CSS_RULE_UNKNOWN_RULE_TYPE, CSS_STYLE_RULE_SELECTOR_TEXT_SLOT, CSS_STYLE_RULE_STYLE_TEXT_SLOT,
-    CSS_STYLE_SHEET_RULES_SLOT, CssAtRuleDeclaration, CssFontFeatureValuesRuleDeclaration,
-    CssKeyframeRuleDeclaration, CssMarginRuleDeclaration, CssNestedDeclarationsRuleDeclaration,
-    CssPropertyRuleDeclaration, CssRuleConstantsDeclaration, CssRuleListDeclaration,
-    CssStyleRuleDeclaration, CssStyleSheetDeclaration, MediaListDeclaration,
-    STYLE_SHEET_LIST_LENGTH_SLOT, StyleSheetListDeclaration,
+    CSS_RULE_UNKNOWN_RULE_TYPE, CSS_STYLE_SHEET_RULES_SLOT, CssAtRuleDeclaration,
+    CssFontFeatureValuesRuleDeclaration, CssKeyframeRuleDeclaration, CssMarginRuleDeclaration,
+    CssNestedDeclarationsRuleDeclaration, CssPropertyRuleDeclaration, CssRuleConstantsDeclaration,
+    CssRuleListDeclaration, CssStyleRuleDeclaration, CssStyleSheetDeclaration,
+    MediaListDeclaration, STYLE_SHEET_LIST_LENGTH_SLOT, StyleSheetListDeclaration,
 };
 
 pub const CSS_STYLE_SHEET_OWNER_RULE_SLOT: &str = "__moliCssStyleSheetOwnerRule";
@@ -44,13 +37,7 @@ pub const CSS_STYLE_SHEET_ID_SLOT: &str = "__moliCssStyleSheetId";
 
 pub const CSS_STYLE_SHEET_WRAPPER_LEASE_ID_SLOT: &str = "__moliCssStyleSheetWrapperLeaseId";
 
-pub const CSS_RULE_DETACHED_CHILD_SNAPSHOTS_SLOT: &str = "__moliCssRuleDetachedChildSnapshots";
-
 pub const CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT: &str = "__moliCssRuleNativeWrapperLeaseId";
-
-pub const CSS_RULE_STYLO_DECLARATION_BLOCK_ID_SLOT: &str = "__moliCssRuleStyloDeclarationBlockId";
-
-pub const CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT: &str = "__moliCssAtRuleNestedStyleText";
 
 pub const CSS_AT_RULE_NESTED_RULES_SLOT: &str = "__moliCssAtRuleNestedRules";
 
@@ -104,8 +91,6 @@ pub const CSS_MEDIA_LIST_LENGTH_SLOT: &str = "__moliCssMediaListLength";
 
 pub const CSS_RULE_LIST_MATERIALIZED_ITEMS_SLOT: &str = "__moliCssRuleListMaterializedItems";
 
-pub const CSS_RULE_LIST_DETACHED_SNAPSHOTS_SLOT: &str = "__moliCssRuleListDetachedSnapshots";
-
 pub const CSS_RULE_LIST_PARENT_STYLE_SHEET_SLOT: &str = "__moliCssRuleListParentStyleSheet";
 
 pub const CSS_RULE_LIST_PARENT_RULE_SLOT: &str = "__moliCssRuleListParentRule";
@@ -120,6 +105,7 @@ pub const CSS_MEDIA_LIST_OWNER_STYLE_SHEET: &str = "styleSheet";
 pub const ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT: &str =
     "__moliAdoptedStyleSheetsArrayTrackedSheets";
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CssAtRuleKind {
     Unknown,
@@ -146,20 +132,6 @@ pub struct CssStyleRuleTextParts {
     pub css_text: String,
     pub selector_text: String,
     pub style_text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CssAtRuleTextParts {
-    pub kind: CssAtRuleKind,
-    pub prelude: String,
-    pub block: Option<String>,
-}
-
-#[derive(Clone, Copy)]
-pub enum CssRulePdbDeclarationKind {
-    StyleRule,
-    KeyframeRule,
-    NestedDeclarations,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -670,6 +642,7 @@ pub struct CssomSelectorNamespaceContext {
 }
 
 impl CssomSelectorNamespaceContext {
+    #[cfg(test)]
     pub(crate) fn record_rule_text(&mut self, css_text: &str) {
         let Some(namespace) = parse_namespace_rule_view_with_stylo(css_text) else {
             return;
@@ -677,6 +650,7 @@ impl CssomSelectorNamespaceContext {
         self.record_namespace_rule_view(&namespace);
     }
 
+    #[cfg(test)]
     pub(crate) fn record_namespace_rule_view(&mut self, namespace: &CssNamespaceRuleView) {
         if namespace.prefix.is_empty() {
             self.default_namespace_uri = Some(namespace.namespace_uri.clone());
@@ -707,15 +681,10 @@ impl CssomSelectorNamespaceContext {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CssRuleOrderKind {
     Import,
     Namespace,
     Other,
-}
-
-#[derive(Clone)]
-pub struct CssGroupingRuleTextParts {
-    pub kind: CssAtRuleKind,
-    pub prelude: String,
 }

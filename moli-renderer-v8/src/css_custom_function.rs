@@ -26,6 +26,7 @@ pub(crate) fn custom_css_projection_at_rules(css_text: &str) -> Vec<CustomCssPro
     rules
 }
 
+#[cfg(test)]
 pub(crate) fn single_custom_css_function_projection(
     css_text: &str,
 ) -> Option<CustomCssProjectionAtRule> {

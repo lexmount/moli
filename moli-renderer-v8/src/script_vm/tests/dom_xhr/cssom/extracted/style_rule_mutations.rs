@@ -1539,7 +1539,7 @@ fn css_counter_style_rule_survives_stylo_stylesheet_mutations() {
     );
 }
 #[test]
-fn css_counter_style_properties_edit_native_rules_and_detached_snapshots() {
+fn css_counter_style_properties_edit_attached_and_detached_native_rules() {
     let mut vm = new_parsed_test_vm(
         "https://css-counter-style-properties.test/",
         "<!doctype html><html><head></head><body></body></html>",

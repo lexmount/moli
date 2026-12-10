@@ -26,6 +26,7 @@ fn deleted_large_grouping_rule_keeps_detached_children_sparse() {
     .expect("large detached grouping fixture should initialize");
 
     crate::context_bootstrap::css_stylesheet_runtime::reset_css_rule_wrapper_construction_count_for_test();
+    crate::live_stylesheet::reset_live_stylesheet_mutation_metrics_for_test();
     let result = vm
         .eval(
             r#"
@@ -52,6 +53,9 @@ fn deleted_large_grouping_rule_keeps_detached_children_sparse() {
         .expect("large detached grouping mutation should remain sparse");
 
     assert_eq!(result, "0|1001|1|true|true|true|true");
+    let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
+    assert_eq!(metrics.detached_subtree_clones, 1);
+    assert_eq!(metrics.recursive_rule_snapshots, 0);
     assert_eq!(
         crate::context_bootstrap::css_stylesheet_runtime::css_rule_wrapper_construction_count_for_test(),
         0,
@@ -163,7 +167,7 @@ fn deleted_large_keyframes_rule_keeps_detached_children_sparse() {
     assert_eq!(
         crate::context_bootstrap::css_stylesheet_runtime::css_rule_wrapper_construction_count_for_test(),
         1,
-        "detached findRule must search snapshots without materializing preceding keyframes"
+        "detached findRule must search native keyframes without materializing preceding wrappers"
     );
 
     let result = vm
@@ -1397,11 +1401,11 @@ fn css_grouping_rule_replacement_keeps_new_children_sparse() {
         0,
         "replacement must not materialize any rule from the new subtree"
     );
+    let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();
+    assert_eq!(metrics.recursive_rule_snapshots, 0);
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
-        1,
-        "replacement may snapshot only the retained old wrapper, not the new native subtree"
+        metrics.detached_subtree_clones, 1,
+        "replacement isolates the retained old child"
     );
 
     let result = vm
