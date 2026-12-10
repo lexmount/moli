@@ -2,18 +2,19 @@ use super::{DomHost, MoliStyleEngine};
 use crate::document_runtime::DomHandle;
 use style::{
     Atom,
-    properties::{ComputedValues, compute_custom_function_body},
+    properties::{ComputedValues, CustomFunctionInvocation, compute_custom_function_body},
     properties_and_values::syntax::Descriptor,
     shared_lock::SharedRwLockReadGuard,
     stylesheets::{
         CssRule, EffectiveRules, FunctionRule, Origin, RulesIterator,
-        function_rule::FunctionDeclarations,
+        function_rule::{FunctionDeclarations, FunctionParameter},
     },
     stylist::{CascadeData, Stylist},
 };
 use style_traits::ToCss;
 
 pub(crate) struct CssFunctionBody {
+    pub(crate) parameters: Vec<FunctionParameter>,
     pub(crate) return_type: Descriptor,
     pub(crate) groups: Vec<CssFunctionGroup>,
 }
@@ -53,7 +54,12 @@ impl MoliStyleEngine {
                 let (data, rule) = shadow_cascades
                     .chain(std::iter::once(author))
                     .find_map(|data| data.function_rule(name).map(|rule| (data, rule)))?;
-                effective_function_body(rule, &retained.stylist, data, &guard)
+                Some(effective_function_body(
+                    rule,
+                    &retained.stylist,
+                    data,
+                    &guard,
+                ))
             })?
     }
 
@@ -63,7 +69,7 @@ impl MoliStyleEngine {
         handle: DomHandle,
         caller_style: &ComputedValues,
         caller_property: &Atom,
-        body: &FunctionDeclarations,
+        invocation: CustomFunctionInvocation<'_>,
     ) -> Option<Result<String, ()>> {
         let world = self.active_owner_document_world(host, handle)?;
         self.dom_adapter.with_bound_host(host, |adapter| {
@@ -76,7 +82,7 @@ impl MoliStyleEngine {
                         element,
                         caller_style,
                         caller_property,
-                        body,
+                        invocation,
                     )
                 })
         })
@@ -88,11 +94,7 @@ fn effective_function_body(
     stylist: &Stylist,
     data: &CascadeData,
     guard: &SharedRwLockReadGuard<'_>,
-) -> Option<CssFunctionBody> {
-    if !rule.signature.parameters.is_empty() {
-        return None;
-    }
-
+) -> CssFunctionBody {
     let mut rules = RulesIterator::<EffectiveRules, _>::new(
         stylist.device(),
         stylist.quirks_mode(),
@@ -109,10 +111,11 @@ fn effective_function_body(
             groups.extend(function_declarations(rule, guard).map(CssFunctionGroup::Declarations));
         }
     }
-    Some(CssFunctionBody {
+    CssFunctionBody {
+        parameters: rule.signature.parameters.clone(),
         return_type: rule.signature.return_type.clone(),
         groups,
-    })
+    }
 }
 
 fn function_declarations(
