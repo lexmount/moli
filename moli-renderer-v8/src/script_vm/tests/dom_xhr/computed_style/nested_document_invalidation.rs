@@ -399,6 +399,46 @@ fn implicit_scope_root_for_owner_stylesheet_matches_parent_element() {
 }
 
 #[test]
+fn scoped_import_styles_follow_root_and_limit_selector_changes() {
+    let mut vm = new_storage_test_vm("https://scoped-import.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const head = document.head || html.appendChild(document.createElement('head'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  const gate = body.appendChild(document.createElement('main'));
+  gate.className = 'gate';
+  gate.innerHTML = '<section class="card"><div id="limit"><span class="target"></span></div></section>';
+
+  const style = document.createElement('style');
+  style.textContent = '@import url("data:text/css,.target%7Bz-index:7%7D") scope((.gate > .card) to (:scope > .stop));';
+  head.appendChild(style);
+
+  const limit = gate.querySelector('#limit');
+  const target = gate.querySelector('.target');
+  const zIndex = () => getComputedStyle(target).zIndex;
+  const values = [style.sheet.cssRules[0].styleSheet.cssRules.length, zIndex()];
+  gate.classList.remove('gate');
+  values.push(zIndex());
+  gate.classList.add('gate');
+  values.push(zIndex());
+  limit.classList.add('stop');
+  values.push(zIndex());
+  limit.classList.remove('stop');
+  values.push(zIndex());
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("scoped import style invalidation should evaluate");
+
+    assert_eq!(result, "1|7|auto|7|auto|7");
+}
+
+#[test]
 fn shadow_implicit_scopes_resolve_against_each_stylesheet_owner() {
     let mut vm = new_parsed_test_vm(
         "https://implicit-shadow-scope.test/",

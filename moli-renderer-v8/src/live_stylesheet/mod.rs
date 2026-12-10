@@ -263,6 +263,7 @@ impl NativeStylesheetRule {
                     },
                     supports: rule.supports.clone(),
                     layer: rule.layer.clone(),
+                    scope: rule.scope.clone(),
                     source_location: rule.source_location,
                 }))))
             }
