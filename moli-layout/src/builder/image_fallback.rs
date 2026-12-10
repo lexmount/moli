@@ -36,11 +36,12 @@ where
         let Some(content) = self.source.image_fallback(source) else {
             return Ok(None);
         };
-        let container = self.styles.anonymous_style(
-            LayoutAnonymousStyleContext::new(source, style),
-            LayoutDisplay::FlowRoot,
-        )?;
-        let fallback = ImageFallbackStyles::new(style, content, container);
+        let fallback = ImageFallbackStyles::new(style, content, |host_style| {
+            self.styles.anonymous_style(
+                LayoutAnonymousStyleContext::new(source, host_style),
+                LayoutDisplay::FlowRoot,
+            )
+        })?;
         semantics.replaced = None;
         Ok(Some(fallback))
     }

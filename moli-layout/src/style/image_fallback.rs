@@ -4,7 +4,7 @@ use super::{
     InlineDirection, LayoutDisplay, LayoutOverflowMode, PaintBorderColors, PaintBorderStyle,
     PaintBorderStyles, PaintColor, PreferredAspectRatio, ResolvedLayoutStyle,
 };
-use crate::LayoutImageFallback;
+use crate::{LayoutError, LayoutImageFallback};
 use taffy::{BlockItemStyle, BoxSizing, CoreStyle, Dimension, Float, LengthPercentage, Rect, Size};
 
 /// Used styles for unavailable HTML images. The decisions follow Blink's
@@ -21,8 +21,8 @@ impl ImageFallbackStyles {
     pub(crate) fn new(
         host: &mut ResolvedLayoutStyle,
         content: LayoutImageFallback,
-        mut container: ResolvedLayoutStyle,
-    ) -> Self {
+        resolve_container: impl FnOnce(&ResolvedLayoutStyle) -> Result<ResolvedLayoutStyle, LayoutError>,
+    ) -> Result<Self, LayoutError> {
         let mut size = host.numeric().size();
         if content.quirks_mode {
             if size.width.is_auto() {
@@ -30,7 +30,6 @@ impl ImageFallbackStyles {
             } else if size.height.is_auto() {
                 size.height = size.width;
             }
-            host.numeric.set_size(size);
         }
         let has_dimensions = !size.width.is_auto() && !size.height.is_auto();
         let has_ratio_dimensions = host.preferred_aspect_ratio != PreferredAspectRatio::Auto
@@ -49,7 +48,8 @@ impl ImageFallbackStyles {
         } else {
             !represents_nothing
         };
-        let container = replaced.then(|| {
+        let container = if replaced {
+            let mut container = resolve_container(host)?;
             container.force_layout_display(LayoutDisplay::FlowRoot);
             container.numeric.set_size(size);
             container.numeric.set_max_size(host.numeric().max_size());
@@ -86,8 +86,13 @@ impl ImageFallbackStyles {
                 container.border_styles = PaintBorderStyles::all(PaintBorderStyle::Solid);
                 container.numeric.set_box_sizing(BoxSizing::BorderBox);
             }
-            Box::new(container)
-        });
+            Some(Box::new(container))
+        } else {
+            None
+        };
+        if content.quirks_mode {
+            host.numeric.set_size(size);
+        }
         if !replaced && host.display == LayoutDisplay::Inline {
             host.numeric.set_size(Size {
                 width: Dimension::auto(),
@@ -105,11 +110,11 @@ impl ImageFallbackStyles {
         };
         host.force_layout_display(display);
         host.numeric.adjustments_mut().clear_replaced();
-        Self {
+        Ok(Self {
             content,
             container,
             show_icon,
-        }
+        })
     }
 }
 
@@ -132,5 +137,31 @@ impl ResolvedLayoutStyle {
         );
         self.out_of_flow = true;
         self.mark_replaced(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_without_fallback_content_skips_container_style() {
+        let mut host = ResolvedLayoutStyle::synthetic(
+            LayoutDisplay::Inline,
+            taffy::Style::default(),
+            PaintColor::TRANSPARENT,
+        );
+        let content = LayoutImageFallback {
+            alt_text: None,
+            has_nonempty_alt_attribute: false,
+            has_source: false,
+            quirks_mode: false,
+        };
+        let fallback = ImageFallbackStyles::new(&mut host, content, |_| {
+            Err(LayoutError::style_resolution("img", "unexpected container"))
+        })
+        .unwrap();
+        assert!(fallback.container.is_none());
+        assert!(!fallback.show_icon);
     }
 }
