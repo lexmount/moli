@@ -98,8 +98,14 @@ fn initialize<'s>(
         return false;
     }
     graph::initialize_node(scope, node, context);
-    graph::mark_unsupported_processor(scope, node);
     true
+}
+
+pub(super) fn gain_parameter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    web_audio_object_slot(scope, node, GAIN).expect("GainNode gain parameter")
 }
 
 fn gain<'s>(
