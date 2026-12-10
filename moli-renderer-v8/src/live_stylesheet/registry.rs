@@ -709,6 +709,14 @@ impl LiveStylesheetRegistry {
         &self,
         id: StylesheetRuleWrapperLeaseId,
     ) -> Option<StylesheetRuleWrapperBinding> {
+        self.with_rule_wrapper(id, Clone::clone)
+    }
+
+    pub(crate) fn with_rule_wrapper<R>(
+        &self,
+        id: StylesheetRuleWrapperLeaseId,
+        read: impl FnOnce(&StylesheetRuleWrapperBinding) -> R,
+    ) -> Option<R> {
         let lease = self
             .rule_wrapper_leases
             .borrow()
@@ -718,7 +726,7 @@ impl LiveStylesheetRegistry {
             self.rule_wrapper_leases.borrow_mut().remove(&id);
             return None;
         };
-        lease.borrow().clone()
+        lease.borrow().as_ref().map(read)
     }
 
     #[cfg(test)]
@@ -735,18 +743,9 @@ impl LiveStylesheetRegistry {
         expected_stylesheet_id: StylesheetId,
         read: impl FnOnce(&StylesheetRuleWrapperBinding) -> R,
     ) -> Option<R> {
-        let lease = self
-            .rule_wrapper_leases
-            .borrow()
-            .get(&id)
-            .and_then(RcWeak::upgrade);
-        let Some(lease) = lease else {
-            self.rule_wrapper_leases.borrow_mut().remove(&id);
-            return None;
-        };
-        let binding = lease.borrow();
-        let binding = binding.as_ref()?;
-        (binding.stylesheet_id == Some(expected_stylesheet_id)).then(|| read(binding))
+        self.with_rule_wrapper(id, |binding| {
+            (binding.stylesheet_id == Some(expected_stylesheet_id)).then(|| read(binding))
+        })?
     }
 
     pub(crate) fn attached_rule_wrapper_path(
@@ -754,18 +753,7 @@ impl LiveStylesheetRegistry {
         id: StylesheetRuleWrapperLeaseId,
         expected_stylesheet_id: StylesheetId,
     ) -> Option<Vec<usize>> {
-        let lease = self
-            .rule_wrapper_leases
-            .borrow()
-            .get(&id)
-            .and_then(RcWeak::upgrade);
-        let Some(lease) = lease else {
-            self.rule_wrapper_leases.borrow_mut().remove(&id);
-            return None;
-        };
-        let binding = lease.borrow();
-        let binding = binding.as_ref()?;
-        (binding.stylesheet_id == Some(expected_stylesheet_id)).then(|| binding.path.clone())
+        self.with_attached_rule_wrapper(id, expected_stylesheet_id, |binding| binding.path.clone())
     }
 
     fn allocate_rule_wrapper_lease_id(&self) -> StylesheetRuleWrapperLeaseId {

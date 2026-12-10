@@ -1,4 +1,4 @@
-use super::*;
+use super::{rule_operations::*, *};
 
 impl LiveStylesheet {
     pub(crate) fn insert_rule(
@@ -137,7 +137,7 @@ impl LiveStylesheet {
         parse_relative_rule_type: Option<CssRuleType>,
     ) -> Result<CssRule, CssRuleInsertError> {
         let previous_rule_count = self
-            .nested_rule_count(parent_path)
+            .child_rule_count_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         let rule = self.parse_nested_rule_for_insert(
             parent_path,
@@ -148,18 +148,16 @@ impl LiveStylesheet {
             false,
         )?;
         self.ensure_owned_contents_for_mutation();
-        let child_rules = self
-            .mutable_child_rules_at_path(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        parent.insert_child(
+            &self.stylesheet.shared_lock,
+            index,
+            NativeStylesheetRule::Css(rule.clone()),
+        )?;
         if index < previous_rule_count {
             self.shift_rule_wrapper_paths_for_insert(parent_path, index);
-        }
-        {
-            let mut guard = self.stylesheet.shared_lock.write();
-            child_rules
-                .write_with(&mut guard)
-                .0
-                .insert(index, rule.clone());
         }
         #[cfg(test)]
         note_native_nested_mutation_for_test();
@@ -179,7 +177,8 @@ impl LiveStylesheet {
         index: usize,
     ) -> Result<(), CssRuleInsertError> {
         let rule_count = self
-            .nested_rule_count(parent_path)
+            .native_rule_at_path(parent_path)
+            .and_then(|rule| rule.nested_rule_count(&self.stylesheet.shared_lock.read()))
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         if index >= rule_count {
             return Err(CssRuleInsertError::IndexSize);
@@ -188,16 +187,10 @@ impl LiveStylesheet {
         removed_path.push(index);
         let removed = self.rule_mutation_at_path(&removed_path, RuleChangeKind::Removal);
         self.ensure_owned_contents_for_mutation();
-        let child_rules = self
-            .mutable_child_rules_at_path(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        {
-            let mut guard = self.stylesheet.shared_lock.write();
-            child_rules
-                .write_with(&mut guard)
-                .remove_rule(index)
-                .map_err(css_rule_insert_error)?;
-        }
+        parent.remove_child(&self.stylesheet.shared_lock, index)?;
         self.shift_rule_wrapper_paths_for_delete(parent_path, index);
         #[cfg(test)]
         note_native_nested_mutation_for_test();
@@ -231,17 +224,14 @@ impl LiveStylesheet {
         let inserted =
             self.rule_mutation_for_rule(rule.clone(), parent_path, RuleChangeKind::Insertion);
         self.ensure_owned_contents_for_mutation();
-        let child_rules = self
-            .mutable_child_rules_at_path(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        {
-            let mut guard = self.stylesheet.shared_lock.write();
-            let rules = child_rules.write_with(&mut guard);
-            let Some(existing) = rules.0.get_mut(index) else {
-                return Err(CssRuleInsertError::IndexSize);
-            };
-            *existing = rule;
-        }
+        parent.replace_child(
+            &self.stylesheet.shared_lock,
+            index,
+            NativeStylesheetRule::Css(rule),
+        )?;
         self.replace_rule_wrapper_bindings_at_path(&replaced_path);
         #[cfg(test)]
         note_native_nested_mutation_for_test();
@@ -270,8 +260,14 @@ impl LiveStylesheet {
         rule_text: &str,
         index: usize,
     ) -> Result<ServoArc<Locked<Keyframe>>, CssRuleInsertError> {
-        let count = self
-            .keyframe_rule_count(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        if parent.rule_type() != CssRuleType::Keyframes {
+            return Err(CssRuleInsertError::HierarchyRequest);
+        }
+        let count = parent
+            .child_rule_count(&self.stylesheet.shared_lock)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         if index > count {
             return Err(CssRuleInsertError::IndexSize);
@@ -280,18 +276,16 @@ impl LiveStylesheet {
         let rule = Keyframe::parse(rule_text, &contents, &self.stylesheet.shared_lock)
             .map_err(|_| CssRuleInsertError::Syntax)?;
         self.ensure_owned_contents_for_mutation();
-        let keyframes_rule = self
-            .keyframes_rule_at_path(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        parent.insert_child(
+            &self.stylesheet.shared_lock,
+            index,
+            NativeStylesheetRule::Keyframe(rule.clone()),
+        )?;
         if index < count {
             self.shift_rule_wrapper_paths_for_insert(parent_path, index);
-        }
-        {
-            let mut guard = self.stylesheet.shared_lock.write();
-            keyframes_rule
-                .write_with(&mut guard)
-                .keyframes
-                .insert(index, rule.clone());
         }
         #[cfg(test)]
         note_native_keyframe_mutation_for_test();
@@ -308,23 +302,23 @@ impl LiveStylesheet {
         parent_path: &[usize],
         index: usize,
     ) -> Result<(), CssRuleInsertError> {
-        let count = self
-            .keyframe_rule_count(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        if parent.rule_type() != CssRuleType::Keyframes {
+            return Err(CssRuleInsertError::HierarchyRequest);
+        }
+        let count = parent
+            .child_rule_count(&self.stylesheet.shared_lock)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         if index >= count {
             return Err(CssRuleInsertError::IndexSize);
         }
         self.ensure_owned_contents_for_mutation();
-        let keyframes_rule = self
-            .keyframes_rule_at_path(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        {
-            let mut guard = self.stylesheet.shared_lock.write();
-            keyframes_rule
-                .write_with(&mut guard)
-                .keyframes
-                .remove(index);
-        }
+        parent.remove_child(&self.stylesheet.shared_lock, index)?;
         self.shift_rule_wrapper_paths_for_delete(parent_path, index);
         #[cfg(test)]
         note_native_keyframe_mutation_for_test();
@@ -342,8 +336,14 @@ impl LiveStylesheet {
         rule_text: &str,
         index: usize,
     ) -> Result<(), CssRuleInsertError> {
-        let count = self
-            .keyframe_rule_count(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        if parent.rule_type() != CssRuleType::Keyframes {
+            return Err(CssRuleInsertError::HierarchyRequest);
+        }
+        let count = parent
+            .child_rule_count(&self.stylesheet.shared_lock)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         if index >= count {
             return Err(CssRuleInsertError::IndexSize);
@@ -352,13 +352,14 @@ impl LiveStylesheet {
         let rule = Keyframe::parse(rule_text, &contents, &self.stylesheet.shared_lock)
             .map_err(|_| CssRuleInsertError::Syntax)?;
         self.ensure_owned_contents_for_mutation();
-        let keyframes_rule = self
-            .keyframes_rule_at_path(parent_path)
+        let parent = self
+            .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        {
-            let mut guard = self.stylesheet.shared_lock.write();
-            keyframes_rule.write_with(&mut guard).keyframes[index] = rule;
-        }
+        parent.replace_child(
+            &self.stylesheet.shared_lock,
+            index,
+            NativeStylesheetRule::Keyframe(rule),
+        )?;
         let mut replaced_path = parent_path.to_vec();
         replaced_path.push(index);
         self.replace_rule_wrapper_bindings_at_path(&replaced_path);
@@ -389,14 +390,9 @@ impl LiveStylesheet {
             self.quirks_mode,
         );
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Media(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        *rule.media_queries.write_with(&mut guard) = media;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_media(&self.stylesheet.shared_lock, media)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -406,20 +402,11 @@ impl LiveStylesheet {
         rule_path: &[usize],
         media_text: &str,
     ) -> bool {
-        use style::stylesheets::CustomMediaCondition;
-
-        let media_list_at_path = || {
-            let NativeStylesheetRule::Css(CssRule::CustomMedia(rule)) =
-                self.native_rule_at_path(rule_path)?
-            else {
-                return None;
-            };
-            match &rule.condition {
-                CustomMediaCondition::MediaList(list) => Some(list.clone()),
-                _ => None,
-            }
-        };
-        if media_list_at_path().is_none() {
+        let valid_rule = self.native_rule_at_path(rule_path).is_some_and(|rule| {
+            rule.rule_type() == CssRuleType::CustomMedia
+                && rule.media_list(&self.stylesheet.shared_lock).is_some()
+        });
+        if !valid_rule {
             return false;
         }
         let media = crate::style_engine::media_list::parse_media_query_list_with_context(
@@ -428,10 +415,12 @@ impl LiveStylesheet {
             self.quirks_mode,
         );
         self.ensure_owned_contents_for_mutation();
-        let Some(list) = media_list_at_path() else {
+        if !self.native_rule_at_path(rule_path).is_some_and(|rule| {
+            rule.replace_media(&self.stylesheet.shared_lock, media)
+                .is_ok()
+        }) {
             return false;
-        };
-        *list.write_with(&mut self.stylesheet.shared_lock.write()) = media;
+        }
         // A definition can affect any @media rule which refers to it.
         self.note_contents_mutation();
         true
@@ -454,19 +443,9 @@ impl LiveStylesheet {
             self.quirks_mode,
         );
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Import(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let imported_stylesheet = {
-            let guard = self.stylesheet.shared_lock.read();
-            rule.read_with(&guard).stylesheet.as_sheet().cloned()
-        }
-        .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        let mut guard = imported_stylesheet.shared_lock.write();
-        *imported_stylesheet.media.write_with(&mut guard) = media;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_media(&self.stylesheet.shared_lock, media)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -487,12 +466,12 @@ impl LiveStylesheet {
         property: CssCounterStyleProperty,
         value: &str,
     ) -> bool {
-        let Some(NativeStylesheetRule::Css(CssRule::CounterStyle(rule))) =
-            self.native_rule_at_path(rule_path)
+        let Some(mut updated) = self
+            .native_rule_at_path(rule_path)
+            .and_then(|rule| rule.counter_style(&self.stylesheet.shared_lock))
         else {
             return false;
         };
-        let mut updated = rule.read_with(&self.stylesheet.shared_lock.read()).clone();
         let changed = self.with_parser_context(CssRuleType::CounterStyle, None, |context| {
             property.set(&mut updated, context, value)
         });
@@ -502,12 +481,12 @@ impl LiveStylesheet {
         // Validate before copying, then update the rule that belongs to this
         // sheet so a shared parsed stylesheet and its other owners stay intact.
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::CounterStyle(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
+        if !self.native_rule_at_path(rule_path).is_some_and(|rule| {
+            rule.replace_counter_style(&self.stylesheet.shared_lock, updated)
+                .is_ok()
+        }) {
             return false;
-        };
-        *rule.write_with(&mut self.stylesheet.shared_lock.write()) = updated;
+        }
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         true
     }
@@ -519,46 +498,8 @@ impl LiveStylesheet {
         name: &str,
         values: &[u32],
     ) -> Result<(), CssRuleInsertError> {
-        let name = style::Atom::from(name);
-        match group {
-            FontFeatureValuesMapGroup::Annotation
-            | FontFeatureValuesMapGroup::Ornaments
-            | FontFeatureValuesMapGroup::Stylistic
-            | FontFeatureValuesMapGroup::Swash => {
-                let [value] = values else {
-                    return Err(CssRuleInsertError::Syntax);
-                };
-                self.mutate_font_feature_values_rule(rule_path, |rule| {
-                    let entries = match group {
-                        FontFeatureValuesMapGroup::Annotation => &mut rule.annotation,
-                        FontFeatureValuesMapGroup::Ornaments => &mut rule.ornaments,
-                        FontFeatureValuesMapGroup::Stylistic => &mut rule.stylistic,
-                        FontFeatureValuesMapGroup::Swash => &mut rule.swash,
-                        _ => unreachable!("single-value group was checked above"),
-                    };
-                    update_font_feature_values_entry(entries, name, SingleValue(*value));
-                })
-            }
-            FontFeatureValuesMapGroup::CharacterVariant => {
-                let value = match values {
-                    [first] => PairValues(*first, None),
-                    [first, second] => PairValues(*first, Some(*second)),
-                    _ => return Err(CssRuleInsertError::Syntax),
-                };
-                self.mutate_font_feature_values_rule(rule_path, |rule| {
-                    update_font_feature_values_entry(&mut rule.character_variant, name, value);
-                })
-            }
-            FontFeatureValuesMapGroup::Styleset => {
-                if values.is_empty() {
-                    return Err(CssRuleInsertError::Syntax);
-                }
-                let value = VectorValues(values.to_vec());
-                self.mutate_font_feature_values_rule(rule_path, |rule| {
-                    update_font_feature_values_entry(&mut rule.styleset, name, value);
-                })
-            }
-        }
+        let edit = FontFeatureValuesEntryEdit::parse(group, name, values)?;
+        self.mutate_font_feature_values_rule(rule_path, |rule| edit.apply(rule))
     }
 
     pub(crate) fn delete_font_feature_values_rule_map_entry(
@@ -574,26 +515,7 @@ impl LiveStylesheet {
         if !exists {
             return Ok(false);
         }
-        self.mutate_font_feature_values_rule(rule_path, |rule| match group {
-            FontFeatureValuesMapGroup::Annotation => {
-                delete_font_feature_values_entry(&mut rule.annotation, &name);
-            }
-            FontFeatureValuesMapGroup::Ornaments => {
-                delete_font_feature_values_entry(&mut rule.ornaments, &name);
-            }
-            FontFeatureValuesMapGroup::Stylistic => {
-                delete_font_feature_values_entry(&mut rule.stylistic, &name);
-            }
-            FontFeatureValuesMapGroup::Styleset => {
-                delete_font_feature_values_entry(&mut rule.styleset, &name);
-            }
-            FontFeatureValuesMapGroup::CharacterVariant => {
-                delete_font_feature_values_entry(&mut rule.character_variant, &name);
-            }
-            FontFeatureValuesMapGroup::Swash => {
-                delete_font_feature_values_entry(&mut rule.swash, &name);
-            }
-        })?;
+        self.mutate_font_feature_values_rule(rule_path, |rule| group.delete_entry(rule, &name))?;
         Ok(true)
     }
 
@@ -602,25 +524,10 @@ impl LiveStylesheet {
         rule_path: &[usize],
         group: FontFeatureValuesMapGroup,
     ) -> Result<bool, CssRuleInsertError> {
-        let is_empty = self.font_feature_values_rule_at_path(rule_path, |rule| match group {
-            FontFeatureValuesMapGroup::Annotation => rule.annotation.is_empty(),
-            FontFeatureValuesMapGroup::Ornaments => rule.ornaments.is_empty(),
-            FontFeatureValuesMapGroup::Stylistic => rule.stylistic.is_empty(),
-            FontFeatureValuesMapGroup::Styleset => rule.styleset.is_empty(),
-            FontFeatureValuesMapGroup::CharacterVariant => rule.character_variant.is_empty(),
-            FontFeatureValuesMapGroup::Swash => rule.swash.is_empty(),
-        })?;
-        if is_empty {
+        if self.font_feature_values_rule_at_path(rule_path, |rule| group.is_empty(rule))? {
             return Ok(false);
         }
-        self.mutate_font_feature_values_rule(rule_path, |rule| match group {
-            FontFeatureValuesMapGroup::Annotation => rule.annotation.clear(),
-            FontFeatureValuesMapGroup::Ornaments => rule.ornaments.clear(),
-            FontFeatureValuesMapGroup::Stylistic => rule.stylistic.clear(),
-            FontFeatureValuesMapGroup::Styleset => rule.styleset.clear(),
-            FontFeatureValuesMapGroup::CharacterVariant => rule.character_variant.clear(),
-            FontFeatureValuesMapGroup::Swash => rule.swash.clear(),
-        })?;
+        self.mutate_font_feature_values_rule(rule_path, |rule| group.clear_entries(rule))?;
         Ok(true)
     }
 
@@ -714,20 +621,20 @@ impl LiveStylesheet {
         } else {
             CssRuleInsertError::HierarchyRequest
         };
-        if !self
+        if !matches!(
+            rule_type,
+            CssRuleType::Style | CssRuleType::NestedDeclarations | CssRuleType::Keyframe
+        ) || !self
             .native_rule_at_path(path)
             .is_some_and(|rule| rule.rule_type() == rule_type)
         {
             return Err(error);
         }
         self.ensure_owned_contents_for_mutation();
-        let Some(block) = self
-            .native_rule_at_path(path)
-            .and_then(|rule| rule.declaration_block(&self.stylesheet.shared_lock))
-        else {
-            return Err(error);
-        };
-        *block.write_with(&mut self.stylesheet.shared_lock.write()) = declarations;
+        self.native_rule_at_path(path)
+            .ok_or(error)?
+            .replace_declarations(&self.stylesheet.shared_lock, declarations)
+            .map_err(|_| error)?;
         let (notification_path, change_kind) = match rule_type {
             CssRuleType::Style => (path, RuleChangeKind::StyleRuleDeclarations),
             CssRuleType::Keyframe => (&path[..path.len() - 1], RuleChangeKind::Generic),
@@ -750,16 +657,9 @@ impl LiveStylesheet {
         }
         let parsed = self.parse_font_face_descriptor_block(descriptor_text)?;
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::FontFace(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        let rule = rule.write_with(&mut guard);
-        rule.descriptors = parsed.descriptors;
-        rule.descriptor_importance = parsed.descriptor_importance;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_font_face_descriptors(&self.stylesheet.shared_lock, parsed)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -777,18 +677,9 @@ impl LiveStylesheet {
         }
         let declarations = self.parse_declaration_block(descriptor_text, CssRuleType::Page);
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Page(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let block = {
-            let guard = self.stylesheet.shared_lock.read();
-            rule.read_with(&guard).block.clone()
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        *block.write_with(&mut guard) = declarations;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_declarations(&self.stylesheet.shared_lock, declarations)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -808,14 +699,9 @@ impl LiveStylesheet {
             parse_page_selectors_with_stylo_context(selector_text, context)
         })?;
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Page(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        rule.write_with(&mut guard).selectors = selectors;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_page_selectors(&self.stylesheet.shared_lock, selectors)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -833,14 +719,9 @@ impl LiveStylesheet {
         };
         let declarations = self.parse_page_margin_descriptor_block(&rule_name, descriptor_text)?;
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Margin(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        *rule.block.write_with(&mut guard) = declarations;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_declarations(&self.stylesheet.shared_lock, declarations)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -864,14 +745,9 @@ impl LiveStylesheet {
             parse_relative_rule_type,
         )?;
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Style(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        rule.write_with(&mut guard).selectors = selectors;
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_style_selectors(&self.stylesheet.shared_lock, selectors)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -891,13 +767,9 @@ impl LiveStylesheet {
         }
         let selector = parse_keyframe_selectors(selector_text)?;
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Keyframe(rule)) = self.native_rule_at_path(&rule_path)
-        else {
-            return Err(CssRuleInsertError::IndexSize);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        rule.write_with(&mut guard).selector = selector;
-        drop(guard);
+        self.native_rule_at_path(&rule_path)
+            .ok_or(CssRuleInsertError::IndexSize)?
+            .replace_keyframe_selectors(&self.stylesheet.shared_lock, selector)?;
         self.note_rule_value_mutation_at_path(parent_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -914,14 +786,9 @@ impl LiveStylesheet {
             return Err(CssRuleInsertError::HierarchyRequest);
         }
         self.ensure_owned_contents_for_mutation();
-        let Some(NativeStylesheetRule::Css(CssRule::Keyframes(rule))) =
-            self.native_rule_at_path(rule_path)
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        rule.write_with(&mut guard).name = KeyframesName::from_ident(name);
-        drop(guard);
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_keyframes_name(&self.stylesheet.shared_lock, name)?;
         self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
@@ -994,9 +861,7 @@ impl LiveStylesheet {
         rule_type: CssRuleType,
     ) -> PropertyDeclarationBlock {
         self.with_parser_context(rule_type, None, |context| {
-            let input = declaration_text;
-            let mut input = Parser::new(input);
-            parse_property_declaration_list(context, &mut input, &[])
+            parse_rule_declarations(context, declaration_text)
         })
     }
 
@@ -1011,23 +876,7 @@ impl LiveStylesheet {
                 CssRuleTypes::from_bits(containing_rule_type_bits),
                 parse_relative_rule_type,
             );
-            let selector_parser = SelectorParser {
-                stylesheet_origin: context.stylesheet_origin,
-                namespaces: &context.namespaces,
-                url_data: context.url_data,
-                for_supports_rule: false,
-            };
-            let input = selector_text;
-            let mut input = Parser::new(input);
-            input
-                .parse_entirely(|input| {
-                    SelectorList::parse(
-                        &selector_parser,
-                        input,
-                        context.nesting_context.parse_relative,
-                    )
-                })
-                .map_err(|_| CssRuleInsertError::Syntax)
+            parse_rule_selectors(context, selector_text)
         })
     }
 
@@ -1045,37 +894,12 @@ impl LiveStylesheet {
         rule_name: &str,
         descriptor_text: &str,
     ) -> Result<PropertyDeclarationBlock, CssRuleInsertError> {
-        let rule =
-            self.parse_detached_rule(&format!("@page {{ {rule_name} {{ {descriptor_text} }} }}"))?;
-        let CssRule::Page(rule) = rule else {
-            return Err(CssRuleInsertError::Syntax);
-        };
-        let guard = self.stylesheet.shared_lock.read();
-        let rule = rule.read_with(&guard);
-        let rules = rule.rules.read_with(&guard);
-        let Some(CssRule::Margin(rule)) = rules.0.first() else {
-            return Err(CssRuleInsertError::Syntax);
-        };
-        Ok(rule.block.read_with(&guard).clone())
-    }
-
-    fn parse_detached_rule(&self, rule_text: &str) -> Result<CssRule, CssRuleInsertError> {
-        let contents = self.current_contents();
-        let rules = CssRules::new(Vec::new(), &self.stylesheet.shared_lock);
-        let guard = self.stylesheet.shared_lock.read();
-        rules
-            .read_with(&guard)
-            .parse_rule_for_insert(
-                &self.stylesheet.shared_lock,
-                rule_text,
-                &contents,
-                0,
-                CssRuleTypes::default(),
-                None,
-                None,
-                AllowImportRules::No,
-            )
-            .map_err(css_rule_insert_error)
+        parse_margin_declarations(
+            &self.stylesheet.shared_lock,
+            &self.current_contents(),
+            rule_name,
+            descriptor_text,
+        )
     }
 
     pub(crate) fn with_parser_context<R>(
@@ -1084,21 +908,12 @@ impl LiveStylesheet {
         parse_relative_rule_type: Option<CssRuleType>,
         f: impl FnOnce(&mut ParserContext<'_>) -> R,
     ) -> R {
-        let contents = self.current_contents();
-        let mut context = ParserContext::new(
-            contents.origin,
-            &contents.url_data,
-            Some(rule_type),
-            ParsingMode::DEFAULT,
-            contents.quirks_mode,
-            Cow::Borrowed(&contents.namespaces),
-            None,
-            None,
-            AttrTaint::default(),
-        );
-        context.nesting_context =
-            NestingContext::new(CssRuleTypes::from(rule_type), parse_relative_rule_type);
-        f(&mut context)
+        with_rule_parser_context(
+            &self.current_contents(),
+            rule_type,
+            parse_relative_rule_type,
+            f,
+        )
     }
 
     fn parse_nested_rule_for_insert(
@@ -1110,37 +925,26 @@ impl LiveStylesheet {
         parse_relative_rule_type: Option<CssRuleType>,
         replacing: bool,
     ) -> Result<CssRule, CssRuleInsertError> {
-        let NativeStylesheetRule::Css(parent_rule) = self
+        let parent = self
             .native_rule_at_path(parent_path)
-            .ok_or(CssRuleInsertError::HierarchyRequest)?
-        else {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        };
-        let child_rules = self
-            .existing_child_rules_for_rule(&parent_rule)
-            .or_else(|| {
-                matches!(parent_rule, CssRule::Style(_))
-                    .then(|| CssRules::new(Vec::new(), &self.stylesheet.shared_lock))
-            })
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        let contents = self.current_contents();
-        let guard = self.stylesheet.shared_lock.read();
-        let child_rules = child_rules.read_with(&guard);
-        if replacing && index >= child_rules.0.len() {
+        let lock = &self.stylesheet.shared_lock;
+        if replacing
+            && index
+                >= parent
+                    .nested_rule_count(&lock.read())
+                    .ok_or(CssRuleInsertError::HierarchyRequest)?
+        {
             return Err(CssRuleInsertError::IndexSize);
         }
-        child_rules
-            .parse_rule_for_insert(
-                &self.stylesheet.shared_lock,
-                rule_text,
-                &contents,
-                index,
-                CssRuleTypes::from_bits(containing_rule_type_bits),
-                parse_relative_rule_type,
-                None,
-                AllowImportRules::No,
-            )
-            .map_err(css_rule_insert_error)
+        parent.parse_nested_rule(
+            lock,
+            &self.current_contents(),
+            rule_text,
+            index,
+            CssRuleTypes::from_bits(containing_rule_type_bits),
+            parse_relative_rule_type,
+        )
     }
 
     pub(super) fn current_contents(&self) -> ServoArc<StylesheetContents> {
