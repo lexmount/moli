@@ -342,24 +342,80 @@ mod tests {
     }
 
     #[test]
-    fn color_mix_preserves_zero_weights_and_serializes_omitted_percentages() {
+    fn color_mix_normalizes_boundary_weights() {
         // CSS Color 5 no longer rejects a zero-sum mix. The frozen WPT
         // snapshot predates this rule and the percentage serialization update.
-        for value in [
-            "color-mix(in srgb, red 0%, blue 0%)",
-            "color-mix(in srgb, red 0%)",
-            "color-mix(in srgb, red 0%, green 0%, blue 0%)",
+        for (value, expected) in [
+            ("color-mix(in srgb, red 0%, blue 0%)", [128, 0, 128, 0]),
+            ("color-mix(in srgb, red 0%)", [255, 0, 0, 0]),
+            (
+                "color-mix(in srgb, red 0%, lime 0%, blue 0%)",
+                [64, 64, 128, 0],
+            ),
+            (
+                "color-mix(in srgb, red calc(-10%), blue 0%)",
+                [128, 0, 128, 0],
+            ),
+            (
+                "color-mix(in srgb, red 1e-40%, blue 1e-40%)",
+                [128, 0, 128, 0],
+            ),
+            (
+                "color-mix(in srgb, color(srgb 0.2 0 0) 0%, color(srgb 0.6 0 0) 0%, color(srgb none 1 0) 100%)",
+                [102, 255, 0, 255],
+            ),
+            (
+                "color-mix(in srgb, red 60%, lime, blue 50%)",
+                [139, 0, 116, 255],
+            ),
+            (
+                "color-mix(in srgb, red calc(60%), lime, blue 50%)",
+                [139, 0, 116, 255],
+            ),
+            ("color-mix(in srgb, red 25%, blue 25%)", [128, 0, 128, 128]),
         ] {
-            assert!(parse_specified_color(value).is_some(), "{value}");
-            assert_eq!(parse_css_color_to_srgb_bytes(value).unwrap()[3], 0);
+            assert_eq!(
+                parse_css_color_to_srgb_bytes(value),
+                Some(expected),
+                "{value}"
+            );
+        }
+        for (value, expected) in [
+            (
+                "color-mix(contrast-color(blue) 100%, purple)",
+                "color-mix(contrast-color(blue) 100%, purple 0%)",
+            ),
+            (
+                "color-mix(in srgb, red 60%, lime, blue 50%)",
+                "color-mix(in srgb, red 60%, lime 0%, blue 50%)",
+            ),
+            (
+                "color-mix(in srgb, red calc(60%), lime, blue 50%)",
+                "color-mix(in srgb, red calc(60%), lime, blue 50%)",
+            ),
+            (
+                "color-mix(in srgb, red 75%, blue 75%)",
+                "color-mix(in srgb, red, blue)",
+            ),
+            (
+                "color-mix(in srgb, red 25%, blue 25%)",
+                "color-mix(in srgb, red 25%, blue 25%)",
+            ),
+        ] {
+            assert_eq!(
+                parse_specified_color(value).unwrap().to_css_string(),
+                expected
+            );
         }
         assert!(parse_specified_color("color-mix(in srgb, red -1%, blue)").is_none());
         assert!(parse_specified_color("color-mix(in srgb, red 101%, blue)").is_none());
+
+        let current_color_mix =
+            parse_css_color_for_canvas("color-mix(in srgb, currentcolor 0%, blue 0%)", Some("red"))
+                .unwrap();
         assert_eq!(
-            parse_specified_color("color-mix(contrast-color(blue) 100%, purple)")
-                .unwrap()
-                .to_css_string(),
-            "color-mix(contrast-color(blue) 100%, purple 0%)",
+            absolute_srgb_bytes(current_color_mix.absolute),
+            [128, 0, 128, 0]
         );
     }
 
