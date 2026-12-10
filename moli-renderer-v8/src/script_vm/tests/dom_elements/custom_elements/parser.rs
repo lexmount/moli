@@ -159,6 +159,37 @@ fn child_parser_write_constructs_elements_and_runs_reactions_synchronously() {
 }
 
 #[test]
+fn child_parser_write_respects_parent_set_by_attribute_reaction() {
+    let mut vm = new_storage_test_vm("https://child-parser-custom-elements.test/");
+    let result = vm
+        .eval(
+            r#"
+      (() => {
+        const frame = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(frame);
+        const w = frame.contentWindow, d = w.document;
+        d.open(); d.write('<!doctype html><body>');
+        let moved;
+        class Written extends w.HTMLElement {
+          static get observedAttributes() { return ['data-move']; }
+          attributeChangedCallback() {
+            moved = this;
+            d.head.appendChild(this);
+          }
+        }
+        w.customElements.define('child-written', Written);
+        d.write('<child-written data-move><p>child</p></child-written><p>sibling</p>');
+        const result = [moved.parentNode === d.head, moved.innerHTML, d.body.innerHTML];
+        d.close(); frame.remove();
+        return JSON.stringify(result);
+      })()
+    "#,
+        )
+        .expect("a parser-created custom element should keep the parent set by its reaction");
+    assert_eq!(result, r#"[true,"<p>child</p>","<p>sibling</p>"]"#);
+}
+
+#[test]
 fn child_parser_write_invokes_connected_before_children_and_next_constructor() {
     let mut vm = new_storage_test_vm("https://child-parser-insertion-reactions.test/");
     let result = vm
