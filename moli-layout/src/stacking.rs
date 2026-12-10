@@ -45,6 +45,28 @@ pub(crate) enum PaintOrderEvent {
     PopStackingContext(LayoutBoxId),
 }
 
+impl PaintOrderEvent {
+    pub(crate) fn owner(self) -> LayoutBoxId {
+        match self {
+            Self::BoxOutsetShadow(owner)
+            | Self::PushStackingContext(owner)
+            | Self::BoxBackground(owner)
+            | Self::TableCollapsedBorders(owner)
+            | Self::BoxContents(owner)
+            | Self::InlineContents(owner)
+            | Self::BoxText(owner)
+            | Self::BoxCaret(owner)
+            | Self::InlineSelection { owner, .. }
+            | Self::InlineBox { owner, .. }
+            | Self::InlineText { owner, .. }
+            | Self::BoxOutline(owner)
+            | Self::EndBoxGroup(owner)
+            | Self::Scrollbar(owner)
+            | Self::PopStackingContext(owner) => owner,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ChildContext {
     id: LayoutBoxId,

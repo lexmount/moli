@@ -9,6 +9,8 @@ use moli_layout::{
 use super::layout_snapshot::LatestLayoutTreeCache;
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::PublishedFrameGeometry;
+#[cfg(feature = "devtools")]
+use super::screencast_paint::ScreenPaintRecording;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
@@ -51,6 +53,8 @@ pub(super) struct DocumentLayoutState {
     embedded_web_fonts: Option<Box<HashMap<DomHandle, DocumentWebFontState>>>,
     visual_state_generation: u64,
     pub(super) latest_layout: LatestLayoutTreeCache,
+    #[cfg(feature = "devtools")]
+    pub(super) screen_paint_recording: RefCell<Option<Box<ScreenPaintRecording>>>,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout
@@ -271,10 +275,13 @@ impl DocumentLayoutState {
 
     #[cfg(feature = "devtools")]
     pub(super) fn invalidate_screen_paint_inputs(&mut self) {
+        self.screen_paint_recording.get_mut().take();
         self.latest_layout.invalidate_paint_inputs();
     }
 
     pub(super) fn discard_full_screen_paint(&mut self) {
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.latest_layout.discard_full_paint();
     }
 
@@ -301,11 +308,17 @@ impl DocumentLayoutState {
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
     ) -> bool {
-        self.latest_layout
+        let updated = self
+            .latest_layout
             .main
             .publication_with_work_mut()
             .and_then(|(_, work)| work)
-            .is_some_and(|retained| retained.update_repaint_styles(styles))
+            .is_some_and(|retained| retained.update_repaint_styles(styles));
+        #[cfg(feature = "devtools")]
+        if updated {
+            self.screen_paint_recording.get_mut().take();
+        }
+        updated
     }
 
     pub(super) fn update_screen_style_projection(
@@ -324,6 +337,8 @@ impl DocumentLayoutState {
             return false;
         };
         self.latest_layout.replace_projection(tree);
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.mark_visual_state_dirty();
         true
     }
@@ -345,6 +360,8 @@ impl DocumentLayoutState {
 
     pub(super) fn clear_latest_layout(&mut self) {
         self.clear_svg_viewports();
+        #[cfg(feature = "devtools")]
+        self.screen_paint_recording.get_mut().take();
         self.latest_layout.clear();
         self.mark_visual_state_dirty();
     }

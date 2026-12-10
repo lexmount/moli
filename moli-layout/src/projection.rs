@@ -152,6 +152,7 @@ where
             content_size,
             (reason == LayoutFlushReason::Print)
                 .then(|| crate::paint::LinkProjection::new(&paint_projection, source)),
+            None,
             paint_cull_rect,
             &mut paint_frame,
         )?;
@@ -311,6 +312,12 @@ where
         css_image_references,
         retained_layout,
     ))
+}
+
+/// Scrollable document paint and a viewport-relative suffix in paint order.
+pub struct ScreenPaintRecordings {
+    pub document: PaintSnapshot,
+    pub viewport: Option<PaintSnapshot>,
 }
 
 /// Additional inputs for painting one published screen layout.
@@ -588,6 +595,84 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         Some(result)
     }
 
+    /// Records document-space paint when root scroll can be separated from
+    /// the visual viewport. Effects that cross the split use viewport capture.
+    pub fn paint_document_scroll_recording(
+        &self,
+        tree: &FrozenLayoutTree<N>,
+        interest: LayoutRect,
+        base_background_color: crate::PaintColor,
+        css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
+        live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
+        svg_input_lookup: &crate::SvgLayoutLookup<'_, N>,
+        svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
+    ) -> Result<Option<ScreenPaintRecordings>, LayoutError> {
+        let world = &self.world;
+        let (_, canvas_box) =
+            crate::paint::canvas_background(world, world.root, base_background_color);
+        let unsupported = if tree.embedded_frames().next().is_some() {
+            Some("embedded-frame")
+        } else if world
+            .boxes
+            .values()
+            .any(|layout_box| layout_box.style.position() == crate::LayoutPosition::Sticky)
+        {
+            Some("sticky")
+        } else if canvas_box.is_some_and(|id| {
+            world.boxes[id]
+                .style
+                .stylo_computed_values()
+                .is_some_and(|computed| {
+                    computed
+                        .get_background()
+                        .background_image
+                        .0
+                        .iter()
+                        .any(|image| {
+                            !matches!(image, style::values::generics::image::GenericImage::None)
+                        })
+                })
+        }) {
+            Some("canvas-image")
+        } else {
+            tree.scrollbar_controls(world.output_id(world.root))
+                .is_some()
+                .then_some("root-scrollbar")
+        };
+        if let Some(reason) = unsupported {
+            if moli_trace::cpu_profile_enabled() {
+                tracing::info!(
+                    target: "moli_cpu_profile", stage = "retained_document_rejected", reason,
+                );
+            }
+            return Ok(None);
+        }
+        let capture = PaintCaptureRequest {
+            base_background_color,
+            ..PaintCaptureRequest::full_document()
+        };
+        let result = self
+            .paint_at_root_scroll(
+                tree,
+                capture,
+                LayoutPoint::ZERO,
+                Some(interest),
+                None,
+                css_images,
+                live_replaced_images,
+                svg_input_lookup,
+                svg_image_lookup,
+                &mut |_, _, _| Ok(None),
+            )?
+            .into_recordings();
+        if result.is_none() && moli_trace::cpu_profile_enabled() {
+            tracing::info!(
+                target: "moli_cpu_profile", stage = "retained_document_rejected", reason = "paint-order",
+            );
+        }
+        Ok(result)
+    }
+
     /// Projects the viewport of the paired tree, using its latest scroll offsets.
     pub fn paint(
         &self,
@@ -604,6 +689,38 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             Option<LayoutRect>,
         ) -> Result<Option<PaintSnapshot>, LayoutError>,
     ) -> Result<PaintSnapshot, LayoutError> {
+        self.paint_at_root_scroll(
+            tree,
+            request,
+            tree.viewport_scroll,
+            None,
+            cull_rect,
+            css_images,
+            live_replaced_images,
+            svg_input_lookup,
+            svg_image_lookup,
+            paint_embedded_frame,
+        )
+        .map(|result| result.snapshot)
+    }
+
+    fn paint_at_root_scroll(
+        &self,
+        tree: &FrozenLayoutTree<N>,
+        request: PaintCaptureRequest,
+        root_scroll: LayoutPoint,
+        interest: Option<LayoutRect>,
+        cull_rect: Option<LayoutRect>,
+        css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
+        live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
+        svg_input_lookup: &crate::SvgLayoutLookup<'_, N>,
+        svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
+        paint_embedded_frame: &mut dyn FnMut(
+            &crate::FrozenEmbeddedFrame<N>,
+            PaintCaptureRequest,
+            Option<LayoutRect>,
+        ) -> Result<Option<PaintSnapshot>, LayoutError>,
+    ) -> Result<crate::paint::PaintProjectionResult, LayoutError> {
         let paint = self
             .paint
             .as_deref()
@@ -618,17 +735,30 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 "paint inputs and published box placements differ",
             ));
         }
+        let root = world.output_id(world.root);
+        let mut viewport_anchored = interest.map(|_| vec![false; tree.boxes.len() + 1]);
         let coordinates = resolve_coordinate_spaces(
-            world.output_id(world.root),
-            tree.viewport_scroll,
+            root,
+            root_scroll,
             tree.boxes.len(),
             Some(PaintPixelGrid::new(tree.viewport.device_pixel_ratio)),
             |index| Ok(scroll.placement(index)),
             |id| {
                 let extent = &tree.boxes[id.index()].scroll_extent;
-                extent.is_scroll_container.then_some(extent.applied_offset)
+                extent.is_scroll_container.then_some(if id == root {
+                    root_scroll
+                } else {
+                    extent.applied_offset
+                })
             },
-            |_, _| {},
+            |index, parent| {
+                if let Some(anchored) = &mut viewport_anchored {
+                    anchored[index + 1] = parent.map_or_else(
+                        || scroll.placement(index).0.fixed,
+                        |parent| anchored[parent.index() + 1],
+                    );
+                }
+            },
         )?;
         let document_images = |url: &str| css_images(tree.source_root(), url);
         let projection = PaintProjection::from_publication(
@@ -667,16 +797,18 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             paint_embedded_frame(frame, child_request, child_cull_rect)
         };
 
-        let capture = request.resolve(tree.viewport, tree.viewport_scroll, tree.content_size)?;
+        let mut capture = request.resolve(tree.viewport, root_scroll, tree.content_size)?;
+        // Both readback paths use the same clip around the document paint.
+        capture.clip_to_viewport |= interest.is_some();
         crate::paint::project_paint_snapshot(
             &projection,
             capture,
             tree.content_size,
             None,
+            interest.zip(viewport_anchored.as_deref()),
             cull_rect,
             &mut paint_frame,
         )
-        .map(|output| output.snapshot)
     }
 }
 

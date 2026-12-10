@@ -33,7 +33,9 @@ use peniko::{BlendMode, Color, Compose, Mix};
 use std::sync::Arc;
 #[cfg(feature = "pdf")]
 pub(crate) use text::text_decoration_bounds;
+pub(crate) use text::{glyph_ink, text_shadow_blur};
 use text::{paint_glyph_run, paint_text_decoration, paint_text_shadow};
+pub(crate) use tiles::grid_coverage;
 
 pub(crate) fn paint_fragment(
     scene: &mut impl PaintScene,

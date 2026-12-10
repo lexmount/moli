@@ -778,6 +778,15 @@ where
         self.scroll_projection.is_some()
     }
 
+    /// Published inner scroll offsets in the order used by this recording.
+    pub fn non_root_scroll_offsets(&self) -> Option<impl Iterator<Item = LayoutPoint> + '_> {
+        Some(
+            self.scroll_projection
+                .as_ref()?
+                .non_root_offsets(&self.boxes),
+        )
+    }
+
     /// Refreshes viewport geometry, scrollbars, and sticky positions in place.
     /// The offsets are in the same CSS pixels consumed by LayoutSource.
     pub fn refresh_scroll_projection(
