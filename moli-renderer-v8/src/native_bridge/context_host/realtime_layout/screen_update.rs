@@ -6,7 +6,7 @@ use std::{
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutFrameCoverage,
     LayoutPassMetrics, LayoutPassRequest, LayoutPassResult, LayoutTreeRetentionMetrics,
-    LayoutViewport, RetainedLayoutWorld, ScrollProjectionRefresh,
+    LayoutViewport, MeasuredLayoutPass, RetainedLayoutWorld, ScrollProjectionRefresh,
 };
 use smallvec::SmallVec;
 use style::servo::restyle_damage::ServoRestyleDamage;
@@ -26,6 +26,11 @@ use crate::{
 };
 
 const MAX_FRAME_DEPTH: usize = 32;
+
+type ScreenPassWork = (
+    Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    Option<MeasuredLayoutPass<DomHandle>>,
+);
 
 fn screen_pass_request(
     viewport: LayoutViewport,
@@ -171,39 +176,16 @@ impl PageScriptHost {
         let (Some(root), Some(_)) = (input.root, input.owner()) else {
             return Ok(());
         };
-        let style_dirty = self.style_engine.has_screen_style_invalidation(document);
-        let unchanged_publication = {
-            let layout = self.document_layout_state.borrow();
-            if !style_dirty
-                && layout
-                    .latest_layout
-                    .main
-                    .measurement_matches(input, context.viewport)
-            {
-                return Ok(());
-            }
-            layout
-                .latest_layout
-                .main()
-                .is_some_and(|member| member.revisions == Some(input.revisions))
-        };
-        if style_dirty {
-            self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
-        }
-        // Inspect style-only changes against the publication. A changed DOM
-        // revision uses the tracked damage directly for numeric layout.
-        if unchanged_publication
-            && self.reuse_screen_document(input, context.viewport, false, style_dirty)
+        if self
+            .prepare_screen_document_update(input, context.viewport, false, true)
+            .is_none()
         {
             return Ok(());
         }
-        if !style_dirty {
-            self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
-        }
-        let mut feedback = LayoutPassFeedback::screen_update(self);
-        let retained = {
+        let mut feedback = LayoutPassFeedback::new(self, true);
+        let (retained, _) = {
             let mut layout = self.document_layout_state.borrow_mut();
-            self.take_screen_layout_work(&mut layout.latest_layout.main, input)
+            self.take_screen_layout_work(&mut layout.latest_layout.main, input, None, &mut feedback)
         };
         // A later paint can use the accepted numeric result after projection.
         let request =
@@ -236,7 +218,14 @@ impl PageScriptHost {
         &self,
         slot: &mut DocumentLayout,
         input: DocumentLayoutInputs,
-    ) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
+        resume_viewport: Option<LayoutViewport>,
+        feedback: &mut LayoutPassFeedback<'_>,
+    ) -> ScreenPassWork {
+        if let Some(viewport) = resume_viewport
+            && let Some(measured) = slot.take_measurement_for_publication(input, viewport, feedback)
+        {
+            return (None, Some(measured));
+        }
         let (previous, mut work) = slot.take_work_for_measurement(input);
         if let Some(work) = &mut work
             && !previous.is_some_and(|old| {
@@ -251,7 +240,73 @@ impl PageScriptHost {
         {
             work.clear_inline_svg_layouts();
         }
-        work
+        (work, None)
+    }
+
+    pub(in crate::native_bridge::context_host) fn take_screen_capture_layout(
+        &self,
+        request: LayoutPassRequest,
+        feedback: &mut LayoutPassFeedback<'_>,
+    ) -> Result<ScreenPassWork, LayoutError> {
+        let state = self
+            .realtime_layout_state
+            .as_ref()
+            .expect("Realtime layout state");
+        let context = self.screen_layout_context(state)?;
+        let input = self.screen_document_inputs(context.document, None, context.environment);
+        let can_resume = request.retains_layout_world()
+            && !self
+                .style_engine
+                .has_screen_style_invalidation(input.document);
+        let mut layout = self.document_layout_state.borrow_mut();
+        Ok(self.take_screen_layout_work(
+            &mut layout.latest_layout.main,
+            input,
+            can_resume.then_some(request.viewport),
+            feedback,
+        ))
+    }
+
+    /// Return the original style dirtiness if this Document needs a pass.
+    fn prepare_screen_document_update(
+        &self,
+        input: DocumentLayoutInputs,
+        viewport: LayoutViewport,
+        retain_paint: bool,
+        numeric_only: bool,
+    ) -> Option<bool> {
+        let document = input.document;
+        let style_dirty = self.style_engine.has_screen_style_invalidation(document);
+        let may_reuse_publication = if numeric_only {
+            let layout = self.document_layout_state.borrow();
+            if !style_dirty
+                && layout
+                    .latest_layout
+                    .main
+                    .measurement_matches(input, viewport)
+            {
+                return None;
+            }
+            // Read tracked damage directly when a DOM edit has changed the revision.
+            layout
+                .latest_layout
+                .main()
+                .is_some_and(|member| member.revisions == Some(input.revisions))
+        } else {
+            true
+        };
+        if style_dirty {
+            self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
+        }
+        if may_reuse_publication
+            && self.reuse_screen_document(input, viewport, retain_paint, style_dirty)
+        {
+            return None;
+        }
+        if !style_dirty {
+            self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
+        }
+        Some(style_dirty)
     }
 
     pub(super) fn ensure_document_screen_layout(
@@ -325,7 +380,7 @@ impl PageScriptHost {
             visible: path.is_none().then(HashSet::new),
             ..ScreenUpdate::default()
         };
-        let mut feedback = LayoutPassFeedback::screen_update(self);
+        let mut feedback = LayoutPassFeedback::new(self, true);
         let mut retained_embedded_boxes = 0;
         let mut pending = SmallVec::<[ScreenDocument; 4]>::new();
         pending.push(ScreenDocument {
@@ -369,70 +424,46 @@ impl PageScriptHost {
                     "required Document exceeds the frame depth or repeats a visible Document",
                 ));
             }
-            let style_dirty = self.style_engine.has_screen_style_invalidation(document);
-            if style_dirty {
-                self.drain_pending_style_invalidations_for_computed_style_read_for_document(
-                    document,
-                );
-            }
-            let reusable = self.reuse_screen_document(input, viewport, retain_paint, style_dirty);
-            if !reusable {
-                if !style_dirty {
-                    self.drain_pending_style_invalidations_for_computed_style_read_for_document(
-                        document,
-                    );
-                }
+            let update_style =
+                self.prepare_screen_document_update(input, viewport, retain_paint, false);
+            if let Some(style_dirty) = update_style {
                 let request = screen_pass_request(viewport, reason, retain_paint);
-                let (mut pass, resumed_layout) = {
+                let (work, measured) = {
                     let mut layout = self.document_layout_state.borrow_mut();
-                    let (work, measured) = layout
+                    layout
                         .document_layout_mut(document, context.document)
                         .map_or((None, None), |slot| {
-                            if !style_dirty
-                                && let Some(measured) = slot.take_measurement_for_publication(
-                                    input,
-                                    viewport,
-                                    &mut feedback,
-                                )
-                            {
-                                (None, Some(measured))
-                            } else {
-                                (self.take_screen_layout_work(slot, input), None)
-                            }
-                        });
-                    let request = if input.owner().is_some() {
-                        request.with_retained_layout_world()
-                    } else {
-                        request
-                    };
-                    let resumed_layout = measured.is_some();
-                    let pass = layout.with_services_for_document(
-                        document,
-                        context.document,
-                        |services, _| {
-                            build_screen_document_layout(
-                                self,
-                                root,
-                                services,
-                                request,
+                            self.take_screen_layout_work(
+                                slot,
+                                input,
+                                (!style_dirty).then_some(viewport),
                                 &mut feedback,
-                                work,
-                                measured,
                             )
-                        },
-                    )?;
-                    (pass, resumed_layout)
+                        })
                 };
+                let request = if input.owner().is_some() {
+                    request.with_retained_layout_world()
+                } else {
+                    request
+                };
+                #[cfg(test)]
+                let resumed_layout = measured.is_some();
+                let mut pass = self.with_font_services(document, |services| {
+                    build_screen_document_layout(
+                        self,
+                        root,
+                        services,
+                        request,
+                        &mut feedback,
+                        work,
+                        measured,
+                    )
+                })?;
                 #[cfg(test)]
                 if frame.is_none() && !resumed_layout {
                     state
                         .main_numeric_solves
                         .set(state.main_numeric_solves.get() + 1);
-                }
-                if resumed_layout && state.dirty_scroll_documents.borrow().contains(&document) {
-                    pass.tree.refresh_scroll_projection(|source| {
-                        crate::layout_renderer::native_scroll_offset(self.dom_host(), source)
-                    })?;
                 }
                 update.metrics.get_or_insert(pass.metrics);
                 if frame.is_some() {
@@ -487,7 +518,7 @@ impl PageScriptHost {
                 .map(|publication| &publication.geometry)
                 .or_else(|| layout.latest_layout.member(document))
                 .expect("visited Document has a layout");
-            if reusable && frame.is_some() {
+            if update_style.is_none() && frame.is_some() {
                 retained_embedded_boxes += member.retention.box_count;
             }
             let child = |placement: &moli_layout::FrozenEmbeddedFrame<DomHandle>| {

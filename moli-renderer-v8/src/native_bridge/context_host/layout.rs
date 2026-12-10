@@ -566,30 +566,15 @@ impl PageScriptHost {
             return Ok(None);
         };
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
-        let realtime_screen = inputs == crate::layout_renderer::LayoutInputRetention::Realtime
-            && self.layout_policy.is_realtime()
-            && document == self.document_handle()
-            && environment_override.is_none();
-        let request = if realtime_screen {
-            request
-                .with_retained_layout_world()
-                .with_published_paint(cfg!(feature = "devtools"))
+        let realtime_screen = inputs == LayoutInputRetention::Realtime;
+        let mut feedback = LayoutPassFeedback::new(self, realtime_screen);
+        let (retained, measured) = if realtime_screen {
+            self.take_screen_capture_layout(request, &mut feedback)?
         } else {
-            request
+            (None, None)
         };
-        let (pass, feedback) = {
+        let pass = {
             let mut state = self.document_layout_state.borrow_mut();
-            let retained = if realtime_screen {
-                self.current_main_document_task_owner().and_then(|owner| {
-                    let mut work = state
-                        .latest_layout
-                        .take_document_work(document, None, owner, root)?;
-                    work.clear_inline_svg_layouts();
-                    Some(work)
-                })
-            } else {
-                None
-            };
             state.retain_live_embedded_document_services(|candidate| {
                 self.child_browsing_context_host_for_document_handle(candidate)
                     .is_some()
@@ -606,7 +591,9 @@ impl PageScriptHost {
                         request,
                         environment_override,
                         inputs,
+                        &mut feedback,
                         retained,
+                        measured,
                     )
                 },
             )?

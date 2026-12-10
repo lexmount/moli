@@ -241,16 +241,6 @@ impl LatestLayoutTreeCache {
         *member.tree = tree;
     }
 
-    pub(super) fn take_document_work(
-        &mut self,
-        document: DomHandle,
-        frame: Option<DomHandle>,
-        owner: FrameDocumentTaskOwner,
-        root: DomHandle,
-    ) -> Option<Box<moli_layout::RetainedLayoutWorld<DomHandle>>> {
-        self.slot_mut(document)?.take_work(frame, owner, root)
-    }
-
     pub(super) fn clear_work(&mut self) {
         for slot in self.slots_mut() {
             slot.clear_work();

@@ -632,6 +632,7 @@ impl ScriptVm {
         let context_host = self._context_host.borrow();
         let mut services = moli_layout::DocumentLayoutServices::new();
         let mut embedded_document_services = HashMap::new();
+        let mut feedback = crate::layout_renderer::LayoutPassFeedback::new(&context_host, false);
         crate::layout_renderer::build_native_layout_pass(
             &context_host,
             root,
@@ -640,9 +641,10 @@ impl ScriptVm {
             request,
             None,
             crate::layout_renderer::LayoutInputRetention::Transient,
+            &mut feedback,
+            None,
             None,
         )
-        .map(|(pass, _)| pass)
     }
 
     #[cfg(feature = "devtools")]
