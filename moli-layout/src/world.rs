@@ -288,7 +288,6 @@ pub struct LayoutBox<N> {
     /// the list item's principal inline formatting context.
     pub(crate) outside_list_marker: bool,
     /// Current source-owned scroll offset sampled at construction time.
-    pub(crate) scroll_offset: LayoutPoint,
     /// Pass-local natural sizing retained once at box construction.
     pub(crate) replaced_context: Option<ReplacedContext>,
     /// Owned paint inputs are sampled for one pass. Borrowed artwork is
@@ -1762,7 +1761,6 @@ where
             inline_context_owner: None,
             inline_flattened: false,
             outside_list_marker: false,
-            scroll_offset: LayoutPoint::ZERO,
             replaced_context: None,
             replaced_image: None,
             collapsed_table_border_part: false,

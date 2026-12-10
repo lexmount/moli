@@ -102,7 +102,7 @@ where
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
     let mut projection = OutputProjection::new(&world, viewport);
     projection.build_local_box_geometry(&overflow);
-    projection.build_scroll_extents(&overflow);
+    projection.build_scroll_extents(&overflow, |node| source.scroll_offset(node));
     let scroll_projection =
         projection.build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
     projection.build_fragments();
@@ -261,46 +261,30 @@ where
     );
     tree.install_svg_layouts(published_svg_layouts);
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
-        world.native_grid_details = HashMap::new();
         if let Some(boundaries) = &mut world.relayout_boundaries {
             boundaries.accept(source, &world.boxes);
         }
-        if !reusable_layout
-            || world
-                .relayout_boundaries
-                .as_ref()
-                .is_none_or(|layouts| layouts.is_empty())
-        {
-            world.grid_layout_outputs = HashMap::new();
-        }
-        if !reusable_layout || world.numeric_tree.is_none() {
-            world.table_structures = HashMap::new();
-        }
-        if !reusable_layout {
-            world.release_numeric_cache_storage();
-        } else if let Some(tree) = &mut world.numeric_tree {
-            tree.overflow = Some(Box::new(overflow));
-        }
-        let paint = if retain_screen_paint {
+        let mut retained = RetainedLayoutWorld::from_numeric_layout(
+            world,
+            viewport,
+            reusable_layout,
+            Some(overflow),
+        );
+        retained.paint = if retain_screen_paint {
             // Replaced images with live inputs are sampled during paint.
             // Inline SVG scenes belong to the boxes that measured their viewports.
-            for layout_box in world.boxes.values_mut() {
+            for layout_box in retained.world.boxes.values_mut() {
                 if layout_box.has_live_replaced_image() {
                     layout_box.release_pass_local_replaced_image();
                 }
             }
             paint
-        } else if world.release_paint_storage(reuse_published_paint) {
+        } else if retained.world.release_paint_storage(reuse_published_paint) {
             paint
         } else {
             None
         };
-        Box::new(RetainedLayoutWorld {
-            world,
-            viewport,
-            reusable_layout,
-            paint,
-        })
+        Box::new(retained)
     });
     Ok(LayoutPassResult::new(
         tree,
@@ -422,7 +406,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let overflow = OverflowProjection::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_local_box_geometry(&overflow);
-            projection.build_scroll_extents(&overflow);
+            projection.build_scroll_extents(&overflow, scroll_offset);
             let scroll = projection.build_coordinate_spaces(false, true).ok()?;
             projection.build_fragments();
             projection.assign_clip_and_paint_order();
@@ -445,7 +429,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .resolved_grid_tracks
                     .clone_from(&previous.resolved_grid_tracks);
             }
-            tree.refresh_scroll_projection(scroll_offset).ok()?;
             tree.validate_retention_budget().ok()?;
             Some((tree, diagnostics, metadata))
         })?;
@@ -908,7 +891,11 @@ where
         }
     }
 
-    fn build_scroll_extents(&mut self, overflow_projection: &OverflowProjection) {
+    fn build_scroll_extents(
+        &mut self,
+        overflow_projection: &OverflowProjection,
+        scroll_offset: impl Fn(N) -> LayoutPoint,
+    ) {
         for (index, id) in self.world.boxes.keys().enumerate() {
             let (geometry, overflow) = overflow_projection.geometry_and_overflow(index);
             let is_root = id == self.world.root;
@@ -931,7 +918,6 @@ where
             let horizontal_range = (scroll_size.width - scrollport.width).max(0.0);
             let vertical_range = (scroll_size.height - scrollport.height).max(0.0);
             let is_scroll_container = self.world.establishes_scroll_container(id);
-            let requested = self.world.boxes[index].scroll_offset;
             let (minimum_offset, maximum_offset) = if is_scroll_container {
                 // A reversed axis can still pan toward the far edge of the
                 // CSS viewport when the mobile frame is smaller.
@@ -955,6 +941,10 @@ where
                 (LayoutPoint::ZERO, LayoutPoint::ZERO)
             };
             let applied = if is_scroll_container {
+                let item = &self.world.boxes[index];
+                let css_offset = item.source().map_or(LayoutPoint::ZERO, &scroll_offset);
+                let zoom = item.style.effective_zoom();
+                let requested = LayoutPoint::new(css_offset.x * zoom, css_offset.y * zoom);
                 clamp_scroll_offset(requested, minimum_offset, maximum_offset)
             } else {
                 LayoutPoint::ZERO
