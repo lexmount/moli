@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{BrowserProfilePaths, DEFAULT_PROFILE_PARTITION_ID, write_profile_file_durable};
 
-pub const PROFILE_MANIFEST_VERSION: u32 = 12;
+pub const PROFILE_MANIFEST_VERSION: u32 = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,7 +22,6 @@ pub struct BrowserProfilePartitionManifest {
     pub root: String,
     pub cookies: ProfileBackendManifest,
     pub local_storage: ProfileBackendManifest,
-    pub session_storage: ProfileBackendManifest,
     pub storage_buckets: ProfileBackendManifest,
     pub service_worker_resources: ProfileBackendManifest,
     pub cache_storage: ProfileBackendManifest,
@@ -45,7 +44,6 @@ pub enum ProfileBackendKind {
     Sqlite,
     Disk,
     Json,
-    Memory,
 }
 
 impl BrowserProfileManifest {
@@ -58,10 +56,6 @@ impl BrowserProfileManifest {
                 root: partition_root,
                 cookies: sqlite_backend(&paths.root, &paths.cookies_path),
                 local_storage: sqlite_backend(&paths.root, &paths.local_storage_path),
-                session_storage: ProfileBackendManifest {
-                    backend: ProfileBackendKind::Memory,
-                    path: None,
-                },
                 storage_buckets: sqlite_backend(&paths.root, &paths.storage_buckets_path),
                 service_worker_resources: json_backend(
                     &paths.root,
@@ -145,9 +139,7 @@ fn manifest_version_from_value(paths: &BrowserProfilePaths, value: &Value) -> Re
 }
 
 /// Upgrade known older descriptors to the backends compiled into this build.
-/// Open PRs can add these backends independently, so the same manifest version
-/// can describe a subset of the final layout. Validation rejects descriptors
-/// for backends this build cannot open before the manifest is saved.
+/// Match known persistent layouts before saving the canonical manifest.
 fn upgrade_profile_manifest(
     paths: &BrowserProfilePaths,
     manifest: &mut BrowserProfileManifest,
@@ -185,14 +177,6 @@ fn upgrade_profile_manifest(
             &mut partition.cache_storage,
             disk_backend(&paths.root, &paths.cache_storage_root),
             &expected.cache_storage,
-        ),
-        (
-            &mut partition.session_storage,
-            ProfileBackendManifest {
-                backend: ProfileBackendKind::Memory,
-                path: None,
-            },
-            &expected.session_storage,
         ),
         (
             &mut partition.service_worker_resources,
@@ -369,7 +353,7 @@ mod tests {
         assert!(persisted.contains("\"version\""));
         assert!(persisted.contains("\"default\""));
         assert!(persisted.contains("\"localStorage\""));
-        assert!(persisted.contains("\"sessionStorage\""));
+        assert!(!persisted.contains("\"sessionStorage\""));
         assert!(persisted.contains("\"storageBuckets\""));
         assert!(persisted.contains("\"serviceWorkerResources\""));
         assert!(persisted.contains("\"cacheStorage\""));
@@ -705,9 +689,7 @@ mod tests {
 
     #[test]
     fn published_and_preview_storage_layouts_upgrade_without_downgrading() -> Result<()> {
-        use super::{
-            ProfileBackendKind, ProfileBackendManifest, disk_backend, json_backend, sqlite_backend,
-        };
+        use super::{disk_backend, json_backend, sqlite_backend};
 
         let profile = TempProfileDir::new("storage-layout-upgrade");
         let paths = BrowserProfilePaths::new(&profile.path);
@@ -723,7 +705,7 @@ mod tests {
             &paths.service_worker_resources_path.with_extension("sqlite"),
         );
 
-        for version in [7, 8, 9, 10, 11, PROFILE_MANIFEST_VERSION] {
+        for version in [7, 8, 9, 10, 11, 12, PROFILE_MANIFEST_VERSION] {
             let mut manifest = current.clone();
             manifest.version = version;
             let partition = &mut manifest.partitions[0];
@@ -732,10 +714,6 @@ mod tests {
                 &paths.storage_buckets_path.with_extension("json"),
             );
             partition.cache_storage = disk_backend(&paths.root, &paths.cache_storage_root);
-            partition.session_storage = ProfileBackendManifest {
-                backend: ProfileBackendKind::Memory,
-                path: None,
-            };
             partition.service_worker_resources = json_backend(
                 &paths.root,
                 &paths.service_worker_resources_path.with_extension("json"),
@@ -751,10 +729,6 @@ mod tests {
                     partition.cache_storage = buckets.clone();
                     backends.storage_buckets == buckets && backends.cache_storage == buckets
                 }
-                10 => {
-                    partition.session_storage.backend = ProfileBackendKind::Sqlite;
-                    backends.session_storage.backend == ProfileBackendKind::Sqlite
-                }
                 11 => {
                     partition.service_worker_resources = worker.clone();
                     backends.service_worker_resources == worker
@@ -762,14 +736,20 @@ mod tests {
                 _ => true,
             };
 
-            let bytes = serde_json::to_vec(&manifest)?;
+            let mut legacy = serde_json::to_value(&manifest)?;
+            if version < PROFILE_MANIFEST_VERSION {
+                let backend = if version == 10 { "sqlite" } else { "memory" };
+                legacy["partitions"][0]["sessionStorage"] = json!({ "backend": backend });
+            }
+            let bytes = serde_json::to_vec(&legacy)?;
             fs::write(&paths.manifest_path, &bytes)?;
             let result = ensure_profile_manifest(&paths);
             if compatible {
                 assert_eq!(result?, current, "converge version {version}");
-                let persisted = fs::read(&paths.manifest_path)?;
+                let persisted = fs::read_to_string(&paths.manifest_path)?;
+                assert!(!persisted.contains("\"sessionStorage\""));
                 assert_eq!(ensure_profile_manifest(&paths)?, current);
-                assert_eq!(fs::read(&paths.manifest_path)?, persisted);
+                assert_eq!(fs::read_to_string(&paths.manifest_path)?, persisted);
             } else {
                 assert!(
                     result.is_err(),
