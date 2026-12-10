@@ -428,27 +428,48 @@ fn write_batch<B: WriteBatch>(
     (result, retained.then_some(batch))
 }
 
-async fn commit<B: WriteBatch>(
-    connection: LazyConnection,
+async fn execute_sql_work<B: WriteBatch>(
+    mut connection: LazyConnection,
     shared: &Shared<B>,
     runtime: &RuntimeHandle,
     failed_writes: &mut Option<B>,
-    batch: B,
+    writes: Option<B>,
+    query: Option<Box<dyn Query>>,
 ) -> Result<LazyConnection> {
-    let batch = prepend_failed_writes(failed_writes, batch);
-    if batch.is_empty() {
+    let after_writes = writes.is_some();
+    let batch = writes
+        .map(|batch| prepend_failed_writes(failed_writes, batch))
+        .filter(|batch| !batch.is_empty());
+    if batch.is_none() && query.is_none() {
         return Ok(connection);
     }
+    let prior = if after_writes && batch.is_none() {
+        shared.pending.lock().failure.clone()
+    } else {
+        None
+    };
     let (connection, result, remainder) = runtime
         .blocking(move || {
-            let mut connection = connection;
-            let (result, remainder) = write_batch(&mut connection, batch);
+            let (result, remainder) = match batch {
+                Some(batch) => write_batch(&mut connection, batch),
+                None => (prior.map_or(Ok(()), Err), None),
+            };
+            let result = if let Some(query) = query {
+                query.run(&mut connection, result.clone());
+                result.and_then(|()| connection.failure().map_or(Ok(()), Err))
+            } else {
+                result
+            };
             (connection, result, remainder)
         })
         .await
         .map_err(WritebackError::new)?;
-    *failed_writes = remainder;
-    shared.pending.lock().failure = result.err();
+    if after_writes {
+        *failed_writes = remainder;
+    }
+    if after_writes || result.is_err() {
+        shared.pending.lock().failure = result.err();
+    }
     Ok(connection)
 }
 
@@ -488,46 +509,50 @@ async fn run<B: WriteBatch>(
         };
         match message.unwrap_or_else(|| Message::Close(take_batch(&mut shared.pending.lock()))) {
             Message::Query { job, writes } => {
-                let prior = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
-                let after_writes = writes.is_some();
-                let accepted_writes =
-                    writes.map(|batch| prepend_failed_writes(&mut failed_writes, batch));
-                let (returned, result, remainder) = runtime
-                    .blocking(move || {
-                        let (persistence, remainder) = match accepted_writes {
-                            Some(batch) if !batch.is_empty() => write_batch(&mut connection, batch),
-                            Some(_) => (prior, None),
-                            None => (Ok(()), None),
-                        };
-                        job.run(&mut connection, persistence.clone());
-                        let result =
-                            persistence.and_then(|()| connection.failure().map_or(Ok(()), Err));
-                        (connection, result, remainder)
-                    })
-                    .await
-                    .map_err(WritebackError::new)?;
-                connection = returned;
-                if after_writes {
-                    failed_writes = remainder;
-                }
-                let mut pending = shared.pending.lock();
-                if after_writes || result.is_err() {
-                    pending.failure = result.err();
-                }
+                connection = execute_sql_work(
+                    connection,
+                    &shared,
+                    &runtime,
+                    &mut failed_writes,
+                    writes,
+                    Some(job),
+                )
+                .await?;
             }
             Message::Flush { reply, batch } => {
-                connection =
-                    commit(connection, &shared, &runtime, &mut failed_writes, batch).await?;
+                connection = execute_sql_work(
+                    connection,
+                    &shared,
+                    &runtime,
+                    &mut failed_writes,
+                    Some(batch),
+                    None,
+                )
+                .await?;
                 let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
                 let _ = reply.send(result);
             }
             Message::Commit(batch) => {
-                connection =
-                    commit(connection, &shared, &runtime, &mut failed_writes, batch).await?;
+                connection = execute_sql_work(
+                    connection,
+                    &shared,
+                    &runtime,
+                    &mut failed_writes,
+                    Some(batch),
+                    None,
+                )
+                .await?;
             }
             Message::Close(batch) => {
-                connection =
-                    commit(connection, &shared, &runtime, &mut failed_writes, batch).await?;
+                connection = execute_sql_work(
+                    connection,
+                    &shared,
+                    &runtime,
+                    &mut failed_writes,
+                    Some(batch),
+                    None,
+                )
+                .await?;
                 let result = shared.pending.lock().failure.clone().map_or(Ok(()), Err);
                 let closed = runtime
                     .blocking(move || connection.close())
