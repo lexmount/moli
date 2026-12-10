@@ -1337,7 +1337,12 @@ pub(crate) fn apply_default_text_track_mode_for_track(
     if private_string(scope, track, TEXT_TRACK_MODE_SLOT).as_deref() != Some("disabled") {
         return false;
     }
-    set_text_track_mode(scope, track, "showing");
+    let kind = element_attribute(runtime, handle, "kind");
+    let mode = match kind.as_deref().map(canonical_text_track_kind) {
+        Some("chapters" | "metadata") => "hidden",
+        _ => "showing",
+    };
+    set_text_track_mode(scope, track, mode);
     queue_text_track_load_if_needed(scope, runtime_ptr, handle);
     true
 }

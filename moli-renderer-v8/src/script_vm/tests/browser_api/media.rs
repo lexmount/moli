@@ -2242,6 +2242,32 @@ async fn media_active_cues_update_after_media_load_and_play() {
 
     assert_eq!(after, "true|0:2|1:first|2:third:first");
 }
+#[test]
+fn default_metadata_and_chapter_tracks_load_in_hidden_mode() {
+    let mut vm = new_storage_test_vm("https://default-text-track-modes.test/");
+    let modes = vm
+        .eval(
+            r#"
+(() => {
+    const media = document.createElement('video');
+    const kinds = ['metadata', 'chapters', 'captions', 'descriptions'];
+    const tracks = kinds.map(kind => {
+        const node = document.createElement('track');
+        node.kind = kind;
+        node.default = true;
+        media.appendChild(node);
+        return node.track;
+    });
+    media.play();
+    media.pause();
+    return tracks.map(track => track.mode).join('|');
+})()
+"#,
+        )
+        .expect("default tracks should use their kind's mode");
+    assert_eq!(modes, "hidden|hidden|showing|showing");
+}
+
 #[tokio::test]
 async fn default_track_inserted_while_playing_refreshes_active_cues() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
