@@ -18,6 +18,11 @@ fn detached_grouping_css_text_keeps_namespaced_children() {
     if (media.cssText !== original || media.cssRules.length !== 1) {
       return JSON.stringify([access, media.cssText, original]);
     }
+    media.insertRule('.sibling { color: green; }', 0);
+    if (media.cssRules.length !== 2 || !media.cssText.includes('svg|rect { color: red; }')) {
+      return media.cssText;
+    }
+    media.deleteRule(0);
     const child = media.cssRules[0];
     child.style.color = 'blue';
     if (!media.cssText.includes('svg|rect { color: blue; }')) return media.cssText;
@@ -76,29 +81,63 @@ fn unmaterialized_rules_keep_pending_declarations_when_their_parent_detaches() {
             r#"
 (() => {
   const sheet = new CSSStyleSheet();
-  sheet.replaceSync('@media all { .x { margin: var(--gap) !important; margin-top: 1px !important; } }');
+  sheet.replaceSync('@media all { .x { margin: var(--gap) !important; margin-top: 1px !important; } .remove {} }');
   const media = sheet.cssRules[0];
   sheet.deleteRule(0);
-  const rule = media.cssRules[0];
+  media.insertRule('.y { padding: var(--gap) !important; padding-top: 2px !important; }', 0);
+  media.deleteRule(2);
+  const rule = media.cssRules[1];
   const style = rule.style;
+  const inserted = media.cssRules[0].style;
   const retained = style.length === 4 &&
     style.getPropertyValue('margin') === '' &&
     style.getPropertyValue('margin-left') === '' &&
     style.getPropertyPriority('margin-left') === 'important';
   style.setProperty('overflow', 'overlay');
   style.setProperty('--token ', 'green', 'important');
-  return retained && style.getPropertyPriority('margin-left') === 'important' &&
+  return retained && media.cssRules.length === 2 &&
+    inserted.length === 4 &&
+    inserted.getPropertyValue('padding') === '' &&
+    inserted.getPropertyPriority('padding-left') === 'important' &&
+    style.getPropertyPriority('margin-left') === 'important' &&
     style.getPropertyValue('overflow') === 'overlay' &&
     style.getPropertyValue('--token ') === 'green' &&
     style.getPropertyValue('--token') === '' &&
     style.getPropertyPriority('--token ') === 'important' &&
     media.cssText.includes('overflow: overlay;') &&
-    media.cssRules[0].style === style;
+    media.cssRules[1].style === style;
 })()
 "#,
         )
         .expect("a detached rule should retain the typed block of each child");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn detached_keyframes_structure_edits_keep_pending_declarations() {
+    let mut vm = new_storage_test_vm("https://detached-cssom-keyframe-declarations.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('@keyframes move { from { margin: var(--gap); margin-top: 1px; } to {} }');
+  const frames = sheet.cssRules[0];
+  sheet.deleteRule(0);
+  frames.appendRule('50% { padding: var(--gap); padding-top: 2px; }');
+  frames.deleteRule('to');
+  return [
+    frames.cssRules.length,
+    frames.cssRules[0].style.length,
+    frames.cssRules[0].style.marginTop,
+    frames.cssRules[1].style.length,
+    frames.cssRules[1].style.paddingTop
+  ].join('|');
+})()
+"#,
+        )
+        .expect("editing detached keyframes should preserve typed declarations");
+    assert_eq!(result, "2|4|1px|4|2px");
 }
 
 #[test]
