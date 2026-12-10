@@ -896,6 +896,13 @@ css/css-cascade/scope-evaluation.html
 css/css-cascade/scope-has-crash.html
 css/css-cascade/scope-implicit-external.html
 css/css-cascade/scope-implicit.html
+css/css-cascade/scope-import-implicit.html
+css/css-cascade/scope-import-inner-scope.html
+css/css-cascade/scope-import-multiple.html
+css/css-cascade/scope-import-parent-pseudo.html
+css/css-cascade/scope-import-scope-end.html
+css/css-cascade/scope-import-scope-pseudo.html
+css/css-cascade/scope-import-scope-start.html
 css/css-cascade/scope-inner-pseudo-scope-crash.html
 css/css-cascade/scope-invalidation.html
 css/css-cascade/scope-layer.html

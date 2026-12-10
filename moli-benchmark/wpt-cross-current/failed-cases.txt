@@ -39,13 +39,6 @@ css/css-cascade/revert-val-007.html
 css/css-cascade/revert-val-008.html
 css/css-cascade/revert-val-009.html
 css/css-cascade/revert-val-010.html
-css/css-cascade/scope-import-implicit.html
-css/css-cascade/scope-import-inner-scope.html
-css/css-cascade/scope-import-multiple.html
-css/css-cascade/scope-import-parent-pseudo.html
-css/css-cascade/scope-import-scope-end.html
-css/css-cascade/scope-import-scope-pseudo.html
-css/css-cascade/scope-import-scope-start.html
 css/css-cascade/scope-name-defining-rules.html
 css/css-cascade/scope-shadow.html
 css/css-cascade/scope-starting-style.html
