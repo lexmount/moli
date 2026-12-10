@@ -1291,8 +1291,6 @@ dom/ranges/tentative/OpaqueRange-geometry-basic.html
 dom/ranges/tentative/OpaqueRange-geometry-complexity-and-visibility.html
 dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
 dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html
-domparsing/DOMParser-parseFromString-xml-internal-subset.html
-domparsing/DOMParser-parseFromString-xml.html
 domparsing/XMLSerializer-serializeToString.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
 domparsing/tentative/positional-methods-with-trusted-types.html
