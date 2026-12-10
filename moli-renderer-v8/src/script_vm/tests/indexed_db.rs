@@ -2962,7 +2962,7 @@ opening.onsuccess = () => { globalThis.db = opening.result; dbReady = true; };
             .unwrap();
         assert_eq!(
             store
-                .put_cache_entry_for_identity(
+                .seed_cache_entry_for_test(
                     &identity,
                     "reservation",
                     "/reserved",
@@ -3076,7 +3076,7 @@ fn default_bucket_quota_is_shared_by_cache_indexed_db_and_opfs() {
             .expect("implicit default CacheStorage metadata should open");
         assert_eq!(
             store
-                .put_cache_entry_for_identity(
+                .seed_cache_entry_for_test(
                     &identity,
                     "fixture",
                     "/reserved",

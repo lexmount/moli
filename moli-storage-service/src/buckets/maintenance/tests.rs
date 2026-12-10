@@ -66,7 +66,6 @@ impl Fixture {
         let (sender, receiver) = mpsc::channel();
         prepare_sql_bucket_maintenance(&self.store, operation)
             .unwrap()
-            .unwrap()
             .dispatch(move |reply| {
                 let _ = sender.send(reply);
             })

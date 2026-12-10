@@ -1,4 +1,5 @@
 use super::*;
+use crate::network_host::BodyChunkSink;
 use moli_storage_service::{
     CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
     CacheStorageResult, CacheStorageWrite,
@@ -273,8 +274,13 @@ pub(super) fn write_cache_response<'s>(
     bind_cache_object(scope, owner, CacheBinding::Put(Rc::default()));
     set_private_value(scope, owner, PUT_RESULT, resolver.into());
     let admission = begin.get_promise(scope);
+    let sink = BodyChunkSink {
+        write: Rc::new(write_cache_body_chunk),
+        admission: Some(admission),
+        collect_body: false,
+    };
     let read =
-        match crate::network_host::stream_response_into_cache(scope, response, owner, admission) {
+        match crate::network_host::consume_response_body_into_sink(scope, response, owner, sink) {
             Ok(read) => read.unwrap_or(admission),
             Err(error) => {
                 discard_put(scope, owner);
@@ -350,30 +356,25 @@ fn commit_cache_put<'s>(
     }
 }
 
-pub(crate) fn stage_cache_body_chunk<'s>(
+fn write_cache_body_chunk<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     bytes: Vec<u8>,
-) -> bool {
-    let Some(operation) = put_operation(scope, owner) else {
-        return false;
-    };
-    let mut operation = operation.borrow_mut();
-    debug_assert!(operation.chunk.is_empty());
-    operation.chunk = bytes.into();
-    true
-}
-
-pub(crate) fn write_cache_body_chunk<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-) -> Result<v8::Local<'s, v8::Promise>, v8::Local<'s, v8::Value>> {
+) -> Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>> {
+    let operation = put_operation(scope, owner).ok_or_else(|| {
+        v8::Exception::type_error(scope, v8str(scope, "Cache write is unavailable."))
+    })?;
+    {
+        let mut operation = operation.borrow_mut();
+        debug_assert!(operation.chunk.is_empty());
+        operation.chunk = bytes.into();
+    }
     let done = v8::PromiseResolver::new(scope).ok_or_else(|| {
         v8::Exception::type_error(scope, v8str(scope, "Cache could not begin a chunk write."))
     })?;
     set_private_value(scope, done.into(), PUT_OWNER, owner.into());
     write_chunk_fragment(scope, owner, done);
-    Ok(done.get_promise(scope))
+    Ok(Some(done.get_promise(scope)))
 }
 
 fn write_chunk_fragment<'s>(

@@ -37,6 +37,8 @@ mod cache_migration;
 mod fault_injection;
 #[cfg(test)]
 mod metadata_tests;
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
 pub use cache::{
     CacheStorageBucket, CacheStorageCache, CacheStorageClient, CacheStorageOperation,
     CacheStorageRequest, CacheStorageResponse, CacheStorageResult, CacheStorageWrite,
@@ -160,6 +162,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub use moli_fetch_types::FetchResponse as StorageBucketCachedResponse;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1101,69 +1104,6 @@ impl StorageBucketRegistry {
         Ok(Some(true))
     }
 
-    pub fn put_cache_entry_for_identity(
-        &mut self,
-        identity: &StorageBucketIdentity,
-        cache_name: &str,
-        request_key: &str,
-        response: StorageBucketCachedResponse,
-        usage_bytes: u64,
-        non_cache_usage_bytes: u64,
-    ) -> Result<StorageBucketCachePutOutcome> {
-        self.put_cache_entry_with_request_for_identity(
-            identity,
-            cache_name,
-            request_key,
-            StorageBucketCachedRequest::default(),
-            response,
-            usage_bytes,
-            non_cache_usage_bytes,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn put_cache_entry_with_request_for_identity(
-        &mut self,
-        identity: &StorageBucketIdentity,
-        cache_name: &str,
-        request_key: &str,
-        request: StorageBucketCachedRequest,
-        response: StorageBucketCachedResponse,
-        usage_bytes: u64,
-        non_cache_usage_bytes: u64,
-    ) -> Result<StorageBucketCachePutOutcome> {
-        let Ok(record) = self.check_cache_bucket(identity) else {
-            return Ok(StorageBucketCachePutOutcome::Stale);
-        };
-        let bucket = identity.bucket_id();
-        let quota = record.quota.unwrap_or(DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES);
-        let cache = self.database.cache_open(bucket, cache_name)?;
-        let body = self.database.begin_cache_body(bucket)?;
-        let published: Result<_> = (|| {
-            self.database
-                .append_cache_body(body, std::iter::once(&response.body))?;
-            self.publish_cache_entry_with_quota(
-                bucket,
-                quota,
-                non_cache_usage_bytes,
-                database::StagedCacheEntry {
-                    cache,
-                    body,
-                    url: request_key,
-                    url_without_fragment: cache_request_key_without_fragment(request_key),
-                    url_without_search: cache_request_key_without_search_or_fragment(request_key),
-                    request: &request,
-                    response_head: &response.head,
-                    usage_bytes,
-                },
-            )
-        })();
-        if !matches!(published, Ok(StorageBucketCachePutOutcome::Stored)) {
-            self.database.reap_cache_body(body)?;
-        }
-        published
-    }
-
     #[cfg(test)]
     pub(crate) fn match_cache_entry_for_identity(
         &self,
@@ -2071,7 +2011,7 @@ mod tests {
             .expect("opened bucket should have a locator");
         let cache_usage = 37;
         assert_eq!(
-            store.lock().put_cache_entry_for_identity(
+            store.lock().seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "request",
@@ -2157,7 +2097,7 @@ mod tests {
             .open_bucket(storage_key, IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME)?;
         let cache_usage = 41;
         assert_eq!(
-            store.lock().put_cache_entry_for_identity(
+            store.lock().seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "request",
@@ -2421,7 +2361,7 @@ mod tests {
         };
 
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "/receipt",
@@ -2471,7 +2411,7 @@ mod tests {
         };
 
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "https://a.test/entry#put-fragment",
@@ -2531,7 +2471,7 @@ mod tests {
             body: b"replacement".to_vec(),
         };
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "https://a.test/replaced#first",
@@ -2542,7 +2482,7 @@ mod tests {
             StorageBucketCachePutOutcome::Stored
         );
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "https://a.test/replaced#second",
@@ -2610,7 +2550,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                store.put_cache_entry_with_request_for_identity(
+                store.seed_cache_entry_with_request_for_test(
                     &identity,
                     "cache",
                     request_url,
@@ -2697,7 +2637,7 @@ mod tests {
             (unleased_url, &b"unleased"[..]),
         ] {
             assert_eq!(
-                store.lock().put_cache_entry_for_identity(
+                store.lock().seed_cache_entry_for_test(
                     &identity,
                     "cache",
                     url,
@@ -2883,7 +2823,7 @@ mod tests {
         };
 
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "/entry",
@@ -2894,7 +2834,7 @@ mod tests {
             StorageBucketCachePutOutcome::Stored
         );
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "/too-large",
@@ -2908,7 +2848,7 @@ mod tests {
             }
         );
         assert_eq!(
-            store.put_cache_entry_for_identity(&identity, "cache", "/entry", oversized, 60, 50,)?,
+            store.seed_cache_entry_for_test(&identity, "cache", "/entry", oversized, 60, 50,)?,
             StorageBucketCachePutOutcome::QuotaExceeded {
                 quota: 100,
                 requested: 110,
@@ -3329,7 +3269,7 @@ mod tests {
                     .with_opfs(|opfs| opfs.write_file(&bucket_key, &file, b"old bucket", None))?;
                 assert!(store.open_cache_for_identity(&old_identity, "cache")?);
                 assert_eq!(
-                    store.put_cache_entry_for_identity(
+                    store.seed_cache_entry_for_test(
                         &old_identity,
                         "cache",
                         "/cached.txt",
@@ -3453,7 +3393,7 @@ mod tests {
             let identity = store.open_bucket("https://a.test", "bucket")?;
             assert!(store.open_cache_for_identity(&identity, "cache")?);
             assert_eq!(
-                store.put_cache_entry_for_identity(
+                store.seed_cache_entry_for_test(
                     &identity,
                     "cache",
                     "/cached.txt",
@@ -3507,7 +3447,7 @@ mod tests {
         {
             let mut store = store.lock();
             assert_eq!(
-                store.put_cache_entry_for_identity(
+                store.seed_cache_entry_for_test(
                     &identity,
                     "cache",
                     "/cached",
@@ -3523,7 +3463,7 @@ mod tests {
             )?;
             assert!(
                 store
-                    .put_cache_entry_for_identity(
+                    .seed_cache_entry_for_test(
                         &identity,
                         "cache",
                         "/cached",
@@ -3543,7 +3483,7 @@ mod tests {
         );
         assert_eq!(store.cache_usage_for_identity(&identity), Some(32));
         assert_eq!(
-            store.put_cache_entry_for_identity(
+            store.seed_cache_entry_for_test(
                 &identity,
                 "cache",
                 "/cached",
@@ -3640,7 +3580,7 @@ mod tests {
             let sibling_expired_identity = store.open_bucket("https://b.test", "expired")?;
             assert!(store.open_cache_for_identity(&expired_identity, "cache")?);
             assert_eq!(
-                store.put_cache_entry_for_identity(
+                store.seed_cache_entry_for_test(
                     &expired_identity,
                     "cache",
                     "/expired.txt",
@@ -4037,7 +3977,7 @@ mod tests {
             .expect("legacy CacheStorage path should be recovered");
         assert_eq!(matched, response);
         assert_eq!(
-            store.put_cache_entry_for_identity(&identity, "cache", "/added", response, 17, 0)?,
+            store.seed_cache_entry_for_test(&identity, "cache", "/added", response, 17, 0)?,
             StorageBucketCachePutOutcome::Stored
         );
         assert_eq!(

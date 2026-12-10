@@ -147,7 +147,6 @@ async fn idb_sqlite_bucket_delete_continues_after_the_accepting_page_retires() {
         },
     )
     .unwrap()
-    .unwrap()
     .dispatch(move |reply| {
         let _ = sender.send(reply);
     })

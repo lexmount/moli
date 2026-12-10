@@ -22,9 +22,9 @@ use crate::context_bootstrap::navigator_runtime::{
 };
 use crate::context_bootstrap::storage_buckets::{
     StorageBucketCachePutOutcome, StorageBucketCacheQuery, StorageBucketCachedRequest,
-    StorageBucketDurability, StorageBucketIdentity, complete_storage_bucket_deletion_for_context,
-    current_storage_bucket_storage_key, current_storage_bucket_store,
-    storage_bucket_origin_allows_storage, with_storage_bucket_store_entry,
+    StorageBucketDurability, StorageBucketIdentity, current_storage_bucket_storage_key,
+    current_storage_bucket_store, storage_bucket_origin_allows_storage,
+    with_storage_bucket_store_entry,
 };
 use crate::document_runtime::DomHandle;
 use crate::util::{get_private_value, set_private_value};
@@ -37,10 +37,9 @@ use cache_runtime::{
     build_cache_storage_object, cache_handle, cache_storage_bucket, dispatch_cache_operation,
     set_cache_many_responses, write_cache_response,
 };
-pub(crate) use cache_runtime::{stage_cache_body_chunk, write_cache_body_chunk};
 mod legacy_storage_quota;
 pub(in crate::context_bootstrap) use bucket_maintenance::settle_storage_bucket_operation;
-use bucket_maintenance::{dispatch_sql_bucket_operation, dispatch_sql_expired_bucket_cleanup};
+use bucket_maintenance::{execute_storage_bucket_operation, expire_storage_bucket_handle};
 
 pub(crate) use legacy_storage_quota::{
     LegacyStorageQuotaCallbackOutcome, LegacyStorageQuotaCallbackTask,
@@ -637,71 +636,19 @@ pub(in crate::context_bootstrap) fn storage_bucket_manager_open_callback<'s>(
     else {
         return;
     };
-    if dispatch_sql_bucket_operation(
+    execute_storage_bucket_operation(
         scope,
         resolver,
         SqlBucketOperation::Open {
-            storage_key: storage_key.clone(),
-            name: name.clone(),
+            storage_key,
+            name,
             expires: options.expires,
             durability: options.durability,
             quota: options.quota,
             persisted: options.persisted,
         },
-    ) {
-        return;
-    }
-    let expired = with_storage_bucket_store_entry(scope, |store| {
-        store.delete_bucket_if_expired(&storage_key, &name, now_ms)
-    });
-    match expired {
-        Some(Ok(Some(cleanup))) => {
-            if let Err(error) = complete_storage_bucket_deletion(scope, &cleanup) {
-                reject_type_error(scope, resolver, &error.to_string());
-                return;
-            }
-        }
-        Some(Ok(None)) => {}
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucketManager.open storage bucket store is unavailable.",
-            );
-            return;
-        }
-    }
-    let opened = with_storage_bucket_store_entry(scope, |store| {
-        store.open_bucket_with_options(
-            &storage_key,
-            &name,
-            options.expires,
-            options.durability,
-            options.quota,
-            options.persisted,
-        )
-    });
-    let identity = match opened {
-        Some(Ok(opened)) => opened,
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucketManager.open storage bucket store is unavailable.",
-            );
-            return;
-        }
-    };
-    let bucket = build_storage_bucket_object(scope, identity);
-    let _ = resolver.resolve(scope, bucket.into());
+        "StorageBucketManager.open",
+    );
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_manager_keys_callback<'s>(
@@ -717,51 +664,12 @@ pub(in crate::context_bootstrap) fn storage_bucket_manager_keys_callback<'s>(
     else {
         return;
     };
-    if dispatch_sql_bucket_operation(
+    execute_storage_bucket_operation(
         scope,
         resolver,
-        SqlBucketOperation::Keys {
-            storage_key: storage_key.clone(),
-        },
-    ) {
-        return;
-    }
-    let expired = with_storage_bucket_store_entry(scope, |store| {
-        store.delete_expired_buckets(&storage_key, storage_bucket_now_ms())
-    });
-    match expired {
-        Some(Ok(expired)) => {
-            for cleanup in expired {
-                if let Err(error) = complete_storage_bucket_deletion(scope, &cleanup) {
-                    reject_type_error(scope, resolver, &error.to_string());
-                    return;
-                }
-            }
-        }
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucketManager.keys storage bucket store is unavailable.",
-            );
-            return;
-        }
-    }
-    let Some(names) = with_storage_bucket_store_entry(scope, |store| store.keys(&storage_key))
-    else {
-        reject_type_error(
-            scope,
-            resolver,
-            "StorageBucketManager.keys storage bucket store is unavailable.",
-        );
-        return;
-    };
-    let array = strings_to_array(scope, &names);
-    let _ = resolver.resolve(scope, array.into());
+        SqlBucketOperation::Keys { storage_key },
+        "StorageBucketManager.keys",
+    );
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_manager_delete_callback<'s>(
@@ -792,40 +700,12 @@ pub(in crate::context_bootstrap) fn storage_bucket_manager_delete_callback<'s>(
     else {
         return;
     };
-    if dispatch_sql_bucket_operation(
+    execute_storage_bucket_operation(
         scope,
         resolver,
-        SqlBucketOperation::Delete {
-            storage_key: storage_key.clone(),
-            name: name.clone(),
-        },
-    ) {
-        return;
-    }
-    let deleted =
-        with_storage_bucket_store_entry(scope, |store| store.delete_bucket(&storage_key, &name));
-    let cleanup = match deleted {
-        Some(Ok(cleanup)) => cleanup,
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucketManager.delete storage bucket store is unavailable.",
-            );
-            return;
-        }
-    };
-    if let Some(cleanup) = cleanup
-        && let Err(error) = complete_storage_bucket_deletion(scope, &cleanup)
-    {
-        reject_type_error(scope, resolver, &error.to_string());
-        return;
-    }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        SqlBucketOperation::Delete { storage_key, name },
+        "StorageBucketManager.delete",
+    );
 }
 
 fn storage_bucket_manager_resolver<'s>(
@@ -1444,39 +1324,15 @@ pub(in crate::context_bootstrap) fn storage_bucket_set_expires_callback<'s>(
     ) else {
         return;
     };
-    if dispatch_sql_bucket_operation(
+    execute_storage_bucket_operation(
         scope,
         resolver,
         SqlBucketOperation::SetExpires {
-            identity: handle.identity.clone(),
+            identity: handle.identity,
             expires,
         },
-    ) {
-        return;
-    }
-    let result = with_storage_bucket_store_entry(scope, |store| {
-        store.set_bucket_expires_for_identity(&handle.identity, expires)
-    });
-    match result {
-        Some(Ok(true)) => {}
-        Some(Ok(false)) => {
-            reject_storage_bucket_unknown_error(scope, resolver, "setExpires");
-            return;
-        }
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return;
-        }
-        None => {
-            reject_type_error(
-                scope,
-                resolver,
-                "StorageBucket.setExpires storage bucket store is unavailable.",
-            );
-            return;
-        }
-    }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        "StorageBucket.setExpires",
+    );
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_expires_callback<'s>(
@@ -1708,48 +1564,14 @@ fn storage_bucket_handle_is_current<'s>(
     if expiration.is_none_or(|expires| expires > now_ms) {
         return true;
     }
-    if dispatch_sql_expired_bucket_cleanup(scope, &handle.identity) {
-        reject_storage_bucket_stale_error(scope, resolver, method, stale_error);
-        return false;
-    }
-    let expired = with_storage_bucket_store_entry(scope, |store| {
-        store.delete_bucket_if_expired(
-            handle.identity.storage_key(),
-            handle.identity.name(),
-            now_ms,
-        )
-    });
-    match expired {
-        Some(Ok(Some(cleanup))) => {
-            if let Err(error) = complete_storage_bucket_deletion(scope, &cleanup) {
-                reject_type_error(scope, resolver, &error.to_string());
-                return false;
-            }
-            reject_storage_bucket_stale_error(scope, resolver, method, stale_error);
-            return false;
-        }
-        Some(Ok(None)) => {}
-        Some(Err(error)) => {
-            reject_type_error(scope, resolver, &error.to_string());
-            return false;
-        }
-        None => {
-            let message = format!("StorageBucket.{method} storage bucket store is unavailable.");
-            reject_type_error(scope, resolver, &message);
-            return false;
-        }
-    }
-    match with_storage_bucket_store_entry(scope, |store| {
-        store.bucket_identity_is_live(&handle.identity)
-    }) {
-        Some(true) => true,
-        Some(false) => {
+    match expire_storage_bucket_handle(scope, &handle.identity) {
+        Ok(true) => true,
+        Ok(false) => {
             reject_storage_bucket_stale_error(scope, resolver, method, stale_error);
             false
         }
-        None => {
-            let message = format!("StorageBucket.{method} storage bucket store is unavailable.");
-            reject_type_error(scope, resolver, &message);
+        Err(error) => {
+            reject_type_error(scope, resolver, &error);
             false
         }
     }
@@ -1802,13 +1624,6 @@ fn storage_bucket_id<'s>(
         .and_then(|value| value.to_string(scope))
         .and_then(|value| value.to_rust_string_lossy(scope).parse::<u64>().ok())
         .and_then(moli_storage_service::StorageBucketId::new)
-}
-
-fn complete_storage_bucket_deletion(
-    scope: &mut v8::PinScope<'_, '_>,
-    cleanup: &StorageBucketIdentity,
-) -> anyhow::Result<()> {
-    complete_storage_bucket_deletion_for_context(scope, cleanup).map(|_| ())
 }
 
 fn storage_bucket_now_ms() -> f64 {

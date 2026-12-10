@@ -47,26 +47,24 @@ pub struct SqlBucketOperationResult {
 
 pub struct SqlBucketMaintenance {
     store: SharedStorageBucketStore,
-    sql: ServiceClient,
+    sql: Option<ServiceClient>,
     operation: SqlBucketOperation,
 }
 
 pub fn prepare_sql_bucket_maintenance(
     store: &SharedStorageBucketStore,
     operation: SqlBucketOperation,
-) -> Result<Option<SqlBucketMaintenance>> {
+) -> Result<SqlBucketMaintenance> {
     let manager = store.lock().indexed_db_manager.clone();
-    let Some(sql) = manager.map(|manager| manager.lock().sqlite_service()) else {
-        return Ok(None);
-    };
-    if sql.is_closed() {
+    let sql = manager.map(|manager| manager.lock().sqlite_service());
+    if sql.as_ref().is_some_and(ServiceClient::is_closed) {
         bail!("IndexedDB storage service is closed");
     }
-    Ok(Some(SqlBucketMaintenance {
+    Ok(SqlBucketMaintenance {
         store: store.clone(),
         sql,
         operation,
-    }))
+    })
 }
 
 impl SqlBucketOperation {
@@ -142,20 +140,21 @@ impl SqlBucketOperation {
             Self::Expire { identity } => {
                 let expired = {
                     let mut store = store.lock();
-                    // An expired old handle must never revoke a replacement.
-                    if store
+                    if store.bucket_deletion_is_pending(&identity)? {
+                        Some(identity)
+                    } else if store
                         .bucket_identity(identity.storage_key(), identity.name())
                         .as_ref()
-                        != Some(&identity)
-                        && !store.bucket_deletion_is_pending(&identity)?
+                        == Some(&identity)
                     {
-                        return Ok(SqlBucketOperationValue::Complete);
+                        store.delete_bucket_if_expired(
+                            identity.storage_key(),
+                            identity.name(),
+                            storage_bucket_current_unix_ms(),
+                        )?
+                    } else {
+                        None
                     }
-                    store.delete_bucket_if_expired(
-                        identity.storage_key(),
-                        identity.name(),
-                        storage_bucket_current_unix_ms(),
-                    )?
                 };
                 if let Some(identity) = expired {
                     complete_storage_bucket_deletion(store, &identity)?;
@@ -171,27 +170,32 @@ impl SqlBucketMaintenance {
         StorageBucketLocator::default_bucket(self.operation.storage_key().to_owned())
     }
 
+    pub fn needs_background_dispatch(&self) -> bool {
+        self.sql.is_some()
+    }
+
+    pub fn execute(self) -> SqlBucketOperationResult {
+        let result = if self.sql.as_ref().is_some_and(ServiceClient::is_closed) {
+            Err("IndexedDB storage service is closed".into())
+        } else {
+            self.operation
+                .execute(&self.store)
+                .map_err(|error| error.to_string())
+        };
+        SqlBucketOperationResult { result }
+    }
+
     pub fn dispatch(
         self,
         completion: impl FnOnce(SqlBucketOperationResult) + Send + 'static,
     ) -> std::result::Result<(), crate::StorageServiceDispatchError> {
-        let Self {
-            store,
-            sql,
-            operation,
-        } = self;
-        let service = store.lock().storage_service();
+        let service = self.store.lock().storage_service();
         service.maintenance_queue.dispatch(
-            move || -> std::result::Result<SqlBucketOperationValue, String> {
-                if sql.is_closed() {
-                    return Err("IndexedDB storage service is closed".into());
-                }
-                operation.execute(&store).map_err(|error| error.to_string())
-            },
+            move || self.execute(),
             move |result| {
-                completion(SqlBucketOperationResult {
-                    result: result.unwrap_or_else(|error| Err(error.to_string())),
-                });
+                completion(result.unwrap_or_else(|error| SqlBucketOperationResult {
+                    result: Err(error.to_string()),
+                }));
             },
         )
     }

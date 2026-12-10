@@ -3,7 +3,6 @@ use super::*;
 use moli_webapi::base64;
 mod dialogs;
 mod navigator;
-pub(crate) use self::navigator::{stage_cache_body_chunk, write_cache_body_chunk};
 mod obsolete;
 mod performance;
 mod service_worker;
