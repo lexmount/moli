@@ -178,6 +178,9 @@ interfaces! {
     CSSFontFeatureValuesMapIterator = "CSSFontFeatureValuesMap Iterator";
     CSSFontFeatureValuesRule: CSSRule;
     CSSFontPaletteValuesRule: CSSRule;
+    CSSFunctionDeclarations: CSSRule;
+    CSSFunctionDescriptors: CSSStyleDeclaration;
+    CSSFunctionRule: CSSGroupingRule;
     CSSGroupingRule: CSSRule;
     CSSHSL: CSSColorValue;
     CSSHWB: CSSColorValue;

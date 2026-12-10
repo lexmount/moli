@@ -58,14 +58,25 @@ pub(crate) fn apply_detached_nested_rule_insert_mutation<'s>(
     let contents = binding.detached_parse_contents(detached_rule_namespaces(selector_context));
     let lock = binding.shared_lock();
     let parent = binding.native_rule();
-    let rule = parent.parse_nested_rule(
-        lock,
-        &contents,
-        rule_text,
-        index as usize,
-        CssRuleTypes::from_bits(containing_rule_type_bits),
-        stylo_parse_relative_rule_type(style_rule_context),
-    )?;
+    let rule = if let Some(function) = function_rules::containing_function_rule(scope, parent_rule)
+    {
+        function_rules::parse_detached_function_child(
+            scope,
+            function,
+            &binding,
+            &contents.namespaces,
+            rule_text,
+        )?
+    } else {
+        parent.parse_nested_rule(
+            lock,
+            &contents,
+            rule_text,
+            index as usize,
+            CssRuleTypes::from_bits(containing_rule_type_bits),
+            stylo_parse_relative_rule_type(style_rule_context),
+        )?
+    };
     parent.insert_child(lock, index as usize, NativeStylesheetRule::Css(rule))?;
     insert_css_rule_list_unmaterialized_rule(scope, rules, index);
     Ok(())

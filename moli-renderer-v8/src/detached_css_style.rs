@@ -15,6 +15,10 @@ use super::{
     },
     webidl,
 };
+use crate::{
+    context_bootstrap::css_stylesheet_runtime::function_rules,
+    live_stylesheet::FunctionDescriptorMutation,
+};
 pub(crate) use moli_webapi::css_declarations::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_page_descriptors,
 };
@@ -126,6 +130,18 @@ struct CssStylePropertiesPrototypeDeclaration {
         data = crate::util::v8str(scope, "float")
     )]
     css_float: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSFunctionDescriptors, enumerable)]
+struct CssFunctionDescriptorsPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = style_named_property_getter_callback,
+        setter = style_named_property_setter_callback,
+        data = crate::util::v8str(scope, "result")
+    )]
+    result: (),
 }
 
 const LIGHTWEIGHT_STYLE_PROPERTIES: &[&str] = &[
@@ -692,6 +708,12 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
                 moli_css_parse::font_face_descriptor_property_names_with_stylo(),
             );
         }
+        "CSSFunctionDescriptors" => {
+            install_lightweight_css_style_prototype_template(scope, prototype, false);
+            CssFunctionDescriptorsPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "CSSPageDescriptors" => {
             install_lightweight_css_style_prototype_template(scope, prototype, false);
             install_descriptor_prototype_template_properties(
@@ -718,6 +740,9 @@ pub(crate) fn lightweight_css_style_css_text<'s>(
 ) -> Option<String> {
     if !is_lightweight_style_object(scope, style) {
         return None;
+    }
+    if let Some(rule) = function_rules::function_descriptor_rule(scope, style) {
+        return Some(function_rules::function_declaration_text(scope, rule));
     }
     if let Some(rule) = style_rule_owner(scope, style) {
         return with_rule_style_declarations(
@@ -769,6 +794,15 @@ fn set_lightweight_css_style_css_text_internal<'s>(
     let Some(style) = lightweight_style_receiver(scope, style) else {
         return false;
     };
+    if let Some(rule) = function_rules::function_descriptor_rule(scope, style) {
+        function_rules::mutate_function_descriptors(
+            scope,
+            style,
+            rule,
+            FunctionDescriptorMutation::Replace(css_text),
+        );
+        return true;
+    }
     if let Some(rule) = style_rule_owner(scope, style) {
         if notify {
             replace_rule_style_css_text(scope, rule, css_text);
@@ -985,6 +1019,14 @@ fn style_property_names<'s>(
     style_names(scope, style)
 }
 
+pub(crate) fn sync_function_descriptor_indices<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    names: &[String],
+) {
+    set_style_names(scope, style, names);
+}
+
 fn set_style_names<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
@@ -1089,6 +1131,11 @@ fn style_property_value<'s>(
     style: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> String {
+    if let Some(rule) = function_rules::function_descriptor_rule(scope, style) {
+        return function_rules::function_declarations(scope, rule)
+            .and_then(|block| block.descriptor_value(name).map(str::to_owned))
+            .unwrap_or_default();
+    }
     if let Some(rule) = style_rule_owner(scope, style) {
         return with_rule_style_declarations(scope, rule, |block| block.property_value(name))
             .flatten()
@@ -1163,6 +1210,17 @@ fn set_style_entry<'s>(
     value: &str,
     priority: bool,
 ) {
+    if let Some(rule) = function_rules::function_descriptor_rule(scope, style) {
+        if !priority || value.is_empty() {
+            function_rules::mutate_function_descriptors(
+                scope,
+                style,
+                rule,
+                FunctionDescriptorMutation::Set { name, value },
+            );
+        }
+        return;
+    }
     if let Some(rule) = style_rule_owner(scope, style) {
         set_rule_style_property(scope, rule, name, value, priority);
         return;
@@ -1406,10 +1464,12 @@ fn style_parent_rule_getter_callback<'s>(
         rv.set_null();
         return;
     }
-    let Some(_) = lightweight_style_receiver(scope, args.this()) else {
+    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    if let Some(rule) = style_rule_owner(scope, args.this()) {
+    if let Some(rule) = style_rule_owner(scope, style)
+        .or_else(|| function_rules::function_descriptor_rule(scope, style))
+    {
         rv.set(rule.into());
         return;
     }
@@ -1659,7 +1719,6 @@ fn style_remove_property_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    let name = canonical_style_property_name(&parsed.property);
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
@@ -1672,6 +1731,7 @@ fn style_remove_property_callback<'s>(
         );
         return;
     }
+    let name = parsed.property;
     let previous = style_property_value(scope, style, &name);
     set_style_entry(scope, style, &name, "", false);
     notify_style_changed(scope, style);
