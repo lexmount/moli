@@ -322,6 +322,47 @@ fn css_color_conversion_sets_powerless_hues_to_missing() {
 }
 
 #[test]
+fn css_color_conversions_retain_low_chroma_precision() {
+    let mut vm = new_parsed_test_vm(
+        "https://low-chroma-color-conversion.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['lch(from hwb(180 49.9% 50%) l calc(c * 1000) h)', 'lch', [53.36673188, 105.15489315, 199.68771363]],
+    ['oklch(from hwb(180 99.96% 0%) l calc(c * 1000) h)', 'oklch', [0.9999228, 0.10809394, 197.15662501]],
+    ['oklch(from lch(20 0.01 180) l calc(c * 1000) h)', 'oklch', [0.31034162, 0.02954142, 179.50905119]],
+    ['oklch(from color(display-p3 0.08626827 0.08598627 0.08606127) l c h)', 'oklch', [0.19996544, 0.00015056, 359.99644831]],
+    ['color-mix(in oklch, lch(20 0.00151 180), oklch(0.11 0.33 0.44))', 'oklch', [0.21017217, 0.16500223, 89.97450216]],
+  ];
+  for (const [source, space, expected] of cases) {
+    const tolerance = space === 'lch' ? [0.0001, 0.01, 0.01] : [0.00001, 0.0001, 0.01];
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      const channels = actual.slice(space.length + 1, -1).split(' ').map(Number);
+      if (!actual.startsWith(space + '(') || !actual.endsWith(')') ||
+          channels.length !== expected.length ||
+          !channels.every((channel, i) => Math.abs(channel - expected[i]) < tolerance[i])) {
+        throw new Error(source + ': unexpected computed color ' + actual);
+      }
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_color_conversion_uses_rec2020_display_gamma() {
     let mut vm = new_parsed_test_vm(
         "https://rec2020-color-conversion.test/",
