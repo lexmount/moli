@@ -357,6 +357,55 @@ fn css_hwb_preserves_extended_whiteness_and_blackness() {
 }
 
 #[test]
+fn css_color_normalizes_non_finite_computed_lch_hues() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-lch-hue.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['lch(50 10 calc(infinity))', 'lch(50 10 0)'],
+    ['lch(50 10 calc(-infinity))', 'lch(50 10 0)'],
+    ['lch(50 10 calc(NaN))', 'lch(50 10 0)'],
+    ['lch(50 10 calc(0 / 0))', 'lch(50 10 0)'],
+    ['oklch(0.5 0.1 calc(infinity))', 'oklch(0.5 0.1 0)'],
+    ['oklch(0.5 0.1 calc(-infinity))', 'oklch(0.5 0.1 0)'],
+    ['oklch(0.5 0.1 calc(NaN))', 'oklch(0.5 0.1 0)'],
+    ['oklch(0.5 0.1 calc(0 / 0))', 'oklch(0.5 0.1 0)'],
+    ['lch(50 10 none)', 'lch(50 10 none)'],
+    ['oklch(0.5 0.1 none)', 'oklch(0.5 0.1 none)'],
+    ['lch(50 10 -30deg)', 'lch(50 10 330)'],
+    ['oklch(0.5 0.1 390deg)', 'oklch(0.5 0.1 30)'],
+    ['lch(from red 50 10 calc(NaN))', 'lch(50 10 0)'],
+    ['oklch(from currentcolor 0.5 0.1 calc(infinity))', 'oklch(0.5 0.1 0)'],
+    ['lch(from lch(50 10 calc(infinity)) l c calc(h + 120))', 'lch(50 10 120)'],
+  ];
+  for (const [source, expected] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      if (actual !== expected) throw new Error(source + ': expected ' + expected + ', got ' + actual);
+    }
+  }
+  target.style.color = 'lch(50 10 calc(0 / 0))';
+  if (target.style.color !== 'lch(50 10 calc(NaN))') {
+    throw new Error('Specified hue serialized as ' + target.style.color);
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
