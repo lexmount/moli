@@ -102,7 +102,9 @@ pub(super) fn prefixed_style_entry_is_independent_of_unprefixed_property(
     entry_name: &str,
     property: &str,
 ) -> bool {
-    entry_name.starts_with("-webkit-") && !property.starts_with("-webkit-")
+    entry_name.starts_with("-webkit-")
+        && !stylo_mask_property_name(entry_name)
+        && !property.starts_with("-webkit-")
 }
 
 /// Build a block after the caller has classified native and compatibility entries.
@@ -682,8 +684,7 @@ fn stylo_pdb_style_property(
     priority: bool,
 ) -> Option<(ParsedStylePropertyEntries, Option<ParsedCssomProperty>)> {
     if value.is_empty() {
-        let affected_names =
-            moli_css_parse::CssDeclarationBlock::affected_names_for_property(name)?;
+        let affected_names = style_property_affected_names_with_pdb(name)?;
         return Some((
             ParsedStylePropertyEntries {
                 entries: Vec::new(),
@@ -705,7 +706,8 @@ fn stylo_pdb_style_property(
         native.entries()?
     };
     let mut entries = Vec::with_capacity(block_entries.len());
-    for entry in block_entries {
+    for mut entry in block_entries {
+        moli_css_parse::project_cssom_name(&mut entry.name);
         let entry_name = canonical_style_property_name(&entry.name);
         let is_declared_empty_custom_property =
             entry.value.is_empty() && moli_css_parse::is_cssom_custom_property_name(&entry_name);
@@ -723,10 +725,14 @@ fn stylo_pdb_style_property(
             priority: entry.priority,
         });
     }
+    let mut affected_names = native.affected_names();
+    affected_names
+        .iter_mut()
+        .for_each(moli_css_parse::project_cssom_name);
     Some((
         ParsedStylePropertyEntries {
             entries,
-            affected_names: native.affected_names(),
+            affected_names,
         },
         (name != "all" && !unresolved).then_some(native),
     ))
@@ -915,7 +921,11 @@ pub(super) fn parse_animation_timing_function_preferred_supplemental_entries(
 pub(crate) fn style_property_affected_names_with_pdb(name: &str) -> Option<Vec<String>> {
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let name = canonical_style_property_name(name);
-    moli_css_parse::CssDeclarationBlock::affected_names_for_property(&name)
+    let mut names = moli_css_parse::CssDeclarationBlock::affected_names_for_property(&name)?;
+    names
+        .iter_mut()
+        .for_each(moli_css_parse::project_cssom_name);
+    Some(names)
 }
 
 pub(crate) fn style_property_mutation_affected_names_with_pdb(name: &str) -> Option<Vec<String>> {

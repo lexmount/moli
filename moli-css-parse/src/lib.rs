@@ -6,6 +6,7 @@
 mod color;
 mod counter_style;
 mod cssom_block;
+pub use cssom_block::project_cssom_name;
 mod cssom_property;
 mod declaration;
 mod font_face;
