@@ -79,7 +79,10 @@ mod tests {
             }
         }
         for (keyword, specified) in [
-            ("step-start", TimingFunction::Keyword(TimingKeyword::StepStart)),
+            (
+                "step-start",
+                TimingFunction::Keyword(TimingKeyword::StepStart),
+            ),
             ("step-end", TimingFunction::Keyword(TimingKeyword::StepEnd)),
         ] {
             let computed = specified.to_computed_value_without_context().unwrap();

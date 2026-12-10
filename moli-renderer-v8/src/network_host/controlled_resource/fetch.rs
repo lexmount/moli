@@ -172,15 +172,17 @@ impl ControlledFetchStream {
             None,
             skip_fetch_security_validation,
         );
-        let _ = self.completion.send(WorkerFetchEvent::StreamingStarted(Box::new(
-            WorkerFetchStreamingStarted {
-                fetch_id: self.fetch_id,
-                body_source_id,
-                head: head.clone(),
-                metadata: Arc::clone(&metadata),
-                capture: body.clone(),
-            },
-        )));
+        let _ = self
+            .completion
+            .send(WorkerFetchEvent::StreamingStarted(Box::new(
+                WorkerFetchStreamingStarted {
+                    fetch_id: self.fetch_id,
+                    body_source_id,
+                    head: head.clone(),
+                    metadata: Arc::clone(&metadata),
+                    capture: body.clone(),
+                },
+            )));
         self.response = Some(Box::new(StreamedFetchResponse {
             handle,
             head,
@@ -203,9 +205,18 @@ impl ControlledFetchStream {
         // resource lease, rather than this delivery channel, owns cancellation.
         if let Some(parser) = &mut self.event_source_parser {
             let messages = parser.push(&bytes);
-            let _ = self.completion.send(WorkerFetchEvent::EventSourceState { fetch_id: self.fetch_id, body_source_id: self.body_source_id.unwrap(), last_event_id: parser.last_event_id().to_owned(), reconnect_delay_ms: parser.reconnect_delay_ms() });
+            let _ = self.completion.send(WorkerFetchEvent::EventSourceState {
+                fetch_id: self.fetch_id,
+                body_source_id: self.body_source_id.unwrap(),
+                last_event_id: parser.last_event_id().to_owned(),
+                reconnect_delay_ms: parser.reconnect_delay_ms(),
+            });
             for message in messages {
-                let _ = self.completion.send(WorkerFetchEvent::EventSourceMessage { fetch_id: self.fetch_id, body_source_id: self.body_source_id.unwrap(), message });
+                let _ = self.completion.send(WorkerFetchEvent::EventSourceMessage {
+                    fetch_id: self.fetch_id,
+                    body_source_id: self.body_source_id.unwrap(),
+                    message,
+                });
             }
         } else if !response.needs_orb_body_validation {
             response.body_ready.publish(bytes.len(), &self.completion);

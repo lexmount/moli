@@ -76,7 +76,12 @@ pub(super) struct MediaElementEventState {
         PendingMediaElementEventPayload,
         WindowTaskTarget,
     >,
-    text_track_selections: HashSet<(WindowTaskTarget, DomHandle, DomHandle, WindowDocumentTaskTarget)>,
+    text_track_selections: HashSet<(
+        WindowTaskTarget,
+        DomHandle,
+        DomHandle,
+        WindowDocumentTaskTarget,
+    )>,
 }
 
 impl MediaElementEventState {
@@ -86,12 +91,30 @@ impl MediaElementEventState {
         kind: RendererPageMediaElementEventTaskKind,
         payload: PendingMediaElementEventPayload,
     ) -> Option<RendererPageMediaElementEventTaskId> {
-        if let PendingMediaElementEventPayload::TextTrackSelection { media_handle, document_handle, document_target } = &payload
-            && !self.text_track_selections.insert((target, *media_handle, *document_handle, *document_target))
+        if let PendingMediaElementEventPayload::TextTrackSelection {
+            media_handle,
+            document_handle,
+            document_target,
+        } = &payload
+            && !self.text_track_selections.insert((
+                target,
+                *media_handle,
+                *document_handle,
+                *document_target,
+            ))
         {
             return None;
         }
         Some(self.events.insert(target, kind, payload))
+    }
+
+    pub(super) fn insert_with_key(
+        &mut self,
+        target: WindowTaskTarget,
+        kind: RendererPageMediaElementEventTaskKind,
+        payload: impl FnOnce(RendererPageMediaElementEventTaskId) -> PendingMediaElementEventPayload,
+    ) -> RendererPageMediaElementEventTaskId {
+        self.events.insert_with_key(target, kind, payload)
     }
 
     pub(super) fn pending(
@@ -122,11 +145,18 @@ impl MediaElementEventState {
     }
 
     fn release_text_track_selection(&mut self, pending: &MediaElementEventEntry) {
-        if let PendingMediaElementEventPayload::TextTrackSelection { media_handle, document_handle, document_target } =
-            pending.payload()
+        if let PendingMediaElementEventPayload::TextTrackSelection {
+            media_handle,
+            document_handle,
+            document_target,
+        } = pending.payload()
         {
-            self.text_track_selections
-                .remove(&(pending.target(), *media_handle, *document_handle, *document_target));
+            self.text_track_selections.remove(&(
+                pending.target(),
+                *media_handle,
+                *document_handle,
+                *document_target,
+            ));
         }
     }
 
@@ -167,7 +197,9 @@ impl PageScriptHost {
         let kind = RendererPageMediaElementEventTaskKind::AudioDecode;
         let payload = PendingMediaElementEventPayload::AudioDecode(Box::new(task));
         if let Some(job) = job {
-            let task_id = self.prepare_media_element_event_for_target(target, kind, payload);
+            let Some(task_id) = self.media_element_events.insert(target, kind, payload) else {
+                return;
+            };
             let sender = self.page_media_element_event_sender().clone();
             job.spawn(move || {
                 let _ = sender.send(target, task_id, kind);
@@ -185,11 +217,13 @@ impl PageScriptHost {
         let identity = task.identity();
         let target = WindowTaskTarget::new(identity.dispatch_scope(), identity.owner());
         let kind = RendererPageMediaElementEventTaskKind::WorkletRender;
-        let task_id = self.prepare_media_element_event_for_target(
+        let Some(task_id) = self.media_element_events.insert(
             target,
             kind,
             PendingMediaElementEventPayload::WorkletRender(Box::new(task)),
-        );
+        ) else {
+            return;
+        };
         let sender = self.page_media_element_event_sender().clone();
         let job = move || {
             if render() {
@@ -213,6 +247,7 @@ impl PageScriptHost {
         };
         let tasks: Vec<_> = self
             .media_element_events
+            .events
             .entries()
             .filter_map(|(id, entry)| match entry.payload() {
                 PendingMediaElementEventPayload::AudioContext(task)
@@ -380,11 +415,12 @@ impl PageScriptHost {
         };
         let target = WindowTaskTarget::new(dispatch_scope, owner);
         let kind = RendererPageMediaElementEventTaskKind::TextTrackSelection;
-        if self
-            .media_element_events
-            .text_track_selections
-            .contains(&(target, media_handle, document_handle, document_target))
-        {
+        if self.media_element_events.text_track_selections.contains(&(
+            target,
+            media_handle,
+            document_handle,
+            document_target,
+        )) {
             return true;
         }
         self.queue_media_element_event_for_target(
@@ -459,10 +495,7 @@ impl PageScriptHost {
         node: DomHandle,
         kind: RendererPageMediaElementEventTaskKind,
         payload: PendingMediaElementEventPayload,
-    ) -> Option<(
-        WindowTaskTarget,
-        RendererPageMediaElementEventTaskId,
-    )> {
+    ) -> Option<(WindowTaskTarget, RendererPageMediaElementEventTaskId)> {
         let Some(target) = self.media_element_task_target(scope, node) else {
             self.retire_media_element_event_payload(payload);
             return None;

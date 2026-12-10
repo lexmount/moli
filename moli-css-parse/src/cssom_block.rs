@@ -4,9 +4,9 @@ use crate::CssDeclaredNumericValues;
 use cssparser::Parser;
 use style::{
     moli_declaration_block::{
-        CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
-        declaration_block_css_text, declaration_entry, parse_declarations, property_value_by_id,
-        with_detached_style_context,
+        CssDeclarationBlock as NativeBlock, CssDeclarationEntry, CssRemoveResult, CssSetResult,
+        ParsedCssomProperty, declaration_block_css_text, declaration_entry, parse_declarations,
+        property_value_by_id, with_detached_style_context,
     },
     parser::ParserContext,
     properties::{
@@ -100,6 +100,13 @@ impl CssDeclarationBlock {
         }
     }
 
+    pub fn make_owned(&mut self) {
+        if matches!(self.storage, BlockStorage::Published(..)) {
+            let declarations = self.take_declarations();
+            self.set_declarations(declarations);
+        }
+    }
+
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
         if let BlockStorage::Published(block, _) = &self.storage {
             return block.clone();
@@ -167,10 +174,6 @@ impl CssDeclarationBlock {
         }
     }
 
-    pub fn style_resolution_text(&self) -> String {
-        self.project_style_resolution_names(self.css_text())
-    }
-
     pub fn entries(&self) -> Vec<CssDeclarationEntry> {
         self.with_declarations(|block| {
             block
@@ -227,7 +230,7 @@ impl CssDeclarationBlock {
     /// Copy declarations in the requested order, preserving native values.
     /// A missing property or a shorthand makes the entire selection fail.
     pub fn select_properties<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
-        self.with_declarations(|source| {
+        let mut selected = self.with_declarations(|source| {
             let mut selected = PropertyDeclarationBlock::new();
             for name in names {
                 let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
@@ -236,7 +239,14 @@ impl CssDeclarationBlock {
                 selected.push(declaration.clone(), importance);
             }
             Some(Self::new(selected))
-        })
+        })?;
+        selected.typed_numeric = self
+            .typed_numeric
+            .iter()
+            .filter(|(name, _)| selected.property_is_declared(name))
+            .map(|(&name, value)| (name, value.clone()))
+            .collect();
+        Some(selected)
     }
 
     pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {

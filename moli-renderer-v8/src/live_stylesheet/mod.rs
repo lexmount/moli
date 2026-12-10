@@ -772,13 +772,6 @@ fn serialize_declaration_block(
     text.trim_end().to_owned()
 }
 
-fn declaration_block_style_resolution_text(
-    block: &ServoArc<Locked<PropertyDeclarationBlock>>,
-    guard: &SharedRwLockReadGuard<'_>,
-) -> String {
-    moli_css_parse::CssDeclarationBlock::new(block.read_with(guard).clone()).style_resolution_text()
-}
-
 fn serialize_page_rule_css_text(selector: &str, block: &str) -> String {
     match (selector.is_empty(), block.is_empty()) {
         (true, true) => "@page { }".to_owned(),

@@ -131,9 +131,8 @@ mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        format_css_number,
-        format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
-        normalize_computed_color_functions, normalize_css_integer_token,
+        format_css_number, format_css_px, keyframe_has_supported_animation_values,
+        keyframe_property_values, normalize_computed_color_functions, normalize_css_integer_token,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;

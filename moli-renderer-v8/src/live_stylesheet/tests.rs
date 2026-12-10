@@ -40,7 +40,11 @@ fn style_rule_easing_nodes_survive_native_declaration_replacement() {
     );
     let read_block = || {
         let shared_lock = &sheet.stylesheet.shared_lock;
-        let block = sheet.native_rule_at_path(&[0]).unwrap().declaration_block(shared_lock).unwrap();
+        let block = sheet
+            .native_rule_at_path(&[0])
+            .unwrap()
+            .declaration_block(shared_lock)
+            .unwrap();
         moli_css_parse::CssDeclarationBlock::from_shared(block, shared_lock.clone())
     };
     let mut declared = read_block();
@@ -103,7 +107,7 @@ fn eof_open_var_cssom_override_is_shared_and_cleared_by_native_mutation() {
     );
     assert_eq!(
         native_rule_css_text(&first, &[0]),
-        ".target { color: red; width: var(--prop); }"
+        ".target { color: red; width: var(--prop; }"
     );
 
     first

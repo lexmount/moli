@@ -1020,7 +1020,12 @@ pub(crate) fn error_pending_network_body_stream_with_reason<'s>(
     error_text: String,
     reason: v8::Local<'s, v8::Value>,
 ) {
-    fail_pending_network_body_stream(scope, id, PendingNetworkBodyError::Network(error_text), reason);
+    fail_pending_network_body_stream(
+        scope,
+        id,
+        PendingNetworkBodyError::Network(error_text),
+        reason,
+    );
 }
 
 pub(crate) fn abort_pending_network_body_stream<'s>(
@@ -2136,7 +2141,7 @@ fn finish_captured_body_chunk(
                         .unwrap_or_else(|| v8::undefined(scope).into());
                     error_stream(scope, stream, reason);
                 }
-                state.error = Some(error.to_string());
+                state.error = Some(PendingNetworkBodyError::Network(error.to_string()));
                 state.capture = None;
                 state.finish_tee(scope);
             }

@@ -754,18 +754,6 @@ pub(crate) fn lightweight_css_style_css_text<'s>(
     Some(serialize_css_style_entries(&style_entries(scope, style)))
 }
 
-pub(crate) fn lightweight_css_style_resolution_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    let text = lightweight_css_style_css_text(scope, style)?;
-    Some(
-        stored_stylo_declaration_block(scope, style).map_or(text.clone(), |block| {
-            block.project_style_resolution_names(text)
-        }),
-    )
-}
-
 pub(crate) fn set_lightweight_css_style_css_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
@@ -1884,7 +1872,9 @@ pub(crate) fn css_declaration_typed_numeric_values<'s>(
         );
     }
     let rule = style_rule_owner(scope, style)?;
-    with_rule_style_declarations(scope, rule, |block| block.typed_numeric_values(name).cloned())?
+    with_rule_style_declarations(scope, rule, |block| {
+        block.typed_numeric_values(name).cloned()
+    })?
 }
 
 pub(crate) fn css_declaration_typed_easing_values<'s>(

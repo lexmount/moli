@@ -18,7 +18,8 @@ use moli_disk_pool::DiskPool;
 use moli_fetch::FetchConfig;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, LocalFilePolicy, NetworkFetchResult, RawResponse,
-    Request, RequestMode, Response, StreamingRawResponse, validate_cors_response_chain,
+    Request, RequestMode, Response, ResponseHead, StreamingRawResponse,
+    validate_cors_response_chain,
 };
 use moli_http_cache::{
     HttpCacheRequestPolicy, merge_not_modified_headers, validation_headers_from_headers,
@@ -38,11 +39,11 @@ use super::backend::BrowserResourceRuntimeOwner;
 use super::{
     backend::{
         BrowserResourceRuntime, BrowserResourceRuntimeDiagnostics, BrowserResourceRuntimeOwnerRoot,
-        RawSubresourceCacheKey, RawSubresourceCacheLookup,
-        ScriptResponseStartCallback, ScriptTextCacheKey, ScriptTextCacheLookup,
-        SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad, is_no_cors_script_preload,
-        raw_subresource_memory_cache_key, raw_subresource_memory_cache_lifetime,
-        script_text_cache_key, script_text_request_is_memory_cacheable,
+        RawSubresourceCacheKey, RawSubresourceCacheLookup, ScriptResponseStartCallback,
+        ScriptTextCacheKey, ScriptTextCacheLookup, SharedMemoryResourceCacheDiagnostics,
+        SharedScriptTextLoad, is_no_cors_script_preload, raw_subresource_memory_cache_key,
+        raw_subresource_memory_cache_lifetime, script_text_cache_key,
+        script_text_request_is_memory_cacheable,
     },
     context::DocumentResourceLoaderAuthority,
     loads,
@@ -1539,7 +1540,8 @@ impl ResourceRequestClient {
         if let Some(on_response_start) = on_response_start {
             on_response_start();
         }
-        let response = collect_streaming_raw_response_as_text(observed.into_response().payload).await?;
+        let response =
+            collect_streaming_raw_response_as_text(observed.into_response().payload).await?;
         Ok((response, reused))
     }
 
@@ -1861,8 +1863,15 @@ impl ResourceRequestClient {
         mut body_eof_observer: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Resource<StreamingRawResponse> {
         let head = response.head();
+        let mut cache_head = head.clone();
+        if !request.transport_follows_redirects() {
+            // The caller reconstructs the URL list from the individual
+            // responses. Cache the representation for this hop.
+            cache_head.redirected = false;
+            cache_head.redirect_chain.clear();
+        }
         let lifetime =
-            raw_subresource_memory_cache_lifetime(&request, &head, document.is_some());
+            raw_subresource_memory_cache_lifetime(&request, &cache_head, document.is_some());
         let image_decode = (lifetime.is_some()
             && request.resource_type == moli_fetch::RequestResourceType::Image)
             .then(SharedImageDecode::default);
@@ -1882,7 +1891,7 @@ impl ResourceRequestClient {
                 .memory_cache()
                 .lock()
                 .raw_body_bytes_limit();
-            let mut body = lifetime.map(|_| Vec::new());
+            let mut body = lifetime.as_ref().map(|_| Vec::new());
             let completion = 'forwarding: {
                 loop {
                     let chunk = tokio::select! {
@@ -1920,26 +1929,12 @@ impl ResourceRequestClient {
                 Some(terminal)
             };
 
-            if completion.as_ref().is_some_and(Result::is_ok)
-                && let Some(bytes) = body
-            {
-                let mut materialized = RawResponse::from_head_and_body(response.head(), bytes)
-                    .with_body_sizes(response.response_timing().body_sizes());
-                if !request.transport_follows_redirects() {
-                    // The outer CORS loop owns the logical redirect history.
-                    // Retain only this hop's representation, then let each
-                    // consumer attach its own already-validated URL list.
-                    materialized.redirected = false;
-                    materialized.redirect_chain.clear();
-                }
-                let lifetime = raw_subresource_memory_cache_lifetime(
-                    &request,
-                    &materialized.head(),
-                    document.is_some(),
-                );
+            if completion.as_ref().is_some_and(Result::is_ok) {
                 let mut cache = resource_runtime.memory_cache().lock();
                 if cache_write.load(Ordering::Relaxed) {
-                    if let Some(lifetime) = lifetime {
+                    if let (Some(lifetime), Some(bytes)) = (lifetime, body) {
+                        let materialized = RawResponse::from_head_and_body(cache_head, bytes)
+                            .with_body_sizes(response.response_timing().body_sizes());
                         cache.insert_raw_subresource(
                             cache_key,
                             Resource {

@@ -1811,6 +1811,7 @@ fn opaque_window_fetch_keeps_blocked_bytes_out_of_internal_clone_consumers() {
         let id = crate::network_host::new_network_body_source_id();
         vm.start_streaming_async_subresource_fetch(
             crate::types::AsyncSubresourceStreamingStarted {
+                capture: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
                 internal_id: pending.internal_id,
@@ -1854,13 +1855,32 @@ fn opaque_window_fetch_keeps_blocked_bytes_out_of_internal_clone_consumers() {
                 global.get(scope, v8str(scope, "__onChunk").into()).unwrap(),
             )
             .unwrap();
-            let (body, _) =
-                crate::network_host::materialize_response_object_body_with_chunk_callback(
-                    scope,
-                    response,
-                    "opaque clone consumer",
-                    callback,
-                );
+            let callback = v8::Global::new(scope, callback);
+            let sink = crate::network_host::BodyChunkSink {
+                write: std::rc::Rc::new(move |scope, _, bytes| {
+                    let len = bytes.len();
+                    let buffer = crate::blob::array_buffer_from_bytes(scope, bytes).unwrap();
+                    let chunk = v8::Uint8Array::new(scope, buffer, 0, len).unwrap();
+                    let callback = v8::Local::new(scope, &callback);
+                    let receiver = v8::undefined(scope);
+                    crate::util::call_script_visible_function(
+                        scope,
+                        callback,
+                        receiver.into(),
+                        &[chunk.into()],
+                        "body sink test callback",
+                    )
+                    .unwrap();
+                    Ok(None)
+                }),
+                admission: None,
+            };
+            let (body, _) = crate::network_host::materialize_response_object_body_with_chunk_sink(
+                scope,
+                response,
+                "opaque clone consumer",
+                sink,
+            );
             let MaterializedResponseBody::Pending(promise) = body else {
                 panic!("incomplete opaque body must remain pending");
             };

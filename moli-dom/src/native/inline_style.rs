@@ -136,8 +136,7 @@ impl CssomStyleAttribute {
         let parser = style_context(&context.url_data, quirks_mode);
         if self.cssom_authored {
             if state.parse_context.is_some() {
-                let block = std::mem::take(&mut state.block);
-                state.block = moli_css_parse::CssDeclarationBlock::new(block.into_inner());
+                state.block.make_owned();
             }
         } else {
             let text = self

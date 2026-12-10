@@ -384,6 +384,12 @@ fn expect_subresource_network_record(message: WorkerToParentMessage) -> Subresou
 }
 
 impl WorkerSpawnOptions {
+    fn with_test_buckets(self) -> Self {
+        self.with_storage_bucket_store(Some(moli_storage_service::new_test_storage_bucket_store(
+            None,
+        )))
+    }
+
     fn with_test_indexed_db_storage(self, manager: &crate::SharedIndexedDbManager) -> Self {
         self.with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(manager)))
             .with_storage_bucket_store(Some(moli_storage_service::new_test_storage_bucket_store(
@@ -394,9 +400,7 @@ impl WorkerSpawnOptions {
 
 fn spawn_worker_with_test_buckets(script_source: String, script_url: String) -> WorkerTestHandle {
     spawn_test_worker_with_options(
-        WorkerSpawnOptions::new(script_source, script_url).with_storage_bucket_store(Some(
-            moli_storage_service::new_test_storage_bucket_store(None),
-        )),
+        WorkerSpawnOptions::new(script_source, script_url).with_test_buckets(),
     )
 }
 
@@ -548,6 +552,12 @@ async fn dispatch_service_worker_fetch_event_with_client_ids_for_test(
         request,
         navigation_preload_sent: false,
     });
+    recv_service_worker_fetch_completion_for_test(handle).await
+}
+
+async fn recv_service_worker_fetch_completion_for_test(
+    handle: &mut WorkerHandle,
+) -> ServiceWorkerFetchCompletion {
     let mut streamed = None;
     loop {
         let message = timeout(TIMEOUT, handle.recv())
