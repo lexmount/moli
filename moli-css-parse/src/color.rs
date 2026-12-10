@@ -538,6 +538,51 @@ mod tests {
     }
 
     #[test]
+    fn css_color_layers_composite_with_blend_modes_and_current_color() {
+        for (value, expected) in [
+            (
+                "color-layers(rgb(255 0 0 / .5), rgb(0 0 255 / .5))",
+                [170, 0, 85, 191],
+            ),
+            (
+                "color-layers(rgb(0 0 255 / .5), color(display-p3 1 0 0))",
+                [128, 0, 128, 255],
+            ),
+            (
+                "color-layers(multiply, color(srgb 1 .5 .25), color(srgb .25 .5 1))",
+                [64, 64, 64, 255],
+            ),
+            (
+                "color-layers(screen, color(srgb 1 .5 .25), color(srgb .25 .5 1))",
+                [255, 191, 255, 255],
+            ),
+            (
+                "color-layers(transparent, color-layers(AccentColor, white), red)",
+                [0, 102, 204, 255],
+            ),
+        ] {
+            assert_eq!(
+                parse_css_color_to_srgb_bytes(value),
+                Some(expected),
+                "{value}"
+            );
+        }
+
+        let layered = |value, current| {
+            parse_css_color_for_canvas(value, Some(current))
+                .expect("layered color resolves with the current color")
+                .absolute
+        };
+        let mixed = layered("color-layers(rgb(255 0 0 / .5), currentcolor)", "blue");
+        assert_eq!(mixed.raw_components(), &[0.5, 0.0, 0.5, 1.0]);
+
+        let non_separable = layered("color-layers(color, red, currentcolor)", "blue");
+        assert!((non_separable.components.0 - 11.0 / 30.0).abs() < 0.00001);
+        assert!(non_separable.components.1.abs() < 0.00001);
+        assert!(non_separable.components.2.abs() < 0.00001);
+    }
+
+    #[test]
     fn color_scheme_flags_use_stylo_grammar() {
         assert_eq!(
             parse_css_color_scheme_flags("normal"),
