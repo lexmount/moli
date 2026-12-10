@@ -308,6 +308,7 @@ pub use self::browser_context_runtime::{
     RendererBrowserContextRuntimeOwner, RendererBrowserContextRuntimeOwnerAccess,
     RendererBrowsingContextGroup, RendererBrowsingContextName, RendererPageWindowIdentity,
     RendererReservedServiceWorkerClient, RendererServiceWorkerMainResourceFetch,
+    RendererServiceWorkerStorage,
 };
 pub(crate) use self::document_lifecycle::{
     RendererDocumentLifecycleDriveAdmission, RendererDocumentLifecycleJournalHandle,

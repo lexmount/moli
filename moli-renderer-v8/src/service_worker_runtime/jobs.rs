@@ -725,14 +725,23 @@ impl ServiceWorkerVersionLaunchConfig {
         worker_context_runtime: RendererWorkerContextRuntime,
         browser_resource_runtime: BrowserResourceRuntimeBinding,
     ) -> Self {
+        let (indexed_db_manager, storage_bucket_store) = worker_context_runtime
+            .restored_service_worker_storage
+            .as_ref()
+            .map_or((None, None), |storage| {
+                (
+                    Some(storage.indexed_db_manager.clone()),
+                    Some(storage.storage_bucket_store.clone()),
+                )
+            });
         Self {
             document_url,
             request_client: ServiceWorkerRequestClientSource::Restored(browser_resource_runtime),
             network_policy: WorkerNetworkPolicy::default(),
             worker_context_runtime,
             broadcast_channel_top_level_site: None,
-            indexed_db_manager: None,
-            storage_bucket_store: None,
+            indexed_db_manager,
+            storage_bucket_store,
         }
     }
 

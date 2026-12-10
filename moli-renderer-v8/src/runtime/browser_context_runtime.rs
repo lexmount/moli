@@ -174,6 +174,44 @@ pub(crate) struct RendererWorkerContextRuntime {
     message_port_registry: crate::message_port_runtime::SharedMessagePortRegistry,
     broadcast_channel_registry: crate::broadcast_channel_runtime::SharedBroadcastChannelRegistry,
     storage_partition_identity: RendererStoragePartitionIdentity,
+    pub(crate) restored_service_worker_storage: Option<RestoredServiceWorkerStorage>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RestoredServiceWorkerStorage {
+    pub(crate) indexed_db_manager: crate::WeakIndexedDbManager,
+    pub(crate) storage_bucket_store: crate::SharedStorageBucketStore,
+}
+
+/// Registration storage and the partition services used by its restored workers.
+pub struct RendererServiceWorkerStorage {
+    registrations: crate::ServiceWorkerResourceStore,
+    worker_storage: Option<RestoredServiceWorkerStorage>,
+}
+
+impl RendererServiceWorkerStorage {
+    pub fn new(
+        registrations: crate::ServiceWorkerResourceStore,
+        indexed_db_manager: crate::WeakIndexedDbManager,
+        storage_bucket_store: crate::SharedStorageBucketStore,
+    ) -> Self {
+        Self {
+            registrations,
+            worker_storage: Some(RestoredServiceWorkerStorage {
+                indexed_db_manager,
+                storage_bucket_store,
+            }),
+        }
+    }
+}
+
+impl From<crate::ServiceWorkerResourceStore> for RendererServiceWorkerStorage {
+    fn from(registrations: crate::ServiceWorkerResourceStore) -> Self {
+        Self {
+            registrations,
+            worker_storage: None,
+        }
+    }
 }
 
 /// Process-local storage partition identity shared by pages and workers in one
@@ -302,7 +340,7 @@ impl RendererBrowserContextRuntime {
     }
 
     pub fn new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-        service_worker_resource_store: crate::ServiceWorkerResourceStore,
+        service_worker_storage: impl Into<RendererServiceWorkerStorage>,
         browser_resource_runtime_owner: crate::network::BrowserResourceRuntimeOwnerRegistration,
         debugger_enabled: bool,
     ) -> RendererBrowserContextRuntimeOwner {
@@ -310,7 +348,7 @@ impl RendererBrowserContextRuntime {
             crate::network::BrowserResourceRuntimeOwnerRoot::new(browser_resource_runtime_owner);
         let runtime =
             Self::new_with_service_worker_resource_store_and_browser_resource_runtime_binding(
-                service_worker_resource_store,
+                service_worker_storage.into(),
                 browser_resource_runtime_binding,
                 debugger_enabled,
             );
@@ -322,7 +360,7 @@ impl RendererBrowserContextRuntime {
     }
 
     fn new_with_service_worker_resource_store_and_browser_resource_runtime_binding(
-        service_worker_resource_store: crate::ServiceWorkerResourceStore,
+        service_worker_storage: RendererServiceWorkerStorage,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
         debugger_enabled: bool,
     ) -> Self {
@@ -333,7 +371,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             None,
-            service_worker_resource_store,
+            service_worker_storage,
             browser_resource_runtime,
             debugger_enabled,
         )
@@ -354,7 +392,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             None,
-            crate::ServiceWorkerResourceStore::default(),
+            crate::ServiceWorkerResourceStore::default().into(),
             browser_resource_runtime,
             false,
         );
@@ -381,7 +419,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             Some(shared_worker_runtime),
-            crate::ServiceWorkerResourceStore::default(),
+            crate::ServiceWorkerResourceStore::default().into(),
             browser_resource_runtime,
             false,
         );
@@ -420,21 +458,23 @@ impl RendererBrowserContextRuntime {
         message_port_registry: crate::message_port_runtime::SharedMessagePortRegistry,
         broadcast_channel_registry: crate::broadcast_channel_runtime::SharedBroadcastChannelRegistry,
         shared_worker_runtime: Option<crate::shared_worker_runtime::SharedWorkerRuntimeService>,
-        service_worker_resource_store: crate::ServiceWorkerResourceStore,
+        service_worker_storage: RendererServiceWorkerStorage,
         browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
         debugger_enabled: bool,
     ) -> Self {
         let storage_partition_identity = RendererStoragePartitionIdentity::new_process_local();
-        let service_worker_context_runtime = RendererWorkerContextRuntime::with_identity(
+        let mut service_worker_context_runtime = RendererWorkerContextRuntime::with_identity(
             message_port_registry.clone(),
             broadcast_channel_registry.clone(),
             storage_partition_identity.clone(),
             debugger_enabled,
         );
+        service_worker_context_runtime.restored_service_worker_storage =
+            service_worker_storage.worker_storage;
         Self::from_parts_with_worker_context_runtime(
             service_worker_context_runtime,
             shared_worker_runtime,
-            service_worker_resource_store,
+            service_worker_storage.registrations,
             browser_resource_runtime,
         )
     }
@@ -721,6 +761,7 @@ impl RendererBrowserContextRuntime {
             message_port_registry: self.message_port_registry(),
             broadcast_channel_registry: self.broadcast_channel_registry(),
             storage_partition_identity: self.storage_partition_identity(),
+            restored_service_worker_storage: None,
         }
     }
 
@@ -956,6 +997,7 @@ impl RendererWorkerContextRuntime {
             message_port_registry,
             broadcast_channel_registry,
             storage_partition_identity,
+            restored_service_worker_storage: None,
         }
     }
 
