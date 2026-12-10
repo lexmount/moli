@@ -3003,6 +3003,7 @@ css/css-link-params/link-parameters-computed.html
 css/css-link-params/link-parameters-invalid.html
 css/css-link-params/link-parameters-valid.html
 css/css-mixins/apply-top-level.html
+css/css-mixins/at-function-parsing.html
 css/css-mixins/function-shadow-container.html
 css/css-nesting/block-skipping.html
 css/css-nesting/delete-other-rule-crash.html

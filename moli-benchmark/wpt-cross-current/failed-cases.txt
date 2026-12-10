@@ -1336,7 +1336,6 @@ css/css-grid/subgrid/writing-directions-003.html
 css/css-mixins/apply-nested-declarations.html
 css/css-mixins/apply-within-mixin.html
 css/css-mixins/at-function-cssom.html
-css/css-mixins/at-function-parsing.html
 css/css-mixins/contents-nested-declarations-fallback.html
 css/css-mixins/contents-nested-declarations.html
 css/css-mixins/contents-rule.html
