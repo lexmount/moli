@@ -14,6 +14,7 @@ use style::{
 use style_traits::ToCss;
 
 pub(crate) struct CssFunctionBody {
+    pub(crate) scope_index: usize,
     pub(crate) parameters: Vec<FunctionParameter>,
     pub(crate) return_type: Descriptor,
     pub(crate) groups: Vec<CssFunctionGroup>,
@@ -40,25 +41,32 @@ impl MoliStyleEngine {
         world
             .document_state
             .try_with_retained_style_system(|retained| {
-                let shadow_cascades = shadow_scopes.iter().filter_map(|root| {
-                    retained
-                        .shadow_scopes
+                let shadow_cascades =
+                    shadow_scopes
                         .iter()
-                        .find(|scope| scope.root() == *root)
-                        .map(|scope| &*scope.author_styles().data)
-                });
+                        .enumerate()
+                        .filter_map(|(index, root)| {
+                            retained
+                                .shadow_scopes
+                                .iter()
+                                .find(|scope| scope.root() == *root)
+                                .map(|scope| (index, &*scope.author_styles().data))
+                        });
                 let author = retained
                     .stylist
                     .cascade_data()
                     .borrow_for_origin(Origin::Author);
-                let (data, rule) = shadow_cascades
-                    .chain(std::iter::once(author))
-                    .find_map(|data| data.function_rule(name).map(|rule| (data, rule)))?;
+                let (scope_index, data, rule) = shadow_cascades
+                    .chain(std::iter::once((shadow_scopes.len(), author)))
+                    .find_map(|(index, data)| {
+                        data.function_rule(name).map(|rule| (index, data, rule))
+                    })?;
                 Some(effective_function_body(
                     rule,
                     &retained.stylist,
                     data,
                     &guard,
+                    scope_index,
                 ))
             })?
     }
@@ -94,6 +102,7 @@ fn effective_function_body(
     stylist: &Stylist,
     data: &CascadeData,
     guard: &SharedRwLockReadGuard<'_>,
+    scope_index: usize,
 ) -> CssFunctionBody {
     let mut rules = RulesIterator::<EffectiveRules, _>::new(
         stylist.device(),
@@ -112,6 +121,7 @@ fn effective_function_body(
         }
     }
     CssFunctionBody {
+        scope_index,
         parameters: rule.signature.parameters.clone(),
         return_type: rule.signature.return_type.clone(),
         groups,
