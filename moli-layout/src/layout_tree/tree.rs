@@ -17,6 +17,7 @@ use super::model::{
     LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutScrollExtent,
     LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutViewport,
 };
+use super::numeric::NumericLayoutResult;
 
 /// A source object without a CSS box, expressed in its owner's local space.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +81,6 @@ pub struct FrozenLayoutBox<N> {
     pub(crate) css_sizing: Option<CssSizing>,
     /// Index into this tree's SVG layout publication.
     pub(crate) svg_layout: Option<InlineSvgLayoutId>,
-    pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,
 }
 
 /// Placement of a child browsing context in this Document's layout.
@@ -284,6 +284,8 @@ pub struct FrozenLayoutTree<N> {
     pub clip_chain: Vec<LayoutClipNode>,
     embedded_frames: Vec<FrozenEmbeddedFrame<N>>,
     pub(crate) scroll_projection: Option<Box<crate::projection::ScrollProjection<N>>>,
+    /// Measured data shared by every visual projection of this layout.
+    pub(crate) numeric_layout: Option<Arc<NumericLayoutResult<N>>>,
 }
 
 impl<N> FrozenLayoutTree<N>
@@ -601,38 +603,9 @@ where
         }
 
         let box_allocations = self.boxes.iter().fold(0usize, |bytes, layout_box| {
-            let fragment_bytes = allocation::<LayoutFragmentId>(layout_box.fragments.capacity());
-            let grid_bytes = layout_box.resolved_grid_tracks.as_ref().map_or(0, |grid| {
-                let numeric_bytes = [
-                    grid.rows.used_track_sizes.capacity(),
-                    grid.columns.used_track_sizes.capacity(),
-                ]
-                .into_iter()
-                .fold(0usize, |bytes, capacity| {
-                    bytes.saturating_add(allocation::<f32>(capacity))
-                });
-                let line_name_bytes =
-                    [&grid.rows, &grid.columns]
-                        .into_iter()
-                        .fold(0usize, |bytes, tracks| {
-                            let outer =
-                                allocation::<Vec<String>>(tracks.explicit_line_names.capacity());
-                            tracks.explicit_line_names.iter().fold(
-                                bytes.saturating_add(outer),
-                                |bytes, names| {
-                                    let atoms = allocation::<style::Atom>(names.capacity());
-                                    let retained_text = names.iter().fold(0usize, |bytes, name| {
-                                        bytes.saturating_add(name.len())
-                                    });
-                                    bytes.saturating_add(atoms).saturating_add(retained_text)
-                                },
-                            )
-                        });
-                numeric_bytes.saturating_add(line_name_bytes)
-            });
-            bytes
-                .saturating_add(fragment_bytes)
-                .saturating_add(grid_bytes)
+            bytes.saturating_add(allocation::<LayoutFragmentId>(
+                layout_box.fragments.capacity(),
+            ))
         });
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
@@ -660,6 +633,11 @@ where
                 self.embedded_frames.capacity(),
             ))
             .saturating_add(box_allocations)
+            .saturating_add(
+                self.numeric_layout
+                    .as_deref()
+                    .map_or(0, NumericLayoutResult::estimated_bytes),
+            )
             .saturating_add(
                 self.scroll_projection
                     .as_ref()
@@ -817,6 +795,7 @@ where
         viewport_coordinate_space: FrozenCoordinateSpace,
         clip_chain: Vec<LayoutClipNode>,
         embedded_frames: Vec<FrozenEmbeddedFrame<N>>,
+        numeric_layout: Option<Arc<NumericLayoutResult<N>>>,
     ) -> Self {
         Self {
             source_root,
@@ -836,6 +815,7 @@ where
             clip_chain,
             embedded_frames,
             scroll_projection: None,
+            numeric_layout,
         }
     }
 }

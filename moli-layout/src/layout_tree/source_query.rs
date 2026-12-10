@@ -358,9 +358,15 @@ where
     /// Returns used Grid tracks from the same frozen epoch as other CSSOM
     /// geometry, normalized out of the container's effective CSS zoom.
     pub fn used_grid_tracks_for_source(&self, source: N) -> Option<LayoutResolvedGridTracks> {
-        let (_, layout_box) = self.principal_box_for_source(source)?;
-        let mut grid = layout_box.resolved_grid_tracks.clone()?;
-        let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
+        let view = self.source_view(source);
+        let measured = view
+            .tree
+            .numeric_layout
+            .as_ref()?
+            .grid_tracks
+            .get(&source)?;
+        let mut grid = measured.tracks.as_ref().clone();
+        let unzoom = CssomAbsoluteZoom::new(measured.effective_zoom);
         for tracks in [&mut grid.rows, &mut grid.columns] {
             for size in &mut tracks.used_track_sizes {
                 *size = unzoom.scalar(*size);
@@ -1075,7 +1081,6 @@ mod tests {
                 pseudo: None,
                 css_sizing: None,
                 svg_layout: None,
-                resolved_grid_tracks: None,
             }],
             vec![
                 fragment(skipped_fragment, None),
@@ -1086,6 +1091,7 @@ mod tests {
             identity_space(None),
             Vec::new(),
             Vec::new(),
+            None,
         )
     }
 
