@@ -131,11 +131,6 @@ const DIRECT_V8_CALL_ALLOWLIST: &[AllowedDirectCallFile] = &[
         DirectCallOwner::BrowserAlgorithm,
     ),
     allowed(
-        "network_host/body_source/stream_consumer.rs",
-        1,
-        DirectCallOwner::BrowserAlgorithm,
-    ),
-    allowed(
         "network_host/fetch/bindings.rs",
         1,
         DirectCallOwner::BrowserAlgorithm,

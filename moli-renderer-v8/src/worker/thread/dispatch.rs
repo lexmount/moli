@@ -23,11 +23,11 @@ use crate::context_bootstrap::{
 use crate::diagnostics::ErrorReportOutcome;
 use crate::exception_reporting::{V8ExceptionReport, log_unhandled_promise_rejection};
 use crate::network_host::{
-    MaterializedResponseBody, MaterializedResponseHead,
+    BodyChunkSink, MaterializedResponseBody, MaterializedResponseHead,
     build_navigation_preload_response_object_from_stream_with_metadata,
     build_service_worker_request_object, close_pending_network_body_stream,
     enqueue_pending_network_body_chunk, error_pending_network_body_stream_with_reason,
-    materialize_response_object_body, materialize_response_object_body_with_chunk_callback,
+    materialize_response_object_body_with_chunk_sink,
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, new_network_body_source_id,
 };
@@ -255,15 +255,6 @@ struct ServiceWorkerRespondWithLifetimeCallbackDataDeclaration<'scope> {
 struct ServiceWorkerRespondWithBodyCallbackDataDeclaration<'scope> {
     #[webapi(data_property, enumerable)]
     event_id: v8::Local<'scope, v8::BigInt>,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct ServiceWorkerRespondWithStreamChunkCallbackDataDeclaration<'scope> {
-    #[webapi(data_property, enumerable)]
-    event_id: v8::Local<'scope, v8::BigInt>,
-    #[webapi(data_property, enumerable)]
-    body_source_id: v8::Local<'scope, v8::BigInt>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2361,30 +2352,37 @@ fn service_worker_respond_with_settled<'s>(
                     return;
                 }
                 let body_source_id = new_network_body_source_id();
-                let (body, stream_cancel_handle) =
-                    build_service_worker_respond_with_stream_chunk_callback(
-                        scope,
-                        event_id,
-                        body_source_id,
-                    )
-                    .map(|callback| {
-                        materialize_response_object_body_with_chunk_callback(
-                            scope,
-                            response,
-                            "FetchEvent.respondWith",
-                            callback,
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        (
-                            materialize_response_object_body(
-                                scope,
-                                response,
-                                "FetchEvent.respondWith",
-                            ),
-                            None,
-                        )
-                    });
+                let sink = BodyChunkSink {
+                    write: Rc::new(move |scope, _, bytes| {
+                        if let Some(state) = get_worker_state(scope)
+                            && service_worker_stream_chunk_matches_pending_event(
+                                &state,
+                                event_id,
+                                body_source_id,
+                            )
+                        {
+                            let parent_tx = state.borrow().parent_tx.clone();
+                            let _ = parent_tx.send(
+                                WorkerToParentMessage::ServiceWorkerFetchStreamChunk(
+                                    ServiceWorkerFetchStreamChunk {
+                                        event_id,
+                                        body_source_id,
+                                        bytes,
+                                    },
+                                ),
+                            );
+                        }
+                        Ok(None)
+                    }),
+                    admission: None,
+                    collect_body: true,
+                };
+                let (body, stream_cancel_handle) = materialize_response_object_body_with_chunk_sink(
+                    scope,
+                    response,
+                    "FetchEvent.respondWith",
+                    sink,
+                );
                 match body {
                     MaterializedResponseBody::Ready(body) => ServiceWorkerFetchResult::Response(
                         service_worker_fetch_response_from_materialized(head, body),
@@ -2860,63 +2858,6 @@ fn reject_service_worker_navigation_preload_response(
         crate::context_bootstrap::new_dom_exception_value(scope, &failure.message, "NetworkError");
     let _ = resolver.reject(scope, reason);
     true
-}
-
-fn build_service_worker_respond_with_stream_chunk_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event_id: ServiceWorkerEventId,
-    body_source_id: NetworkBodySourceId,
-) -> Option<v8::Local<'s, v8::Function>> {
-    let data = ServiceWorkerRespondWithStreamChunkCallbackDataDeclaration {
-        event_id: v8::BigInt::new_from_u64(scope, event_id.as_u64()),
-        body_source_id: v8::BigInt::new_from_u64(scope, body_source_id),
-    }
-    .bind(scope)
-    .ok()?;
-    v8::Function::builder(service_worker_respond_with_stream_chunk_callback)
-        .data(data.into())
-        .build(scope)
-}
-
-fn service_worker_respond_with_stream_chunk_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(data) = v8::Local::<v8::Object>::try_from(args.data()).ok() else {
-        return;
-    };
-    let Some(event_id) = data
-        .get(scope, v8str(scope, "eventId").into())
-        .and_then(|value| service_worker_event_id_value(scope, value))
-        .map(ServiceWorkerEventId::from_u64_for_worker)
-    else {
-        return;
-    };
-    let Some(body_source_id) = data
-        .get(scope, v8str(scope, "bodySourceId").into())
-        .and_then(|value| service_worker_event_id_value(scope, value))
-    else {
-        return;
-    };
-    let Some(state) = get_worker_state(scope) else {
-        return;
-    };
-    if !service_worker_stream_chunk_matches_pending_event(&state, event_id, body_source_id) {
-        return;
-    }
-    let Some(bytes) = crate::blob::buffer_source_bytes_from_value(scope, args.get(0)) else {
-        throw_type_error(scope, "ReadableStream body chunk bytes are unavailable.");
-        return;
-    };
-    let parent_tx = state.borrow().parent_tx.clone();
-    let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerFetchStreamChunk(
-        ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id,
-            bytes,
-        },
-    ));
 }
 
 fn service_worker_stream_chunk_matches_pending_event(

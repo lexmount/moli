@@ -4,18 +4,47 @@
 
 use super::*;
 use crate::context_bootstrap::{
-    begin_readable_stream_body_consumption, maybe_pull_stream,
+    begin_readable_stream_body_consumption, cancel_readable_stream, maybe_pull_stream,
     prepare_readable_stream_read_with_steps,
 };
 use crate::util::set_null_prototype;
+use moli_webapi::streams::adapter::suppress_promise_unhandled_rejection;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+pub(crate) type BodyChunkWriteResult<'s> =
+    Result<Option<v8::Local<'s, v8::Promise>>, v8::Local<'s, v8::Value>>;
+type BodyChunkWriter = dyn for<'s, 'i> Fn(
+    &mut v8::PinScope<'s, 'i>,
+    v8::Local<'s, v8::Object>,
+    Vec<u8>,
+) -> BodyChunkWriteResult<'s>;
+
+#[derive(Clone)]
+pub(crate) struct BodyChunkSink<'s> {
+    pub(crate) write: Rc<BodyChunkWriter>,
+    pub(crate) admission: Option<v8::Local<'s, v8::Promise>>,
+    pub(crate) collect_body: bool,
+}
+
+struct PendingSink {
+    write: Rc<BodyChunkWriter>,
+    chunk: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static NEXT_SINK: Cell<u64> = const { Cell::new(1) };
+    static SINKS: RefCell<HashMap<u64, PendingSink>> = RefCell::new(HashMap::new());
+}
 
 const STREAM: &str = "__moliBodyConsumerStream";
 const BODY_OWNER: &str = "__moliBodyConsumerOwner";
 const RESOLVER: &str = "__moliBodyConsumerResolver";
 const CHUNKS: &str = "__moliBodyConsumerChunks";
 const KIND: &str = "__moliBodyConsumerKind";
-const ON_CHUNK: &str = "__moliBodyConsumerOnChunk";
-const PENDING_CHUNK: &str = "__moliBodyConsumerPendingChunk";
+const SINK: &str = "__moliBodyConsumerSink";
 const STEPS: &str = "__moliBodyConsumerSteps";
 const DRAINING: &str = "__moliBodyConsumerDraining";
 const READ_AGAIN: &str = "__moliBodyConsumerReadAgain";
@@ -34,15 +63,13 @@ struct BodyConsumerDeclaration<'scope> {
     #[webapi(slot = RESOLVER)]
     resolver: v8::Local<'scope, v8::Object>,
     #[webapi(slot = CHUNKS)]
-    chunks: v8::Local<'scope, v8::Array>,
+    chunks: Option<v8::Local<'scope, v8::Array>>,
     #[webapi(slot = KIND)]
-    kind: &'static str,
-    #[webapi(slot = ON_CHUNK)]
-    on_chunk: Option<v8::Local<'scope, v8::Function>>,
+    kind: Option<&'static str>,
+    #[webapi(slot = SINK)]
+    sink: Option<v8::Local<'scope, v8::BigInt>>,
     #[webapi(slot = DESTINATION)]
     destination: Option<v8::Local<'scope, v8::Object>>,
-    #[webapi(slot = PENDING_CHUNK, init = "null")]
-    pending_chunk: (),
     #[webapi(slot = STEPS, init = "null")]
     steps: (),
     #[webapi(slot = DRAINING, init = false)]
@@ -63,6 +90,39 @@ struct Consumer<'s>(v8::Local<'s, v8::Object>);
 impl<'s> Consumer<'s> {
     fn value(self, scope: &mut v8::PinScope<'s, '_>, slot: &str) -> v8::Local<'s, v8::Value> {
         get_private_value(scope, self.0, slot).unwrap_or_else(|| v8::undefined(scope).into())
+    }
+
+    fn sink_id(self, scope: &mut v8::PinScope<'s, '_>) -> Option<u64> {
+        let id = v8::Local::<v8::BigInt>::try_from(self.value(scope, SINK)).ok()?;
+        let (id, lossless) = id.u64_value();
+        lossless.then_some(id)
+    }
+
+    fn stream(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+        v8::Local::try_from(self.value(scope, STREAM))
+            .expect("body consumer must retain its stream")
+    }
+
+    fn read_after(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        acknowledgement: v8::Local<'s, v8::Promise>,
+    ) {
+        let resume = v8::Function::builder(forwarded_chunk_step)
+            .data(self.0.into())
+            .build(scope)
+            .expect("body sink acknowledgement callback");
+        let reject = v8::Function::builder(error_callback_step)
+            .data(self.0.into())
+            .build(scope)
+            .expect("body sink error callback");
+        if acknowledgement.then2(scope, resume, reject).is_none() {
+            let error = v8::Exception::type_error(
+                scope,
+                v8str(scope, "Could not await the response body consumer"),
+            );
+            self.finish(scope, Some(error));
+        }
     }
 
     fn flag(self, scope: &mut v8::PinScope<'s, '_>, slot: &str) -> bool {
@@ -86,8 +146,7 @@ impl<'s> Consumer<'s> {
             return;
         }
         self.set_flag(scope, DRAINING, true);
-        let stream = v8::Local::try_from(self.value(scope, STREAM))
-            .expect("body consumer must retain its stream");
+        let stream = self.stream(scope);
         let steps = self.array(scope, STEPS);
         let callbacks = [0, 1, 2].map(|index| {
             v8::Local::try_from(steps.get_index(scope, index).expect("read step must exist"))
@@ -151,7 +210,7 @@ pub(super) fn consume_readable_body_stream<'s>(
     object: v8::Local<'s, v8::Object>,
     stream: v8::Local<'s, v8::Object>,
     kind: NetworkBodyConsumptionKind,
-    chunk_callback: Option<v8::Local<'s, v8::Function>>,
+    sink: Option<BodyChunkSink<'s>>,
     task_destination: Option<BodyTaskDestination>,
 ) -> (NetworkBodyConsumption<'s>, Option<v8::Global<v8::Object>>) {
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
@@ -162,16 +221,30 @@ pub(super) fn consume_readable_body_stream<'s>(
         return (NetworkBodyConsumption::Rejected(error), None);
     }
     let promise = resolver.get_promise(scope);
-    let kind = match kind {
-        NetworkBodyConsumptionKind::Text => "text",
-        NetworkBodyConsumptionKind::Json => "json",
-        NetworkBodyConsumptionKind::ArrayBuffer => "arrayBuffer",
-        NetworkBodyConsumptionKind::Bytes => "bytes",
-        NetworkBodyConsumptionKind::Blob => "blob",
-        NetworkBodyConsumptionKind::FormData => "formData",
-    };
-    let chunks = v8::Array::new(scope, 0);
-    set_null_prototype(scope, chunks.into());
+    let kind = sink
+        .as_ref()
+        .is_none_or(|sink| sink.collect_body)
+        .then_some(match kind {
+            NetworkBodyConsumptionKind::Text => "text",
+            NetworkBodyConsumptionKind::Json => "json",
+            NetworkBodyConsumptionKind::ArrayBuffer => "arrayBuffer",
+            NetworkBodyConsumptionKind::Bytes => "bytes",
+            NetworkBodyConsumptionKind::Blob => "blob",
+            NetworkBodyConsumptionKind::FormData => "formData",
+        });
+    let chunks = kind.map(|_| {
+        let chunks = v8::Array::new(scope, 0);
+        set_null_prototype(scope, chunks.into());
+        chunks
+    });
+    let sink_id = sink.as_ref().map(|_| {
+        NEXT_SINK.with(|next| {
+            let id = next.get();
+            next.set(id.checked_add(1).expect("body sink IDs exhausted"));
+            id
+        })
+    });
+    let sink_slot = sink_id.map(|id| v8::BigInt::new_from_u64(scope, id));
     let destination = task_destination.map(|destination| destination.to_value(scope));
     let consumer = Consumer(
         BodyConsumerDeclaration::new(
@@ -180,12 +253,29 @@ pub(super) fn consume_readable_body_stream<'s>(
             resolver.into(),
             chunks,
             kind,
-            chunk_callback,
+            sink_slot,
             destination,
         )
         .bind(scope)
         .expect("body consumer declaration must bind"),
     );
+    let admission = if let Some((id, sink)) = sink_id.zip(sink) {
+        SINKS.with_borrow_mut(|sinks| {
+            sinks.insert(
+                id,
+                PendingSink {
+                    write: sink.write,
+                    chunk: None,
+                },
+            )
+        });
+        crate::v8_finalizer::track_context_owned_v8_finalizer(scope, consumer.0, move || {
+            SINKS.with_borrow_mut(|sinks| sinks.remove(&id));
+        });
+        sink.admission
+    } else {
+        None
+    };
     let callbacks = [
         v8::Function::builder(chunk_callback_step)
             .data(consumer.0.into())
@@ -201,8 +291,12 @@ pub(super) fn consume_readable_body_stream<'s>(
     let steps = v8::Array::new_with_elements(scope, &callbacks);
     set_null_prototype(scope, steps.into());
     set_private_value(scope, consumer.0, STEPS, steps.into());
-    let cancel_handle = chunk_callback.map(|_| v8::Global::new(scope, stream));
-    consumer.read(scope);
+    let cancel_handle = sink_id.map(|_| v8::Global::new(scope, stream));
+    if let Some(admission) = admission {
+        consumer.read_after(scope, admission);
+    } else {
+        consumer.read(scope);
+    }
     (NetworkBodyConsumption::Pending(promise), cancel_handle)
 }
 
@@ -236,16 +330,29 @@ fn chunk_callback_step<'s>(
     let mut bytes = vec![0; chunk.byte_length()];
     let written = chunk.copy_contents(&mut bytes);
     bytes.truncate(written);
-    let buffer = blob::array_buffer_from_bytes(scope, bytes).expect("chunk copy must allocate");
-    let chunks = consumer.array(scope, CHUNKS);
-    chunks
-        .set_index(scope, chunks.length(), buffer.into())
-        .expect("private chunk list must append");
-    if consumer.value(scope, ON_CHUNK).is_function() {
+    let sink_id = consumer.sink_id(scope);
+    if let Ok(chunks) = v8::Local::<v8::Array>::try_from(consumer.value(scope, CHUNKS)) {
+        let collected = if sink_id.is_some() {
+            bytes.clone()
+        } else {
+            std::mem::take(&mut bytes)
+        };
+        let buffer =
+            blob::array_buffer_from_bytes(scope, collected).expect("chunk copy must allocate");
+        chunks
+            .set_index(scope, chunks.length(), buffer.into())
+            .expect("private chunk list must append");
+    }
+    if let Some(id) = sink_id {
         // Streaming response delivery first publishes its head and cancel
         // handle. Host network enqueue paths can also hold a mutable worker
         // borrow: invoke their chunk consumer after that delivery returns.
-        set_private_value(scope, consumer.0, PENDING_CHUNK, buffer.into());
+        SINKS.with_borrow_mut(|sinks| {
+            if let Some(sink) = sinks.get_mut(&id) {
+                debug_assert!(sink.chunk.is_none());
+                sink.chunk = Some(bytes);
+            }
+        });
         let callback = v8::Function::builder(deliver_chunk_callback)
             .data(consumer.0.into())
             .build(scope)
@@ -262,28 +369,39 @@ fn deliver_chunk_callback<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let consumer = Consumer(v8::Local::try_from(args.data()).expect("body chunk delivery owner"));
-    let buffer = v8::Local::<v8::ArrayBuffer>::try_from(consumer.value(scope, PENDING_CHUNK))
-        .expect("body chunk delivery must retain its copied bytes");
-    let chunk = v8::Uint8Array::new(scope, buffer, 0, buffer.byte_length())
-        .expect("body chunk delivery view must allocate");
-    set_private_value(scope, consumer.0, PENDING_CHUNK, v8::null(scope).into());
-    let callback = v8::Local::<v8::Function>::try_from(consumer.value(scope, ON_CHUNK))
-        .expect("body chunk delivery consumer must exist");
-    {
+    if consumer.flag(scope, FINISHED) {
+        return;
+    }
+    let Some((write, chunk)) = consumer.sink_id(scope).and_then(|id| {
+        SINKS.with_borrow_mut(|sinks| {
+            let sink = sinks.get_mut(&id)?;
+            Some((sink.write.clone(), sink.chunk.take()?))
+        })
+    }) else {
+        return;
+    };
+    let owner = v8::Local::try_from(consumer.value(scope, BODY_OWNER))
+        .expect("body sink must retain its owner");
+    let acknowledgement = {
         let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
         let scope = &mut try_catch.init();
-        if callback
-            .call(scope, v8::undefined(scope).into(), &[chunk.into()])
-            .is_none()
-        {
-            let error = scope
-                .exception()
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            consumer.finish(scope, Some(error));
-            return;
-        }
+        let result = write(scope, owner, chunk);
+        scope.exception().map_or(result, Err)
+    };
+    match acknowledgement {
+        Ok(Some(acknowledgement)) => consumer.read_after(scope, acknowledgement),
+        Ok(None) => consumer.read(scope),
+        Err(error) => consumer.finish(scope, Some(error)),
     }
-    consumer.read(scope);
+}
+
+fn forwarded_chunk_step<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    Consumer(v8::Local::try_from(args.data()).expect("body sink acknowledgement owner"))
+        .read(scope);
 }
 
 fn close_callback_step<'s>(
@@ -318,7 +436,29 @@ fn materialize_callback<'s>(
         .get_creation_context(scope)
         .expect("Body promise realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    if consumer.flag(scope, SUCCEEDED) {
+    let sink_id = consumer.sink_id(scope);
+    if let Some(id) = sink_id {
+        SINKS.with_borrow_mut(|sinks| sinks.remove(&id));
+    }
+    if !consumer.flag(scope, SUCCEEDED) {
+        let error = consumer.value(scope, REASON);
+        let _ = resolver.reject(scope, error);
+        if sink_id.is_some() {
+            let stream = consumer.stream(scope);
+            // A source error has already ended the stream. Cancel a failed
+            // sink's branch without waiting for any other consumer to finish.
+            if readable_stream_error(scope, stream).is_none() {
+                let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+                let scope = &mut try_catch.init();
+                if let Some(result) = cancel_readable_stream(scope, stream, error) {
+                    suppress_promise_unhandled_rejection(scope, result);
+                }
+            }
+        }
+    } else if consumer.value(scope, KIND).is_null_or_undefined() {
+        let value = v8::undefined(scope);
+        let _ = resolver.resolve(scope, value.into());
+    } else {
         let chunks = consumer.array(scope, CHUNKS);
         let mut bytes = Vec::new();
         for index in 0..chunks.length() {
@@ -346,9 +486,6 @@ fn materialize_callback<'s>(
             .expect("body materialization owner must exist");
         let kind = PendingBodyMaterializationKind::new(scope, object, kind);
         resolve_body_materialization(scope, resolver, bytes, kind, None);
-    } else {
-        let error = consumer.value(scope, REASON);
-        let _ = resolver.reject(scope, error);
     }
     let null = v8::null(scope).into();
     for slot in [
@@ -357,8 +494,7 @@ fn materialize_callback<'s>(
         STREAM,
         RESOLVER,
         CHUNKS,
-        ON_CHUNK,
-        PENDING_CHUNK,
+        SINK,
         STEPS,
         REASON,
     ] {

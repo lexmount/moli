@@ -3,6 +3,7 @@ mod destination;
 mod stream_consumer;
 
 use self::destination::BodyTaskDestination;
+pub(crate) use self::stream_consumer::BodyChunkSink;
 use self::stream_consumer::consume_readable_body_stream;
 use super::headers::headers_entries;
 use super::*;
@@ -1421,13 +1422,13 @@ pub(in crate::network_host) fn consume_fetch_body_value_from_object<'s>(
     consume_network_body_value_from_object_inner(scope, object, kind, None, task_destination).0
 }
 
-pub(in crate::network_host) fn consume_network_body_value_from_object_with_chunk_callback<'s>(
+pub(in crate::network_host) fn consume_network_body_value_from_object_with_chunk_sink<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     kind: NetworkBodyConsumptionKind,
-    chunk_callback: v8::Local<'s, v8::Function>,
+    sink: BodyChunkSink<'s>,
 ) -> (NetworkBodyConsumption<'s>, Option<v8::Global<v8::Object>>) {
-    consume_network_body_value_from_object_inner(scope, object, kind, Some(chunk_callback), None)
+    consume_network_body_value_from_object_inner(scope, object, kind, Some(sink), None)
 }
 
 pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object<'s>(
@@ -1442,13 +1443,13 @@ pub(in crate::network_host) fn consume_filtered_response_internal_body_value_fro
     )
 }
 
-pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object_with_chunk_callback<
+pub(in crate::network_host) fn consume_filtered_response_internal_body_value_from_object_with_chunk_sink<
     's,
 >(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     kind: NetworkBodyConsumptionKind,
-    chunk_callback: v8::Local<'s, v8::Function>,
+    sink: BodyChunkSink<'s>,
 ) -> Option<(NetworkBodyConsumption<'s>, Option<v8::Global<v8::Object>>)> {
     let source = filtered_response_internal_body_source_from_object(scope, object)?;
     if network_body_source_kind(scope, source).as_deref() == Some(BODY_SOURCE_KIND_PENDING_STREAM)
@@ -1459,7 +1460,7 @@ pub(in crate::network_host) fn consume_filtered_response_internal_body_value_fro
             object,
             stream,
             kind,
-            Some(chunk_callback),
+            Some(sink),
             None,
         ));
     }
@@ -1468,7 +1469,7 @@ pub(in crate::network_host) fn consume_filtered_response_internal_body_value_fro
         object,
         Some(source),
         kind,
-        Some(chunk_callback),
+        Some(sink),
         None,
     ))
 }
@@ -1477,7 +1478,7 @@ fn consume_network_body_value_from_object_inner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     kind: NetworkBodyConsumptionKind,
-    chunk_callback: Option<v8::Local<'s, v8::Function>>,
+    sink: Option<BodyChunkSink<'s>>,
     task_destination: Option<BodyTaskDestination>,
 ) -> (NetworkBodyConsumption<'s>, Option<v8::Global<v8::Object>>) {
     let explicit_source = network_body_source_from_object(scope, object);
@@ -1486,7 +1487,7 @@ fn consume_network_body_value_from_object_inner<'s>(
         object,
         explicit_source,
         kind,
-        chunk_callback,
+        sink,
         task_destination,
     )
 }
@@ -1496,7 +1497,7 @@ fn consume_network_body_value_from_source_inner<'s>(
     object: v8::Local<'s, v8::Object>,
     explicit_source: Option<v8::Local<'s, v8::Object>>,
     kind: NetworkBodyConsumptionKind,
-    chunk_callback: Option<v8::Local<'s, v8::Function>>,
+    sink: Option<BodyChunkSink<'s>>,
     task_destination: Option<BodyTaskDestination>,
 ) -> (NetworkBodyConsumption<'s>, Option<v8::Global<v8::Object>>) {
     let source = explicit_source.unwrap_or(object);
@@ -1506,7 +1507,7 @@ fn consume_network_body_value_from_source_inner<'s>(
     // Native storage consumers retain their lock without acquiring a reader.
     let uses_reader = explicit_source.is_none()
         || network_body_source_uses_stream(scope, source)
-        || pending_stream && chunk_callback.is_some();
+        || pending_stream && sink.is_some();
     if !uses_reader
         && let Some(stream) = body_stream_object(scope, object)
         && !crate::context_bootstrap::begin_readable_stream_body_consumption(scope, stream)
@@ -1515,7 +1516,7 @@ fn consume_network_body_value_from_source_inner<'s>(
         return (NetworkBodyConsumption::Rejected(error), None);
     }
     if pending_stream {
-        if let Some(chunk_callback) = chunk_callback
+        if let Some(sink) = sink
             && let Some(stream) = readable_body_stream_from_object(scope, object)
         {
             return consume_readable_body_stream(
@@ -1523,7 +1524,7 @@ fn consume_network_body_value_from_source_inner<'s>(
                 object,
                 stream,
                 kind,
-                Some(chunk_callback),
+                Some(sink),
                 task_destination,
             );
         }
@@ -1602,14 +1603,7 @@ fn consume_network_body_value_from_source_inner<'s>(
     }
 
     if uses_reader && let Some(stream) = readable_body_stream_from_object(scope, object) {
-        return consume_readable_body_stream(
-            scope,
-            object,
-            stream,
-            kind,
-            chunk_callback,
-            task_destination,
-        );
+        return consume_readable_body_stream(scope, object, stream, kind, sink, task_destination);
     }
 
     let bytes = match try_network_body_bytes_from_storage(scope, source, true) {

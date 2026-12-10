@@ -426,20 +426,6 @@ pub(crate) fn materialize_response_object_head_for_service_worker_respond_with<'
     Ok((head, response))
 }
 
-pub(crate) fn materialize_response_object_body<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    response: v8::Local<'s, v8::Object>,
-    context: &str,
-) -> MaterializedResponseBody<'s> {
-    match materialize_response_object_body_preserving_error(scope, response, context) {
-        Ok(body) => body,
-        Err(error) => MaterializedResponseBody::Failure(format!(
-            "{context} failed to materialize Response body: {}",
-            js_value_string(scope, error)
-        )),
-    }
-}
-
 /// Cache's ReadAllBytes rejection preserves the stream's original reason.
 /// In particular an AbortError or author sentinel must not be stringified.
 pub(crate) fn materialize_response_object_body_preserving_error<'s>(
@@ -471,27 +457,27 @@ pub(crate) fn materialize_response_object_body_preserving_error<'s>(
     })
 }
 
-pub(crate) fn materialize_response_object_body_with_chunk_callback<'s>(
+pub(crate) fn materialize_response_object_body_with_chunk_sink<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     response: v8::Local<'s, v8::Object>,
     context: &str,
-    chunk_callback: v8::Local<'s, v8::Function>,
+    sink: BodyChunkSink<'s>,
 ) -> (MaterializedResponseBody<'s>, Option<v8::Global<v8::Object>>) {
     set_response_slot_bool(scope, response, RESPONSE_BODY_USED_SLOT, true);
     let (consumption, stream_cancel_handle) = if let Some(consumption) =
-        consume_filtered_response_internal_body_value_from_object_with_chunk_callback(
+        consume_filtered_response_internal_body_value_from_object_with_chunk_sink(
             scope,
             response,
             NetworkBodyConsumptionKind::Bytes,
-            chunk_callback,
+            sink.clone(),
         ) {
         consumption
     } else {
-        consume_network_body_value_from_object_with_chunk_callback(
+        consume_network_body_value_from_object_with_chunk_sink(
             scope,
             response,
             NetworkBodyConsumptionKind::Bytes,
-            chunk_callback,
+            sink,
         )
     };
     let body = match consumption {
