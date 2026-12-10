@@ -593,6 +593,88 @@ fn realtime_hit_testing_follows_pointer_events_and_visibility_changes() {
     }
 }
 
+#[test]
+fn realtime_point_hits_preserve_scroll_and_transform_geometry() {
+    let rows = (0..256)
+        .map(|index| format!("<div class=row id=r{index}>Row <span>{index}</span></div>"))
+        .collect::<String>();
+    let html = format!(
+        r#"<!doctype html><style>
+            body {{ margin: 0 }}
+            .row {{ height: 24px; width: 140px }}
+            #r160 {{ position: relative; z-index: 3; transform: translateY(0) }}
+            #fixed, #panel {{ position: fixed; top: 4px; z-index: 5 }}
+            #fixed {{ left: 8px; width: 56px; height: 24px }}
+            #panel {{ left: 160px; width: 100px; height: 80px; overflow: auto }}
+            #panel p {{ height: 37px; margin: 0 }}
+        </style>
+        <div id=fixed>Fixed</div><div id=panel><p id=a>A</p><p id=b>B</p>
+        <p id=c>C</p><p id=d>D</p><p id=e>E</p></div>{rows}"#
+    );
+    let mut realtime = new_parsed_test_vm("https://point-hit-index.test/", &html);
+    realtime.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let points = [
+        (15., 10.),
+        (60., 20.),
+        (60., 26.),
+        (80., 41.),
+        (15., 66.),
+        (15., 123.),
+        (170., 5.),
+        (170., 42.),
+        (170., 83.),
+        (170., 84.),
+        (100., 405.),
+    ];
+    for edit in [
+        "void 0",
+        "scrollTo(0, 3600)",
+        "scrollTo(0, 3673); panel.scrollTop = 67",
+        "r160.style.transform = 'translateY(-120px)'",
+        "fixed.style.pointerEvents = 'none'",
+        "r160.style.transform = 'translateY(-9px) rotate(4deg)'",
+        "scrollTo(0, 0); panel.scrollTop = 0",
+        "r160.style.transform = 'translateY(-3804px)'",
+    ] {
+        realtime.eval(edit).unwrap();
+        realtime.eval("document.elementFromPoint(15, 10)").unwrap();
+        let host = realtime.context_host_weak_for_test().upgrade().unwrap();
+        let host = host.borrow();
+        let document = host.document_handle();
+        let viewport = host.layout_viewport_for_document(document);
+        let fresh = host
+            .build_layout_pass_for_document(
+                document,
+                moli_layout::LayoutPassRequest::new(viewport, moli_layout::LayoutFlushReason::Test),
+            )
+            .unwrap()
+            .unwrap();
+        host.with_latest_layout_tree_for_document(document, |tree| {
+            for (x, y) in points {
+                let point = moli_layout::LayoutPoint::new(x, y);
+                for ignore_pointer_events in [false, true] {
+                    assert_eq!(
+                        tree.hit_test(point, ignore_pointer_events)
+                            .map(|hit| hit.source),
+                        fresh
+                            .hit_test(point, ignore_pointer_events)
+                            .map(|hit| hit.source),
+                        "{edit} at {point:?}"
+                    );
+                    let hits = |tree: &moli_layout::FrozenLayoutTree<_>| {
+                        tree.hit_test_all(point, ignore_pointer_events)
+                            .into_iter()
+                            .map(|hit| hit.source)
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(hits(tree), hits(&fresh), "{edit} at {point:?}");
+                }
+            }
+        })
+        .unwrap();
+    }
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_repaints_native_color_damage_without_rebuilding_geometry() {
