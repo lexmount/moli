@@ -61,10 +61,8 @@ css/css-color/parsing/alpha-color-parsing-valid.html
 css/css-color/parsing/color-computed-color-mix-function.html
 css/css-color/parsing/color-computed-hsl.html
 css/css-color/parsing/color-invalid-color-mix-function.html
-css/css-color/parsing/color-valid-color-function.html
 css/css-color/parsing/color-valid-color-layers-function.html
 css/css-color/parsing/color-valid-contrast-color-function.html
-css/css-color/parsing/color-valid-lab.html
 css/css-color/parsing/opacity-valid.html
 css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/container-ident-function.html
