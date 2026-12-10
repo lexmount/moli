@@ -45,6 +45,53 @@ struct PrototypeDeclaration {
     get_byte_time_domain_data: (),
 }
 
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "AnalyserOptions")]
+struct Options {
+    #[webidl(inherit)]
+    node: node::AudioNodeOptions,
+    fft_size: Option<u32>,
+    #[webidl(converter = "double")]
+    max_decibels: Option<f64>,
+    #[webidl(converter = "double")]
+    min_decibels: Option<f64>,
+    #[webidl(converter = "double")]
+    smoothing_time_constant: Option<f64>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AnalyserNode")]
+struct ConstructorArgs<'s> {
+    #[webidl(required, interface = web_api_interfaces::BaseAudioContext)]
+    context: v8::Local<'s, v8::Object>,
+    #[webidl(dictionary)]
+    options: Options,
+}
+
+pub fn constructor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if !args.is_construct_call() {
+        throw_type_error(scope, "AnalyserNode constructor requires 'new'.");
+        return;
+    }
+    let Some(parsed) = webidl::parse_args::<ConstructorArgs>(scope, &args) else {
+        return;
+    };
+    let node = args.this();
+    if initialize(scope, node, parsed.context, parsed.options) {
+        moli_v8_util::apply_webidl_constructor_prototype_fallback(
+            scope,
+            node,
+            args.new_target(),
+            "AnalyserNode",
+        );
+        rv.set(node.into());
+    }
+}
+
 pub(super) fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
@@ -62,11 +109,37 @@ pub(super) fn create<'s>(
         .get_creation_context(scope)
         .expect("Audio context realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let node = ObjectDeclaration::new(2048.0, -100.0, -30.0, 0.8)
-        .bind(scope)
-        .expect("AnalyserNode declaration should bind");
+    let Some(node) = moli_v8_util::new_intrinsic_interface_instance(scope, "AnalyserNode") else {
+        return;
+    };
+    if initialize(scope, node, context, Options::default()) {
+        rv.set(node.into());
+    }
+}
+
+fn initialize<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Object>,
+    options: Options,
+) -> bool {
+    let fft_size = options.fft_size.unwrap_or(2048);
+    let min_decibels = options.min_decibels.unwrap_or(-100.0);
+    let max_decibels = options.max_decibels.unwrap_or(-30.0);
+    let smoothing = options.smoothing_time_constant.unwrap_or(0.8);
+    if !validate_fft_size(scope, fft_size)
+        || !validate_range(
+            scope,
+            min_decibels < max_decibels && (0.0..=1.0).contains(&smoothing),
+        )
+        || ObjectDeclaration::new(f64::from(fft_size), min_decibels, max_decibels, smoothing)
+            .initialize(scope, node)
+            .is_err()
+    {
+        return false;
+    }
     graph::initialize_node(scope, node, context);
-    rv.set(node.into());
+    node::apply_options(scope, node, options.node)
 }
 
 fn get_number<'s>(
@@ -83,7 +156,7 @@ fn get_number<'s>(
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AnalyserNode")]
 struct NumberArgs {
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     value: f64,
 }
 
@@ -108,9 +181,13 @@ fn set_number<'s>(
         ),
         _ => (SMOOTHING, (0.0..=1.0).contains(&parsed.value)),
     };
-    if valid {
+    if validate_range(scope, valid) {
         set_web_audio_number_slot(scope, node, slot, parsed.value);
-    } else {
+    }
+}
+
+fn validate_range(scope: &mut v8::PinScope<'_, '_>, valid: bool) -> bool {
+    if !valid {
         throw_dom_exception(
             scope,
             "IndexSizeError",
@@ -118,6 +195,7 @@ fn set_number<'s>(
             "AnalyserNode value is out of range.",
         );
     }
+    valid
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -135,13 +213,7 @@ fn set_fft_size<'s>(
     let Some(parsed) = webidl::parse_args::<FftSizeArgs>(scope, &args) else {
         return;
     };
-    if !(32..=dsp::MAX_FFT_SIZE as u32).contains(&parsed.value) || !parsed.value.is_power_of_two() {
-        throw_dom_exception(
-            scope,
-            "IndexSizeError",
-            1,
-            "AnalyserNode.fftSize must be a power of two between 32 and 32768.",
-        );
+    if !validate_fft_size(scope, parsed.value) {
         return;
     }
     let size = f64::from(parsed.value);
@@ -149,6 +221,19 @@ fn set_fft_size<'s>(
         set_web_audio_number_slot(scope, args.this(), FFT_SIZE, size);
         set_private_value(scope, args.this(), SPECTRUM, v8::undefined(scope).into());
     }
+}
+
+fn validate_fft_size(scope: &mut v8::PinScope<'_, '_>, size: u32) -> bool {
+    let valid = (32..=dsp::MAX_FFT_SIZE as u32).contains(&size) && size.is_power_of_two();
+    if !valid {
+        throw_dom_exception(
+            scope,
+            "IndexSizeError",
+            1,
+            "AnalyserNode.fftSize must be a power of two between 32 and 32768.",
+        );
+    }
+    valid
 }
 
 fn get_bin_count<'s>(
