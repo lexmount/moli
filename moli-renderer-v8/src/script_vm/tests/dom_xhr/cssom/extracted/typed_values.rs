@@ -319,6 +319,44 @@ fn css_color_conversion_uses_rec2020_display_gamma() {
 }
 
 #[test]
+fn css_hwb_preserves_extended_whiteness_and_blackness() {
+    let mut vm = new_parsed_test_vm(
+        "https://extended-hwb.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['hwb(180 200% 100%)', 'rgb(170, 170, 170)'],
+    ['hwb(180 100% 200%)', 'rgb(85, 85, 85)'],
+    ['hwb(180 calc(100% + 50%) 50 / 0.5)', 'rgba(191, 191, 191, 0.5)'],
+    ['hwb(180 200% none)', 'hwb(180 200% none)'],
+    ['hwb(180 calc(infinity) 20%)', 'rgb(255, 255, 255)'],
+    ['color(from hwb(180 -20% 20%) srgb r g b)', 'color(srgb -0.2 0.8 0.8)'],
+    ['color(from hwb(180 20% -20%) srgb r g b)', 'color(srgb 0.2 1.2 1.2)'],
+    ['hsl(from hwb(180 200% 100%) h s l)', 'hsl(none 0% 66.6667%)'],
+  ];
+  for (const [source, expected] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      if (actual !== expected) throw new Error(source + ': expected ' + expected + ', got ' + actual);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
