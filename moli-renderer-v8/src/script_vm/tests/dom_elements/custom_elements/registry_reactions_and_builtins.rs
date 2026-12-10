@@ -197,7 +197,9 @@ fn fragment_html_uses_context_custom_element_registry_association() {
                 mode: "open",
                 customElementRegistry: null
               });
-              const nullContainer = document.createElement("div");
+              const nullContainer = document.createElement("div", {
+                customElementRegistry: null
+              });
               nullShadow.appendChild(nullContainer);
               nullContainer.innerHTML =
                 "<wpt-fragment-null id='null-root'>" +
@@ -1612,5 +1614,94 @@ fn range_clone_and_contextual_fragment_deliver_initial_attribute_reactions() {
     assert_eq!(
         result,
         "constructed|id:null:source||true||source||constructed|id:null:fragment||true||fragment"
+    );
+}
+
+#[test]
+fn inserting_a_detached_subtree_preserves_its_registry_in_a_null_registry_shadow_root() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const iframe = document.body.appendChild(document.createElement("iframe"));
+              const frame = iframe.contentWindow;
+              const doc = iframe.contentDocument;
+              const host = doc.createElement("div");
+              const shadow = host.attachShadow({ mode: "open", customElementRegistry: null });
+              const name = "x-insertion-registry";
+              shadow.innerHTML = `<${name}></${name}>`;
+              const parsed = shadow.firstElementChild;
+
+              const direct = doc.createElement(name);
+              const descendant = doc.createElement(name);
+              const subtree = doc.createElement("section");
+              subtree.appendChild(descendant);
+              const fragment = doc.createDocumentFragment();
+              fragment.appendChild(subtree);
+
+              shadow.appendChild(direct);
+              shadow.insertBefore(fragment, direct);
+              const registry = frame.customElements;
+              class Preserved extends frame.HTMLElement {}
+              registry.define(name, Preserved);
+              doc.body.appendChild(host);
+
+              return JSON.stringify({
+                direct: direct.customElementRegistry === registry && direct instanceof Preserved,
+                descendant: descendant.customElementRegistry === registry &&
+                  descendant instanceof Preserved,
+                parsed: parsed.customElementRegistry === null && !(parsed instanceof Preserved),
+                shadow: shadow.customElementRegistry === null
+              });
+            })()
+            "#,
+        )
+        .expect("custom element registry preservation during insertion should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"direct":true,"descendant":true,"parsed":true,"shadow":true}"#,
+    );
+}
+
+#[test]
+fn inserting_a_detached_subtree_preserves_its_registry_in_a_scoped_shadow_root() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const scoped = new CustomElementRegistry();
+              const host = document.body.appendChild(document.createElement('div'));
+              const shadow = host.attachShadow({mode: 'open', customElementRegistry: scoped});
+              const direct = document.createElement('x-keep-registry');
+              const subtree = document.createElement('div');
+              const nested = subtree.appendChild(document.createElement('x-keep-registry'));
+              const fragment = document.createDocumentFragment();
+              fragment.append(subtree);
+              shadow.innerHTML = '<x-keep-registry></x-keep-registry>';
+              const parsed = shadow.firstElementChild;
+              shadow.append(direct);
+              shadow.insertBefore(fragment, direct);
+              const prior = shadow.appendChild(document.createElement('span'));
+              const replacement = document.createElement('x-keep-registry');
+              shadow.replaceChild(replacement, prior);
+              class Global extends HTMLElement {}
+              class Scoped extends HTMLElement {}
+              customElements.define('x-keep-registry', Global);
+              scoped.define('x-keep-registry', Scoped);
+              return JSON.stringify([direct, nested, replacement, parsed].map((node) => [
+                node.customElementRegistry === customElements, node instanceof Global, node instanceof Scoped
+              ]));
+            })()
+            "#,
+        )
+        .expect("registry preservation during insertion should evaluate");
+
+    assert_eq!(
+        result,
+        "[[true,true,false],[true,true,false],[true,true,false],[false,false,true]]",
     );
 }
