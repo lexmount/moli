@@ -66,9 +66,10 @@ __snapshotRule.cssText;
         .eval("__snapshotRule.style.color = 'green'; __snapshotRule.cssText;")
         .expect("detached CSS rule should remain independently mutable");
     assert_eq!(mutated_text, ".after { color: green; }");
-    assert!(
-        crate::context_bootstrap::css_stylesheet_runtime::detached_css_rule_snapshot_write_count_for_test()
-            > writes_before_detached_mutation
+    assert_eq!(
+        crate::context_bootstrap::css_stylesheet_runtime::detached_css_rule_snapshot_write_count_for_test(),
+        writes_before_detached_mutation,
+        "declaration writes must not rebuild the rule snapshot"
     );
 }
 #[test]
@@ -455,7 +456,7 @@ fn css_page_and_margin_invalid_style_mutation_stays_stylo_canonical() {
     );
 }
 #[test]
-fn css_rule_css_text_uses_seeded_pdb_block_for_safe_rules_before_style_wrapper() {
+fn css_rule_css_text_reads_native_declarations_before_style_wrapper() {
     let mut vm = new_storage_test_vm("https://rule-style-seeded-pdb.test/");
 
     let result = vm

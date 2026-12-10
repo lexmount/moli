@@ -219,6 +219,16 @@ pub(crate) enum NativeStylesheetRule {
 }
 
 impl NativeStylesheetRule {
+    fn child_at(&self, index: usize, guard: &SharedRwLockReadGuard<'_>) -> Option<Self> {
+        Some(match self {
+            Self::Css(CssRule::Keyframes(rule)) => {
+                Self::Keyframe(rule.read_with(guard).keyframes.get(index)?.clone())
+            }
+            Self::Css(rule) => Self::Css(rule.children(guard).get(index)?.clone()),
+            Self::Keyframe(_) => return None,
+        })
+    }
+
     fn snapshot(&self, shared_lock: &SharedRwLock) -> CssRuleSnapshot {
         #[cfg(test)]
         note_recursive_rule_snapshot_for_test();
@@ -500,8 +510,18 @@ pub(crate) struct StylesheetRuleWrapperBinding {
 }
 
 impl StylesheetRuleWrapperBinding {
-    fn snapshot(&self) -> CssRuleSnapshot {
+    pub(crate) fn snapshot(&self) -> CssRuleSnapshot {
         self.rule.snapshot(&self.shared_lock)
+    }
+
+    pub(crate) fn child_for_detach(&self, index: usize) -> Option<Self> {
+        let rule = self.rule.child_at(index, &self.shared_lock.read())?;
+        Some(Self {
+            stylesheet_id: None,
+            path: Vec::new(),
+            rule,
+            shared_lock: self.shared_lock.clone(),
+        })
     }
 
     pub(crate) fn rule_type(&self) -> CssRuleType {
@@ -666,23 +686,11 @@ pub(crate) struct LiveStylesheetPageRuleRead {
 
 #[derive(Debug)]
 pub(crate) enum LiveStylesheetRuleWrapperSeed {
-    Style {
-        selector_text: String,
-        declaration_text: String,
-    },
-    Keyframe {
-        key_text: String,
-        declaration_text: String,
-    },
-    NestedDeclarations {
-        declaration_text: String,
-    },
-    Media {
-        media_text: String,
-    },
-    Page {
-        declaration_text: String,
-    },
+    Style { selector_text: String },
+    Keyframe { key_text: String },
+    NestedDeclarations,
+    Media { media_text: String },
+    Page { declaration_text: String },
     TypedAtRule(CssRuleType),
     GenericAtRule(CssRuleType),
 }
@@ -1488,16 +1496,7 @@ impl LiveStylesheet {
         let mut current = NativeStylesheetRule::Css(rules.0.get(*first)?.clone());
 
         for index in rest {
-            current = match &current {
-                NativeStylesheetRule::Css(CssRule::Keyframes(rule)) => {
-                    let rule = rule.read_with(&guard);
-                    NativeStylesheetRule::Keyframe(rule.keyframes.get(*index)?.clone())
-                }
-                NativeStylesheetRule::Css(rule) => {
-                    NativeStylesheetRule::Css(rule.children(&guard).get(*index)?.clone())
-                }
-                NativeStylesheetRule::Keyframe(_) => return None,
-            };
+            current = current.child_at(*index, &guard)?;
         }
         Some(current)
     }
@@ -1513,23 +1512,16 @@ impl LiveStylesheet {
                 let rule = rule.read_with(&guard);
                 LiveStylesheetRuleWrapperSeed::Style {
                     selector_text: cssparser::ToCss::to_css_string(&rule.selectors),
-                    declaration_text: serialize_declaration_block(&rule.block, &guard),
                 }
             }
             NativeStylesheetRule::Keyframe(rule) => {
                 let rule = rule.read_with(&guard);
                 LiveStylesheetRuleWrapperSeed::Keyframe {
                     key_text: rule.selector.to_css_string(),
-                    declaration_text: serialize_declaration_block(&rule.block, &guard),
                 }
             }
-            NativeStylesheetRule::Css(CssRule::NestedDeclarations(rule)) => {
-                LiveStylesheetRuleWrapperSeed::NestedDeclarations {
-                    declaration_text: serialize_declaration_block(
-                        &rule.read_with(&guard).block,
-                        &guard,
-                    ),
-                }
+            NativeStylesheetRule::Css(CssRule::NestedDeclarations(_)) => {
+                LiveStylesheetRuleWrapperSeed::NestedDeclarations
             }
             NativeStylesheetRule::Css(CssRule::Media(rule)) => {
                 LiveStylesheetRuleWrapperSeed::Media {

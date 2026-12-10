@@ -1,8 +1,5 @@
 use crate::{
-    css_style::{
-        box_shorthand_value_components, canonical_style_property_identifier,
-        canonical_style_property_name,
-    },
+    css_style::{canonical_style_property_identifier, canonical_style_property_name},
     detached_css_style::css_style_declaration_exposes_property_name,
     document_runtime::DomHandle,
 };
@@ -37,87 +34,6 @@ pub(in crate::native_bridge::element::styles) fn all_shorthand_applies_to(proper
 }
 
 pub(in crate::native_bridge::element::styles) use crate::css_style::css_wide_keyword;
-
-pub(in crate::native_bridge::element::styles) fn supported_declared_property(
-    property: &str,
-) -> bool {
-    moli_css_parse::is_cssom_custom_property_name(property) || known_style_property(property)
-}
-
-pub(in crate::native_bridge::element::styles) fn shorthand_longhands(
-    property: &str,
-) -> Option<&'static [&'static str]> {
-    match property {
-        "animation" => Some(animation_shorthand_longhands()),
-        "animation-range" => Some(&["animation-range-start", "animation-range-end"]),
-        "transition" => Some(transition_shorthand_longhands()),
-        "text-decoration" => Some(text_decoration_shorthand_affected_longhands()),
-        "text-emphasis" => Some(&["text-emphasis-style", "text-emphasis-color"]),
-        "-webkit-text-stroke" => Some(&["-webkit-text-stroke-width", "-webkit-text-stroke-color"]),
-        "flex" => Some(&["flex-grow", "flex-shrink", "flex-basis"]),
-        "flex-flow" => Some(&["flex-direction", "flex-wrap"]),
-        "inset" => Some(&["top", "right", "bottom", "left"]),
-        "margin" => Some(&["margin-top", "margin-right", "margin-bottom", "margin-left"]),
-        "margin-inline" => Some(&["margin-inline-start", "margin-inline-end"]),
-        "margin-block" => Some(&["margin-block-start", "margin-block-end"]),
-        "grid-column" => Some(&["grid-column-start", "grid-column-end"]),
-        "list-style" => Some(&["list-style-position", "list-style-type", "list-style-image"]),
-        "outline" => Some(&["outline-color", "outline-style", "outline-width"]),
-        "border-color" => Some(&[
-            "border-top-color",
-            "border-right-color",
-            "border-bottom-color",
-            "border-left-color",
-        ]),
-        "border-style" => Some(&[
-            "border-top-style",
-            "border-right-style",
-            "border-bottom-style",
-            "border-left-style",
-        ]),
-        "border-width" => Some(&[
-            "border-top-width",
-            "border-right-width",
-            "border-bottom-width",
-            "border-left-width",
-        ]),
-        "border-radius" => Some(&[
-            "border-top-left-radius",
-            "border-top-right-radius",
-            "border-bottom-right-radius",
-            "border-bottom-left-radius",
-        ]),
-        "padding" => Some(&[
-            "padding-top",
-            "padding-right",
-            "padding-bottom",
-            "padding-left",
-        ]),
-        "font" => Some(font_shorthand_longhands()),
-        "overscroll-behavior" => Some(&["overscroll-behavior-x", "overscroll-behavior-y"]),
-        _ => None,
-    }
-}
-
-pub(in crate::native_bridge::element::styles) fn font_shorthand_longhands()
--> &'static [&'static str] {
-    &[
-        "font-style",
-        "font-variant-ligatures",
-        "font-variant-caps",
-        "font-variant-alternates",
-        "font-variant-numeric",
-        "font-variant-east-asian",
-        "font-variant-position",
-        "font-variant-emoji",
-        "font-weight",
-        "font-stretch",
-        "font-size",
-        "line-height",
-        "font-family",
-        "font-kerning",
-    ]
-}
 
 pub(in crate::native_bridge::element::styles) fn font_variant_longhands() -> &'static [&'static str]
 {
@@ -164,20 +80,6 @@ pub(in crate::native_bridge::element::styles) fn serialize_font_variant_longhand
     )
 }
 
-pub(in crate::native_bridge::element::styles) fn animation_shorthand_longhands()
--> &'static [&'static str] {
-    &[
-        "animation-duration",
-        "animation-timing-function",
-        "animation-delay",
-        "animation-iteration-count",
-        "animation-direction",
-        "animation-fill-mode",
-        "animation-play-state",
-        "animation-name",
-    ]
-}
-
 pub(in crate::native_bridge::element::styles) fn transition_shorthand_longhands()
 -> &'static [&'static str] {
     &[
@@ -187,56 +89,6 @@ pub(in crate::native_bridge::element::styles) fn transition_shorthand_longhands(
         "transition-delay",
         "transition-behavior",
     ]
-}
-
-pub(in crate::native_bridge::element::styles) fn text_decoration_shorthand_longhands()
--> &'static [&'static str] {
-    &[
-        "text-decoration-line",
-        "text-decoration-thickness",
-        "text-decoration-style",
-        "text-decoration-color",
-    ]
-}
-
-pub(in crate::native_bridge::element::styles) fn text_decoration_shorthand_affected_longhands()
--> &'static [&'static str] {
-    &[
-        "text-decoration-line",
-        "text-decoration-thickness",
-        "text-decoration-style",
-        "text-decoration-color",
-        "text-decoration-fill",
-        "text-decoration-inset",
-        "text-decoration-skip-ink",
-        "text-decoration-skip-spaces",
-        "text-decoration-stroke",
-    ]
-}
-
-pub(in crate::native_bridge::element::styles) fn box_shorthand_components(
-    value: &str,
-) -> Option<[String; 4]> {
-    let components = box_shorthand_value_components(value)?;
-    match components.as_slice() {
-        [single] => Some(std::array::from_fn(|_| single.clone())),
-        [vertical, horizontal] => Some([
-            vertical.clone(),
-            horizontal.clone(),
-            vertical.clone(),
-            horizontal.clone(),
-        ]),
-        [top, horizontal, bottom] => Some([
-            top.clone(),
-            horizontal.clone(),
-            bottom.clone(),
-            horizontal.clone(),
-        ]),
-        [top, right, bottom, left] => {
-            Some([top.clone(), right.clone(), bottom.clone(), left.clone()])
-        }
-        _ => None,
-    }
 }
 
 fn inline_style_has_property(runtime: &PageScriptHost, handle: DomHandle, property: &str) -> bool {
@@ -293,22 +145,4 @@ pub(in crate::native_bridge::element::styles) fn resolve_style_property_name(
 ) -> Option<String> {
     let property = canonical_property_name_for_named_lookup(raw_key)?;
     style_property_exists(runtime, handle, mode, &property).then_some(property)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::box_shorthand_components;
-
-    #[test]
-    fn box_shorthand_components_keep_function_whitespace_internal() {
-        assert_eq!(
-            box_shorthand_components("calc(10px + 5px) var(--gap, 1px 2px)").as_ref(),
-            Some(&[
-                "calc(10px + 5px)".to_owned(),
-                "var(--gap, 1px 2px)".to_owned(),
-                "calc(10px + 5px)".to_owned(),
-                "var(--gap, 1px 2px)".to_owned(),
-            ])
-        );
-    }
 }

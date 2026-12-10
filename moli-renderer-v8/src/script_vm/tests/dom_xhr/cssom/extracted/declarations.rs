@@ -560,7 +560,7 @@ fn css_style_declaration_serializes_font_variant_longhands() {
   target.style.font = 'menu';
   const fontReset = read();
 
-  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|,,,,,,,');
+  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|normal,,,,,,,');
 
   function exercisePdbStyle(style, label, textOwner) {
     style.setProperty('font-variant', 'normal', 'important');

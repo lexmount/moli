@@ -180,18 +180,7 @@ pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
     ComputedStyleExportValues, StyleMode, active_css_animation_transform_value,
     computed_style_export_values_for_document_snapshot, css_animation_start_applies,
-    cssom_style_entry_requires_structured_parser,
-    cssom_style_property_mutation_affected_names_with_pdb,
-    cssom_style_property_mutation_cleanup_names_with_pdb,
-    cssom_style_property_uses_preferred_pdb_supplemental_entries,
-    cssom_style_property_write_can_use_pdb_storage, cssom_text_decoration_line_value_is_compat,
-    parse_cssom_style_property_entries_for_write, parse_cssom_style_property_entries_with_base,
-    parse_inline_css_text_with_base, pdb_property_priority_for_cssom_query_with_side_entries,
-    pdb_property_value_for_cssom_query_with_side_entries, raw_inline_style_property_value,
-    serialize_animation_range_shorthand, serialize_animation_shorthand_from_longhands,
-    serialize_transition_shorthand_from_longhands, set_pdb_block_property_collecting_entries,
-    style_entries_css_text_with_pdb, style_entries_property_priority_with_pdb,
-    style_entries_property_value_with_pdb, style_property_value,
+    raw_inline_style_property_value, style_property_value,
 };
 
 use super::document::{
@@ -698,7 +687,6 @@ pub(super) use styles::{
 };
 pub(crate) use styles::{
     computed_style_property_names_from_object, computed_style_property_value_from_object,
-    cssom_style_entry_is_pdb_supplemental_side_entry, cssom_style_property_affected_names_with_pdb,
     is_live_style_declaration_object, live_style_named_property_value,
     set_live_style_named_property_value, style_css_text_getter_callback,
     style_css_text_setter_callback, style_get_property_priority_callback,

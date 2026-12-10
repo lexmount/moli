@@ -497,10 +497,17 @@ pub enum PaintBlendMode {
 pub enum PaintCompositeMode {
     #[default]
     SrcOver,
+    Clear,
+    Copy,
+    DestOver,
     DestIn,
+    DestOut,
     SrcOut,
     SrcIn,
+    SrcAtop,
+    DestAtop,
     Xor,
+    PlusLighter,
 }
 
 /// One resolved CSS filter function or an SVG filter's named operations.

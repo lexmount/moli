@@ -575,7 +575,7 @@ fn css_rule_list_sparse_mutations_visit_only_materialized_entries() {
     }
 }
 #[test]
-fn css_rule_pdb_probe_visits_only_materialized_descendants() {
+fn attached_grouping_rule_css_text_skips_traversing_wrappers() {
     let mut vm = new_storage_test_vm("https://css-rule-pdb-sparse-traversal.test/");
 
     for rule_count in [1_000_u32, 10_000_u32] {
@@ -625,16 +625,16 @@ fn css_rule_pdb_probe_visits_only_materialized_descendants() {
 })()
 "#,
             )
-            .expect("grouping cssText should probe only materialized PDB descendants");
+            .expect("grouping cssText should serialize the native rule tree");
 
         assert_eq!(result, "true|true|true|true|true");
         assert_eq!(
             crate::context_bootstrap::css_stylesheet_runtime::css_rule_list_materialized_traversal_metrics_for_test(),
             crate::context_bootstrap::css_stylesheet_runtime::CssRuleListMaterializedTraversalMetrics {
-                traversals: 1,
-                entries: 3,
+                traversals: 0,
+                entries: 0,
             },
-            "PDB side-entry detection must not scan the logical child-rule count"
+            "native grouping serialization must not inspect materialized wrappers"
         );
     }
 }

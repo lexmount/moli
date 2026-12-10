@@ -1,15 +1,14 @@
 use cssparser::Parser;
 use style::{
     moli_declaration_block::{
-        CssDeclarationBlock as NativeBlock, CssDeclarationEntry, CssMutationProjection,
-        CssRemoveResult, CssSetResult, ParsedCssomProperty, declaration_block_css_text,
-        declaration_entry, parse_declarations, property_value_by_id, with_detached_style_context,
+        CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
+        declaration_block_css_text, declaration_entry, parse_declarations, property_value_by_id,
+        with_detached_style_context,
     },
     parser::ParserContext,
     properties::{
-        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
-        SourcePropertyDeclarationUpdate, parse_cssom_declaration_list,
-        parse_property_declaration_list,
+        PropertyDeclarationBlock, PropertyId, SourcePropertyDeclarationUpdate,
+        parse_cssom_declaration_list, parse_property_declaration_list,
     },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
@@ -144,28 +143,6 @@ impl CssDeclarationBlock {
         self.with_declarations(|block| block.first_declaration_to_remove(&property).is_some())
     }
 
-    pub fn shorthand_has_pending_substitutions(&self, name: &str) -> bool {
-        let Some(shorthand) = PropertyId::parse_enabled_for_all_content(name)
-            .ok()
-            .and_then(|property| property.as_shorthand().ok())
-        else {
-            return false;
-        };
-        self.with_declarations(|block| {
-            shorthand.longhands().any(|longhand| {
-                block
-                    .get(PropertyDeclarationId::Longhand(longhand))
-                    .is_some_and(|(declaration, _)| {
-                        matches!(declaration, PropertyDeclaration::WithVariables(..))
-                    })
-            })
-        })
-    }
-
-    pub fn affected_names_for_property(name: &str) -> Option<Vec<String>> {
-        NativeBlock::affected_names_for_property(name)
-    }
-
     pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {
         with_detached_style_context(|context| {
             self.set_property_in_context(name, value, priority, context)
@@ -212,51 +189,6 @@ impl CssDeclarationBlock {
         }
     }
 
-    pub fn set_property_with_projection(
-        &mut self,
-        name: &str,
-        value: &str,
-        priority: bool,
-    ) -> CssMutationProjection {
-        let Some(parsed) = with_detached_style_context(|context| {
-            ParsedCssomProperty::parse(name, value, priority, context)
-        }) else {
-            return CssMutationProjection::parse_error();
-        };
-        if parsed.is_removal()
-            && !self.with_declarations(|block| {
-                block
-                    .first_declaration_to_remove(parsed.property())
-                    .is_some()
-            })
-        {
-            return CssMutationProjection::removal(parsed.affected_names(), false);
-        }
-        self.mutate(|block| parsed.replace_with_projection(block))
-    }
-
-    pub fn apply_parsed_property(
-        &mut self,
-        parsed: ParsedCssomProperty,
-        compare_single_declaration: bool,
-    ) -> bool {
-        if compare_single_declaration
-            && parsed.is_single_declaration()
-            && parsed.is_ordinary_declaration_list()
-        {
-            let mut updates = SourcePropertyDeclarationUpdate::default();
-            if self.with_declarations(|block| parsed.prepare_for_update(block, &mut updates)) {
-                self.mutate(|block| parsed.apply_update(block, &mut updates));
-                return true;
-            }
-            if self.with_declarations(|block| parsed.has_same_specified_value(block)) {
-                return false;
-            }
-        }
-        self.mutate(|block| parsed.replace_expanded_declarations(block));
-        true
-    }
-
     pub fn remove_property(&mut self, name: &str) -> CssRemoveResult {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return CssRemoveResult::default();
@@ -286,57 +218,6 @@ pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn declaration_projection_matches_the_stylo_mutation_api() {
-        crate::ensure_stylo_browser_compat_prefs();
-        for (source, name, value, important) in [
-            ("width: 10px; color: red", "width", "10px", false),
-            ("width: 10px !important", "width", "10px", false),
-            ("width: 10px", "width", "10px\u{00a0}", false),
-            ("width: 10px", "width", "", false),
-            ("color: red", "width", "", false),
-            (
-                "margin-left: 3px; margin-top: 6px",
-                "margin",
-                "10px 2px",
-                true,
-            ),
-            (
-                "border-image: url(a.png) 3",
-                "border",
-                "1px solid red",
-                false,
-            ),
-            (
-                "background-image: url(a.png)",
-                "background-image",
-                "url(./a.png)",
-                false,
-            ),
-            (
-                "--Token: old !important",
-                "--Token",
-                "var(--data, red)",
-                false,
-            ),
-            ("--Token: old", "--Token", " ", false),
-            ("", "all", "initial", false),
-            ("", "all", "var(--values)", true),
-        ] {
-            let mut block = parse_declaration_block(source);
-            let mut oracle = style::moli_declaration_block::parse_declaration_block(source);
-            block.publish();
-            assert_eq!(
-                block.set_property_with_projection(name, value, important),
-                oracle.set_property_with_projection(name, value, important),
-                "{source:?} with {name}: {value:?}",
-            );
-            assert_eq!(block.css_text(), oracle.css_text(), "{name}: {value:?}");
-            assert_eq!(block.remove_property(name), oracle.remove_property(name));
-            assert_eq!(block.css_text(), oracle.css_text());
-        }
-    }
 
     #[test]
     fn published_block_keeps_its_values_after_the_next_edit() {

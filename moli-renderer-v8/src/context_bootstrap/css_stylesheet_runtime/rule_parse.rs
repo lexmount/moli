@@ -756,21 +756,9 @@ pub(crate) fn nested_style_rule_block_with_selector_context(
 
 pub(crate) fn canonical_declaration_style_rule_text_with_pdb_kind(
     parsed: CssStyleRuleTextParts,
-    kind: CssRulePdbDeclarationKind,
+    _: CssRulePdbDeclarationKind,
 ) -> CssStyleRuleTextParts {
-    let style_text = if let Some(block) =
-        css_rule_pdb_safe_declaration_block(&parsed.style_text, kind)
-        && (!block.is_empty() || parsed.style_text.trim().is_empty())
-    {
-        block.css_text()
-    } else {
-        let entries = parse_css_declaration_list(&parsed.style_text);
-        if entries.is_empty() {
-            parsed.style_text
-        } else {
-            serialize_css_style_entries(&entries)
-        }
-    };
+    let style_text = parsed.style_text;
     let css_text = if style_text.is_empty() {
         format!("{} {{ }}", parsed.selector_text)
     } else {
@@ -879,7 +867,7 @@ pub(crate) fn css_rule_css_text_setter_callback<'s>(
                 && apply_live_stylesheet_rule_declaration_block_mutation(
                     scope,
                     this,
-                    CssRulePdbDeclarationKind::KeyframeRule,
+                    CssRuleType::Keyframe,
                 )
             {
                 rv.set_undefined();
@@ -917,7 +905,7 @@ pub(crate) fn css_rule_css_text_setter_callback<'s>(
             && apply_live_stylesheet_rule_declaration_block_mutation(
                 scope,
                 this,
-                CssRulePdbDeclarationKind::StyleRule,
+                CssRuleType::Style,
             )
         {
             rv.set_undefined();
@@ -939,7 +927,6 @@ pub(crate) fn css_rule_css_text_setter_callback<'s>(
             sync_parent_rule_from_child_change(scope, this);
         }
     } else {
-        set_css_rule_stylo_declaration_block_valid(scope, this, false);
         let css_text = canonical_css_at_rule_reset_text(scope, this, &css_text);
         let reset_stylo_rule_type_matches_current =
             css_rule_css_text_reset_matches_current_stylo_rule_type(scope, this, &css_text);

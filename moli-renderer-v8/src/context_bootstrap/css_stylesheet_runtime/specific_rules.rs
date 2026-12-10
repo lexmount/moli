@@ -532,7 +532,7 @@ pub(crate) fn build_css_style_rule_object_from_stylo_view<'s>(
     rule
 }
 
-fn bind_css_style_rule_object<'s>(
+pub(super) fn bind_css_style_rule_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     parsed: CssStyleRuleTextParts,
     parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
@@ -581,18 +581,6 @@ pub(crate) fn css_style_rule_current_has_nested_rules<'s>(
         return has_child_rules;
     }
     local_nested_style_block_text_contains_rules(local_style_text)
-}
-
-pub(crate) fn css_style_rule_first_declaration_text_with_stylo(style_text: &str) -> Option<String> {
-    css_nested_rule_block_with_selector_context(
-        &CssomSelectorNamespaceContext::default(),
-        style_text,
-        CssRuleType::Style,
-        CssRuleType::Style.bit(),
-        StyleRuleSelectorContext::Nested,
-        true,
-    )
-    .and_then(|mutation| mutation.first_declaration_text)
 }
 
 pub(crate) fn css_style_rule_first_declaration_text_with_stylo_context<'s>(
@@ -912,9 +900,7 @@ pub(crate) fn sync_css_keyframe_rule_state_from_parsed_css_text<'s>(
     if let Some(style) = get_private_value(scope, rule, CSS_KEYFRAME_RULE_STYLE_OBJECT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
-        attach_css_rule_stylo_declaration_block_to_style(scope, rule, style);
         set_style_object_css_text_without_notify(scope, style, &parsed.style_text);
-        sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
     }
 }
 
@@ -944,9 +930,7 @@ pub(crate) fn sync_css_style_rule_state_from_parsed_css_text<'s>(
     if let Some(style) = get_private_value(scope, rule, CSS_STYLE_RULE_STYLE_OBJECT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
-        attach_css_rule_stylo_declaration_block_to_style(scope, rule, style);
         set_style_object_css_text_without_notify(scope, style, &parsed.style_text);
-        sync_css_rule_stylo_declaration_block_validity_from_style(scope, rule, style);
     }
 }
 
@@ -1759,6 +1743,7 @@ pub(crate) fn css_margin_rule_style_changed_callback<'s>(
         return;
     };
     set_private_string(scope, rule, CSS_MARGIN_RULE_STYLE_TEXT_SLOT, &style_text);
+    set_style_object_css_text_without_notify(scope, args.this(), &style_text);
     if apply_live_stylesheet_page_margin_rule_descriptor_block_mutation(scope, rule, &style_text) {
         return;
     }

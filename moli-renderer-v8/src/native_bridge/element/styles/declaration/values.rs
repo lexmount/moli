@@ -4,10 +4,8 @@ use crate::{
     {
         css_style::{
             CssStyleEntry as StyleEntry, box_shorthand_value_components,
-            canonical_style_property_name, ident_is_system_color,
-            normalize_cssom_component_value_serialization_with_spaced_slash,
-            normalize_cssom_flex_basis_value, normalize_cssom_flex_shorthand_value,
-            system_color_rgb, top_level_comma_separated_component_values,
+            canonical_style_property_name, system_color_rgb,
+            top_level_comma_separated_component_values,
         },
         document_runtime::DomHandle,
         native_bridge::element::geometry::{
@@ -34,8 +32,7 @@ use super::sizing::used_size_from_layout_snapshot;
 use super::style_world::{effective_raw_stylesheet_sources, stylesheet_source_document_for_handle};
 use super::{
     StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands,
-    normalize_css_integer_token, parse_inline_css_text_with_base, style_entries,
-    transition_shorthand_longhands,
+    normalize_css_integer_token, style_entries, transition_shorthand_longhands,
 };
 
 #[derive(Clone, Copy)]
@@ -361,14 +358,6 @@ mod computed_values;
 use self::computed_values::*;
 mod cssom_accessors;
 pub(in crate::native_bridge::element::styles) use self::computed_properties::style_property_value_with_context;
-pub(crate) use self::computed_properties::{
-    normalize_transition_behavior_list, normalize_transition_property_list,
-    normalize_transition_timing_function_list, parse_transition_shorthand_entries,
-};
-pub(crate) use self::computed_properties::{
-    serialize_animation_range_shorthand, serialize_animation_shorthand_from_longhands,
-    serialize_transition_shorthand_from_longhands,
-};
 pub(in crate::native_bridge::element::styles) use self::computed_values::style_property_value_for_pseudo_with_context;
 use self::cssom_accessors::*;
 pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
@@ -377,7 +366,6 @@ pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
     style_property_names_with_context, style_property_priority,
 };
 pub(super) use self::specified_values::computed_style_default_value;
-pub(in crate::native_bridge::element::styles) use self::specified_values::normalize_style_value_with_base;
 pub(crate) use self::specified_values::{
     active_css_animation_transform_value, css_animation_start_applies,
     raw_inline_style_property_value, style_property_value,

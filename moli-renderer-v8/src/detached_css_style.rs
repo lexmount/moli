@@ -14,22 +14,13 @@ use super::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
         CssStyleDeclarationSetPropertyArgs, CssStyleEntry as StyleEntry,
         camel_case_style_property_name, canonical_style_property_identifier,
-        canonical_style_property_name, mask_compat_property_name, mask_compat_value_is_supported,
-        parse_css_declaration_list, serialize_css_style_entries,
-        serialize_css_style_entries_with_pdb_block, stylo_declaration_block_property_names,
-        stylo_mask_property_name, top_level_comma_separated_component_values,
-        webkit_transform_origin_compat_property_name,
-        webkit_transform_origin_compat_value_is_supported,
+        canonical_style_property_name, parse_css_declaration_list, serialize_css_style_entries,
     },
     util::{
         call_script_visible_function, get_private_value, set_private_value, throw_type_error,
         v8_string,
     },
     webidl,
-};
-use crate::native_bridge::element::{
-    cssom_text_decoration_line_value_is_compat, serialize_animation_range_shorthand,
-    serialize_animation_shorthand_from_longhands, serialize_transition_shorthand_from_longhands,
 };
 pub(crate) use moli_webapi::css_declarations::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_page_descriptors,
@@ -66,26 +57,23 @@ pub(crate) fn with_stored_rule_declarations<R>(
     id: u64,
     read: impl FnOnce(&moli_css_parse::CssDeclarationBlock) -> R,
 ) -> Option<R> {
-    STYLO_DECLARATION_BLOCKS.with(|blocks| blocks.borrow().get(&id).map(read))
+    DETACHED_RULE_DECLARATIONS.with(|blocks| blocks.borrow().get(&id).map(read))
 }
 
 pub(crate) fn edit_stored_rule_declarations<R>(
     id: u64,
     edit: impl FnOnce(&mut moli_css_parse::CssDeclarationBlock) -> R,
 ) -> Option<R> {
-    STYLO_DECLARATION_BLOCKS.with(|blocks| blocks.borrow_mut().get_mut(&id).map(edit))
+    DETACHED_RULE_DECLARATIONS.with(|blocks| blocks.borrow_mut().get_mut(&id).map(edit))
 }
 
 const STYLE_INDEXED_LENGTH_SLOT: &str = "__moliStyleIndexedLength";
 const STYLE_CHANGE_CALLBACK_SLOT: &str = "__moliStyleChangeCallback";
-const STYLE_STYLO_DECLARATION_BLOCK_SLOT: &str = "__moliStyleStyloDeclarationBlock";
-const STYLE_STYLO_DECLARATION_BLOCK_ID_SLOT: &str = "__moliStyleStyloDeclarationBlockId";
 const STYLE_PRIORITY_PREFIX: &str = "__moliStylePriority:";
 const STYLE_VALUE_PREFIX: &str = "__moliStyleValue:";
-const OVERSCROLL_BEHAVIOR_LONGHANDS: [&str; 2] = ["overscroll-behavior-x", "overscroll-behavior-y"];
 
 thread_local! {
-    static STYLO_DECLARATION_BLOCKS: RefCell<HashMap<u64, moli_css_parse::CssDeclarationBlock>> =
+    static DETACHED_RULE_DECLARATIONS: RefCell<HashMap<u64, moli_css_parse::CssDeclarationBlock>> =
         RefCell::new(HashMap::new());
 }
 
@@ -114,62 +102,32 @@ fn note_raw_style_entries_snapshot() {
 #[cfg(not(test))]
 fn note_raw_style_entries_snapshot() {}
 
-static NEXT_STYLO_DECLARATION_BLOCK_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_DETACHED_RULE_DECLARATIONS_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_stylo_declaration_block_id() -> u64 {
-    let id = NEXT_STYLO_DECLARATION_BLOCK_ID
+fn next_detached_rule_declarations_id() -> u64 {
+    let id = NEXT_DETACHED_RULE_DECLARATIONS_ID
         .fetch_add(1, Ordering::Relaxed)
         .max(1);
     if id == u64::MAX {
-        NEXT_STYLO_DECLARATION_BLOCK_ID.store(1, Ordering::Relaxed);
+        NEXT_DETACHED_RULE_DECLARATIONS_ID.store(1, Ordering::Relaxed);
     }
     id
 }
 
-fn remove_stylo_declaration_block(id: u64) {
-    STYLO_DECLARATION_BLOCKS.with(|blocks| {
-        blocks.borrow_mut().remove(&id);
-    });
-}
-
-pub(crate) fn create_lightweight_css_style_stylo_declaration_block(
-    block: &moli_css_parse::CssDeclarationBlock,
-) -> u64 {
-    let id = next_stylo_declaration_block_id();
-    STYLO_DECLARATION_BLOCKS.with(|blocks| {
-        blocks.borrow_mut().insert(id, block.clone());
-    });
-    id
-}
-
-pub(crate) fn remove_lightweight_css_style_stylo_declaration_block(id: u64) {
-    remove_stylo_declaration_block(id);
-}
-
-pub(crate) fn set_lightweight_css_style_stylo_declaration_block_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
+pub(crate) fn remove_detached_rule_declarations(
     id: u64,
-) -> bool {
-    if !is_lightweight_style_object(scope, style)
-        || !lightweight_style_interface_uses_standard_declarations(scope, style)
-    {
-        return false;
-    }
-    if let Some(previous) = stylo_declaration_block_id(scope, style)
-        && previous != id
-    {
-        remove_stylo_declaration_block(previous);
-    }
-    let value = v8::Boolean::new(scope, true);
-    set_style_private_value(
-        scope,
-        style,
-        STYLE_STYLO_DECLARATION_BLOCK_SLOT,
-        value.into(),
-    );
-    set_stylo_declaration_block_id(scope, style, id);
-    true
+) -> Option<moli_css_parse::CssDeclarationBlock> {
+    DETACHED_RULE_DECLARATIONS.with(|blocks| blocks.borrow_mut().remove(&id))
+}
+
+pub(crate) fn create_detached_rule_declarations() -> u64 {
+    let id = next_detached_rule_declarations_id();
+    DETACHED_RULE_DECLARATIONS.with(|blocks| {
+        blocks
+            .borrow_mut()
+            .insert(id, moli_css_parse::CssDeclarationBlock::default());
+    });
+    id
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -665,12 +623,6 @@ fn uppercase_ascii_head(input: &str) -> String {
 
 use moli_css_parse::decapitalize_ascii_head as lowercase_ascii_head;
 
-fn all_shorthand_applies_to(property: &str) -> bool {
-    !property.starts_with("--")
-        && !matches!(property, "all" | "direction" | "unicode-bidi")
-        && css_style_declaration_standard_property_names().contains(&property)
-}
-
 use crate::css_style::css_wide_keyword;
 
 pub(crate) fn build_lightweight_css_style_declaration<'s>(
@@ -828,9 +780,6 @@ pub(crate) fn lightweight_css_style_css_text<'s>(
             moli_css_parse::CssDeclarationBlock::css_text,
         );
     }
-    if let Some(css_text) = stylo_declaration_block_css_text_for_getter(scope, style) {
-        return Some(css_text);
-    }
     Some(serialize_css_style_entries(&style_entries(scope, style)))
 }
 
@@ -869,42 +818,13 @@ fn set_lightweight_css_style_css_text_internal<'s>(
         return true;
     }
     clear_style_entries(scope, style);
-    let use_stylo_declaration_block = style_uses_stylo_declaration_block(scope, style);
-    if use_stylo_declaration_block
-        && set_css_text_as_stylo_declaration_block(scope, style, css_text).is_some()
-    {
-        if notify {
-            notify_style_changed(scope, style);
-        }
-        return true;
-    }
-    for entry in parse_css_text(use_stylo_declaration_block, css_text) {
+    for entry in parse_descriptor_css_text(css_text) {
         set_style_entry(scope, style, &entry.name, &entry.value, entry.priority);
     }
     if notify {
         notify_style_changed(scope, style);
     }
     true
-}
-
-pub(crate) fn lightweight_css_style_uses_only_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> bool {
-    is_lightweight_style_object(scope, style)
-        && style_uses_stylo_declaration_block(scope, style)
-        && lightweight_style_interface_uses_standard_declarations(scope, style)
-        && raw_style_entries(scope, style).is_empty()
-        && stored_stylo_declaration_block(scope, style).is_some()
-}
-
-pub(crate) fn lightweight_css_rule_declaration_write_uses_pdb(name: &str, value: &str) -> bool {
-    detached_style_property_write_uses_pdb(name, value)
-}
-
-pub(crate) fn lightweight_css_keyframe_declaration_write_uses_pdb(name: &str, value: &str) -> bool {
-    keyframe_style_property_name_uses_pdb(name)
-        && lightweight_css_rule_declaration_write_uses_pdb(name, value)
 }
 
 fn priority_key(name: &str) -> String {
@@ -1072,130 +992,6 @@ fn install_descriptor_prototype_template_properties<'s>(
     }
 }
 
-fn style_uses_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> bool {
-    style_private_value(scope, style, STYLE_STYLO_DECLARATION_BLOCK_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-}
-
-fn stylo_declaration_block_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<u64> {
-    style_private_value(scope, style, STYLE_STYLO_DECLARATION_BLOCK_ID_SLOT)
-        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
-        .and_then(|value| {
-            let (id, lossless) = value.u64_value();
-            (lossless && id != 0).then_some(id)
-        })
-}
-
-fn set_stylo_declaration_block_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    id: u64,
-) {
-    let value = v8::BigInt::new_from_u64(scope, id);
-    set_style_private_value(
-        scope,
-        style,
-        STYLE_STYLO_DECLARATION_BLOCK_ID_SLOT,
-        value.into(),
-    );
-}
-
-fn ensure_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    if stylo_declaration_block_id(scope, style).is_some() {
-        return;
-    }
-    let id = next_stylo_declaration_block_id();
-    STYLO_DECLARATION_BLOCKS.with(|blocks| {
-        blocks
-            .borrow_mut()
-            .insert(id, moli_css_parse::CssDeclarationBlock::default());
-    });
-    set_stylo_declaration_block_id(scope, style, id);
-    crate::v8_finalizer::track_context_owned_v8_finalizer(scope, style, move || {
-        remove_stylo_declaration_block(id)
-    });
-}
-
-fn stored_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<moli_css_parse::CssDeclarationBlock> {
-    if !style_uses_stylo_declaration_block(scope, style)
-        || !lightweight_style_interface_uses_standard_declarations(scope, style)
-    {
-        return None;
-    }
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let id = stylo_declaration_block_id(scope, style)?;
-    STYLO_DECLARATION_BLOCKS.with(|blocks| blocks.borrow().get(&id).cloned())
-}
-
-fn mutable_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<moli_css_parse::CssDeclarationBlock> {
-    if !style_uses_stylo_declaration_block(scope, style)
-        || !lightweight_style_interface_uses_standard_declarations(scope, style)
-    {
-        return None;
-    }
-    ensure_stylo_declaration_block(scope, style);
-    stored_stylo_declaration_block(scope, style)
-}
-
-fn store_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    block: &moli_css_parse::CssDeclarationBlock,
-) {
-    ensure_stylo_declaration_block(scope, style);
-    let Some(id) = stylo_declaration_block_id(scope, style) else {
-        return;
-    };
-    STYLO_DECLARATION_BLOCKS.with(|blocks| {
-        blocks.borrow_mut().insert(id, block.clone());
-    });
-}
-
-fn set_css_text_as_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    css_text: &str,
-) -> Option<()> {
-    if !style_uses_stylo_declaration_block(scope, style)
-        || !lightweight_style_interface_uses_standard_declarations(scope, style)
-    {
-        return None;
-    }
-    clear_stylo_declaration_block(scope, style);
-    for entry in parse_css_text(false, css_text) {
-        set_style_entry(scope, style, &entry.name, &entry.value, entry.priority);
-    }
-    Some(())
-}
-
-fn clear_stylo_declaration_block<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    if let Some(id) = stylo_declaration_block_id(scope, style) {
-        STYLO_DECLARATION_BLOCKS.with(|blocks| {
-            blocks
-                .borrow_mut()
-                .insert(id, moli_css_parse::CssDeclarationBlock::default());
-        });
-    }
-}
-
 fn lightweight_style_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
@@ -1228,13 +1024,7 @@ fn style_property_names<'s>(
         })
         .unwrap_or_default();
     }
-    let names = style_names(scope, style);
-    if let Some(block) = stored_stylo_declaration_block(scope, style)
-        && raw_style_entries(scope, style).is_empty()
-    {
-        return stylo_declaration_block_property_names(&block);
-    }
-    names
+    style_names(scope, style)
 }
 
 fn set_style_names<'s>(
@@ -1346,441 +1136,14 @@ fn style_property_value<'s>(
             .flatten()
             .unwrap_or_default();
     }
-    let stylo_value = stylo_style_property_value_for_query(scope, style, name);
-    style_property_value_with_stylo_value(scope, style, name, stylo_value)
-}
-
-fn style_property_value_with_stylo_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-    stylo_value: Option<String>,
-) -> String {
-    if let Some(value) = stylo_value {
-        return value;
-    }
-    if name == "all" {
-        return all_style_property_value(scope, style);
-    }
-    if name == "animation" {
-        let value = raw_style_property_value(scope, style, name);
-        if !value.is_empty() {
-            return value;
-        }
-        return animation_shorthand_property_value(scope, style);
-    }
-    if name == "animation-range" {
-        let value = raw_style_property_value(scope, style, name);
-        if !value.is_empty() {
-            return value;
-        }
-        return animation_range_shorthand_property_value(scope, style);
-    }
-    if name == "transition" {
-        return transition_shorthand_property_value(scope, style);
-    }
-    if name == "overscroll-behavior" {
-        return two_value_shorthand_property_value(scope, style, OVERSCROLL_BEHAVIOR_LONGHANDS);
-    }
-    if let Some(longhands) = box_shorthand_longhands(name) {
-        let value = if all_shorthand_applies_to(name) {
-            declared_style_property_value_after_all(scope, style, name)
-        } else {
-            raw_style_property_value(scope, style, name)
-        };
-        if !value.is_empty() {
-            return value;
-        }
+    let name = canonical_style_property_name(name);
+    let value = raw_style_property_value(scope, style, &name);
+    if value.is_empty()
+        && let Some(longhands) = box_shorthand_longhands(&name)
+    {
         return box_shorthand_property_value(scope, style, longhands);
     }
-    let value = if all_shorthand_applies_to(name) {
-        declared_style_property_value_after_all(scope, style, name)
-    } else {
-        raw_style_property_value(scope, style, name)
-    };
-    if !value.is_empty() {
-        return value;
-    }
-    border_css_wide_keyword_property_value(scope, style, name).unwrap_or_default()
-}
-
-fn stylo_style_property_value_for_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    if !detached_style_property_query_uses_pdb(scope, style, name) {
-        return None;
-    }
-    let block = stored_stylo_declaration_block(scope, style);
-    let raw_entries = raw_style_entries(scope, style);
-    stylo_style_property_value_for_query_from_snapshot(name, block.as_ref(), &raw_entries)
-}
-
-fn stylo_style_property_value_for_query_from_snapshot(
-    name: &str,
-    block: Option<&moli_css_parse::CssDeclarationBlock>,
-    raw_entries: &[StyleEntry],
-) -> Option<String> {
-    if let Some(block) = block {
-        if raw_legacy_entries_block_pdb_property_query(block, raw_entries, name) {
-            return None;
-        }
-        if let Some(supplemental) = raw_exact_pdb_supplemental_side_entry(raw_entries, name) {
-            return Some(supplemental.value);
-        }
-        if detached_pdb_supplemental_query_can_return_directly(name)
-            && let Some(supplemental) =
-                raw_pdb_supplemental_side_entry_for_property(raw_entries, name, None)
-        {
-            return Some(supplemental.value);
-        }
-        if let Some(value) =
-            crate::native_bridge::element::pdb_property_value_for_cssom_query_with_side_entries(
-                block,
-                name,
-                raw_entries,
-            )
-        {
-            return Some(value);
-        }
-        return None;
-    }
-    let value =
-        crate::native_bridge::element::style_entries_property_value_with_pdb(raw_entries, name)?;
-    (!value.is_empty()).then_some(value)
-}
-
-fn stylo_style_property_priority_for_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<bool> {
-    if !detached_style_property_query_uses_pdb(scope, style, name) {
-        return None;
-    }
-    let block = stored_stylo_declaration_block(scope, style);
-    let raw_entries = raw_style_entries(scope, style);
-    stylo_style_property_priority_for_query_from_snapshot(name, block.as_ref(), &raw_entries)
-}
-
-fn stylo_style_property_priority_for_query_from_snapshot(
-    name: &str,
-    block: Option<&moli_css_parse::CssDeclarationBlock>,
-    raw_entries: &[StyleEntry],
-) -> Option<bool> {
-    if let Some(block) = block {
-        if raw_legacy_entries_block_pdb_property_query(block, raw_entries, name) {
-            return None;
-        }
-        if let Some(supplemental) = raw_exact_pdb_supplemental_side_entry(raw_entries, name) {
-            return Some(supplemental.priority);
-        }
-        if detached_pdb_supplemental_query_can_return_directly(name)
-            && let Some(supplemental) =
-                raw_pdb_supplemental_side_entry_for_property(raw_entries, name, None)
-        {
-            return Some(supplemental.priority);
-        }
-        if let Some(priority) =
-            crate::native_bridge::element::pdb_property_priority_for_cssom_query_with_side_entries(
-                block,
-                name,
-                raw_entries,
-            )
-        {
-            return Some(priority);
-        }
-        return None;
-    }
-    crate::native_bridge::element::style_entries_property_priority_with_pdb(raw_entries, name)
-}
-
-fn stylo_style_property_affected_names_for_removal<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<Vec<String>> {
-    if !detached_style_property_query_uses_pdb(scope, style, name) {
-        return None;
-    }
-    crate::native_bridge::element::cssom_style_property_mutation_affected_names_with_pdb(name)
-}
-
-fn raw_legacy_entries_block_pdb_property_query(
-    block: &moli_css_parse::CssDeclarationBlock,
-    raw_entries: &[StyleEntry],
-    name: &str,
-) -> bool {
-    let affected_names =
-        crate::native_bridge::element::cssom_style_property_affected_names_with_pdb(name)
-            .unwrap_or_default();
-    let block_entries = block
-        .entries()
-        .into_iter()
-        .map(StyleEntry::from)
-        .collect::<Vec<_>>();
-    raw_entries.iter().any(|entry| {
-        legacy_style_entry_affects_property_query(entry, name, &affected_names)
-            && !block_entries.iter().any(|block_entry| {
-                block_entry.name == entry.name
-                    && block_entry.value == entry.value
-                    && block_entry.priority == entry.priority
-            })
-            && !crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(
-                entry,
-            )
-    })
-}
-
-fn raw_pdb_supplemental_side_entry_for_property(
-    raw_entries: &[StyleEntry],
-    name: &str,
-    priority: Option<bool>,
-) -> Option<StyleEntry> {
-    let affected_names =
-        crate::native_bridge::element::cssom_style_property_affected_names_with_pdb(name)
-            .unwrap_or_default();
-    raw_entries.iter().cloned().rev().find(|entry| {
-        legacy_style_entry_affects_property_query(entry, name, &affected_names)
-            && crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(
-                entry,
-            )
-            && priority.is_none_or(|priority| entry.priority == priority)
-    })
-}
-
-fn raw_exact_pdb_supplemental_side_entry(
-    raw_entries: &[StyleEntry],
-    name: &str,
-) -> Option<StyleEntry> {
-    raw_entries.iter().cloned().rev().find(|entry| {
-        entry.name == name
-            && crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(
-                entry,
-            )
-    })
-}
-
-fn detached_pdb_supplemental_query_can_return_directly(name: &str) -> bool {
-    crate::native_bridge::element::cssom_style_property_affected_names_with_pdb(name)
-        .is_some_and(|affected_names| affected_names.len() == 1 && affected_names[0] == name)
-}
-
-fn legacy_style_entry_affects_property_query(
-    entry: &StyleEntry,
-    property: &str,
-    affected_names: &[String],
-) -> bool {
-    if prefixed_style_entry_is_independent_of_unprefixed_property(&entry.name, property) {
-        return false;
-    }
-    if entry.name == property || affected_names.iter().any(|name| name == &entry.name) {
-        return true;
-    }
-    if entry.name == "all" && all_shorthand_applies_to(property) {
-        return true;
-    }
-    if let Some(longhands) = box_shorthand_longhands(&entry.name)
-        && longhands.iter().any(|longhand| {
-            longhand == &property || affected_names.iter().any(|name| name == longhand)
-        })
-    {
-        return true;
-    }
-    if entry.name == "overscroll-behavior"
-        && OVERSCROLL_BEHAVIOR_LONGHANDS.iter().any(|longhand| {
-            longhand == &property || affected_names.iter().any(|name| name == longhand)
-        })
-    {
-        return true;
-    }
-    if let Some(entry_affected_names) =
-        crate::native_bridge::element::cssom_style_property_affected_names_with_pdb(&entry.name)
-    {
-        return entry_affected_names.iter().any(|name| {
-            name == property || affected_names.iter().any(|affected| affected == name)
-        });
-    }
-    false
-}
-
-fn prefixed_style_entry_is_independent_of_unprefixed_property(
-    entry_name: &str,
-    property: &str,
-) -> bool {
-    entry_name.starts_with("-webkit-") && !property.starts_with("-webkit-")
-}
-
-fn animation_shorthand_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> String {
-    let Some((values, shared_css_wide_keyword)) = shorthand_property_values(
-        scope,
-        style,
-        &[
-            "animation-duration",
-            "animation-timing-function",
-            "animation-delay",
-            "animation-iteration-count",
-            "animation-direction",
-            "animation-fill-mode",
-            "animation-play-state",
-            "animation-name",
-        ],
-        &[
-            "animation-timeline",
-            "animation-range-start",
-            "animation-range-end",
-        ],
-    ) else {
-        return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
-    }
-
-    let mut longhands: [Vec<String>; 8] = Default::default();
-    for (index, value) in values.into_iter().take(longhands.len()).enumerate() {
-        longhands[index] =
-            top_level_comma_separated_component_values(&value).unwrap_or_else(|| vec![value]);
-    }
-    serialize_animation_shorthand_from_longhands(longhands)
-}
-
-fn animation_range_shorthand_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> String {
-    let Some((values, shared_css_wide_keyword)) = shorthand_property_values(
-        scope,
-        style,
-        &["animation-range-start", "animation-range-end"],
-        &[],
-    ) else {
-        return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
-    }
-    serialize_animation_range_shorthand(&values[0], &values[1])
-}
-
-fn transition_shorthand_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> String {
-    let Some((values, shared_css_wide_keyword)) = shorthand_property_values(
-        scope,
-        style,
-        &[
-            "transition-property",
-            "transition-duration",
-            "transition-timing-function",
-            "transition-delay",
-            "transition-behavior",
-        ],
-        &[],
-    ) else {
-        return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
-    }
-
-    let mut longhands: [Vec<String>; 5] = Default::default();
-    for (index, value) in values.into_iter().enumerate() {
-        longhands[index] =
-            top_level_comma_separated_component_values(&value).unwrap_or_else(|| vec![value]);
-    }
-    serialize_transition_shorthand_from_longhands(longhands)
-}
-
-fn shorthand_property_values<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    longhands: &[&str],
-    reset_only_longhands: &[&str],
-) -> Option<(Vec<String>, Option<String>)> {
-    let mut values = Vec::with_capacity(longhands.len() + reset_only_longhands.len());
-    let mut priority = None;
-    for name in longhands.iter().chain(reset_only_longhands.iter()) {
-        let value = style_longhand_property_value_for_shorthand(scope, style, name);
-        if value.is_empty() {
-            return None;
-        }
-        let entry_priority = style_longhand_property_priority_for_shorthand(scope, style, name);
-        if priority.is_some_and(|current| current != entry_priority) {
-            return None;
-        }
-        priority = Some(entry_priority);
-        values.push(value);
-    }
-
-    let css_wide_keywords = values
-        .iter()
-        .map(|value| css_wide_keyword(value))
-        .collect::<Option<Vec<_>>>();
-    if values.iter().any(|value| css_wide_keyword(value).is_some()) {
-        let keywords = css_wide_keywords?;
-        let first = keywords.first()?.clone();
-        if keywords.iter().all(|keyword| keyword == &first) {
-            return Some((values, Some(first)));
-        }
-        return None;
-    }
-
-    Some((values, None))
-}
-
-fn style_longhand_property_value_for_shorthand<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> String {
-    stylo_style_property_value_for_query(scope, style, name)
-        .unwrap_or_else(|| raw_style_property_value(scope, style, name))
-}
-
-fn style_longhand_property_priority_for_shorthand<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    stylo_style_property_priority_for_query(scope, style, name)
-        .unwrap_or_else(|| style_property_priority(scope, style, name))
-}
-
-fn two_value_shorthand_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    longhands: [&str; 2],
-) -> String {
-    let mut values = Vec::with_capacity(longhands.len());
-    let mut priority = None;
-    for name in longhands {
-        let value = raw_style_property_value(scope, style, name);
-        if value.is_empty() {
-            return String::new();
-        }
-        let entry_priority = style_property_priority(scope, style, name);
-        if priority.is_some_and(|current| current != entry_priority) {
-            return String::new();
-        }
-        priority = Some(entry_priority);
-        values.push(value);
-    }
-    if values.iter().any(|value| css_wide_keyword(value).is_some())
-        && values.first() != values.get(1)
-    {
-        return String::new();
-    }
-    if values.first() == values.get(1) {
-        values.remove(0)
-    } else {
-        values.join(" ")
-    }
+    value
 }
 
 fn box_shorthand_longhands(name: &str) -> Option<&'static [&'static str]> {
@@ -1803,13 +1166,21 @@ fn box_shorthand_property_value<'s>(
     style: v8::Local<'s, v8::Object>,
     longhands: &[&str],
 ) -> String {
-    let Some((values, shared_css_wide_keyword)) =
-        shorthand_property_values(scope, style, longhands, &[])
-    else {
+    let mut values = Vec::with_capacity(longhands.len());
+    let mut importance = None;
+    for name in longhands {
+        let value = raw_style_property_value(scope, style, name);
+        let priority = style_property_priority(scope, style, name);
+        if value.is_empty() || importance.is_some_and(|existing| existing != priority) {
+            return String::new();
+        }
+        importance = Some(priority);
+        values.push(value);
+    }
+    if values.iter().any(|value| css_wide_keyword(value).is_some())
+        && !values.windows(2).all(|pair| pair[0] == pair[1])
+    {
         return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
     }
     compress_box_components(&values).unwrap_or_default()
 }
@@ -1825,280 +1196,6 @@ fn raw_style_property_value<'s>(
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
         .unwrap_or_default()
-}
-
-fn declared_style_property_value_after_all<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> String {
-    style_names(scope, style)
-        .into_iter()
-        .filter(|candidate| candidate == name || candidate == "all")
-        .filter_map(|candidate| {
-            let value = if candidate == name {
-                stylo_declaration_block_property_value_for_query(scope, style, name)
-                    .unwrap_or_else(|| raw_style_property_value(scope, style, &candidate))
-            } else {
-                raw_style_property_value(scope, style, &candidate)
-            };
-            (!value.is_empty()).then_some(value)
-        })
-        .last()
-        .unwrap_or_default()
-}
-
-fn declared_style_property_priority_after_all<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<bool> {
-    style_names(scope, style)
-        .into_iter()
-        .filter(|candidate| candidate == name || candidate == "all")
-        .filter_map(|candidate| {
-            let value = if candidate == name {
-                stylo_declaration_block_property_value(scope, style, name)
-                    .unwrap_or_else(|| raw_style_property_value(scope, style, &candidate))
-            } else {
-                raw_style_property_value(scope, style, &candidate)
-            };
-            if value.is_empty() {
-                return None;
-            }
-            let priority = if candidate == name {
-                stylo_declaration_block_property_priority_for_query(scope, style, name)
-                    .unwrap_or_else(|| style_property_priority(scope, style, &candidate))
-            } else {
-                style_property_priority(scope, style, &candidate)
-            };
-            Some(priority)
-        })
-        .last()
-}
-
-fn stylo_declaration_block_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    let value = stored_stylo_declaration_block(scope, style)?.property_value(name)?;
-    (!value.is_empty()).then_some(value)
-}
-
-fn stylo_declaration_block_property_value_for_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    detached_style_property_query_uses_pdb(scope, style, name)
-        .then(|| stylo_declaration_block_property_value(scope, style, name))
-        .flatten()
-}
-
-fn stylo_declaration_block_property_priority<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<bool> {
-    Some(stored_stylo_declaration_block(scope, style)?.property_priority(name))
-}
-
-fn stylo_declaration_block_property_priority_for_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<bool> {
-    detached_style_property_query_uses_pdb(scope, style, name)
-        .then(|| stylo_declaration_block_property_priority(scope, style, name))
-        .flatten()
-}
-
-fn all_style_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> String {
-    let names = style_names(scope, style);
-    let Some(all_index) = names.iter().rposition(|name| name == "all") else {
-        return String::new();
-    };
-    let all_value = raw_style_property_value(scope, style, "all");
-    let all_priority = style_property_priority(scope, style, "all");
-    let overridden = names.iter().skip(all_index + 1).any(|name| {
-        all_shorthand_applies_to(name)
-            && (style_property_priority(scope, style, name) != all_priority
-                || raw_style_property_value(scope, style, name) != all_value)
-    });
-    if overridden { String::new() } else { all_value }
-}
-
-fn border_css_wide_keyword_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    if !border_shorthand_applies_to(name) {
-        return None;
-    }
-    css_wide_keyword(&raw_style_property_value(scope, style, "border"))
-}
-
-fn border_shorthand_applies_to(name: &str) -> bool {
-    matches!(
-        name,
-        "border"
-            | "border-top"
-            | "border-right"
-            | "border-bottom"
-            | "border-left"
-            | "border-width"
-            | "border-top-width"
-            | "border-right-width"
-            | "border-bottom-width"
-            | "border-left-width"
-            | "border-style"
-            | "border-top-style"
-            | "border-right-style"
-            | "border-bottom-style"
-            | "border-left-style"
-            | "border-color"
-            | "border-top-color"
-            | "border-right-color"
-            | "border-bottom-color"
-            | "border-left-color"
-    )
-}
-
-fn set_stylo_style_entry<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: &str,
-    priority: bool,
-) -> bool {
-    if moli_css_parse::escape_top_level_semicolons(value) != value
-        || moli_css_parse::split_important_priority(value).1
-    {
-        return false;
-    }
-    let Some(mut block) = mutable_stylo_declaration_block(scope, style) else {
-        return false;
-    };
-    let Some(affected_names) =
-        crate::native_bridge::element::cssom_style_property_mutation_affected_names_with_pdb(name)
-    else {
-        return false;
-    };
-    let Some(parsed) = crate::native_bridge::element::parse_cssom_style_property_entries_for_write(
-        name, value, priority, None,
-    ) else {
-        return false;
-    };
-    let supplemental_entries = parsed
-        .entries
-        .iter()
-        .filter(|entry| {
-            crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(entry)
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-
-    let mut names = style_names(scope, style);
-    clear_style_property_names(scope, style, &mut names, name, &affected_names);
-    if parsed.entries.iter().all(|entry| {
-        crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(entry)
-    }) {
-        for affected in &affected_names {
-            let _ = block.remove_property(affected);
-        }
-        for entry in parsed.entries {
-            set_style_property_value(scope, style, &entry.name, &entry.value);
-            set_style_property_priority(scope, style, &entry.name, entry.priority);
-            names.push(entry.name);
-        }
-    } else {
-        let uses_preferred_supplemental_entries =
-            crate::native_bridge::element::cssom_style_property_uses_preferred_pdb_supplemental_entries(
-                name, value, priority,
-            );
-        let projection_entries: Vec<StyleEntry> =
-            match crate::native_bridge::element::set_pdb_block_property_collecting_entries(
-                &mut block,
-                name,
-                value,
-                priority,
-                &parsed,
-                uses_preferred_supplemental_entries,
-            ) {
-                Some(entries) => entries,
-                None => return false,
-            };
-        for affected in
-            crate::native_bridge::element::cssom_style_property_mutation_cleanup_names_with_pdb(
-                name,
-            )
-        {
-            let _ = block.remove_property(&affected);
-        }
-        let entries = if uses_preferred_supplemental_entries {
-            parsed.entries.clone()
-        } else if (projection_entries.is_empty()
-            || projection_entries
-                .iter()
-                .any(|entry| entry.value.is_empty()))
-            && (moli_css_parse::css_value_may_contain_var_function(value)
-                || moli_css_parse::css_value_may_contain_env_function(value))
-        {
-            parsed
-                .entries
-                .iter()
-                .filter(|entry| {
-                    !crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(
-                        entry,
-                    )
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            projection_entries
-        };
-        for entry in entries {
-            let is_supplemental =
-                crate::native_bridge::element::cssom_style_entry_is_pdb_supplemental_side_entry(
-                    &entry,
-                );
-            if is_supplemental {
-                set_style_property_value(scope, style, &entry.name, &entry.value);
-                set_style_property_priority(scope, style, &entry.name, entry.priority);
-            }
-            if is_supplemental && !uses_preferred_supplemental_entries {
-                continue;
-            }
-            names.push(canonical_style_property_name(&entry.name));
-        }
-        if !uses_preferred_supplemental_entries {
-            for entry in supplemental_entries {
-                set_style_property_value(scope, style, &entry.name, &entry.value);
-                set_style_property_priority(scope, style, &entry.name, entry.priority);
-                names.push(entry.name);
-            }
-        }
-    }
-    store_stylo_declaration_block(scope, style, &block);
-    set_style_names(scope, style, &names);
-    true
-}
-
-fn remove_stylo_style_entry<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) {
-    let Some(mut block) = mutable_stylo_declaration_block(scope, style) else {
-        return;
-    };
-    let _ = block.remove_property(name);
-    store_stylo_declaration_block(scope, style, &block);
 }
 
 fn set_style_entry<'s>(
@@ -2124,114 +1221,28 @@ fn set_style_entry<'s>(
         set_page_descriptor_style_entry(scope, style, &name, value, priority);
         return;
     }
-    if !value.is_empty()
-        && lightweight_style_interface_uses_standard_declarations(scope, style)
-        && !css_style_declaration_exposes_property_name(&name)
-        && !moli_css_parse::is_cssom_custom_property_name(&name)
-    {
-        return;
-    }
-    if keyframe_style_property_write_is_ignored(scope, style, &name) {
-        if value.is_empty() {
-            let mut names = style_names(scope, style);
-            clear_style_property_names(
-                scope,
-                style,
-                &mut names,
-                &name,
-                std::slice::from_ref(&name),
-            );
-            remove_stylo_style_entry(scope, style, &name);
-            set_style_names(scope, style, &names);
-        }
-        return;
-    }
-    if lightweight_style_property_uses_standard_declarations(scope, style, &name)
-        && value.is_empty()
-        && let Some(affected_names) =
-            stylo_style_property_affected_names_for_removal(scope, style, &name)
-    {
-        let mut names = style_names(scope, style);
-        clear_style_property_names(scope, style, &mut names, &name, &affected_names);
-        remove_stylo_style_entry(scope, style, &name);
-        set_style_names(scope, style, &names);
-        return;
-    }
-    if lightweight_style_interface_uses_standard_declarations(scope, style)
-        && value.is_empty()
-        && let Some(longhands) = box_shorthand_longhands(&name)
-    {
-        let mut names = style_names(scope, style);
-        let affected_names = longhands
-            .iter()
-            .map(|longhand| (*longhand).to_owned())
-            .collect::<Vec<_>>();
-        clear_style_property_names(scope, style, &mut names, &name, &affected_names);
-        remove_stylo_style_entry(scope, style, &name);
-        set_style_names(scope, style, &names);
-        return;
-    }
-    let write_uses_pdb =
-        lightweight_style_property_write_uses_pdb(scope, style, &name, value) && !value.is_empty();
-    if write_uses_pdb {
-        if set_stylo_style_entry(scope, style, &name, value, priority) {
-            return;
-        }
-        if lightweight_style_property_uses_standard_declarations(scope, style, &name) {
-            return;
-        }
-    }
-    if lightweight_style_interface_uses_standard_declarations(scope, style)
-        && !value.is_empty()
-        && mask_compat_property_name(&name)
-        && !stylo_mask_property_name(&name)
-        && !mask_compat_value_is_supported(&name, value)
-    {
-        return;
-    }
-    if lightweight_style_interface_uses_standard_declarations(scope, style)
-        && !value.is_empty()
-        && webkit_transform_origin_compat_property_name(&name)
-        && !webkit_transform_origin_compat_value_is_supported(&name, value)
-    {
-        return;
-    }
-    if lightweight_style_interface_uses_standard_declarations(scope, style)
-        && !value.is_empty()
-        && cssom_style_entry_requires_structured_parser(&name)
-    {
-        if let Some(parsed) =
-            crate::native_bridge::element::parse_cssom_style_property_entries_with_base(
-                &name, value, priority, None,
-            )
-        {
-            let mut names = style_names(scope, style);
-            clear_style_property_names(scope, style, &mut names, &name, &parsed.affected_names);
-            for entry in parsed.entries {
-                set_style_property_value(scope, style, &entry.name, &entry.value);
-                set_style_property_priority(scope, style, &entry.name, entry.priority);
-                names.push(entry.name);
-            }
-            set_style_names(scope, style, &names);
-        }
-        return;
-    }
-    let value = normalize_style_entry_value(scope, style, &name, value);
-    let Some(value) = value.as_deref() else {
-        return;
-    };
     let mut names = style_names(scope, style);
     if value.is_empty() {
+        if let Some(longhands) = box_shorthand_longhands(&name) {
+            for longhand in longhands {
+                names.retain(|entry| entry != *longhand);
+                set_style_property_value(scope, style, longhand, "");
+                set_style_property_priority(scope, style, longhand, false);
+            }
+        }
+        names.retain(|entry| entry != &name);
         set_style_property_value(scope, style, &name, "");
         set_style_property_priority(scope, style, &name, false);
-        names.retain(|existing| existing != &name);
-        set_style_names(scope, style, &names);
-        return;
+    } else {
+        let Some(value) = normalize_style_entry_value(scope, style, &name, value) else {
+            return;
+        };
+        if !names.contains(&name) {
+            names.push(name.clone());
+        }
+        set_style_property_value(scope, style, &name, &value);
+        set_style_property_priority(scope, style, &name, priority);
     }
-    set_style_property_value(scope, style, &name, value);
-    set_style_property_priority(scope, style, &name, priority);
-    names.retain(|existing| existing != &name);
-    names.push(name);
     set_style_names(scope, style, &names);
 }
 
@@ -2261,96 +1272,6 @@ fn set_font_face_descriptor_style_entry<'s>(
     set_style_names(scope, style, &names);
 }
 
-fn lightweight_style_interface_uses_standard_declarations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> bool {
-    matches!(
-        style_interface(scope, style).as_str(),
-        "CSSStyleProperties" | "CSSKeyframeProperties"
-    )
-}
-
-fn lightweight_style_property_uses_standard_declarations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    lightweight_style_interface_uses_standard_declarations(scope, style)
-        || style_interface(scope, style) == "CSSStyleDeclaration"
-            && text_decoration_property_uses_standard_declarations(name)
-}
-
-fn text_decoration_property_uses_standard_declarations(name: &str) -> bool {
-    name == "text-decoration" || name.starts_with("text-decoration-")
-}
-
-fn lightweight_style_property_write_uses_pdb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: &str,
-) -> bool {
-    style_uses_stylo_declaration_block(scope, style)
-        && lightweight_style_property_uses_standard_declarations(scope, style, name)
-        && keyframe_style_property_uses_pdb(scope, style, name)
-        && detached_style_property_write_uses_pdb(name, value)
-}
-
-fn keyframe_style_property_uses_pdb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    style_interface(scope, style) != "CSSKeyframeProperties"
-        || keyframe_style_property_name_uses_pdb(name)
-}
-
-fn keyframe_style_property_name_uses_pdb(name: &str) -> bool {
-    !keyframe_style_property_name_is_ignored(name)
-}
-
-fn keyframe_style_property_write_is_ignored<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    style_interface(scope, style) == "CSSKeyframeProperties"
-        && keyframe_style_property_name_is_ignored(name)
-}
-
-fn keyframe_style_property_name_is_ignored(name: &str) -> bool {
-    name == "animation" || (name.starts_with("animation-") && name != "animation-timing-function")
-}
-
-fn detached_style_property_write_uses_pdb(name: &str, value: &str) -> bool {
-    let name = canonical_style_property_name(name);
-    name != "all"
-        && crate::native_bridge::element::cssom_style_property_write_can_use_pdb_storage(
-            &name, value,
-        )
-}
-
-fn detached_style_property_query_uses_pdb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    style_uses_stylo_declaration_block(scope, style)
-        && keyframe_style_property_uses_pdb(scope, style, name)
-        && name != "all"
-        && ((lightweight_style_property_uses_standard_declarations(scope, style, name)
-            && detached_style_property_write_uses_pdb(name, "initial"))
-            // A shorthand containing a deferred substitution belongs to the
-            // native block even where ordinary values use compatibility storage.
-            || stored_stylo_declaration_block(scope, style)
-                .is_some_and(|block| block.shorthand_has_pending_substitutions(name)))
-}
-
-fn cssom_style_entry_requires_structured_parser(name: &str) -> bool {
-    crate::native_bridge::element::cssom_style_entry_requires_structured_parser(name)
-}
-
 fn clear_style_property_names<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
@@ -2376,9 +1297,6 @@ fn normalize_style_entry_value<'s>(
     value: &str,
 ) -> Option<String> {
     if style_interface(scope, style) != "CSSPageDescriptors" || value.is_empty() {
-        if keyframe_style_property_write_is_ignored(scope, style, name) {
-            return None;
-        }
         // Empty text removes the declaration; it is not a keyword to parse.
         if name == "all" && !value.is_empty() {
             return css_wide_keyword(value);
@@ -2447,62 +1365,7 @@ fn style_entries<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Vec<StyleEntry> {
-    style_property_names(scope, style)
-        .into_iter()
-        .filter_map(|name| {
-            let value = style_property_value(scope, style, &name);
-            (!value.is_empty()).then(|| StyleEntry {
-                priority: style_property_priority_for_query(scope, style, &name),
-                name,
-                value,
-            })
-        })
-        .collect()
-}
-
-fn style_entries_from_stylo_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    block: &moli_css_parse::CssDeclarationBlock,
-    raw_entries: &[StyleEntry],
-) -> Vec<StyleEntry> {
-    style_names(scope, style)
-        .into_iter()
-        .filter_map(|name| {
-            let query_uses_pdb = detached_style_property_query_uses_pdb(scope, style, &name);
-            let stylo_value = query_uses_pdb
-                .then(|| {
-                    stylo_style_property_value_for_query_from_snapshot(
-                        &name,
-                        Some(block),
-                        raw_entries,
-                    )
-                })
-                .flatten();
-            let value = style_property_value_with_stylo_value(scope, style, &name, stylo_value);
-            (!value.is_empty()).then(|| {
-                let stylo_priority = query_uses_pdb
-                    .then(|| {
-                        stylo_style_property_priority_for_query_from_snapshot(
-                            &name,
-                            Some(block),
-                            raw_entries,
-                        )
-                    })
-                    .flatten();
-                StyleEntry {
-                    priority: style_property_priority_for_query_with_stylo_priority(
-                        scope,
-                        style,
-                        &name,
-                        stylo_priority,
-                    ),
-                    name,
-                    value,
-                }
-            })
-        })
-        .collect()
+    raw_style_entries(scope, style)
 }
 
 fn raw_style_entries<'s>(
@@ -2529,15 +1392,10 @@ fn clear_style_entries<'s>(scope: &mut v8::PinScope<'s, '_>, style: v8::Local<'s
         set_style_property_value(scope, style, &name, "");
         set_style_property_priority(scope, style, &name, false);
     }
-    clear_stylo_declaration_block(scope, style);
     set_style_names(scope, style, &[]);
 }
 
-fn parse_css_text(use_stylo_declaration_block: bool, css_text: &str) -> Vec<StyleEntry> {
-    if use_stylo_declaration_block {
-        return crate::native_bridge::element::parse_inline_css_text_with_base(css_text, None);
-    }
-
+fn parse_descriptor_css_text(css_text: &str) -> Vec<StyleEntry> {
     let mut entries = Vec::new();
     for declaration in parse_css_declaration_list(css_text) {
         let name = canonical_style_property_name(&declaration.name);
@@ -2618,41 +1476,6 @@ fn style_css_text_getter_callback<'s>(
     } else {
         rv.set_empty_string();
     }
-}
-
-fn stylo_declaration_block_css_text_for_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    if !style_uses_stylo_declaration_block(scope, style)
-        || !lightweight_style_interface_uses_standard_declarations(scope, style)
-    {
-        return None;
-    }
-    if let Some(block) = stored_stylo_declaration_block(scope, style) {
-        let side_entries = raw_style_entries(scope, style);
-        if side_entries.is_empty() {
-            return Some(block.css_text());
-        }
-        let entries = style_entries_from_stylo_snapshot(scope, style, &block, &side_entries);
-        return serialize_css_style_entries_with_pdb_block(&entries, &side_entries, &block);
-    }
-    let entries = raw_style_entries(scope, style);
-    if !entries
-        .iter()
-        .all(|entry| detached_style_entry_css_text_uses_pdb(scope, style, &entry.name))
-    {
-        return None;
-    }
-    crate::native_bridge::element::style_entries_css_text_with_pdb(&entries)
-}
-
-fn detached_style_entry_css_text_uses_pdb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    detached_style_property_query_uses_pdb(scope, style, name)
 }
 
 fn style_css_text_setter_callback<'s>(
@@ -2850,11 +1673,10 @@ fn style_get_property_value_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    let name = canonical_style_property_name(&parsed.property);
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    let value = style_property_value(scope, style, &name);
+    let value = style_property_value(scope, style, &parsed.property);
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -2893,26 +1715,7 @@ fn style_remove_property_callback<'s>(
         return;
     }
     let previous = style_property_value(scope, style, &name);
-    let previous = if name == "text-decoration"
-        && cssom_text_decoration_line_value_is_compat(&style_property_value(
-            scope,
-            style,
-            "text-decoration-line",
-        )) {
-        String::new()
-    } else {
-        previous
-    };
-    if name == "all" {
-        let names = style_names(scope, style);
-        for name in names {
-            if name == "all" || all_shorthand_applies_to(&name) {
-                set_style_entry(scope, style, &name, "", false);
-            }
-        }
-    } else {
-        set_style_entry(scope, style, &name, "", false);
-    }
+    set_style_entry(scope, style, &name, "", false);
     notify_style_changed(scope, style);
     if let Some(previous) = v8_string(scope, &previous) {
         rv.set(previous.into());
@@ -2938,11 +1741,10 @@ fn style_get_property_priority_callback<'s>(
         rv.set(v8::String::empty(scope).into());
         return;
     };
-    let name = canonical_style_property_name(&parsed.property);
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    let priority = if style_property_priority_for_query(scope, style, &name) {
+    let priority = if style_property_priority_for_query(scope, style, &parsed.property) {
         "important"
     } else {
         ""
@@ -2963,91 +1765,14 @@ fn style_property_priority_for_query<'s>(
         return with_rule_style_declarations(scope, rule, |block| block.property_priority(name))
             .unwrap_or_default();
     }
-    let stylo_priority = stylo_style_property_priority_for_query(scope, style, name);
-    style_property_priority_for_query_with_stylo_priority(scope, style, name, stylo_priority)
-}
-
-fn style_property_priority_for_query_with_stylo_priority<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-    stylo_priority: Option<bool>,
-) -> bool {
-    if let Some(priority) = stylo_priority {
-        return priority;
+    let name = canonical_style_property_name(name);
+    if let Some(longhands) = box_shorthand_longhands(&name) {
+        return longhands.iter().all(|longhand| {
+            !raw_style_property_value(scope, style, longhand).is_empty()
+                && style_property_priority(scope, style, longhand)
+        });
     }
-    if name == "animation" {
-        return shorthand_property_priority(
-            scope,
-            style,
-            &[
-                "animation-duration",
-                "animation-timing-function",
-                "animation-delay",
-                "animation-iteration-count",
-                "animation-direction",
-                "animation-fill-mode",
-                "animation-play-state",
-                "animation-name",
-            ],
-            &[
-                "animation-timeline",
-                "animation-range-start",
-                "animation-range-end",
-            ],
-        )
-        .unwrap_or(false);
-    }
-    if name == "animation-range" {
-        return shorthand_property_priority(
-            scope,
-            style,
-            &["animation-range-start", "animation-range-end"],
-            &[],
-        )
-        .unwrap_or(false);
-    }
-    if all_shorthand_applies_to(name)
-        && let Some(priority) = declared_style_property_priority_after_all(scope, style, name)
-    {
-        return priority;
-    }
-    if let Some(longhands) = box_shorthand_longhands(name) {
-        let mut priority = None;
-        for longhand in longhands {
-            if style_longhand_property_value_for_shorthand(scope, style, longhand).is_empty() {
-                return false;
-            }
-            let longhand_priority =
-                style_longhand_property_priority_for_shorthand(scope, style, longhand);
-            if priority.is_some_and(|current| current != longhand_priority) {
-                return false;
-            }
-            priority = Some(longhand_priority);
-        }
-        return priority.unwrap_or(false);
-    }
-    style_property_priority(scope, style, name)
-}
-
-fn shorthand_property_priority<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    longhands: &[&str],
-    reset_only_longhands: &[&str],
-) -> Option<bool> {
-    let mut priority = None;
-    for name in longhands.iter().chain(reset_only_longhands.iter()) {
-        if style_longhand_property_value_for_shorthand(scope, style, name).is_empty() {
-            return None;
-        }
-        let entry_priority = style_longhand_property_priority_for_shorthand(scope, style, name);
-        if priority.is_some_and(|current| current != entry_priority) {
-            return None;
-        }
-        priority = Some(entry_priority);
-    }
-    priority
+    style_property_priority(scope, style, &name)
 }
 
 fn style_item_callback<'s>(

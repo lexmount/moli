@@ -70,7 +70,7 @@ fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
     );
 }
 #[test]
-fn custom_property_empty_values_and_invalid_cssom_names_match_cssom() {
+fn custom_property_empty_values_and_escaped_names_in_cssom() {
     let mut vm = new_storage_test_vm("https://css-custom-property-empty-values.test/");
 
     let result = vm
@@ -120,6 +120,7 @@ fn custom_property_empty_values_and_invalid_cssom_names_match_cssom() {
     childComputed.getPropertyValue('--space'),
     childComputed.getPropertyValue('--overwrite'),
     invalid.style.getPropertyValue('--bad '),
+    invalid.style.getPropertyValue('--bad name'),
     invalidComputed.getPropertyValue('--bad '),
     invalidComputed.getPropertyValue('--bad'),
     invalidComputed.getPropertyValue('--bad name'),
@@ -138,7 +139,7 @@ fn custom_property_empty_values_and_invalid_cssom_names_match_cssom() {
 
     assert_eq!(
         result,
-        r#"" "|" "|" "|" "|" "|" "|" "|" "|" "|""|""|""|""|"green"|""|"1,--blank, ,important,--blank:  !important;"|"0,,""#
+        r#"""|""|""|" "|" "|" "|" "|" "|" "|"green"|"green"|""|""|""|"green"|""|"1,--blank,,important,--blank:  !important;"|"0,,""#
     );
 }
 #[test]
@@ -1731,7 +1732,7 @@ fn cssom_animation_timing_function_accepts_css_easing_math() {
 
     assert_eq!(
         result,
-        "true|false|true|false|true|false|cubic-bezier(calc(-2), calc(0.35), calc(1.5), calc(0))|cubic-bezier(0, sibling-index(), 1, sign(2em - 20px))|steps(calc(-10), start)|steps(calc(1), jump-none)|linear(0, 1)|linear(0 calc(0%), 0 calc(100%))|linear(0 0%, 1 100%)"
+        "true|false|true|false|true|false|cubic-bezier(calc(-2), calc(0.35), calc(1.5), calc(0))|cubic-bezier(0, sibling-index(), 1, sign(2em - 20px))|steps(calc(-10), start)|steps(calc(1), jump-none)|linear(0 0%, 1 100%)|linear(0 0%, 0 100%)|linear(0 0%, 1 100%)"
     );
 }
 #[test]
@@ -2249,7 +2250,10 @@ fn border_component_shorthands_use_pdb_backing_across_cssom_surfaces() {
     eq(`${label}-border-side-top-color`, style.getPropertyValue('border-top-color'), 'green');
     eq(`${label}-border-side-top-priority`, style.getPropertyPriority('border-top'), 'important');
     hasAll(`${label}-border-top-names`, style, sideLonghands('top'));
-    ok(`${label}-border-top-cssText`, style.cssText.includes('border-top: 4px dashed green !important;'));
+    const roundTrip = document.createElement('div').style;
+    roundTrip.cssText = style.cssText;
+    eq(`${label}-border-top-round-trip`, roundTrip.getPropertyValue('border-top'), '4px dashed green');
+    eq(`${label}-border-top-round-trip-priority`, roundTrip.getPropertyPriority('border-top'), 'important');
     const removedTop = style.removeProperty('border-top');
     eq(`${label}-removed-top`, removedTop, '4px dashed green');
     eq(`${label}-border-top-after-remove`, style.getPropertyValue('border-top'), '');
@@ -2303,7 +2307,10 @@ fn border_component_shorthands_use_pdb_backing_across_cssom_surfaces() {
   eq('rule-border-bottom', rule.style.getPropertyValue('border-bottom'), '3px double blue');
   eq('rule-border-bottom-style', rule.style.getPropertyValue('border-bottom-style'), 'double');
   hasAll('rule-bottom-names', rule.style, sideLonghands('bottom'));
-  ok('rule-cssText-bottom', rule.cssText.includes('border-bottom: 3px double blue !important;'));
+  const copy = new CSSStyleSheet();
+  copy.replaceSync(rule.cssText);
+  eq('rule-bottom-round-trip', copy.cssRules[0].style.getPropertyValue('border-bottom'), '3px double blue');
+  eq('rule-bottom-round-trip-priority', copy.cssRules[0].style.getPropertyPriority('border-bottom'), 'important');
 
   const keyframe = sheet.cssRules[1].cssRules[0];
   keyframe.style.setProperty('border-width', '4px 5px', 'important');
@@ -2478,18 +2485,18 @@ fn text_decoration_shorthand_uses_pdb_backing_across_cssom_surfaces() {
     eq(`${label}-compat-line`, style.getPropertyValue('text-decoration-line'), 'spelling-error');
     eq(`${label}-compat-line-priority`, style.getPropertyPriority('text-decoration-line'), 'important');
     eq(`${label}-compat-decoration`, style.getPropertyValue('text-decoration'), 'spelling-error from-font dotted green');
-    eq(`${label}-skip-ink-after-compat-line`, style.getPropertyValue('text-decoration-skip-ink'), '');
+    eq(`${label}-skip-ink-after-compat-line`, style.getPropertyValue('text-decoration-skip-ink'), 'all');
     ok(`${label}-compat-line-name`, names(style).includes('text-decoration-line'));
-    ok(`${label}-compat-cssText`, style.cssText.includes('text-decoration-line: spelling-error !important;'));
+    ok(`${label}-compat-cssText`, style.cssText.includes('text-decoration: spelling-error from-font dotted green !important;'));
     style.textDecorationStyle = 'solid wavy';
     eq(`${label}-compat-style-after-invalid-idl`, style.getPropertyValue('text-decoration-style'), 'dotted');
     eq(`${label}-compat-decoration-after-invalid-idl`, style.getPropertyValue('text-decoration'), 'spelling-error from-font dotted green');
 
     const removedDecoration = style.removeProperty('text-decoration');
-    eq(`${label}-removed-decoration`, removedDecoration, '');
+    eq(`${label}-removed-decoration`, removedDecoration, 'spelling-error from-font dotted green');
     eq(`${label}-decoration-after-remove`, style.getPropertyValue('text-decoration'), '');
     eq(`${label}-line-after-remove`, style.getPropertyValue('text-decoration-line'), '');
-    eq(`${label}-skip-ink-after-remove`, style.getPropertyValue('text-decoration-skip-ink'), '');
+    eq(`${label}-skip-ink-after-remove`, style.getPropertyValue('text-decoration-skip-ink'), 'all');
     eq(`${label}-token-after-remove`, style.getPropertyValue('--token'), 'value');
     eq(`${label}-webkit-after-remove`, style.getPropertyValue('-webkit-text-fill-color'), 'red');
   }
@@ -2510,16 +2517,16 @@ fn text_decoration_shorthand_uses_pdb_backing_across_cssom_surfaces() {
   detached.setProperty('text-decoration-line', 'grammar-error', 'important');
   eq('detached-compat-line', detached.getPropertyValue('text-decoration-line'), 'grammar-error');
   eq('detached-compat-decoration', detached.getPropertyValue('text-decoration'), 'grammar-error from-font dotted green');
-  eq('detached-skip-ink-after-compat-line', detached.getPropertyValue('text-decoration-skip-ink'), '');
-  ok('detached-compat-cssText', detached.cssText.includes('text-decoration-line: grammar-error !important;'));
+  eq('detached-skip-ink-after-compat-line', detached.getPropertyValue('text-decoration-skip-ink'), 'all');
+  ok('detached-compat-cssText', detached.cssText.includes('text-decoration: grammar-error from-font dotted green !important;'));
   detached.textDecorationStyle = 'solid wavy';
   eq('detached-compat-style-after-invalid-idl', detached.getPropertyValue('text-decoration-style'), 'dotted');
   eq('detached-compat-decoration-after-invalid-idl', detached.getPropertyValue('text-decoration'), 'grammar-error from-font dotted green');
   const removedDetached = detached.removeProperty('text-decoration');
-  eq('detached-removed-decoration', removedDetached, '');
+  eq('detached-removed-decoration', removedDetached, 'grammar-error from-font dotted green');
   eq('detached-decoration-after-remove', detached.getPropertyValue('text-decoration'), '');
   eq('detached-compat-line-after-remove', detached.getPropertyValue('text-decoration-line'), '');
-  eq('detached-skip-ink-after-remove', detached.getPropertyValue('text-decoration-skip-ink'), '');
+  eq('detached-skip-ink-after-remove', detached.getPropertyValue('text-decoration-skip-ink'), 'all');
   eq('detached-token-after-remove', detached.getPropertyValue('--token'), 'value');
   eq('detached-webkit-after-remove', detached.getPropertyValue('-webkit-text-fill-color'), 'red');
 
@@ -2540,7 +2547,7 @@ fn text_decoration_shorthand_uses_pdb_backing_across_cssom_surfaces() {
   ok('rule-cssText-compat-line', rule.cssText.includes('text-decoration: spelling-error dashed blue !important;'));
   rule.style.setProperty('--token', 'value');
   const removedRuleDecoration = rule.style.removeProperty('text-decoration');
-  eq('rule-removed-decoration', removedRuleDecoration, '');
+  eq('rule-removed-decoration', removedRuleDecoration, 'spelling-error dashed blue');
   eq('rule-decoration-after-remove', rule.style.getPropertyValue('text-decoration'), '');
   eq('rule-compat-line-after-remove', rule.style.getPropertyValue('text-decoration-line'), '');
   ok('rule-cssText-decoration-removed', !rule.cssText.includes('text-decoration: underline dashed blue'));
@@ -2872,8 +2879,8 @@ fn animation_shorthand_uses_pdb_backing_across_cssom_surfaces() {
     style.setProperty('--token', 'value');
     style.setProperty('-webkit-text-fill-color', 'red');
     style.setProperty('animation-timing-function', 'linear(0, 1)', 'important');
-    eq(`${label}-animation-after-timing`, style.getPropertyValue('animation'), '1s linear(0, 1) 2s 3 reverse both paused fade');
-    eq(`${label}-timing-after-timing`, style.getPropertyValue('animation-timing-function'), 'linear(0, 1)');
+    eq(`${label}-animation-after-timing`, style.getPropertyValue('animation'), '1s linear(0 0%, 1 100%) 2s 3 reverse both paused fade');
+    eq(`${label}-timing-after-timing`, style.getPropertyValue('animation-timing-function'), 'linear(0 0%, 1 100%)');
     eq(`${label}-timing-priority-after-timing`, style.getPropertyPriority('animation-timing-function'), 'important');
     ok(`${label}-side-token-name`, names(style).includes('--token'));
     ok(`${label}-side-webkit-name`, names(style).includes('-webkit-text-fill-color'));
@@ -2924,8 +2931,8 @@ fn animation_shorthand_uses_pdb_backing_across_cssom_surfaces() {
   eq('detached-token', detached.getPropertyValue('--token'), 'value');
   eq('detached-webkit', detached.getPropertyValue('-webkit-text-fill-color'), 'red');
   detached.setProperty('animation-timing-function', 'linear(0, 1)', 'important');
-  eq('detached-animation-after-timing', detached.getPropertyValue('animation'), '1s linear(0, 1) 2s 3 reverse both paused fade');
-  eq('detached-timing-after-timing', detached.getPropertyValue('animation-timing-function'), 'linear(0, 1)');
+  eq('detached-animation-after-timing', detached.getPropertyValue('animation'), '1s linear(0 0%, 1 100%) 2s 3 reverse both paused fade');
+  eq('detached-timing-after-timing', detached.getPropertyValue('animation-timing-function'), 'linear(0 0%, 1 100%)');
   const removedDetached = detached.removeProperty('animation-duration');
   eq('detached-removed-duration', removedDetached, '1s');
   eq('detached-animation-after-duration-remove', detached.getPropertyValue('animation'), '');
@@ -2951,7 +2958,7 @@ fn animation_shorthand_uses_pdb_backing_across_cssom_surfaces() {
   rule.style.setProperty('--token', 'value');
   rule.style.animationTimingFunction = 'linear(0, 1)';
   eq('rule-animation-after-timing', rule.style.getPropertyValue('animation'), '');
-  eq('rule-timing-after-timing', rule.style.getPropertyValue('animation-timing-function'), 'linear(0, 1)');
+  eq('rule-timing-after-timing', rule.style.getPropertyValue('animation-timing-function'), 'linear(0 0%, 1 100%)');
   const removedRuleAnimation = rule.style.removeProperty('animation');
   eq('rule-removed-animation', removedRuleAnimation, '');
   eq('rule-animation-after-remove', rule.style.getPropertyValue('animation'), '');
@@ -2963,9 +2970,9 @@ fn animation_shorthand_uses_pdb_backing_across_cssom_surfaces() {
   eq('keyframe-animation-ignored', keyframe.style.getPropertyValue('animation'), '');
   eq('keyframe-duration-ignored', keyframe.style.getPropertyValue('animation-duration'), '');
   keyframe.style.animationTimingFunction = 'linear(0, 1)';
-  eq('keyframe-timing', keyframe.style.getPropertyValue('animation-timing-function'), 'linear(0, 1)');
+  eq('keyframe-timing', keyframe.style.getPropertyValue('animation-timing-function'), 'linear(0 0%, 1 100%)');
   ok('keyframe-timing-name', names(keyframe.style).includes('animation-timing-function'));
-  ok('keyframe-cssText-timing', keyframe.cssText.includes('animation-timing-function: linear(0, 1);'));
+  ok('keyframe-cssText-timing', keyframe.cssText.includes('animation-timing-function: linear(0 0%, 1 100%);'));
 
   const invalid = document.createElement('div').style;
   invalid.animationDuration = '1s';
@@ -3086,8 +3093,8 @@ fn outline_shorthand_uses_pdb_backing_across_cssom_surfaces() {
   const inline = document.createElement('div').style;
   exerciseMixedStyle(inline, 'inline');
   inline.setProperty('outline-color', 'invert');
-  eq('inline-invert-value', inline.getPropertyValue('outline-color'), 'invert');
-  ok('inline-invert-cssText', inline.cssText.includes('outline-color: invert;'));
+  eq('inline-invert-value', inline.getPropertyValue('outline-color'), '');
+  ok('inline-invert-cssText', !inline.cssText.includes('outline-color'));
 
   const detachedDoc = new DOMParser().parseFromString('<html><body></body></html>', 'text/html');
   const detached = detachedDoc.createElement('div').style;

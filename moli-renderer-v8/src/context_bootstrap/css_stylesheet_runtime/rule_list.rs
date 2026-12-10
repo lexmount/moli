@@ -387,6 +387,12 @@ fn css_rule_list_item_in_current_context<'s>(
             &selector_context,
             style_rule_context,
         );
+        if let Some(parent_rule) = parent_rule {
+            inherit_rule_declaration_context(scope, rule, parent_rule);
+        }
+        if let Some(block) = entry.take_declarations(scope) {
+            store_detached_rule_declarations(scope, rule, block);
+        }
         set_css_rule_list_materialized_rule(scope, list, index, rule);
         return Some(rule);
     }

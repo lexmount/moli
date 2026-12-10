@@ -668,6 +668,7 @@ impl LiveStylesheet {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_style_rule_declarations(
         &self,
         rule_path: &[usize],
@@ -677,6 +678,7 @@ impl LiveStylesheet {
         self.set_declarations(rule_path, CssRuleType::Style, block)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_nested_declarations_rule_declarations(
         &self,
         rule_path: &[usize],
@@ -686,6 +688,7 @@ impl LiveStylesheet {
         self.set_declarations(rule_path, CssRuleType::NestedDeclarations, block)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_keyframe_rule_declarations(
         &self,
         parent_path: &[usize],

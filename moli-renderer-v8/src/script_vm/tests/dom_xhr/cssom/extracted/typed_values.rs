@@ -96,7 +96,7 @@ fn css_style_border_side_idl_setter_preserves_css_math_shorthand() {
 
     assert_eq!(
         result,
-        "3|border-top-width|border-top-style|border-top-color|calc(11px) solid pink|calc(11px) solid pink|border-top: calc(11px) solid pink;/17|border-right-width|border-right-style|calc(11px) solid pink|calc(11px) solid pink|border-width: calc(11px) calc(10px) calc(10px); border-style: solid; border-color: pink; border-image: none;"
+        "3|border-top-width|border-top-style|border-top-color|calc(11px) solid pink|calc(11px) solid pink|border-top: calc(11px) solid pink;/17|border-top-width|border-top-style|calc(11px) solid pink|calc(11px) solid pink|border-width: calc(11px) calc(10px) calc(10px); border-style: solid; border-color: pink; border-image: none;"
     );
 }
 #[test]

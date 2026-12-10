@@ -50,9 +50,6 @@ pub const CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT: &str = "__moliCssRuleNativeWrap
 
 pub const CSS_RULE_STYLO_DECLARATION_BLOCK_ID_SLOT: &str = "__moliCssRuleStyloDeclarationBlockId";
 
-pub const CSS_RULE_STYLO_DECLARATION_BLOCK_VALID_SLOT: &str =
-    "__moliCssRuleStyloDeclarationBlockValid";
-
 pub const CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT: &str = "__moliCssAtRuleNestedStyleText";
 
 pub const CSS_AT_RULE_NESTED_RULES_SLOT: &str = "__moliCssAtRuleNestedRules";
