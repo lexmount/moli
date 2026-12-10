@@ -495,7 +495,7 @@ fn unregister_persists_removal_before_releasing_controlled_scripts() {
     assert_eq!(resource_store.registration_count(), 1);
     assert_eq!(
         service
-            .load_installed_script_for_run(version_id, &script_url)
+            .load_installed_script_for_run(version_id, &script_url, false)
             .unwrap()
             .unwrap()
             .1

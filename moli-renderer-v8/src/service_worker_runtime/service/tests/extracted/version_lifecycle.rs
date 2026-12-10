@@ -1261,7 +1261,15 @@ async fn activation_commit_repeated_storage_failure_retires_waiter() {
 }
 
 async fn check_activation_commit_retry(retry_also_fails: bool) {
-    let service = new_service_worker_runtime_service();
+    let temp = TempJsonStorePath::new("activate-retry");
+    let path = temp.store_path();
+    let resource_store =
+        crate::service_worker_runtime::new_shared_json_service_worker_resource_store(&path)
+            .unwrap();
+    let service = new_service_worker_runtime_service_with_resource_store(
+        resource_store,
+        test_worker_context_runtime(),
+    );
     let registration_id = ServiceWorkerRegistrationId(1);
     let previous_active_version_id = ServiceWorkerVersionId(1);
     let activating_version_id = ServiceWorkerVersionId(2);
@@ -1390,17 +1398,15 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
     assert_eq!(stored[1].version_id, activating_version_id);
 
     if retry_also_fails {
-        store.fail_next_persist_for_test();
+        // The retry and the first attempt to retire the waiting version both fail.
+        store.fail_next_persists_for_test(2);
     }
     tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
         .await
         .expect("the activation retry must wake the service lane")
         .expect("the owner wake sender must still be live");
     assert_eq!(service.drain_service_lane(), 1);
-    let stored = store.versions_for_key(&key);
-    assert_eq!(stored.len(), 1);
     if retry_also_fails {
-        assert_eq!(stored[0].version_id, previous_active_version_id);
         let state = service.inner.state.lock();
         let registration = &state.registrations[&registration_id];
         assert_eq!(
@@ -1413,8 +1419,21 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
             Some(installing_version_id)
         );
         assert!(!state.versions.contains_key(&activating_version_id));
+        drop(state);
+
+        // No subsequent database operation is needed for orderly shutdown to
+        // finish the retirement. Reopening must keep the original active version.
+        store.close().unwrap();
+        let reopened =
+            crate::service_worker_runtime::new_shared_json_service_worker_resource_store(&path)
+                .unwrap();
+        let stored = reopened.versions_for_key(&key);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].version_id, previous_active_version_id);
         return;
     }
+    let stored = store.versions_for_key(&key);
+    assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].version_id, activating_version_id);
     assert_eq!(
         stored[0].lifecycle_state,

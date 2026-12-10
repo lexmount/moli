@@ -1777,6 +1777,7 @@ async fn worker_main(
         loader,
         global_kind,
         script_kind,
+        evaluating_classic_bootstrap: false,
         current_script_url,
         referrer_policy,
         module_static_import_origin,
@@ -1948,6 +1949,8 @@ async fn worker_main(
             let referrer_policy = { state.borrow().referrer_policy.clone() };
 
             // ── Evaluate the worker script ─────────────────────────────────────
+            state.borrow_mut().evaluating_classic_bootstrap =
+                script_kind == WorkerScriptKind::Classic;
             let start = evaluate_worker_bootstrap_script(
                 scope,
                 &script_source,
@@ -1958,6 +1961,7 @@ async fn worker_main(
                 referrer_policy,
                 module_evaluation_tx.clone(),
             );
+            state.borrow_mut().evaluating_classic_bootstrap = false;
             flush_worker_module_fetches(scope, &state, &module_graph_fetch_tx);
             match start {
                 WorkerBootstrapStart::Complete => {
