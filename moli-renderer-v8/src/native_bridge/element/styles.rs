@@ -29,9 +29,7 @@ pub(crate) use accessors::{
 };
 pub(in crate::native_bridge::element) use declaration::style_base_url;
 pub(crate) use declaration::{ComputedStyleRead, StyleObservation};
-use declaration::{
-    StyleComputationContext, style_property_count_with_context,
-};
+use declaration::{StyleComputationContext, style_property_count_with_context};
 pub(crate) use declaration::{
     StyleMode, css_animation_effect_keyframes, raw_inline_style_property_value,
     with_inline_longhand,
@@ -39,9 +37,9 @@ pub(crate) use declaration::{
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
     computed_style_map_size_from_object, computed_style_map_values_from_object,
-    computed_style_property_names_from_object, style_get_property_priority_callback,
-    style_get_property_value_callback, style_item_callback, style_remove_property_callback,
-    style_set_property_callback,
+    computed_style_property_names_from_object, set_style_property_from_object,
+    style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
+    style_remove_property_callback, style_set_property_callback,
 };
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};

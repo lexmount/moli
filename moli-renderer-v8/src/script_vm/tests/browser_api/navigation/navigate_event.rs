@@ -72,13 +72,13 @@ async fn automatic_focus_fixup_preserves_navigation_reset_and_author_focus() {
 
 #[tokio::test]
 async fn focused_element_removal_allows_navigation_reset_until_author_focus_changes() {
-    for (change, before, on_blur, expected) in [
-        ("a.remove()", "", "", "b"),
-        ("group.remove()", "", "", "b"),
-        ("a.remove()", "", "c.focus()", "c"),
-        ("a.remove()", "", "c.focus();c.blur()", "BODY"),
-        ("a.remove()", "c.focus()", "", "c"),
-        ("c.remove()", "c.focus()", "", "BODY"),
+    for (change, before, after, blur_count, expected) in [
+        ("a.remove()", "", "", "0", "b"),
+        ("group.remove()", "", "", "0", "b"),
+        ("a.remove()", "", "c.focus()", "0", "c"),
+        ("a.remove()", "", "c.focus();c.blur()", "0", "BODY"),
+        ("a.remove()", "c.focus()", "", "1", "c"),
+        ("c.remove()", "c.focus()", "", "1", "BODY"),
     ] {
         let loader = static_http_loader([]);
         let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -116,10 +116,10 @@ async fn focused_element_removal_allows_navigation_reset_until_author_focus_chan
           }});
           a.addEventListener('blur',()=>{{
             fixupBlurCount++;
-            {on_blur};
           }},{{once:true}});
           {before};
           {change};
+          {after};
           setTimeout(release,0);
         "##)).unwrap();
         advance_page_task_executor_until_eval_equals(
@@ -127,14 +127,18 @@ async fn focused_element_removal_allows_navigation_reset_until_author_focus_chan
             &loader,
             "String(fixupNavigationDone)",
             "true",
-            &format!("finish intercepted navigation after {change} with before={before} and blur={on_blur}"),
+            &format!("finish intercepted navigation after {change} with before={before} and after={after}"),
         )
         .await;
-        assert_eq!(vm.eval("String(fixupBlurCount)").unwrap(), "1");
+        assert_eq!(
+            vm.eval("String(fixupBlurCount)").unwrap(),
+            blur_count,
+            "{change}"
+        );
         assert_eq!(
             vm.eval("fixupNavigationResult").unwrap(),
             expected,
-            "change={change}; before={before}; on_blur={on_blur}",
+            "change={change}, before={before}, after={after}",
         );
     }
 }

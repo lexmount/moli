@@ -804,6 +804,7 @@ fn resource_timing_initiator_requires_a_known_source_and_readable_network_respon
                 let body_source_id = crate::network_host::new_network_body_source_id();
                 vm.start_streaming_async_subresource_fetch(
                     crate::types::AsyncSubresourceStreamingStarted {
+                        capture: None,
                         internal_id: request.internal_id,
                         request_url: request.url.clone(),
                         request_method: "GET".to_owned(),
@@ -936,6 +937,7 @@ fn xhr_resource_timing_reads_internal_headers_before_cors_exposure() {
                 let body_source_id = crate::network_host::new_network_body_source_id();
                 vm.start_streaming_async_subresource_fetch(
                     crate::types::AsyncSubresourceStreamingStarted {
+                        capture: None,
                         internal_id: request.internal_id,
                         request_url: request.url.clone(),
                         request_method: "GET".to_owned(),

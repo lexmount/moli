@@ -18,7 +18,7 @@ enum WorkerServices {
 #[test]
 fn binding_partition_cache_storage_keeps_worker_services_deferred() {
     let context = RendererBrowserContextRuntime::new();
-    let store = crate::context_bootstrap::new_shared_storage_bucket_store();
+    let store = moli_storage_service::new_test_storage_bucket_store(None);
     context.bind_storage_bucket_store(store);
     assert!(!context.inner.service_worker_runtime.is_initialized());
     assert!(!context.inner.shared_worker_runtime.is_initialized());

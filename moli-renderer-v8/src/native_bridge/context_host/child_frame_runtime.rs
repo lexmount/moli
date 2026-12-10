@@ -7,7 +7,6 @@ mod sync;
 mod window;
 
 pub(in crate::native_bridge::context_host) use window::ChildWindowProxyRecords;
-#[cfg(feature = "molio")]
 pub(crate) use window::caller_can_access_window;
 #[cfg(feature = "devtools")]
 pub(crate) use window::inspector_window_context_id;

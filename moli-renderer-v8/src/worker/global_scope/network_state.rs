@@ -225,6 +225,22 @@ pub(in crate::worker) struct WorkerWebSocketState {
     pub(in crate::worker) handshake_recorded: bool,
 }
 
+pub(in crate::worker) enum WorkerXhrEvent {
+    RedirectAdmission {
+        xhr_id: u32,
+        admission: crate::network_host::RedirectAdmission,
+    },
+    ResourceTiming {
+        xhr_id: Option<u32>,
+        timing: WorkerResourceTiming,
+    },
+    Upload {
+        xhr_id: u32,
+        report: moli_fetch::UploadReport,
+    },
+    Completion(Box<WorkerXhrCompletion>),
+}
+
 #[cfg(test)]
 mod body_ready_tests {
     use super::*;
@@ -266,20 +282,4 @@ mod body_ready_tests {
         ));
         assert!(rx.is_empty());
     }
-}
-
-pub(in crate::worker) enum WorkerXhrEvent {
-    RedirectAdmission {
-        xhr_id: u32,
-        admission: crate::network_host::RedirectAdmission,
-    },
-    ResourceTiming {
-        xhr_id: Option<u32>,
-        timing: WorkerResourceTiming,
-    },
-    Upload {
-        xhr_id: u32,
-        report: moli_fetch::UploadReport,
-    },
-    Completion(Box<WorkerXhrCompletion>),
 }

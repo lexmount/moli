@@ -522,8 +522,6 @@ pub enum PaintCompositeMode {
     Copy,
     #[default]
     SrcOver,
-    Clear,
-    Copy,
     DestOver,
     DestIn,
     DestOut,
