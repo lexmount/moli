@@ -878,6 +878,34 @@ pub(crate) fn visual_style_preserves_fragments(old: &ComputedValues, new: &Compu
         )
 }
 
+fn eager_pseudos_preserve_screen_layout(old: &ElementStyles, new: &ElementStyles) -> bool {
+    old.pseudos
+        .as_array()
+        .iter()
+        .zip(new.pseudos.as_array())
+        .enumerate()
+        .all(|(index, (old, new))| match (old, new) {
+            (None, None) => true,
+            (Some(old), Some(new))
+                if PseudoElement::from_eager_index(index) == PseudoElement::Selection =>
+            {
+                // Stylo can cascade the same highlight into a new style object.
+                ServoArc::ptr_eq(old, new)
+                    || (old.effective_zoom == new.effective_zoom
+                        && old.writing_mode == new.writing_mode
+                        && old.flags == new.flags
+                        && matches!(
+                            ServoRestyleDamage::compute_style_difference::<
+                                moli_selector::StyloElement<'_>,
+                            >(old, new)
+                            .change,
+                            StyleChange::Unchanged
+                        ))
+            }
+            _ => false,
+        })
+}
+
 fn record_screen_restyle<E: TElement>(
     world: &DocumentStyleWorld,
     element: E,
@@ -922,8 +950,7 @@ fn record_screen_restyle<E: TElement>(
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
             }
             if damage.contains(ServoRestyleDamage::RELAYOUT)
-                && previous.pseudos.as_array().iter().all(Option::is_none)
-                && data.styles.pseudos.as_array().iter().all(Option::is_none)
+                && eager_pseudos_preserve_screen_layout(previous, &data.styles)
                 && old_primary.zip(new_primary).is_some_and(|(old, new)| {
                     old.get_box().has_transform_or_perspective()
                         != new.get_box().has_transform_or_perspective()

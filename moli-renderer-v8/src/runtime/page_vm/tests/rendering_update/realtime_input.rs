@@ -239,6 +239,8 @@ fn realtime_synchronous_hits_refresh_scroll_transform_and_clip_without_callbacks
         page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
         page.vm_mut().eval(r#"
             document.documentElement.style.margin='0';document.body.style.margin='0';
+            document.head.insertAdjacentHTML('beforeend',
+                '<style>*::selection { background-color: orange }</style>');
             document.body.innerHTML=`
               <div style="position:absolute;left:0;top:0;width:400px;height:400px;background:white"></div>
               <div id=clipper style="position:absolute;left:20px;top:20px;width:100px;height:100px;overflow:hidden;padding:0;border:0">
