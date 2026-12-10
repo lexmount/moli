@@ -432,7 +432,7 @@ fn registration_snapshots_for_storage_key_locked(
     snapshots
 }
 
-fn service_worker_control_state_from_registration_active_version(
+pub(super) fn service_worker_control_state_from_registration_active_version(
     state: &ServiceWorkerRuntimeState,
     registration: &ServiceWorkerRegistration,
 ) -> Option<ServiceWorkerControlState> {

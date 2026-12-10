@@ -856,33 +856,25 @@ async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scrip
 
     {
         let browser = Browser::new(config.clone())?;
-        let mut page = browser
-            .fetch(&format!("{base_url}/installed/waiting.html"))
-            .await?;
-        // Only the navigation can have started activation at this point.
-        browser
-            .wait_for_script_truthy(
-                &mut page,
-                "navigator.serviceWorker.getRegistration().then(r => r?.active?.state === 'activated')",
-                Duration::from_secs(5),
-            )
-            .await?;
+        // The first navigation must activate the saved Worker before it can
+        // serve this document. The server closes any request for this URL.
+        let mut page = tokio::time::timeout(
+            Duration::from_secs(10),
+            browser.fetch(&format!("{base_url}/installed/activation-probe.html")),
+        )
+        .await??;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("document.body.textContent")
+                .await?["value"],
+            "activated:saved",
+        );
         assert_eq!(
             page.evaluate_runtime_expression_with_await_async(
-                "navigator.serviceWorker.ready.then(r => r.active.state)",
+                "navigator.serviceWorker.ready.then(r => r.active.scriptURL === navigator.serviceWorker.controller?.scriptURL && r.active.state)",
                 true,
             )
             .await?["value"],
             "activated",
-        );
-        let mut activated_page = browser
-            .fetch(&format!("{base_url}/installed/activation-probe.html"))
-            .await?;
-        assert_eq!(
-            activated_page
-                .evaluate_runtime_expression_async("document.body.textContent")
-                .await?["value"],
-            "activated:saved",
         );
     }
     {
@@ -924,11 +916,10 @@ async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scrip
             "{path} should only be downloaded at installation"
         );
     }
-    assert!(
-        !requests
-            .iter()
-            .any(|request| { request_path(request).as_deref() == Some("/installed/late.js") })
-    );
+    assert!(!requests.iter().any(|request| matches!(
+        request_path(request).as_deref(),
+        Some("/installed/late.js" | "/installed/activation-probe.html")
+    )));
     server.abort();
     Ok(())
 }
@@ -6318,6 +6309,9 @@ async fn spawn_main_resource_service_worker_server()
                     requests.push(request.clone());
                     unavailable
                 };
+                if response_path == "/installed/activation-probe.html" {
+                    return;
+                }
                 if path == "/app/preload-cancel.html" && preload_header_value != "missing" {
                     let mut buf = [0_u8; 1024];
                     while matches!(stream.read(&mut buf).await, Ok(n) if n != 0) {}
@@ -6640,11 +6634,6 @@ self.addEventListener("fetch", event => {
         ),
         "/installed/dep.js" => ("200 OK", "text/javascript", "self.saved = 'saved';"),
         "/installed/late.js" => ("200 OK", "text/javascript", "self.late = true;"),
-        "/installed/waiting.html" => (
-            "200 OK",
-            "text/html",
-            "<!doctype html><body>waiting fixture</body>",
-        ),
         "/app/register.html" => (
             "200 OK",
             "text/html",

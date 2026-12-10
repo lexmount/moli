@@ -127,7 +127,7 @@ fn clear_registration_versions_locked(
         .into_iter()
         .flat_map(|version_id| {
             let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                state.take_force_update_page_load_waiters_for_version(version_id),
+                state.take_page_load_waiters_for_version(version_id),
             )];
             state.record_target_destroyed(version_id);
             if let Some(mut version) = state.versions.remove(&version_id)

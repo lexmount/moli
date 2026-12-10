@@ -192,6 +192,12 @@ impl ServiceWorkerRuntimeInner {
     }
 }
 
+#[derive(Default)]
+struct VersionPageLoadWaiters {
+    force_update_ids: Vec<u64>,
+    activation: Option<tokio::sync::watch::Sender<()>>,
+}
+
 pub(super) struct ServiceWorkerRuntimeState {
     pub(super) registrations: HashMap<ServiceWorkerRegistrationId, ServiceWorkerRegistration>,
     pub(super) versions: HashMap<ServiceWorkerVersionId, ServiceWorkerVersion>,
@@ -212,7 +218,7 @@ pub(super) struct ServiceWorkerRuntimeState {
         HashMap<ServiceWorkerRegistrationId, ServiceWorkerPendingMainScriptUpdateCheck>,
     pub(super) pending_force_update_page_load_waiters:
         HashMap<u64, tokio::sync::oneshot::Sender<()>>,
-    pub(super) force_update_page_load_waiter_versions: HashMap<ServiceWorkerVersionId, Vec<u64>>,
+    version_page_load_waiters: HashMap<ServiceWorkerVersionId, VersionPageLoadWaiters>,
     pub(super) pending_devtools_launches:
         HashMap<ServiceWorkerVersionId, ServiceWorkerQueuedLaunch>,
     pub(super) pending_devtools_evaluation_releases: HashSet<ServiceWorkerVersionId>,
@@ -310,7 +316,7 @@ impl ServiceWorkerRuntimeState {
             job_coordinator: ServiceWorkerJobCoordinator::default(),
             pending_main_script_update_checks: HashMap::new(),
             pending_force_update_page_load_waiters: HashMap::new(),
-            force_update_page_load_waiter_versions: HashMap::new(),
+            version_page_load_waiters: HashMap::new(),
             pending_devtools_launches: HashMap::new(),
             pending_devtools_evaluation_releases: HashSet::new(),
             devtools_attached_versions: HashSet::new(),
@@ -654,9 +660,10 @@ impl ServiceWorkerRuntimeState {
         if waiter_ids.is_empty() {
             return;
         }
-        self.force_update_page_load_waiter_versions
+        self.version_page_load_waiters
             .entry(version_id)
             .or_default()
+            .force_update_ids
             .extend(waiter_ids);
     }
 
@@ -673,21 +680,34 @@ impl ServiceWorkerRuntimeState {
             .collect()
     }
 
-    pub(super) fn take_force_update_page_load_waiters_for_version(
+    pub(super) fn watch_page_load_activation(
+        &mut self,
+        version_id: ServiceWorkerVersionId,
+    ) -> tokio::sync::watch::Receiver<()> {
+        self.version_page_load_waiters
+            .entry(version_id)
+            .or_default()
+            .activation
+            .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
+            .subscribe()
+    }
+
+    pub(super) fn take_page_load_waiters_for_version(
         &mut self,
         version_id: ServiceWorkerVersionId,
     ) -> Vec<tokio::sync::oneshot::Sender<()>> {
-        let waiter_ids = self
-            .force_update_page_load_waiter_versions
+        let waiters = self
+            .version_page_load_waiters
             .remove(&version_id)
             .unwrap_or_default();
-        self.take_force_update_page_load_waiters(waiter_ids)
+        if let Some(activation) = waiters.activation {
+            activation.send_replace(());
+        }
+        self.take_force_update_page_load_waiters(waiters.force_update_ids)
     }
 
-    pub(super) fn take_all_force_update_page_load_waiters(
-        &mut self,
-    ) -> Vec<tokio::sync::oneshot::Sender<()>> {
-        self.force_update_page_load_waiter_versions.clear();
+    pub(super) fn take_all_page_load_waiters(&mut self) -> Vec<tokio::sync::oneshot::Sender<()>> {
+        self.version_page_load_waiters.clear();
         self.pending_force_update_page_load_waiters
             .drain()
             .map(|(_, sender)| sender)

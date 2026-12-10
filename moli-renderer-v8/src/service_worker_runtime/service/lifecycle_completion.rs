@@ -89,7 +89,7 @@ impl ServiceWorkerRuntimeService {
                         });
                     self.retire_waiting_version_resources_locked(version_id);
                     let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                        state.take_force_update_page_load_waiters_for_version(version_id),
+                        state.take_page_load_waiters_for_version(version_id),
                     )];
                     progress.extend(self.cleanup_failed_version_locked(
                         &mut state,
@@ -190,7 +190,7 @@ impl ServiceWorkerRuntimeService {
                             ServiceWorkerRegisterJob::send_all(pending_job.complete(), Err(error));
                         }
                         let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                            state.take_force_update_page_load_waiters_for_version(version_id),
+                            state.take_page_load_waiters_for_version(version_id),
                         )];
                         progress.extend(self.cleanup_failed_version_locked(
                             &mut state,
@@ -362,7 +362,7 @@ impl ServiceWorkerRuntimeService {
                             progress
                         });
                     progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
-                        state.take_force_update_page_load_waiters_for_version(version_id),
+                        state.take_page_load_waiters_for_version(version_id),
                     ));
                     let mut pending_ready_jobs = std::mem::take(&mut state.pending_ready_jobs);
                     let Some(registration) = state.registrations.get(&registration_id) else {

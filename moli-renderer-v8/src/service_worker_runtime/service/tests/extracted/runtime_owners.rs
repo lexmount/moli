@@ -497,7 +497,7 @@ fn stopped_waiting_activation_queues_lifecycle_event_and_starts_worker() {
     assert_eq!(launch.host.version_id(), waiting_version_id);
     assert_eq!(launch.host.run_identity(), restarted_run);
 
-    let state = service.inner.state.lock();
+    let mut state = service.inner.state.lock();
     let registration = state.registrations.get(&registration_id).unwrap();
     assert_eq!(registration.active_version_id, Some(active_version_id));
     assert_eq!(registration.waiting_version_id, Some(waiting_version_id));
@@ -524,6 +524,14 @@ fn stopped_waiting_activation_queues_lifecycle_event_and_starts_worker() {
         test_run_owner(waiting_version_id, &restarted_run)
     );
     assert_eq!(event.kind, ServiceWorkerLifecycleEventKind::Activate);
+
+    let activation = state.watch_page_load_activation(waiting_version_id);
+    drop(state);
+    service.stop_all_running_hosts_for_test();
+    assert!(
+        activation.has_changed().is_err(),
+        "a navigation must stop waiting when the activating Worker is stopped"
+    );
 }
 #[test]
 fn stale_start_completion_does_not_dispatch_pending_lifecycle_activation() {

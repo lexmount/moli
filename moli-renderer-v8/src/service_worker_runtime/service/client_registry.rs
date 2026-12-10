@@ -1,4 +1,9 @@
-use super::{registration_lookup::matching_registration_locked, *};
+use super::{
+    registration_lookup::{
+        matching_registration_locked, service_worker_control_state_from_registration_active_version,
+    },
+    *,
+};
 use crate::types::ServiceWorkerWindowSubscription;
 
 impl ServiceWorkerRuntimeService {
@@ -130,6 +135,58 @@ impl ServiceWorkerRuntimeService {
             "new reserved ServiceWorker client id must be unused"
         );
         client_id
+    }
+
+    pub(crate) async fn controller_for_reserved_navigation(
+        &self,
+        client_id: ServiceWorkerClientId,
+        request_url: &Url,
+    ) -> Option<ServiceWorkerControlState> {
+        if let Some(controller) = self.matching_controller_for_client(client_id) {
+            return Some(controller);
+        }
+        let document_url = service_worker_current_url_for_creation_url(request_url);
+        let (registration_id, activation) = {
+            let mut state = self.inner.state.lock();
+            let registration =
+                registration_for_reserved_navigation_locked(&state, client_id, &document_url)?;
+            let registration_id = registration.id;
+            let activation = if registration.active_version_id.is_none() {
+                let activating = state.versions.values().find(|version| {
+                    version.registration_id == registration_id
+                        && version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating
+                        && !matches!(
+                            version.running_state,
+                            ServiceWorkerVersionRunningState::Stopped
+                        )
+                })?;
+                let version_id = activating.id;
+                Some(state.watch_page_load_activation(version_id))
+            } else {
+                None
+            };
+            (registration_id, activation)
+        };
+        if let Some(mut activation) = activation {
+            activation.changed().await.ok()?;
+        }
+
+        // A successful activation publishes the active slot before waking
+        // navigation. Recheck the reservation and scope before assigning it.
+        let mut state = self.inner.state.lock();
+        let registration =
+            registration_for_reserved_navigation_locked(&state, client_id, &document_url)?;
+        if registration.id != registration_id {
+            return None;
+        }
+        let controller =
+            service_worker_control_state_from_registration_active_version(&state, registration)?;
+        if let Some(version_id) =
+            assign_controller_for_new_client_locked(&mut state, client_id, registration_id)
+        {
+            publish_initial_window_controller_locked(&mut state, client_id, Some(version_id));
+        }
+        Some(controller)
     }
 
     pub(crate) fn register_worker_client_with_storage_key(
@@ -713,6 +770,25 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
+fn registration_for_reserved_navigation_locked<'a>(
+    state: &'a ServiceWorkerRuntimeState,
+    client_id: ServiceWorkerClientId,
+    document_url: &Url,
+) -> Option<&'a ServiceWorkerRegistration> {
+    let client = state.live_clients.get(&client_id)?;
+    if client.document_url != *document_url
+        || !matches!(
+            client.endpoint,
+            ServiceWorkerClientEndpoint::ReservedPage {
+                bypass_service_worker: false
+            }
+        )
+    {
+        return None;
+    }
+    matching_registration_locked(state, document_url, &client.storage_key)
+}
+
 fn select_initial_window_controller_locked(
     service: &ServiceWorkerRuntimeService,
     state: &mut ServiceWorkerRuntimeState,
@@ -734,6 +810,15 @@ fn select_initial_window_controller_locked(
     } else {
         (Vec::new(), None)
     };
+    publish_initial_window_controller_locked(state, client_id, version_id);
+    progress
+}
+
+fn publish_initial_window_controller_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    client_id: ServiceWorkerClientId,
+    version_id: Option<ServiceWorkerVersionId>,
+) {
     let Some(version_id) = version_id else {
         if let Some(window) = state
             .live_clients
@@ -742,7 +827,7 @@ fn select_initial_window_controller_locked(
         {
             window.receiver.set_pending_controller(None);
         }
-        return progress;
+        return;
     };
     state.record_target_version_updated(version_id);
     if let Some(window) = state.window_subscription_for_client(client_id)
@@ -758,7 +843,6 @@ fn select_initial_window_controller_locked(
                 &window,
             )));
     }
-    progress
 }
 
 fn active_controller_snapshot_locked(
