@@ -56,69 +56,39 @@ impl ServiceWorkerRuntimeService {
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> bool {
         let current_document_url = service_worker_current_url_for_creation_url(&document_url);
-        let mut state = self.inner.state.lock();
-        let subscription =
-            client_id.and_then(|client_id| state.document_subscription(client_id, &completion_tx));
-        self.restore_stored_registrations_for_document_url_locked(
-            &mut state,
-            &current_document_url,
-            &storage_key,
-        );
-        let active_registration_id = state
-            .registrations
-            .values()
-            .filter(|registration| !registration.pending_unregistration)
-            .filter(|registration| registration.active_version_id.is_some())
-            .filter(|registration| {
-                service_worker_registration_matches_url(
-                    registration,
-                    &current_document_url,
-                    &storage_key,
-                )
-            })
-            .max_by_key(|registration| registration.scope_url.as_str().len())
-            .map(|registration| registration.id);
-        if let Some(registration_id) = active_registration_id
-            && let Some(registration) = state.registrations.get(&registration_id)
-        {
-            let snapshot = service_worker_registration_snapshot(&state, registration);
-            ServiceWorkerReadyJob {
+        let progress = {
+            let mut state = self.inner.state.lock();
+            self.restore_stored_registrations_for_document_url_locked(
+                &mut state,
+                &current_document_url,
+                &storage_key,
+            );
+            let Some(registration) =
+                matching_registration_locked(&state, &current_document_url, &storage_key)
+            else {
+                return false;
+            };
+            let registration_id = registration.id;
+            let subscription = client_id
+                .and_then(|client_id| state.document_subscription(client_id, &completion_tx));
+            let job = ServiceWorkerReadyJob {
                 request_id,
                 document_owner,
                 completion_tx,
                 registration_id,
                 subscription,
+            };
+            if registration.active_version_id.is_some() {
+                let snapshot = service_worker_registration_snapshot(&state, registration);
+                job.publish_locked(&mut state, snapshot);
+            } else {
+                state.pending_ready_jobs.push(job);
             }
-            .publish_locked(&mut state, snapshot);
-            return true;
-        }
-        let Some(registration_id) = state
-            .registrations
-            .values()
-            .filter(|registration| !registration.pending_unregistration)
-            .filter(|registration| {
-                service_worker_registration_matches_url(
-                    registration,
-                    &current_document_url,
-                    &storage_key,
-                )
-            })
-            .max_by_key(|registration| registration.scope_url.as_str().len())
-            .map(|registration| registration.id)
-        else {
-            return false;
+            self.activation_progress_for_registration_if_ready_locked(&mut state, registration_id)
         };
-        if !state.registrations.contains_key(&registration_id) {
-            return false;
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
         }
-        let ready_job = ServiceWorkerReadyJob {
-            request_id,
-            document_owner,
-            completion_tx,
-            registration_id,
-            subscription,
-        };
-        state.pending_ready_jobs.push(ready_job);
         true
     }
 
@@ -426,6 +396,15 @@ fn matching_registration_snapshot_locked(
     client_url: &Url,
     storage_key: &str,
 ) -> Option<ServiceWorkerRegistrationSnapshot> {
+    matching_registration_locked(state, client_url, storage_key)
+        .map(|registration| service_worker_registration_snapshot(state, registration))
+}
+
+pub(super) fn matching_registration_locked<'a>(
+    state: &'a ServiceWorkerRuntimeState,
+    client_url: &Url,
+    storage_key: &str,
+) -> Option<&'a ServiceWorkerRegistration> {
     state
         .registrations
         .values()
@@ -434,7 +413,6 @@ fn matching_registration_snapshot_locked(
             service_worker_registration_matches_url(registration, client_url, storage_key)
         })
         .max_by_key(|registration| registration.scope_url.as_str().len())
-        .map(|registration| service_worker_registration_snapshot(state, registration))
 }
 
 fn registration_snapshots_for_storage_key_locked(
@@ -484,29 +462,17 @@ pub(super) fn active_registration_id_for_scope_locked(
     Some(registration.id)
 }
 
-pub(super) fn select_controller_for_new_client_locked(
+pub(super) fn assign_controller_for_new_client_locked(
     state: &mut ServiceWorkerRuntimeState,
     client_id: ServiceWorkerClientId,
-    document_url: &Url,
-    storage_key: &str,
+    registration_id: ServiceWorkerRegistrationId,
 ) -> Option<ServiceWorkerVersionId> {
-    let registration_id = state
-        .registrations
-        .values()
-        .filter(|registration| !registration.pending_unregistration)
-        .filter(|registration| {
-            service_worker_registration_matches_url(registration, document_url, storage_key)
-        })
-        .max_by_key(|registration| registration.scope_url.as_str().len())
-        .map(|registration| registration.id);
-    if let Some(registration_id) = registration_id
-        && let Some(registration) = state.registrations.get_mut(&registration_id)
-        && let Some(version_id) = registration.active_version_id
-        && registration.controlled_client_ids.insert(client_id)
-    {
-        return Some(version_id);
-    }
-    None
+    let registration = state.registrations.get_mut(&registration_id)?;
+    let version_id = registration.active_version_id?;
+    registration
+        .controlled_client_ids
+        .insert(client_id)
+        .then_some(version_id)
 }
 
 pub(super) fn service_worker_registration_matches_url(

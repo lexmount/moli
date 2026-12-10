@@ -1,4 +1,4 @@
-use super::*;
+use super::{registration_lookup::matching_registration_locked, *};
 use crate::types::ServiceWorkerWindowSubscription;
 
 impl ServiceWorkerRuntimeService {
@@ -174,12 +174,11 @@ impl ServiceWorkerRuntimeService {
                 },
             );
             if secure_context
-                && let Some(version_id) = select_controller_for_new_client_locked(
-                    &mut state,
-                    client_id,
-                    &current_script_url,
-                    &storage_key,
-                )
+                && let Some(registration_id) =
+                    matching_registration_locked(&state, &current_script_url, &storage_key)
+                        .map(|registration| registration.id)
+                && let Some(version_id) =
+                    assign_controller_for_new_client_locked(&mut state, client_id, registration_id)
             {
                 state.record_target_version_updated(version_id);
             }
@@ -228,12 +227,11 @@ impl ServiceWorkerRuntimeService {
                 },
             );
             if secure_context
-                && let Some(version_id) = select_controller_for_new_client_locked(
-                    &mut state,
-                    client_id,
-                    &current_script_url,
-                    &storage_key,
-                )
+                && let Some(registration_id) =
+                    matching_registration_locked(&state, &current_script_url, &storage_key)
+                        .map(|registration| registration.id)
+                && let Some(version_id) =
+                    assign_controller_for_new_client_locked(&mut state, client_id, registration_id)
             {
                 state.record_target_version_updated(version_id);
             }
@@ -358,7 +356,7 @@ impl ServiceWorkerRuntimeService {
                 bypass_service_worker: true
             }
         );
-        {
+        let progress = {
             let mut state = self.inner.state.lock();
             if state.live_clients.contains_key(&client_id) {
                 return false;
@@ -389,12 +387,16 @@ impl ServiceWorkerRuntimeService {
                 },
             );
             select_initial_window_controller_locked(
+                self,
                 &mut state,
                 client_id,
                 &current_document_url,
                 &storage_key,
                 bypass_service_worker,
-            );
+            )
+        };
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
         }
         true
     }
@@ -560,33 +562,32 @@ impl ServiceWorkerRuntimeService {
                 &current_document_url,
                 &storage_key,
             );
-            select_initial_window_controller_locked(
+            let mut progress = select_initial_window_controller_locked(
+                self,
                 &mut state,
                 client_id,
                 &current_document_url,
                 &storage_key,
                 bypass_service_worker,
             );
-            registration_ids
-                .into_iter()
-                .flat_map(|registration_id| {
-                    if state
-                        .registrations
-                        .get(&registration_id)
-                        .is_some_and(|registration| registration.pending_unregistration)
-                    {
-                        self.unregistration_progress_for_registration_if_ready_locked(
-                            &mut state,
-                            registration_id,
-                        )
-                    } else {
-                        self.activation_progress_for_registration_if_ready_locked(
-                            &mut state,
-                            registration_id,
-                        )
-                    }
-                })
-                .collect::<Vec<_>>()
+            progress.extend(registration_ids.into_iter().flat_map(|registration_id| {
+                if state
+                    .registrations
+                    .get(&registration_id)
+                    .is_some_and(|registration| registration.pending_unregistration)
+                {
+                    self.unregistration_progress_for_registration_if_ready_locked(
+                        &mut state,
+                        registration_id,
+                    )
+                } else {
+                    self.activation_progress_for_registration_if_ready_locked(
+                        &mut state,
+                        registration_id,
+                    )
+                }
+            }));
+            progress
         };
         for progress in progress {
             self.run_lifecycle_progress(progress);
@@ -713,16 +714,25 @@ impl ServiceWorkerRuntimeService {
 }
 
 fn select_initial_window_controller_locked(
+    service: &ServiceWorkerRuntimeService,
     state: &mut ServiceWorkerRuntimeState,
     client_id: ServiceWorkerClientId,
     document_url: &Url,
     storage_key: &str,
     bypass_service_worker: bool,
-) {
-    let version_id = if bypass_service_worker {
-        None
+) -> Vec<LifecycleProgress> {
+    let (progress, version_id) = if !bypass_service_worker
+        && let Some(registration_id) =
+            matching_registration_locked(state, document_url, storage_key)
+                .map(|registration| registration.id)
+    {
+        // A persisted installation can be restored before it ever activated.
+        let progress =
+            service.activation_progress_for_registration_if_ready_locked(state, registration_id);
+        let version = assign_controller_for_new_client_locked(state, client_id, registration_id);
+        (progress, version)
     } else {
-        select_controller_for_new_client_locked(state, client_id, document_url, storage_key)
+        (Vec::new(), None)
     };
     let Some(version_id) = version_id else {
         if let Some(window) = state
@@ -732,7 +742,7 @@ fn select_initial_window_controller_locked(
         {
             window.receiver.set_pending_controller(None);
         }
-        return;
+        return progress;
     };
     state.record_target_version_updated(version_id);
     if let Some(window) = state.window_subscription_for_client(client_id)
@@ -748,6 +758,7 @@ fn select_initial_window_controller_locked(
                 &window,
             )));
     }
+    progress
 }
 
 fn active_controller_snapshot_locked(
