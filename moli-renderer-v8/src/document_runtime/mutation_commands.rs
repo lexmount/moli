@@ -599,24 +599,18 @@ impl DocumentRuntime {
         handle: DomHandle,
         source: crate::css_style::CssomStyleAttribute,
         value: &str,
-        base_url_changed: bool,
+        declarations_changed: bool,
     ) {
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         let was_cssom = unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
             == crate::style_engine::InlineStyleCspState::Cssom;
-        let render_text_changed = unsafe { &*host_ptr }
-            .element_cssom_style(handle)
-            .and_then(crate::css_style::CssomStyleAttribute::resolution_text)
-            != source.resolution_text();
         let (effects, old_value) = self
             .dom_host
             .set_cssom_style_attribute(handle, Box::new(source), Some(value))
             .into_parts();
         // Same-value observer records can be queued without changing the style input.
-        let style_input_changed = old_value.as_deref() != Some(value)
-            || !was_cssom
-            || base_url_changed
-            || render_text_changed;
+        let style_input_changed =
+            old_value.as_deref() != Some(value) || !was_cssom || declarations_changed;
         let changed = self.apply_cssom_style_attribute_effects(
             scope,
             host_ptr,

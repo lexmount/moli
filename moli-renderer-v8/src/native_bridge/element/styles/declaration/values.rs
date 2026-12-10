@@ -3,8 +3,7 @@ use crate::{
     dom::native::Node,
     {
         css_style::{
-            CssStyleEntry as StyleEntry, background_shorthand_color, border_shorthand_color,
-            border_shorthand_style, border_shorthand_width, box_shorthand_value_components,
+            CssStyleEntry as StyleEntry, box_shorthand_value_components,
             canonical_style_property_name, ident_is_system_color,
             normalize_cssom_component_value_serialization_with_spaced_slash,
             normalize_cssom_flex_basis_value, normalize_cssom_flex_shorthand_value,
@@ -34,12 +33,9 @@ use super::observation::{
 use super::sizing::used_size_from_layout_snapshot;
 use super::style_world::{effective_raw_stylesheet_sources, stylesheet_source_document_for_handle};
 use super::{
-    StyleMode, all_shorthand_applies_to, animation_shorthand_longhands, css_wide_keyword,
-    font_variant_longhands, inline_state_property_priority_with_pdb,
-    inline_state_property_value_with_pdb, known_style_property, normalize_css_integer_token,
-    parse_inline_css_text_with_base, shorthand_longhands, style_entries,
-    style_entries_property_priority_with_pdb, style_entries_property_value_with_pdb,
-    text_decoration_shorthand_longhands, transition_shorthand_longhands,
+    StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands,
+    normalize_css_integer_token, parse_inline_css_text_with_base, style_entries,
+    transition_shorthand_longhands,
 };
 
 #[derive(Clone, Copy)]

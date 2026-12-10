@@ -5,64 +5,14 @@ pub(in crate::native_bridge::element::styles) fn style_property_priority(
     handle: DomHandle,
     property: &str,
 ) -> String {
-    let Some(property) = canonical_specified_cssom_query_property_name(property) else {
-        return String::new();
-    };
-    if let Some(state) = runtime.element_inline_style_declaration_state(handle)
-        && let Some(priority) = inline_state_property_priority_with_pdb(&state, &property)
+    if runtime
+        .element_inline_style_declaration_state(handle)
+        .is_some_and(|state| state.block.property_priority(property))
     {
-        return if priority {
-            "important".to_owned()
-        } else {
-            String::new()
-        };
-    }
-    let entries = style_entries(runtime, handle);
-    if let Some(priority) = style_entries_property_priority_with_pdb(&entries, &property) {
-        return if priority {
-            "important".to_owned()
-        } else {
-            String::new()
-        };
-    }
-    if let Some(entry) = inline_style_entry(runtime, handle, &property) {
-        return if entry.priority {
-            "important".to_owned()
-        } else {
-            String::new()
-        };
-    }
-    if let Some(longhands) = shorthand_longhands(&property) {
-        let mut priority = None;
-        for longhand in longhands {
-            let Some(entry) = inline_style_entry(runtime, handle, longhand) else {
-                return String::new();
-            };
-            if priority.is_some_and(|current| current != entry.priority) {
-                return String::new();
-            }
-            priority = Some(entry.priority);
-        }
-        if priority == Some(true) {
-            return "important".to_owned();
-        }
-    }
-    String::new()
-}
-
-pub(super) fn canonical_specified_cssom_query_property_name(property: &str) -> Option<String> {
-    if property.starts_with("--") && !moli_css_parse::is_cssom_custom_property_name(property) {
-        return None;
-    }
-    let property = canonical_style_property_name(property);
-    if !property.starts_with("--") && !known_style_property(&property) {
-        return None;
-    }
-    Some(if property == "-webkit-transform" {
-        "transform".to_owned()
+        "important".to_owned()
     } else {
-        property
-    })
+        String::new()
+    }
 }
 
 pub(super) fn canonical_computed_cssom_query_property_name(property: &str) -> Option<String> {
@@ -119,13 +69,13 @@ pub(in crate::native_bridge::element::styles) fn style_property_names_with_conte
             runtime, handle, context,
         );
     }
-    if let Some(state) = runtime.element_inline_style_declaration_state(handle) {
-        return state.property_names();
-    }
-    style_entries(runtime, handle)
-        .into_iter()
-        .map(|entry| entry.name)
-        .collect()
+    runtime
+        .element_inline_style_declaration_state(handle)
+        .map_or_else(Vec::new, |state| {
+            (0..state.block.len())
+                .filter_map(|index| state.block.item(index))
+                .collect()
+        })
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_count_with_context(
@@ -139,7 +89,9 @@ pub(in crate::native_bridge::element::styles) fn style_property_count_with_conte
             runtime, handle, context,
         );
     }
-    style_property_names_with_context(runtime, handle, mode, context).len()
+    runtime
+        .element_inline_style_declaration_state(handle)
+        .map_or(0, |state| state.block.len())
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_name_at_with_context(
@@ -154,9 +106,9 @@ pub(in crate::native_bridge::element::styles) fn style_property_name_at_with_con
             runtime, handle, context, index,
         );
     }
-    style_property_names_with_context(runtime, handle, mode, context)
-        .get(index)
-        .cloned()
+    runtime
+        .element_inline_style_declaration_state(handle)
+        .and_then(|state| state.block.item(index))
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_index_exists_with_context(
@@ -200,9 +152,8 @@ mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_css, compress_box_shorthand_value,
-        custom_function_container_rule_texts, format_css_number, format_css_px,
-        keyframe_has_supported_animation_values, keyframe_property_values,
+        collect_custom_functions_from_css, custom_function_container_rule_texts, format_css_number,
+        format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
         normalize_computed_color_functions, normalize_css_integer_token, normalize_style_value,
         simple_var_function_parts,
     };
@@ -471,20 +422,6 @@ mod tests {
         assert!(
             !rules[0].css_text.contains("--next"),
             "custom-function container projection must not capture trailing rules"
-        );
-    }
-
-    #[test]
-    fn compress_box_shorthand_value_keeps_function_components_intact() {
-        assert_eq!(
-            compress_box_shorthand_value("calc(5px + 5px) 1px calc(5px + 5px) 1px"),
-            "calc(5px + 5px) 1px"
-        );
-        assert_eq!(
-            compress_box_shorthand_value(
-                "calc(5px + 5px) calc(5px + 5px) calc(5px + 5px) calc(5px + 5px)"
-            ),
-            "calc(5px + 5px)"
         );
     }
 

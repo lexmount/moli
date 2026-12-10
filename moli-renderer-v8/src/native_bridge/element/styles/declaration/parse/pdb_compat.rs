@@ -22,23 +22,6 @@ pub(super) fn style_entry_is_pdb_safe(entry: &StyleEntry) -> bool {
         && parse_style_property_entries_with_pdb(&entry.name, &value, entry.priority).is_some()
 }
 
-pub(super) fn inline_style_entry_is_pdb_storage_candidate(entry: &StyleEntry) -> bool {
-    let name = canonical_style_property_name(&entry.name);
-    let value = pdb_mutation_value_for_style_entry(entry);
-    if value.is_empty() && !moli_css_parse::is_cssom_custom_property_name(&name) {
-        return false;
-    }
-    if style_entry_is_pdb_supplemental_side_entry(entry) {
-        return true;
-    }
-    if entry.name == "all" {
-        return parse_style_property_entries_with_pdb(&entry.name, &value, entry.priority)
-            .is_some();
-    }
-    inline_style_property_write_can_use_pdb_storage(&entry.name, &value)
-        && parse_style_property_entries_with_pdb(&entry.name, &value, entry.priority).is_some()
-}
-
 pub(super) use crate::css_style::pdb_mutation_value_for_style_entry;
 
 pub(crate) fn style_entry_is_pdb_supplemental_side_entry(entry: &StyleEntry) -> bool {

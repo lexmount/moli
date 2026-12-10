@@ -1163,7 +1163,7 @@ mod tests {
             "Attribute common record grew to {} bytes",
             size_of::<Attribute>()
         );
-        assert!(size_of::<InlineStyleAttribute>() <= 24);
+        assert!(size_of::<InlineStyleAttribute>() <= 48);
         assert!(
             size_of::<Element>() <= 40,
             "Element common record grew to {} bytes",

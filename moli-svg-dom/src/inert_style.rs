@@ -34,7 +34,6 @@ use url::Url;
 pub(super) struct ImageStylesheets {
     sheets: Vec<DocumentStyleSheet>,
     inline: HashMap<NativeNodeId, Arc<Locked<PropertyDeclarationBlock>>>,
-    base: UrlExtraData,
 }
 
 static IMAGE_UA: LazyLock<(SharedRwLock, DocumentStyleSheet)> = LazyLock::new(|| {
@@ -92,11 +91,7 @@ impl ImageStylesheets {
                 Some((node.id(), Arc::new(lock.wrap(declarations))))
             })
             .collect();
-        Self {
-            sheets,
-            inline,
-            base,
-        }
+        Self { sheets, inline }
     }
 
     pub(super) fn lock(&self) -> &SharedRwLock {
@@ -138,9 +133,6 @@ impl ImageStylesheets {
                     node,
                     InlineStyleSnapshot {
                         document,
-                        source: None,
-                        url_data: self.base.clone(),
-                        quirks_mode: QuirksMode::NoQuirks,
                         declarations: declarations.clone(),
                     },
                 );

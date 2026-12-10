@@ -27,10 +27,8 @@ fn renderer_uses_the_published_cssom_block_only_in_its_parse_context() {
                     url_data: UrlExtraData::from(document_url.clone()),
                     quirks_mode: QuirksMode::NoQuirks,
                 }),
-                ..Default::default()
             },
             source_text.to_owned(),
-            None,
             true,
         )),
     );
@@ -226,16 +224,7 @@ fn inline_style_metadata_moves_to_current_owner_document_world() {
 }
 
 fn set_test_inline_render_text(host: &mut DomHost, node: DomHandle, text: &str) {
-    assert!(host.set_attribute(node, "style", ""));
-    host.replace_style_attribute_source(
-        node,
-        Box::new(crate::css_style::CssomStyleAttribute::with_text(
-            Default::default(),
-            String::new(),
-            Some(text.to_owned()),
-            true,
-        )),
-    );
+    assert!(host.set_attribute(node, "style", text));
 }
 
 #[test]

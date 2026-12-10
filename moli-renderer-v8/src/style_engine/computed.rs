@@ -17,12 +17,10 @@ use style::{
             visibility::computed_value::T as ComputedVisibility,
             white_space_collapse::computed_value::T as StyloWhiteSpaceCollapse,
         },
-        parse_style_attribute,
     },
     selector_parser::PseudoElement,
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
-    stylesheets::{CssRuleType, UrlExtraData},
     values::{
         AtomIdent, resolved,
         specified::{
@@ -1110,9 +1108,15 @@ fn populate_inline_style_attribute_for_resolution(
     let Some(world) = engine.owner_document_world(host, node) else {
         return;
     };
-    let attribute = host.dom().find_attribute_ns(node, None, "style");
-    let cssom = attribute.and_then(moli_dom::native::Attribute::cssom_style);
-    if !cssom.is_some_and(crate::css_style::CssomStyleAttribute::is_cssom_authored)
+    let Some(attribute) = host
+        .dom()
+        .find_attribute_ns(node, None, "style")
+        .and_then(moli_dom::native::Attribute::cssom_style)
+    else {
+        engine.dom_adapter.clear_inline_style_attribute(node);
+        return;
+    };
+    if !attribute.is_cssom_authored()
         && world.inline_style_metadata.csp_state(node)
             == super::InlineStyleCspState::BlockedAttribute
     {
@@ -1123,50 +1127,12 @@ fn populate_inline_style_attribute_for_resolution(
         .inline_style_metadata
         .base_url(node)
         .unwrap_or_else(|| style_resolution_base_url(host, document_url, node));
-    if let Some(cssom) = cssom
-        && cssom.resolution_text().is_none()
-        && let Some((url_data, declarations)) =
-            cssom.publish(world.document, &base_url, quirks_mode)
-    {
-        engine.dom_adapter.set_inline_style_attribute(
-            node,
-            InlineStyleSnapshot {
-                document: world.document,
-                source: None,
-                url_data,
-                quirks_mode,
-                declarations,
-            },
-        );
-        return;
-    }
-    let Some(source) = attribute.and_then(|attribute| attribute.shared_style_value()) else {
-        engine.dom_adapter.clear_inline_style_attribute(node);
-        return;
-    };
-    if engine.dom_adapter.inline_style_attribute_matches(
-        world.document,
-        node,
-        &source,
-        &base_url,
-        quirks_mode,
-    ) {
-        return;
-    }
-    let url_data = UrlExtraData::from(base_url);
-    let text = cssom
-        .and_then(crate::css_style::CssomStyleAttribute::resolution_text)
-        .unwrap_or_else(|| source.as_str());
-    let declarations =
-        parse_style_attribute(text, &url_data, None, quirks_mode, CssRuleType::Style);
+    let declarations = attribute.publish(world.document, &base_url, quirks_mode);
     engine.dom_adapter.set_inline_style_attribute(
         node,
         InlineStyleSnapshot {
             document: world.document,
-            source: Some(source),
-            url_data,
-            quirks_mode,
-            declarations: ServoArc::new(engine.dom_adapter.shared_lock().wrap(declarations)),
+            declarations,
         },
     );
 }

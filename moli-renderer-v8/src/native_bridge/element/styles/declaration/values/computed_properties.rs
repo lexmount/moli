@@ -405,8 +405,13 @@ fn computed_mask_shorthand_value(
     let mut block = moli_css_parse::CssDeclarationBlock::default();
     for property in LONGHANDS {
         let value = resolution.computed_property(runtime, handle, property);
+        let specified_name = match property {
+            "mask-position-x" => "-webkit-mask-position-x",
+            "mask-position-y" => "-webkit-mask-position-y",
+            _ => property,
+        };
         if value.is_empty()
-            || block.set_property(property, &value, false)
+            || block.set_property(specified_name, &value, false)
                 == moli_css_parse::CssSetResult::ParseError
         {
             return String::new();
@@ -451,27 +456,6 @@ fn computed_text_decoration_paint_value(
         Some(_) => Some("match-text".to_owned()),
         None => Some(entry.value),
     }
-}
-
-pub(super) fn inline_text_decoration_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> String {
-    let Some((entries, shared_css_wide_keyword)) =
-        inline_shorthand_entries(runtime, handle, text_decoration_shorthand_longhands(), &[])
-    else {
-        return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
-    }
-    serialize_text_decoration_shorthand(
-        &entries[0].value,
-        &entries[1].value,
-        &entries[2].value,
-        &entries[3].value,
-        text_decoration_value_is_currentcolor(&entries[3].value),
-    )
 }
 
 fn computed_text_decoration_shorthand_value(
@@ -978,56 +962,6 @@ fn computed_animation_shorthand_value(
         animation_longhand_components(runtime, handle, context, "animation-play-state", "running"),
         animation_longhand_components(runtime, handle, context, "animation-name", "none"),
     ])
-}
-
-pub(super) fn inline_animation_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> String {
-    let Some((entries, shared_css_wide_keyword)) = inline_shorthand_entries(
-        runtime,
-        handle,
-        animation_shorthand_longhands(),
-        &[
-            "animation-timeline",
-            "animation-range-start",
-            "animation-range-end",
-        ],
-    ) else {
-        return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
-    }
-
-    let mut longhands: [Vec<String>; 8] = Default::default();
-    for (index, entry) in entries
-        .iter()
-        .take(animation_shorthand_longhands().len())
-        .enumerate()
-    {
-        longhands[index] = top_level_comma_separated_component_values(&entry.value)
-            .unwrap_or_else(|| vec![entry.value.clone()]);
-    }
-    serialize_animation_shorthand_from_longhands(longhands)
-}
-
-pub(super) fn inline_animation_range_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> String {
-    let Some((entries, shared_css_wide_keyword)) = inline_shorthand_entries(
-        runtime,
-        handle,
-        &["animation-range-start", "animation-range-end"],
-        &[],
-    ) else {
-        return String::new();
-    };
-    if let Some(keyword) = shared_css_wide_keyword {
-        return keyword;
-    }
-    serialize_animation_range_shorthand(&entries[0].value, &entries[1].value)
 }
 
 fn computed_animation_range_shorthand_value(
@@ -2109,13 +2043,6 @@ fn split_top_level_raw_component_values(
     (!components.is_empty()).then_some(components)
 }
 
-pub(super) fn inline_transition_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> String {
-    transition_shorthand_from_longhands(runtime, handle, None)
-}
-
 fn computed_transition_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -2206,15 +2133,9 @@ fn inline_longhand_property_value_for_shorthand(
     handle: DomHandle,
     property: &str,
 ) -> Option<String> {
-    let property = canonical_style_property_name(property);
-    if let Some(state) = runtime.element_inline_style_declaration_state(handle)
-        && let Some(value) = inline_state_property_value_with_pdb(&state, &property)
-        && !value.is_empty()
-    {
-        return Some(value);
-    }
-    inline_style_entry_for_inline_style(runtime, handle, &property)
-        .map(|entry| entry.value)
+    runtime
+        .element_inline_style_declaration_state(handle)
+        .and_then(|state| state.block.property_value(property))
         .filter(|value| !value.is_empty())
 }
 
@@ -2223,13 +2144,10 @@ fn inline_longhand_property_priority_for_shorthand(
     handle: DomHandle,
     property: &str,
 ) -> Option<bool> {
-    let property = canonical_style_property_name(property);
-    if let Some(state) = runtime.element_inline_style_declaration_state(handle)
-        && let Some(priority) = inline_state_property_priority_with_pdb(&state, &property)
-    {
-        return Some(priority);
-    }
-    inline_style_entry_for_inline_style(runtime, handle, &property).map(|entry| entry.priority)
+    runtime
+        .element_inline_style_declaration_state(handle)
+        .filter(|state| state.block.property_is_declared(property))
+        .map(|state| state.block.property_priority(property))
 }
 
 pub(crate) fn serialize_transition_shorthand_from_longhands(longhands: [Vec<String>; 5]) -> String {

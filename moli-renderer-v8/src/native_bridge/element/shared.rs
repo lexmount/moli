@@ -34,10 +34,3 @@ pub(super) fn element_has_attribute(
 pub(super) fn element_attribute_names(runtime: &PageScriptHost, handle: DomHandle) -> Vec<String> {
     with_element(runtime, handle, Element::attribute_names).unwrap_or_default()
 }
-
-pub(super) fn style_string(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    runtime
-        .dom_host()
-        .get_attribute_ns(handle, None, "style")
-        .unwrap_or_default()
-}

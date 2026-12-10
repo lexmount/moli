@@ -20,36 +20,12 @@ enum AttributeValue {
 }
 
 /// Shares the source identity with immutable DOM and cascade snapshots.
-#[derive(Debug)]
-pub enum InlineStyleAttribute {
-    Text(Box<str>),
-    Cssom(Box<CssomStyleAttribute>),
-}
-
-impl InlineStyleAttribute {
-    pub fn new(text: String) -> Self {
-        Self::Text(text.into_boxed_str())
-    }
-
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Text(text) => text,
-            Self::Cssom(source) => source.serialized(),
-        }
-    }
-
-    fn cssom(&self) -> Option<&CssomStyleAttribute> {
-        match self {
-            Self::Cssom(source) => Some(source),
-            Self::Text(_) => None,
-        }
-    }
-}
+pub type InlineStyleAttribute = CssomStyleAttribute;
 
 impl AttributeValue {
     fn new(value: String, is_style: bool) -> Self {
         if is_style {
-            Self::Style(Arc::new(InlineStyleAttribute::new(value)))
+            Self::Style(Arc::new(CssomStyleAttribute::from_attribute_text(value)))
         } else {
             Self::Text(value.into_boxed_str())
         }
@@ -130,7 +106,7 @@ impl Attribute {
     pub fn value(&self) -> &str {
         match &self.value {
             AttributeValue::Text(value) => value,
-            AttributeValue::Style(value) => value.as_str(),
+            AttributeValue::Style(value) => value.serialized(),
         }
     }
 
@@ -144,7 +120,7 @@ impl Attribute {
 
     pub fn cssom_style(&self) -> Option<&CssomStyleAttribute> {
         match &self.value {
-            AttributeValue::Style(value) => value.cssom(),
+            AttributeValue::Style(value) => Some(value),
             AttributeValue::Text(_) => None,
         }
     }
@@ -156,23 +132,21 @@ impl Attribute {
         let AttributeValue::Style(source) = &mut self.value else {
             return false;
         };
-        if let Some(InlineStyleAttribute::Cssom(unique)) = Arc::get_mut(source) {
+        if let Some(unique) = Arc::get_mut(source) {
             return unique.edit(mutate);
         }
-        let Some(shared) = source.cssom() else {
-            return false;
-        };
         // A retained DOM snapshot still uses the original attribute.
-        let mut next = CssomStyleAttribute::new(shared.read().clone());
+        let mut next =
+            CssomStyleAttribute::new(source.read().as_deref().cloned().unwrap_or_default());
         if !next.edit(mutate) {
             return false;
         }
-        *source = Arc::new(InlineStyleAttribute::Cssom(Box::new(next)));
+        *source = Arc::new(next);
         true
     }
 
     pub(super) fn set_cssom_style(&mut self, source: Box<CssomStyleAttribute>) {
-        self.value = AttributeValue::Style(Arc::new(InlineStyleAttribute::Cssom(source)));
+        self.value = AttributeValue::Style(Arc::from(source));
     }
 
     pub(super) fn new_cssom_style(source: Box<CssomStyleAttribute>) -> Self {
@@ -180,7 +154,7 @@ impl Attribute {
             local_name: html5ever::local_name!("style"),
             namespace: Namespace::default(),
             prefix: None,
-            value: AttributeValue::Style(Arc::new(InlineStyleAttribute::Cssom(source))),
+            value: AttributeValue::Style(Arc::from(source)),
         }
     }
 
