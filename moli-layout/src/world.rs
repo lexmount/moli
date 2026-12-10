@@ -287,11 +287,9 @@ pub struct LayoutBox<N> {
     /// `list-style-position: outside` marker laid out beside, rather than in,
     /// the list item's principal inline formatting context.
     pub(crate) outside_list_marker: bool,
-    /// Current source-owned scroll offset sampled at construction time.
     /// Pass-local natural sizing retained once at box construction.
     pub(crate) replaced_context: Option<ReplacedContext>,
-    /// Owned paint inputs are sampled for one pass. Borrowed artwork is
-    /// immutable and shared across publications.
+    /// Pass-local images for non-live sources and shared fallback artwork.
     pub(crate) replaced_image: Option<Cow<'static, crate::LayoutImageResource>>,
     /// Suppresses ordinary per-box border paint for parts participating in a
     /// collapsed table. Their authored borders have already entered the table
@@ -505,20 +503,6 @@ impl<N> LayoutBox<N> {
 
     pub fn element_semantics(&self) -> Option<&LayoutElementSemantics> {
         self.element_semantics.as_ref()
-    }
-
-    pub(crate) fn has_live_replaced_image(&self) -> bool {
-        self.source.is_some()
-            && self
-                .element_semantics()
-                .and_then(|element| element.replaced)
-                .is_some_and(crate::LayoutReplacedKind::is_live_paint_image)
-    }
-
-    pub(crate) fn release_pass_local_replaced_image(&mut self) -> bool {
-        self.replaced_image
-            .take_if(|image| matches!(image, Cow::Owned(_)))
-            .is_some()
     }
 
     pub fn anonymous_reason(&self) -> Option<LayoutAnonymousReason> {
@@ -1068,8 +1052,12 @@ where
                 context.prepare_for_retention(preserve_lines);
             }
             layout_box.table_measure_cache = None;
-            if layout_box.release_pass_local_replaced_image() {
-                paint_inputs_survive &= layout_box.has_live_replaced_image();
+            if layout_box
+                .replaced_image
+                .take_if(|image| matches!(image, Cow::Owned(_)))
+                .is_some()
+            {
+                paint_inputs_survive = false;
             }
         }
         paint_inputs_survive

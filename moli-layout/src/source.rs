@@ -691,9 +691,8 @@ pub trait LayoutSource {
 
     /// Returns the current CSS-pixel scroll offset owned by an element.
     ///
-    /// The value is sampled once while building a pass-local world. It is not
-    /// a callback into live state after construction and is never retained
-    /// across layout demands.
+    /// Geometry projection samples this value when it builds scroll extents
+    /// and applies the box's effective zoom.
     fn scroll_offset(&self, _node: Self::NodeId) -> crate::LayoutPoint {
         crate::LayoutPoint::ZERO
     }
@@ -710,6 +709,7 @@ pub trait LayoutSource {
 
     /// Samples immutable replaced content already available to the source.
     ///
+    /// Paint projection samples live images, canvas pixels, and media frames.
     /// Inline SVG scenes come from the paint consumer. Implementations must
     /// not retain the supplied style or call into live DOM/style state after
     /// returning.

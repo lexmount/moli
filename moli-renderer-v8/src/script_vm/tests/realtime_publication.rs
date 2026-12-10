@@ -165,6 +165,64 @@ fn realtime_canonical_capture_resumes_layout_with_the_latest_scroll() {
     );
 }
 
+#[test]
+fn realtime_canonical_capture_paints_the_current_canvas_outside_the_measured_scope() {
+    let (mut vm, viewport) = fixture(
+        r#"<!doctype html><style>
+        html, body { margin: 0; background: white }
+        canvas { display: block }
+        #containing { position: relative; width: 200px; height: 50px }
+        #sample { position: absolute; left: 0; top: 0 }
+        #content { width: 20px; height: 30px }
+        </style>
+        <canvas id=surface width=16 height=16></canvas>
+        <section id=containing><div id=sample><div id=content></div></div></section>"#,
+    );
+    vm.eval(
+        "function paintCanvas(color) {
+            const context = surface.getContext('2d');
+            context.fillStyle = color;
+            context.fillRect(0, 0, surface.width, surface.height);
+        }
+        paintCanvas('red');",
+    )
+    .unwrap();
+    let capture = |vm: &mut StandaloneScriptVmHarness| {
+        let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+        moli_paint::raster_snapshot(&snapshot).unwrap()
+    };
+    assert_eq!(&capture(&mut vm).rgba[..4], [255, 0, 0, 255]);
+
+    for (script, expected_width, expected_pixel) in [
+        (
+            "content.style.width='140px'; sample.offsetWidth",
+            "140",
+            [255, 0, 0, 255],
+        ),
+        (
+            "content.style.width='20px'; const measured = sample.offsetWidth;
+             paintCanvas('blue'); measured",
+            "20",
+            [0, 0, 255, 255],
+        ),
+    ] {
+        let publications = vm.layout_snapshot_cache_observability_for_test().2;
+        assert_eq!(vm.eval(script).unwrap(), expected_width);
+        assert_eq!(
+            vm.layout_snapshot_cache_observability_for_test().2,
+            publications
+        );
+        assert_eq!(&capture(&mut vm).rgba[..4], expected_pixel);
+        assert_eq!(
+            vm.layout_pass_observability_for_test()
+                .3
+                .unwrap()
+                .subtree_layout_root_count,
+            1
+        );
+    }
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn realtime_failed_capture_cannot_revalidate_geometry_after_style_only_layout() {

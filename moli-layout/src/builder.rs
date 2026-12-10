@@ -815,7 +815,9 @@ where
             None,
         );
         layout_box.replaced_context = replaced_context;
-        if semantics.replaced != Some(crate::LayoutReplacedKind::Svg) {
+        if semantics.replaced.is_none_or(|kind| {
+            kind != crate::LayoutReplacedKind::Svg && !kind.is_live_paint_image()
+        }) {
             layout_box.replaced_image = self
                 .source
                 .replaced_image(source_node, &style)
