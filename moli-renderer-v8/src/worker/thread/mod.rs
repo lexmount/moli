@@ -12,7 +12,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[cfg(test)]
 use crate::broadcast_channel_runtime::new_broadcast_channel_registry;
@@ -24,7 +24,7 @@ use crate::content_security_policy::{
 };
 use crate::context_bootstrap::flush_one_pending_file_reading_task;
 use crate::exception_reporting::build_event_handler_exception_report;
-use crate::html_timer::{HtmlTimerTask, next_interval_deadline};
+use crate::html_timer::next_interval_deadline;
 #[cfg(test)]
 use crate::network::ResourceRequestClientOwner;
 use crate::network::{
@@ -71,14 +71,13 @@ use moli_storage_key::MoliStorageKey;
 use runtime_inspector::WorkerRuntimeInspector;
 
 use super::global_scope::{
-    WorkerFetchEvent, WorkerGlobalState, WorkerIsolateTimerQueues, WorkerOpfsCompletion,
-    WorkerTimerId, WorkerWebCryptoCompletion, WorkerXhrCompletion,
-    close_worker_owned_broadcast_channels, close_worker_owned_message_ports,
-    close_worker_owned_nested_workers, dispatch_nested_worker_event,
-    dispatch_worker_csp_violation_event, dispatch_worker_websocket_event,
-    drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
-    drain_service_worker_client_query_result, drain_service_worker_clients_open_window_result,
-    drain_service_worker_get_notifications_result,
+    WorkerFetchEvent, WorkerGlobalState, WorkerOpfsCompletion, WorkerTimerScheduler,
+    WorkerWebCryptoCompletion, WorkerXhrCompletion, close_worker_owned_broadcast_channels,
+    close_worker_owned_message_ports, close_worker_owned_nested_workers,
+    dispatch_nested_worker_event, dispatch_worker_csp_violation_event,
+    dispatch_worker_websocket_event, drain_service_worker_client_focus_result,
+    drain_service_worker_client_navigate_result, drain_service_worker_client_query_result,
+    drain_service_worker_clients_open_window_result, drain_service_worker_get_notifications_result,
     drain_service_worker_periodic_sync_get_tags_result,
     drain_service_worker_periodic_sync_registration_result,
     drain_service_worker_periodic_sync_unregistration_result,
@@ -585,15 +584,6 @@ mod worker_script_kind_tests {
         assert!(WorkerScriptKind::from_str("Module").is_err());
         assert!(WorkerScriptKind::from_str("shared").is_err());
     }
-}
-
-pub(super) struct ActiveTimer {
-    id: WorkerTimerId,
-    callback: super::timer_callback::WorkerTimerCallback,
-    delay_ms: u64,
-    html_timer: Option<HtmlTimerTask>,
-    extra_args: Vec<v8::Global<v8::Value>>,
-    next_fire: tokio::time::Instant,
 }
 
 fn worker_has_pending_async(state: &Rc<RefCell<WorkerGlobalState>>) -> bool {
@@ -1644,12 +1634,11 @@ async fn worker_main(
         worker_wake_tx.clone(),
     );
 
-    // Worker-owned isolate timer queues are shared between V8 callbacks and the
-    // worker event loop. Document/page runtimes must not depend on this slot.
-    let worker_timer_queues = WorkerIsolateTimerQueues::default();
+    // V8 callbacks and the Worker event loop own the same timer scheduler.
+    let worker_timers = WorkerTimerScheduler::default();
     worker_isolate
         .worker_isolate_mut()
-        .set_slot(worker_timer_queues.clone());
+        .set_slot(worker_timers.clone());
     let worker_networking_tasks = WorkerNetworkingTaskQueue::new(worker_wake_tx.clone());
     worker_isolate
         .worker_isolate_mut()
@@ -1733,7 +1722,6 @@ async fn worker_main(
         termination_requested: Arc::clone(&termination_requested),
         closed: false,
         in_error_reporting_mode: false,
-        next_timer_id: 0,
         file_reading_tasks: std::collections::VecDeque::new(),
         networking_tasks: worker_networking_tasks.clone(),
         font_tasks: std::collections::VecDeque::new(),
@@ -1963,8 +1951,6 @@ async fn worker_main(
 
     // ── Event loop ─────────────────────────────────────────────────────────
     // Process incoming messages and timers until closed or terminated.
-    let mut active_timers: Vec<ActiveTimer> = Vec::new();
-
     loop {
         if termination_requested.load(Ordering::Acquire) {
             trace!(url = %script_url, "worker termination won before the next task");
@@ -1984,30 +1970,11 @@ async fn worker_main(
             break;
         }
 
-        // Collect newly registered timers from JS.
-        {
-            for timer in worker_timer_queues.drain_pending() {
-                active_timers.push(ActiveTimer {
-                    id: timer.id,
-                    callback: timer.callback,
-                    delay_ms: timer.delay_ms,
-                    html_timer: timer.html_timer,
-                    extra_args: timer.extra_args,
-                    next_fire: tokio::time::Instant::now() + Duration::from_millis(timer.delay_ms),
-                });
-            }
-        }
-
-        // Remove cancelled timers.
-        {
-            let cancelled_timers = worker_timer_queues.drain_cancelled();
-            if !cancelled_timers.is_empty() {
-                active_timers.retain(|timer| !cancelled_timers.contains(&timer.id));
-            }
-        }
-
         // Find the nearest timer deadline.
-        let nearest_timer = active_timers.iter().map(|t| t.next_fire).min();
+        let nearest_timer = worker_timers
+            .borrow()
+            .next_deadline()
+            .map(tokio::time::Instant::from_std);
         let has_pending_module_runtime_activity = worker_has_pending_module_runtime_activity(
             worker_isolate.worker_isolate_mut(),
             &context,
@@ -3107,60 +3074,42 @@ async fn worker_main(
             }
         }
 
-        // Fire any timers that are ready.
-        let now = tokio::time::Instant::now();
-        let mut fired_ids: Vec<usize> = Vec::new();
-        for (i, timer) in active_timers.iter().enumerate() {
-            if now >= timer.next_fire {
-                fired_ids.push(i);
-            }
-        }
-        fired_ids.sort_by_key(|&idx| {
-            let timer = &active_timers[idx];
-            (timer.next_fire, timer.id.sequence())
-        });
-
-        // Fire ready callbacks by deadline. A callback or its microtasks
-        // can cancel another timer before it runs.
-        let mut to_remove = Vec::new();
-        for idx in fired_ids {
-            if !state.borrow().callback_task_delivery_allowed() {
+        // Admit one batch of due timers. A callback or its microtasks can
+        // cancel another timer before it runs or queue work for the next turn.
+        worker_timers
+            .borrow_mut()
+            .promote_due(tokio::time::Instant::now().into_std());
+        while state.borrow().callback_task_delivery_allowed() {
+            let Some(mut timer) = worker_timers.borrow_mut().take_next_ready() else {
                 break;
-            }
-            let timer = &mut active_timers[idx];
-            if worker_timer_queues.is_cancelled(timer.id) {
-                continue;
-            }
+            };
             let next_interval = timer
+                .payload
                 .html_timer
                 .and_then(|task| task.repeat(timer.delay_ms))
                 .map(|(task, delay_ms)| {
                     let deadline = next_interval_deadline(
-                        timer.next_fire.into_std(),
+                        timer.deadline(),
                         tokio::time::Instant::now().into_std(),
                         timer.delay_ms,
                         delay_ms,
                     );
-                    (task, delay_ms, tokio::time::Instant::from_std(deadline))
+                    (task, delay_ms, deadline)
                 });
             fire_timer_callback(
                 worker_isolate.worker_isolate_mut(),
-                timer,
+                &timer.payload,
                 &parent_tx,
                 &script_url,
             );
 
+            let mut timers = worker_timers.borrow_mut();
             if let Some((task, delay_ms, deadline)) = next_interval {
-                timer.html_timer = Some(task);
-                timer.delay_ms = delay_ms;
-                timer.next_fire = deadline;
+                timer.payload.html_timer = Some(task);
+                timers.reschedule_running_at(timer.id, timer.payload, delay_ms, deadline);
             } else {
-                to_remove.push(idx);
+                timers.finish_running(timer.id);
             }
-        }
-        to_remove.sort_unstable();
-        for idx in to_remove.into_iter().rev() {
-            active_timers.remove(idx);
         }
 
         forward_pending_worker_runtime_protocol_messages(
@@ -3222,7 +3171,10 @@ async fn worker_main(
     worker_isolate
         .worker_isolate_mut()
         .remove_slot::<WorkerNetworkingTaskQueue>();
-    drop(active_timers);
+    worker_isolate
+        .worker_isolate_mut()
+        .remove_slot::<WorkerTimerScheduler>();
+    drop(worker_timers);
     drop(context);
     drop(state);
     drop(service_worker_worker_client);

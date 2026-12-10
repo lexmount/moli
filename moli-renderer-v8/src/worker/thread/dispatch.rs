@@ -58,7 +58,7 @@ use super::super::global_scope::{
     PendingServiceWorkerMessageEvent, PendingServiceWorkerNavigationPreload,
     PendingServiceWorkerNotificationEvent, PendingServiceWorkerPeriodicSyncEvent,
     PendingServiceWorkerPushEvent, PendingServiceWorkerSyncEvent, WORKER_EXCEPTION_COLUMN_SLOT,
-    WORKER_EXCEPTION_LINE_SLOT, WORKER_EXCEPTION_SOURCE_SLOT, get_worker_state,
+    WORKER_EXCEPTION_LINE_SLOT, WORKER_EXCEPTION_SOURCE_SLOT, WorkerTimerTask, get_worker_state,
     register_shared_worker_connection_port, worker_exception_report_target,
 };
 use super::super::handle::{
@@ -66,7 +66,7 @@ use super::super::handle::{
     WorkerParentErrorEventKind, WorkerToParentMessage,
 };
 use super::super::timer_callback::WorkerTimerCallbackOutcome;
-use super::{ActiveTimer, WorkerGlobalKind};
+use super::WorkerGlobalKind;
 
 const SERVICE_WORKER_LIFECYCLE_EVENT_ID_SLOT: &str = "__lmServiceWorkerLifecycleEventId";
 const SERVICE_WORKER_FETCH_EVENT_ID_SLOT: &str = "__lmServiceWorkerFetchEventId";
@@ -3677,7 +3677,7 @@ pub(super) fn dispatch_broadcast_channel_event(
 /// Fire a timer callback.
 pub(super) fn fire_timer_callback(
     isolate: &mut v8::OwnedIsolate,
-    timer: &ActiveTimer,
+    timer: &WorkerTimerTask,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
     script_url: &str,
 ) {

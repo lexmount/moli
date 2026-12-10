@@ -65,8 +65,6 @@ pub(crate) struct WorkerGlobalState {
     pub(in crate::worker) closed: bool,
     /// HTML's per-global guard against recursively reporting an error event.
     pub(in crate::worker) in_error_reporting_mode: bool,
-    /// Timer id counter.
-    pub(in crate::worker) next_timer_id: u32,
     /// Blob deliveries and FileReader phases share the native file-reading FIFO.
     pub(in crate::worker) file_reading_tasks:
         std::collections::VecDeque<crate::context_bootstrap::FileReadingTask>,

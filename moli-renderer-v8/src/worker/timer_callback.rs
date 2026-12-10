@@ -1,6 +1,6 @@
 //! Callback ownership for timers inside one worker run.
 //!
-//! A worker timer queue, its active timers, V8 context, and isolate all retire
+//! A worker timer scheduler, V8 context, and isolate all retire
 //! together when that worker run stops. The queue therefore is already the
 //! exact run residence. The shared executor validates its Context binding
 //! and the existing termination flag immediately before invoking author code.
@@ -49,6 +49,10 @@ impl WorkerTimerCallback {
         Self {
             storage: WorkerTimerCallbackStorage::SchedulerTask(Box::new(task)),
         }
+    }
+
+    pub(super) fn is_scheduler_task(&self) -> bool {
+        matches!(self.storage, WorkerTimerCallbackStorage::SchedulerTask(_))
     }
 
     pub(super) fn browser_function(

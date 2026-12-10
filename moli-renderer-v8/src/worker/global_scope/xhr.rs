@@ -2,6 +2,7 @@ use super::*;
 use crate::network_host::ResolveContextUrlError;
 use crate::network_host::controlled_resource::{ControlledXhrContext, start_buffered_xhr};
 use crossbeam_channel::{after, never, select};
+use moli_time::TimerId;
 use moli_webapi_declare::WebApiObject;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,9 +52,8 @@ struct WorkerXhrTimeoutDataDeclaration<'scope> {
     xhr_id: f64,
 }
 
-pub(in crate::worker) fn schedule_worker_xhr_timeout<'s>(
+fn schedule_worker_xhr_timeout<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    state: &Rc<RefCell<WorkerGlobalState>>,
     xhr: v8::Local<'s, v8::Object>,
     xhr_id: u32,
 ) {
@@ -65,11 +65,8 @@ pub(in crate::worker) fn schedule_worker_xhr_timeout<'s>(
     }
 
     cancel_worker_xhr_timeout(scope, xhr);
-
-    let timer_id = {
-        let mut state = state.borrow_mut();
-        state.next_timer_id += 1;
-        state.next_timer_id
+    let Some(timers) = worker_timer_scheduler(scope) else {
+        return;
     };
     let data = WorkerXhrTimeoutDataDeclaration {
         xhr,
@@ -84,35 +81,25 @@ pub(in crate::worker) fn schedule_worker_xhr_timeout<'s>(
     let Some(callback) = callback else {
         return;
     };
-    let timer = TimerInfo {
-        id: WorkerTimerId::Timer(timer_id),
-        callback: super::super::timer_callback::WorkerTimerCallback::browser_function(
-            scope, callback,
-        ),
-        delay_ms,
-        html_timer: None,
-        extra_args: Vec::new(),
-    };
-    if let Some(timers) = worker_isolate_timer_queues(scope) {
-        timers.push_pending(timer);
-        set_xhr_state_number(scope, xhr, XHR_TIMEOUT_TIMER_SLOT, timer_id as f64);
-    }
+    let callback =
+        super::super::timer_callback::WorkerTimerCallback::browser_function(scope, callback);
+    let id = schedule_worker_timer(&timers, WorkerTimerTask::once(callback), delay_ms);
+    set_xhr_state_number(scope, xhr, XHR_TIMEOUT_TIMER_SLOT, f64::from(id.get()));
 }
 
 pub(in crate::worker) fn cancel_worker_xhr_timeout(
     scope: &mut v8::PinScope<'_, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) {
-    let timer_id = xhr_state_number_property(scope, xhr, XHR_TIMEOUT_TIMER_SLOT)
+    let Some(id) = xhr_state_number_property(scope, xhr, XHR_TIMEOUT_TIMER_SLOT)
         .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| value as u32)
-        .unwrap_or(0);
-    if timer_id == 0 {
+        .and_then(|value| TimerId::new(value as u32))
+    else {
         return;
-    }
+    };
     set_xhr_state_number(scope, xhr, XHR_TIMEOUT_TIMER_SLOT, 0.0);
-    if let Some(timers) = worker_isolate_timer_queues(scope) {
-        timers.cancel_active(timer_id);
+    if let Some(timers) = worker_timer_scheduler(scope) {
+        timers.borrow_mut().cancel(id);
     }
 }
 
@@ -120,9 +107,9 @@ pub(crate) fn try_worker_xhr_reschedule_timeout_after_timeout_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let Some(state) = get_worker_state(scope) else {
+    if get_worker_state(scope).is_none() {
         return false;
-    };
+    }
     let active_xhr_id =
         xhr_state_number_property(scope, xhr, XHR_ACTIVE_INTERNAL_ID_SLOT).unwrap_or(0.0) as u32;
     let send_flag = xhr_state_bool_property(scope, xhr, XHR_SEND_FLAG_SLOT).unwrap_or(false);
@@ -131,7 +118,7 @@ pub(crate) fn try_worker_xhr_reschedule_timeout_after_timeout_change<'s>(
         if worker_xhr_timeout_start_ms(scope, xhr).is_none() {
             mark_worker_xhr_timeout_start(scope, xhr);
         }
-        schedule_worker_xhr_timeout(scope, &state, xhr, active_xhr_id);
+        schedule_worker_xhr_timeout(scope, xhr, active_xhr_id);
     }
     true
 }
@@ -411,7 +398,7 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
         xhr_id
     };
     set_xhr_state_number(scope, xhr, XHR_ACTIVE_INTERNAL_ID_SLOT, xhr_id as f64);
-    schedule_worker_xhr_timeout(scope, &state, xhr, xhr_id);
+    schedule_worker_xhr_timeout(scope, xhr, xhr_id);
 
     if let Some(result) = local_response {
         // Local responses and network errors still complete asynchronously, so
