@@ -167,9 +167,21 @@ struct PageScreencastSchedule {
 struct ScreencastPresentation {
     latest: watch::Receiver<Option<Instant>>,
     next_eligible: Option<TokioInstant>,
+    last_frame_slot: Option<Instant>,
+    in_flight: Option<PendingScreencastPresentation>,
+}
+
+#[derive(Debug)]
+struct PendingScreencastPresentation {
+    slot: Option<Instant>,
+    next_eligible: TokioInstant,
 }
 
 impl ScreencastPresentation {
+    fn accepts_slot(&self, slot: Instant) -> bool {
+        self.last_frame_slot.is_none_or(|last| slot > last)
+    }
+
     fn capture_slot(&self, presented: Instant) -> TokioInstant {
         let presented = TokioInstant::from_std(presented);
         self.next_eligible
@@ -184,31 +196,31 @@ impl PageScreencastSchedule {
                 return None;
             }
             let rendered = (*presentation.latest.borrow())?;
-            Some(presentation.capture_slot(rendered))
+            presentation
+                .accepts_slot(rendered)
+                .then(|| presentation.capture_slot(rendered))
         });
         presented.map_or(self.next_due_at, |deadline| deadline.min(self.next_due_at))
     }
 
-    fn observe_presentation(&mut self) -> Option<TokioInstant> {
+    fn observe_presentation(&mut self) -> Option<Instant> {
         let presentation = self.presentation.as_mut()?;
         if !presentation.latest.has_changed().unwrap_or(false) {
             return None;
         }
         let rendered = (*presentation.latest.borrow_and_update())?;
-        Some(presentation.capture_slot(rendered))
+        presentation.accepts_slot(rendered).then_some(rendered)
     }
 
-    fn note_started(&mut self, now: TokioInstant, presentation_slot: Option<TokioInstant>) {
+    fn note_started(&mut self, now: TokioInstant, presentation_slot: Option<Instant>) {
         let interval = if let Some(presentation) = &mut self.presentation {
-            // Pace render-driven captures against the eligible presentation slot.
-            // Before the first tick, a timer-started capture still sets a limit.
-            let next = presentation_slot.unwrap_or(now) + self.interval;
-            if presentation
-                .next_eligible
-                .is_none_or(|previous| next > previous)
-            {
-                presentation.next_eligible = Some(next);
-            }
+            // Wheel commits and rendering can announce the same slot. Only
+            // a changed frame consumes it and advances the cadence limit.
+            let eligible = presentation_slot.map_or(now, |slot| presentation.capture_slot(slot));
+            presentation.in_flight = Some(PendingScreencastPresentation {
+                slot: presentation_slot,
+                next_eligible: eligible + self.interval,
+            });
             let fallback = self.interval.max(PAGE_SCREENCAST_IDLE_POLL_INTERVAL);
             if presentation_slot.is_some() {
                 self.next_due_at = now + fallback;
@@ -225,6 +237,17 @@ impl PageScreencastSchedule {
         } else {
             now + interval
         };
+    }
+
+    fn note_capture_result(&mut self, frame_ready: bool) {
+        if let Some(presentation) = &mut self.presentation {
+            let pending = presentation.in_flight.take();
+            if frame_ready && let Some(pending) = pending {
+                presentation.last_frame_slot = presentation.last_frame_slot.max(pending.slot);
+                presentation.next_eligible =
+                    presentation.next_eligible.max(Some(pending.next_eligible));
+            }
+        }
     }
 
     fn retry_at(&mut self, deadline: TokioInstant) {
@@ -534,6 +557,8 @@ impl CdpScheduler {
             .map(|latest| ScreencastPresentation {
                 latest,
                 next_eligible: None,
+                last_frame_slot: None,
+                in_flight: None,
             });
         self.page_screencasts.insert(
             session_id,
@@ -687,9 +712,14 @@ impl CdpScheduler {
             .state
             .with_state(|state| state.complete_page_screencast_frame_capture(completed))
             .expect("live protocol actor state");
-        if !self.page_screencast_schedule_matches(&session_id, generation) {
+        let schedule = self.page_screencasts.get_mut(&session_id)?;
+        if schedule.registration.generation() != generation {
             return None;
         }
+        schedule.note_capture_result(matches!(
+            &completion,
+            PageScreencastCaptureCompletion::Frame { .. }
+        ));
         match completion {
             PageScreencastCaptureCompletion::Frame {
                 event,

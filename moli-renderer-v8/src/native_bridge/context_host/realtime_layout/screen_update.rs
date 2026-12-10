@@ -945,7 +945,7 @@ impl PageScriptHost {
                 })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "devtools"))]
     pub(crate) fn realtime_screen_layout_is_current(&self) -> bool {
         if !self.realtime_main_layout_is_current() {
             return false;
