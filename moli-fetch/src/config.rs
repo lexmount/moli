@@ -444,8 +444,14 @@ impl FetchConfig {
             .and_then(|store| store.root().to_str())
     }
 
-    pub(crate) fn http_cache_store(&self) -> Option<&HttpCacheStore> {
+    pub fn http_cache_store(&self) -> Option<&HttpCacheStore> {
         self.http_cache.as_ref()
+    }
+
+    /// Reuse a cache already resolved for this storage partition.
+    pub fn bind_http_cache_store(&mut self, store: HttpCacheStore) {
+        self.http_cache_max_bytes = store.max_bytes();
+        self.http_cache = Some(store);
     }
 
     pub fn http_cache_max_bytes(&self) -> Option<u64> {

@@ -511,7 +511,7 @@ async fn clear_browser_cache_uses_browser_context_http_cache_owner() {
         fetch_config,
     ));
     let mut browser_context = BrowserContext::new("BID-1".into());
-    browser_context.http_cache_root = Some(cache_dir.clone());
+    browser_context.http_cache = Some(moli_fetch::HttpCacheStore::new(cache_dir.clone()));
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser_context));
 
     ctx.process_async(json!({"id": 45, "method": "Network.clearBrowserCache"}))
@@ -548,13 +548,13 @@ async fn clear_browser_cache_targets_command_session_browser_context() {
 
     let mut active = BrowserContext::new_with_page_for_test("BID-cache-active", "TID-cache-active");
     active.attach_active_session("SID-cache-active");
-    active.http_cache_root = Some(active_cache_dir.clone());
+    active.http_cache = Some(moli_fetch::HttpCacheStore::new(active_cache_dir.clone()));
     active.record_captured_response_body("REQ-active".to_owned(), "active".to_owned(), [None]);
 
     let mut inactive =
         BrowserContext::new_with_page_for_test("BID-cache-inactive", "TID-cache-inactive");
     inactive.attach_active_session("SID-cache-inactive");
-    inactive.http_cache_root = Some(inactive_cache_dir.clone());
+    inactive.http_cache = Some(moli_fetch::HttpCacheStore::new(inactive_cache_dir.clone()));
     inactive.record_captured_response_body(
         "REQ-inactive".to_owned(),
         "inactive".to_owned(),
@@ -611,10 +611,16 @@ fn new_ephemeral_browser_context_inherits_effective_http_cache_owner() {
         .expect("temporary context");
 
     assert_eq!(
-        browser_context.http_cache_root.as_deref(),
+        browser_context
+            .http_cache
+            .as_ref()
+            .map(moli_fetch::HttpCacheStore::root),
         Some(cache_dir.as_path())
     );
-    assert_eq!(browser_context.http_cache_max_bytes, Some(77));
+    assert_eq!(
+        browser_context.http_cache.as_ref().unwrap().max_bytes(),
+        Some(77)
+    );
 }
 
 #[test]
@@ -635,10 +641,16 @@ fn new_browser_context_inherits_effective_http_cache_owner() {
     let browser_context = conn.new_browser_context("BID-default".to_owned());
 
     assert_eq!(
-        browser_context.http_cache_root.as_deref(),
+        browser_context
+            .http_cache
+            .as_ref()
+            .map(moli_fetch::HttpCacheStore::root),
         Some(cache_dir.as_path())
     );
-    assert_eq!(browser_context.http_cache_max_bytes, Some(77));
+    assert_eq!(
+        browser_context.http_cache.as_ref().unwrap().max_bytes(),
+        Some(77)
+    );
 }
 
 #[test]
@@ -653,9 +665,9 @@ fn temporary_http_cache_is_scoped_to_its_browser_context() {
     let second = conn
         .new_ephemeral_browser_context("second-cache".to_owned())
         .unwrap();
-    let default_root = default_context.http_cache_root.as_deref().unwrap();
-    let first_root = first.http_cache_root.clone().unwrap();
-    let second_root = second.http_cache_root.as_deref().unwrap();
+    let default_root = default_context.http_cache.as_ref().unwrap().root();
+    let first_root = first.http_cache.as_ref().unwrap().root().to_path_buf();
+    let second_root = second.http_cache.as_ref().unwrap().root();
     assert_ne!(default_root, first_root);
     assert_ne!(first_root, second_root);
     assert_ne!(default_root, second_root);

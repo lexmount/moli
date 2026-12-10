@@ -4,7 +4,6 @@ pub(crate) use state::DrainedFetchRequests;
 use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
-    path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
@@ -886,15 +885,13 @@ impl CdpInitialStoragePartition {
     fn new_default_browser_context(
         &self,
         id: String,
-        http_cache_root: Option<PathBuf>,
-        http_cache_max_bytes: Option<u64>,
+        fetch: &FetchConfig,
         debugger_enabled: bool,
     ) -> BrowserContext {
-        BrowserContext::new_with_storage_partition_handles_and_http_cache(
+        BrowserContext::new_with_storage_partition(
             id,
             self.handles.clone(),
-            http_cache_root,
-            http_cache_max_bytes,
+            fetch.http_cache_store().cloned(),
             debugger_enabled,
         )
     }
@@ -3165,8 +3162,7 @@ impl CdpConnection {
         let fetch = self.standalone_navigation_engine.fetch_config();
         let mut browser_context = self.initial_storage_partition.new_default_browser_context(
             id,
-            fetch.http_cache_dir().map(PathBuf::from),
-            fetch.http_cache_max_bytes(),
+            fetch,
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),
@@ -3206,11 +3202,9 @@ impl CdpConnection {
         id: String,
     ) -> Result<BrowserContext, String> {
         let fetch = self.standalone_navigation_engine.fetch_config();
-        let mut browser_context = BrowserContext::new_ephemeral_with_http_cache(
+        let mut browser_context = BrowserContext::new_ephemeral(
             id,
-            fetch.http_cache_dir().map(PathBuf::from),
-            fetch.temporary_http_cache(),
-            fetch.http_cache_max_bytes(),
+            fetch.clone(),
             self.standalone_navigation_engine
                 .runtime_config()
                 .debugger_enabled(),

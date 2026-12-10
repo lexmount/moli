@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use moli_cookie_jar::{
     BrowserCookieStore, CookieSource, NetworkCookieRequestContext, SharedBrowserCookieStore,
@@ -84,8 +81,7 @@ pub struct BrowserContext {
     // Mutable protocol registrations scoped to this BrowserContext.
     pub(crate) context_preload_scripts: Vec<(DevToolsPreloadScriptId, DocumentStartScript)>,
     pub(crate) storage_quota_overrides: HashMap<String, f64>,
-    pub(crate) http_cache_root: Option<PathBuf>,
-    pub(crate) http_cache_max_bytes: Option<u64>,
+    pub(crate) http_cache: Option<moli_fetch::HttpCacheStore>,
     pub(crate) page_navigation_runtime_config: Option<NavigationRuntimeConfig>,
     renderer_output_transport_sender: Option<moli_core::RendererOutputTransportSender>,
     // Release pages and NavigationEngines before joining the network owner,
@@ -394,95 +390,52 @@ impl BrowserContext {
         id: String,
         initial_cookies: impl IntoIterator<Item = StoredCookie>,
     ) -> Self {
-        Self::new_with_storage_partition_and_http_cache(
+        Self::new_with_storage_partition(
             id,
             BrowserContextStoragePartitionHandles::with_initial_cookies(initial_cookies),
-            None,
             None,
             false,
         )
     }
 
-    pub(crate) fn new_ephemeral_with_storage_partition_handles(
+    pub(crate) fn new_ephemeral(
         id: String,
-        partition: BrowserContextStoragePartitionHandles,
-        http_cache_root: Option<PathBuf>,
-        http_cache_max_bytes: Option<u64>,
-        debugger_enabled: bool,
-    ) -> Self {
-        let storage_partition = BrowserContextStoragePartitionIdentity::ephemeral(id.as_str());
-        Self::new_with_storage_partition_and_storage_partition_identity(
-            id,
-            partition,
-            http_cache_root,
-            http_cache_max_bytes,
-            storage_partition,
-            debugger_enabled,
-        )
-    }
-
-    pub(crate) fn new_ephemeral_with_http_cache(
-        id: String,
-        configured_root: Option<PathBuf>,
-        temporary_cache: bool,
-        http_cache_max_bytes: Option<u64>,
+        mut fetch: moli_fetch::FetchConfig,
         debugger_enabled: bool,
     ) -> Result<Self, String> {
         let partition = BrowserContextStoragePartitionHandles::temporary()
             .map_err(|error| format!("{error:#}"))?;
-        let http_cache_root = if temporary_cache {
-            Some(partition.owner.http_cache_directory().to_path_buf())
-        } else {
-            configured_root
-        };
-        Ok(Self::new_ephemeral_with_storage_partition_handles(
+        partition.configure_http_cache(&mut fetch);
+        let identity = BrowserContextStoragePartitionIdentity::ephemeral(&id);
+        Ok(Self::new_with_storage_partition_identity(
             id,
             partition,
-            http_cache_root,
-            http_cache_max_bytes,
+            identity,
+            fetch.http_cache_store().cloned(),
             debugger_enabled,
         ))
     }
 
-    pub(crate) fn new_with_storage_partition_and_http_cache(
+    pub(crate) fn new_with_storage_partition(
         id: String,
         partition: BrowserContextStoragePartitionHandles,
-        http_cache_root: Option<PathBuf>,
-        http_cache_max_bytes: Option<u64>,
+        http_cache: Option<moli_fetch::HttpCacheStore>,
         debugger_enabled: bool,
     ) -> Self {
-        Self::new_with_storage_partition_and_storage_partition_identity(
+        Self::new_with_storage_partition_identity(
             id,
             partition,
-            http_cache_root,
-            http_cache_max_bytes,
             BrowserContextStoragePartitionIdentity::profile_backed_default(),
+            http_cache,
             debugger_enabled,
         )
     }
 
-    pub(crate) fn new_with_storage_partition_handles_and_http_cache(
+    fn new_with_storage_partition_identity(
         id: String,
         partition: BrowserContextStoragePartitionHandles,
-        http_cache_root: Option<PathBuf>,
-        http_cache_max_bytes: Option<u64>,
-        debugger_enabled: bool,
-    ) -> Self {
-        Self::new_with_storage_partition_and_http_cache(
-            id,
-            partition,
-            http_cache_root,
-            http_cache_max_bytes,
-            debugger_enabled,
-        )
-    }
-
-    fn new_with_storage_partition_and_storage_partition_identity(
-        id: String,
-        partition: BrowserContextStoragePartitionHandles,
-        http_cache_root: Option<PathBuf>,
-        http_cache_max_bytes: Option<u64>,
         identity: BrowserContextStoragePartitionIdentity,
+        http_cache: Option<moli_fetch::HttpCacheStore>,
         debugger_enabled: bool,
     ) -> Self {
         let storage_partition = BrowserContextStoragePartition::new(identity, partition);
@@ -523,8 +476,7 @@ impl BrowserContext {
             startup_document_start_scripts: Vec::new(),
             context_preload_scripts: Vec::new(),
             storage_quota_overrides: HashMap::new(),
-            http_cache_root,
-            http_cache_max_bytes,
+            http_cache,
             page_navigation_runtime_config: None,
             renderer_output_transport_sender: None,
             renderer_runtime_owner: Some(RendererBrowserContextRuntime::new_with_debugger_enabled(
@@ -563,12 +515,12 @@ impl BrowserContext {
         mut config: NavigationRuntimeConfig,
         renderer_output_transport_sender: Option<moli_core::RendererOutputTransportSender>,
     ) {
-        if config.fetch_config().temporary_http_cache()
-            && let Some(root) = self.http_cache_root.clone()
-        {
+        if let Some(cache) = &self.http_cache {
             config
                 .fetch_config_mut()
-                .set_temporary_http_cache_root(root);
+                .bind_http_cache_store(cache.clone());
+        } else {
+            self.http_cache = config.fetch_config().http_cache_store().cloned();
         }
         self.page_navigation_runtime_config = Some(config.clone());
         self.renderer_output_transport_sender = renderer_output_transport_sender;
@@ -1442,18 +1394,20 @@ impl BrowserContext {
     }
 
     pub(crate) fn clear_http_cache(&self) -> Result<(), String> {
-        let Some(cache_root) = self.http_cache_root.as_ref() else {
+        let Some(cache) = &self.http_cache else {
             return Ok(());
         };
-        moli_fetch::clear_http_cache_root(cache_root, self.http_cache_max_bytes)
+        cache
+            .clear()
             .map_err(|error| format!("FailedToClearHttpCache: {error}"))
     }
 
     pub(crate) fn clear_http_cache_for_origin(&self, origin: &url::Url) -> Result<usize, String> {
-        let Some(cache_root) = self.http_cache_root.as_ref() else {
+        let Some(cache) = &self.http_cache else {
             return Ok(0);
         };
-        moli_fetch::clear_http_cache_root_for_origin(cache_root, self.http_cache_max_bytes, origin)
+        cache
+            .remove_entries_for_origin(origin)
             .map_err(|error| format!("FailedToClearHttpCache: {error}"))
     }
 
