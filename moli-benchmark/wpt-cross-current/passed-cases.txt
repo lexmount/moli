@@ -3957,6 +3957,8 @@ css/css-values/hypot-pow-sqrt-computed.html
 css/css-values/hypot-pow-sqrt-invalid.html
 css/css-values/hypot-pow-sqrt-serialize.html
 css/css-values/if-range-with-attr-crash.html
+css/css-values/inherit-function-invalidation.html
+css/css-values/inherit-function-parsing.html
 css/css-values/integer_interpolation_round_half_001.html
 css/css-values/integer_interpolation_round_half_002.html
 css/css-values/integer_interpolation_round_half_towards_positive_infinity_order.html

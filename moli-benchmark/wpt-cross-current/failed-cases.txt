@@ -1746,8 +1746,6 @@ css/css-values/if-media-invalidation.html
 css/css-values/if-style-invalidation.html
 css/css-values/if-supports-quirks.html
 css/css-values/inherit-function-basic.html
-css/css-values/inherit-function-invalidation.html
-css/css-values/inherit-function-parsing.html
 css/css-values/lh-rlh-on-root-001.html
 css/css-values/lh-unit-003.html
 css/css-values/line-break-ch-unit.html
