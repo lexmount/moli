@@ -16,6 +16,7 @@ use moli_layout::{
     LayoutSourceChange, LayoutSourceUpdate, LayoutViewport,
 };
 
+use super::PageScriptHost;
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::LatestLayoutTreeCache;
 use super::realtime_animation_frames::RealtimeAnimationFrames;
@@ -24,11 +25,10 @@ use super::realtime_events::RealtimeRenderingEvents;
 use super::realtime_rendering::RealtimeFrameState;
 #[cfg(feature = "devtools")]
 use super::screencast_paint::{RendererScreencastPaintSession, ScreenPaintConsumers};
-use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::DomHandle,
     layout_renderer::{
-        DocumentLayoutRevisions, LayoutPassFeedback, ScreenLayoutEnvironment, ScreenLayoutFeedback,
+        DocumentLayoutInputs, LayoutPassFeedback, ScreenLayoutEnvironment, ScreenLayoutFeedback,
     },
     style_engine::StyleInvalidationScope,
 };
@@ -180,15 +180,6 @@ impl RealtimeLayoutState {
         self.non_dom_revision.set(Some(0));
         self.frame.borrow_mut().retire_document();
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct DocumentLayoutInputs {
-    document: DomHandle,
-    frame: Option<DomHandle>,
-    root: Option<DomHandle>,
-    target: Option<WindowDocumentTaskTarget>,
-    revisions: DocumentLayoutRevisions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -361,13 +352,12 @@ impl PageScriptHost {
             state
                 .screen_paint_consumers
                 .attach(session, &self.document_layout_state);
-        } else if self
+        } else if !self
             .document_layout_state
             .borrow()
             .latest_layout
             .main
-            .current
-            .is_none()
+            .has_pending_measurement()
         {
             let (full_paint, has_frames) = {
                 let layout = self.document_layout_state.borrow();
@@ -554,12 +544,7 @@ impl PageScriptHost {
     ) {
         let mut layout = self.document_layout_state.borrow_mut();
         let is_main = document == self.document_handle();
-        let retires_main = is_main
-            && layout
-                .latest_layout
-                .main()
-                .is_some_and(|member| member.owner == Some(owner));
-        layout.latest_layout.retire_owner(document, owner);
+        let retires_main = layout.latest_layout.retire_owner(document, owner);
         if let Some(slot) = layout.document_layout_mut(document, self.document_handle()) {
             slot.svg_viewports = None;
         }
@@ -628,7 +613,7 @@ impl PageScriptHost {
         #[cfg(feature = "devtools")]
         if self.realtime_layout_state.is_some() {
             let mut layout = self.document_layout_state.borrow_mut();
-            layout.discard_screen_paint();
+            layout.invalidate_screen_paint_inputs();
             layout.mark_visual_state_dirty();
         }
     }

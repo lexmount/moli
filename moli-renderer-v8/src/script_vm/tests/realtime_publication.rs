@@ -110,6 +110,63 @@ fn realtime_paint_consumes_the_numeric_result_after_offset_reads() {
 
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_paint_refreshes_selection_changed_after_a_scoped_size_read() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for screencast in [false, true] {
+                let (mut vm, viewport) = fixture(
+                    r#"<!doctype html><style>
+                    html, body { margin: 0; background: white }
+                    #containing { position:relative; width:850px; border:2px solid }
+                    #sample { position:absolute; left:12.25%; font:32px serif; padding:2px }
+                    </style>
+                    <section id=containing><div style="height:25px"><div id=sample><span>Text with a varying width</span></div></div></section>"#,
+                );
+                vm.publish_layout_for_test().unwrap();
+                let session = screencast.then(crate::runtime::RendererScreencastPaintSession::default);
+                let capture = |vm: &mut StandaloneScriptVmHarness| {
+                    let snapshot = vm
+                        .paint_current_screen_layout(
+                            session.as_ref(),
+                            viewport,
+                            moli_layout::PaintCaptureRequest::viewport(),
+                            LayoutFlushReason::Screenshot,
+                        )
+                        .unwrap()
+                        .unwrap_or_else(|| vm.screenshot_layout_snapshot(viewport).unwrap().unwrap());
+                    moli_paint::raster_snapshot(&snapshot).unwrap()
+                };
+                let shows_selection = |rgba: &[u8]| {
+                    rgba.as_chunks::<4>().0.contains(&[180, 213, 255, 255])
+                };
+                assert!(!shows_selection(&capture(&mut vm).rgba));
+                let host = vm.context_host_weak_for_test().upgrade().unwrap();
+                let solves = host.borrow().realtime_main_numeric_solves_for_test();
+                let publications = vm.layout_snapshot_cache_observability_for_test().2;
+                let previous_width = vm.eval("sample.offsetWidth").unwrap();
+                let width = vm.eval("sample.style.fontSize='18px';sample.offsetWidth").unwrap();
+                assert_ne!(width, previous_width);
+                assert_eq!(
+                    host.borrow().realtime_main_numeric_solves_for_test(),
+                    solves + 1
+                );
+                assert_eq!(vm.layout_snapshot_cache_observability_for_test().2, publications);
+                assert_eq!(
+                    vm.eval("getSelection().selectAllChildren(sample);getSelection().toString()")
+                        .unwrap(),
+                    "Text with a varying width"
+                );
+                assert!(
+                    shows_selection(&capture(&mut vm).rgba),
+                    "the new selection should be painted (screencast={screencast})"
+                );
+            }
+        })
+        .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_publication_hover_refreshes_screen_after_temporary_viewport() {
     tokio::task::LocalSet::new()
         .run_until(async {

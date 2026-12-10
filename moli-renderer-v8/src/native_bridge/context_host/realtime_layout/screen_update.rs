@@ -6,7 +6,7 @@ use std::{
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutFrameCoverage,
     LayoutPassMetrics, LayoutPassRequest, LayoutPassResult, LayoutTreeRetentionMetrics,
-    LayoutViewport, ScrollProjectionRefresh,
+    LayoutViewport, RetainedLayoutWorld, ScrollProjectionRefresh,
 };
 use smallvec::SmallVec;
 use style::servo::restyle_damage::ServoRestyleDamage;
@@ -14,17 +14,14 @@ use style::servo::restyle_damage::ServoRestyleDamage;
 use super::super::{
     OwnerDispatchScope, layout::ActiveLayoutPass, layout_snapshot::LatestLayoutTreeCache,
 };
-use super::{DocumentLayoutInputs, PageScriptHost, RealtimeLayoutState, ScreenLayoutContext};
+use super::{PageScriptHost, RealtimeLayoutState, ScreenLayoutContext};
 use crate::{
     document_runtime::DomHandle,
-    frame_owner_model::FrameDocumentTaskOwner,
     layout_renderer::{
-        CurrentDocumentLayout, DocumentLayoutPublication, DocumentLayoutRevisions,
-        LayoutPassFeedback, PublishedDocumentLayout, ScreenLayoutEnvironment,
-        build_screen_document_layout, measure_screen_document_layout,
-        screen_targets_allow_layout_reuse,
+        DocumentLayout, DocumentLayoutInputs, DocumentLayoutPublication, DocumentLayoutRevisions,
+        LayoutPassFeedback, ScreenLayoutEnvironment, build_screen_document_layout,
+        measure_screen_document_layout, screen_targets_allow_layout_reuse,
     },
-    native_bridge::WindowDocumentOwner,
     style_engine::StyloStyleEnvironment,
 };
 
@@ -61,37 +58,6 @@ struct ScreenUpdate {
     images: Vec<LayoutCssImageReference<DomHandle>>,
     metrics: Option<LayoutPassMetrics>,
     frame_placements_changed: bool,
-}
-
-impl DocumentLayoutInputs {
-    fn owner(self) -> Option<FrameDocumentTaskOwner> {
-        match self.target?.owner() {
-            WindowDocumentOwner::Frame(owner) => Some(owner),
-            WindowDocumentOwner::LightweightPopup(_) => None,
-        }
-    }
-
-    fn matches_member(self, member: &PublishedDocumentLayout, viewport: LayoutViewport) -> bool {
-        self.owner()
-            .is_some_and(|owner| member.owner == Some(owner))
-            && member.frame == self.frame
-            && self.root == Some(member.tree.source_root())
-            && member.tree.viewport == viewport
-            && member.tree.has_scroll_projection()
-    }
-}
-
-impl CurrentDocumentLayout {
-    fn belongs_to(&self, input: DocumentLayoutInputs) -> bool {
-        input.frame.is_none()
-            && self.document == input.document
-            && Some(self.owner) == input.owner()
-            && Some(self.root) == input.root
-    }
-
-    fn matches(&self, input: DocumentLayoutInputs, viewport: LayoutViewport) -> bool {
-        self.belongs_to(input) && self.viewport == viewport && self.revisions == input.revisions
-    }
 }
 
 impl PageScriptHost {
@@ -202,20 +168,17 @@ impl PageScriptHost {
         let context = self.screen_layout_context(state)?;
         let document = context.document;
         let input = self.screen_document_inputs(document, None, context.environment);
-        let (Some(root), Some(owner)) = (input.root, input.owner()) else {
+        let (Some(root), Some(_)) = (input.root, input.owner()) else {
             return Ok(());
         };
         let style_dirty = self.style_engine.has_screen_style_invalidation(document);
         let unchanged_publication = {
             let layout = self.document_layout_state.borrow();
-            if input.revisions.permits_reuse()
-                && !style_dirty
+            if !style_dirty
                 && layout
                     .latest_layout
                     .main
-                    .current
-                    .as_ref()
-                    .is_some_and(|current| current.matches(input, context.viewport))
+                    .measurement_matches(input, context.viewport)
             {
                 return Ok(());
             }
@@ -238,28 +201,10 @@ impl PageScriptHost {
             self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
         }
         let mut feedback = LayoutPassFeedback::screen_update(self);
-        let (previous, mut retained) = {
+        let retained = {
             let mut layout = self.document_layout_state.borrow_mut();
-            let slot = &mut layout.latest_layout.main;
-            if let Some(current) = slot.current.take() {
-                if current.belongs_to(input) {
-                    (
-                        Some(current.revisions),
-                        current.measured.into_retained_layout(),
-                    )
-                } else {
-                    (None, None)
-                }
-            } else {
-                let previous = slot.published.as_ref().and_then(|member| member.revisions);
-                (previous, slot.take_work(None, owner, root))
-            }
+            self.take_screen_layout_work(&mut layout.latest_layout.main, input)
         };
-        if !self.can_reuse_inline_svg(input, previous)
-            && let Some(work) = &mut retained
-        {
-            work.clear_inline_svg_layouts();
-        }
         // A later paint can use the accepted numeric result after projection.
         let request =
             screen_pass_request(context.viewport, reason, true).with_retained_layout_world();
@@ -278,36 +223,35 @@ impl PageScriptHost {
             self.style_engine.publish_screen_styles(document, coverage);
         }
         let mut layout = self.document_layout_state.borrow_mut();
-        let slot = &mut layout.latest_layout.main;
-        slot.work = None;
-        slot.current = Some(Box::new(CurrentDocumentLayout {
-            document,
-            root,
-            owner,
-            viewport: context.viewport,
-            revisions: input.revisions,
-            measured,
-            feedback,
-        }));
+        layout
+            .latest_layout
+            .main
+            .store_measurement(input, context.viewport, measured, feedback);
         self.dom_host().track_layout_changes(Some(document));
         state.has_complete_publication.set(false);
         Ok(())
     }
 
-    fn can_reuse_inline_svg(
+    fn take_screen_layout_work(
         &self,
+        slot: &mut DocumentLayout,
         input: DocumentLayoutInputs,
-        previous: Option<DocumentLayoutRevisions>,
-    ) -> bool {
-        previous.is_some_and(|old| {
-            old.environment == input.revisions.environment
-                && old.stylesheets == input.revisions.stylesheets
-                && (old.resources == input.revisions.resources
-                    || self
-                        .dom_host()
-                        .tracked_layout_targets(input.document)
-                        .is_some())
-        })
+    ) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
+        let (previous, mut work) = slot.take_work_for_measurement(input);
+        if let Some(work) = &mut work
+            && !previous.is_some_and(|old| {
+                old.environment == input.revisions.environment
+                    && old.stylesheets == input.revisions.stylesheets
+                    && (old.resources == input.revisions.resources
+                        || self
+                            .dom_host()
+                            .tracked_layout_targets(input.document)
+                            .is_some())
+            })
+        {
+            work.clear_inline_svg_layouts();
+        }
+        work
     }
 
     pub(super) fn ensure_document_screen_layout(
@@ -441,50 +385,21 @@ impl PageScriptHost {
                 let request = screen_pass_request(viewport, reason, retain_paint);
                 let (mut pass, resumed_layout) = {
                     let mut layout = self.document_layout_state.borrow_mut();
-                    let current = if frame.is_none() {
-                        layout
-                            .latest_layout
-                            .main
-                            .current
-                            .take()
-                            .filter(|current| current.belongs_to(input))
-                    } else {
-                        None
-                    };
-                    let previous =
-                        current
-                            .as_ref()
-                            .map(|current| current.revisions)
-                            .or_else(|| {
-                                layout
-                                    .latest_layout
-                                    .member(document)
-                                    .and_then(|member| member.revisions)
-                            });
-                    let reuse_svg = self.can_reuse_inline_svg(input, previous);
-                    let (mut work, measured) = if let Some(current) = current {
-                        if !style_dirty
-                            && input.revisions.permits_reuse()
-                            && current.matches(input, viewport)
-                        {
-                            feedback.resume(current.feedback);
-                            (None, Some(current.measured))
-                        } else {
-                            (current.measured.into_retained_layout(), None)
-                        }
-                    } else {
-                        (
-                            input.owner().and_then(|owner| {
-                                layout
-                                    .latest_layout
-                                    .take_document_work(document, frame, owner, root)
-                            }),
-                            None,
-                        )
-                    };
-                    if !reuse_svg && let Some(work) = &mut work {
-                        work.clear_inline_svg_layouts();
-                    }
+                    let (work, measured) = layout
+                        .document_layout_mut(document, context.document)
+                        .map_or((None, None), |slot| {
+                            if !style_dirty
+                                && let Some(measured) = slot.take_measurement_for_publication(
+                                    input,
+                                    viewport,
+                                    &mut feedback,
+                                )
+                            {
+                                (None, Some(measured))
+                            } else {
+                                (self.take_screen_layout_work(slot, input), None)
+                            }
+                        });
                     let request = if input.owner().is_some() {
                         request.with_retained_layout_world()
                     } else {
@@ -842,7 +757,7 @@ impl PageScriptHost {
             if layout
                 .latest_layout
                 .slot(document)
-                .is_some_and(|slot| slot.current.is_some())
+                .is_some_and(DocumentLayout::has_pending_measurement)
             {
                 return false;
             }
@@ -991,7 +906,7 @@ impl PageScriptHost {
                 .latest_layout
                 .slot(input.document)
                 .is_some_and(|slot| {
-                    slot.current.is_none()
+                    !slot.has_pending_measurement()
                         && slot.published.as_ref().is_some_and(|member| {
                             input.matches_member(member, viewport)
                                 && member.revisions == Some(input.revisions)

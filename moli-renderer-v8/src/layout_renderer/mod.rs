@@ -29,7 +29,7 @@ mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
 pub(crate) use working_sets::{
-    CurrentDocumentLayout, DocumentLayout, DocumentLayoutPublication, DocumentLayoutRevisions,
+    DocumentLayout, DocumentLayoutInputs, DocumentLayoutPublication, DocumentLayoutRevisions,
     PublishedDocumentLayout, ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 

@@ -13,13 +13,11 @@ pub(crate) use context_host::{
     CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest,
     PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
     PostParseAutofocusAdmission, ServiceWorkerWindowOwner, ServiceWorkerWindowRequestContext,
-    SharedResourceTimingBufferRegistry, caller_can_access_window,
+    SharedResourceTimingBufferRegistry, WindowDocumentTaskTarget, caller_can_access_window,
     contexts_can_script_access as window_contexts_allow_access, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use context_host::{
-    MouseReleaseFollowUp, PublishedFrameGeometry, WindowDocumentTaskTarget,
-};
+pub(crate) use context_host::{MouseReleaseFollowUp, PublishedFrameGeometry};
 #[cfg(feature = "devtools")]
 pub(crate) use current_input::CurrentInputEventScope;
 pub(crate) use current_input::{
