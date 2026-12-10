@@ -2263,3 +2263,91 @@ fn image_loading_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[tokio::test]
+async fn image_attribute_updates_preserve_an_in_flight_selected_request() {
+    for (attribute, assignment) in [
+        (
+            "src",
+            "__pendingImage.src = __pendingImage.getAttribute('src')",
+        ),
+        ("src", "__pendingImage.src += ' '"),
+        ("srcset", "__pendingImage.srcset = __pendingImage.srcset"),
+        ("sizes", "__pendingImage.sizes = __pendingImage.sizes"),
+        ("sizes", "__pendingImage.sizes = '200vw'"),
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://pending-image-attribute.test/page.html",
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        vm.set_fetch_subresource_interception(
+            crate::types::SubresourceInterceptionClasses::for_resource_type(
+                crate::types::SubresourceResourceType::Image,
+            ),
+        );
+        vm.eval(&format!(
+            r#"
+            globalThis.__pendingImage = new Image();
+            globalThis.__pendingEvents = [];
+            globalThis.__pendingDecodes = [];
+            __pendingImage.onload = () => __pendingEvents.push('load');
+            __pendingImage.onerror = () => __pendingEvents.push('error');
+            __pendingImage.src = '/pending.gif';
+            if ({attribute:?} !== 'src') __pendingImage.srcset = '/pending.gif 1x';
+            if ({attribute:?} === 'sizes') __pendingImage.sizes = '100vw';
+            __pendingImage.decode().then(() => __pendingDecodes.push('before'),
+              error => __pendingDecodes.push(error.name));
+            "#
+        ))
+        .unwrap();
+        let pending = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1, "{assignment}");
+        assert_eq!(
+            vm.eval(&format!(
+                r#"
+                {assignment};
+                __pendingImage.decode().then(() => __pendingDecodes.push('after'),
+                  error => __pendingDecodes.push(error.name));
+                [__pendingImage.complete, __pendingEvents.length, __pendingDecodes.length].join(':')
+                "#
+            ))
+            .unwrap(),
+            "false:0:0",
+            "{assignment}"
+        );
+        assert!(
+            vm.take_pending_subresource_fetch_infos().is_empty(),
+            "{assignment}: keep the accepted network request"
+        );
+        vm.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, assignment).await;
+        assert_eq!(
+            vm.eval("__pendingEvents.join('|')").unwrap(),
+            "load",
+            "{assignment}"
+        );
+        assert_eq!(
+            vm.eval("__pendingDecodes.sort().join('|')").unwrap(),
+            "after|before",
+            "{assignment}"
+        );
+        assert_eq!(
+            vm.eval("__pendingImage.complete").unwrap(),
+            "true",
+            "{assignment}"
+        );
+        assert!(
+            vm.take_pending_subresource_fetch_infos().is_empty(),
+            "{assignment}: no duplicate request after completion"
+        );
+    }
+}
