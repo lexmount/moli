@@ -266,3 +266,37 @@ fn native_canvas_capture_rejects_frames_from_a_tainted_canvas_draw() {
         "false"
     );
 }
+
+#[test]
+fn media_track_configuration_registered_proxies_keep_native_slots_and_clone_hints() {
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://media-track-configuration.test/proxy");
+    vm.eval("document.body.innerHTML='<iframe></iframe>'")
+        .unwrap();
+    install_inert_media_tracks(&mut vm);
+    assert_eq!(vm.eval(r#"(() => {
+      const assert=(ok,message)=>{if(!ok)throw Error(message)};
+      const other=document.querySelector('iframe').contentWindow;
+      const main=Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype,'contentHint');
+      const borrowed=Object.getOwnPropertyDescriptor(other.MediaStreamTrack.prototype,'contentHint');
+      borrowed.set.call(nativeaudio,'speech-recognition');
+      assert(main.get.call(audio)==='speech-recognition' && borrowed.get.call(nativeaudio)==='speech-recognition','native Proxy uses original private state');
+      Object.defineProperty(audio,'contentHint',{get(){throw Error('author contentHint getter')}});
+      const clone=other.MediaStreamTrack.prototype.clone.call(nativeaudio);
+      assert(clone instanceof MediaStreamTrack && clone.contentHint==='speech-recognition','clone copies private hint and keeps owner realm');
+      main.set.call(clone,'music');
+      assert(main.get.call(audio)==='speech-recognition','independent clone state');
+      for(const method of ['getCapabilities','getConstraints','getSettings']){
+        const first=other.MediaStreamTrack.prototype[method].call(nativeaudio);
+        assert(Object.getPrototypeOf(first)===other.Object.prototype && Reflect.ownKeys(first).length===0,'initial dictionaries have no invented settings');
+        first.width=999;
+        assert(Reflect.ownKeys(MediaStreamTrack.prototype[method].call(audio)).length===0,'snapshot writes do not mutate track');
+      }
+      let conversions=0,error;
+      try{borrowed.set.call(new Proxy(nativeaudio,{}),{toString(){conversions++;return 'music'}})}catch(caught){error=caught}
+      assert(error instanceof other.TypeError && conversions===0,'author wrapper around native Proxy is rejected before conversion');
+      MediaStreamTrack.prototype.stop.call(nativeaudio);
+      assert(main.get.call(nativeaudio)==='speech-recognition' && clone.readyState==='live','ending the original retains independent clone hint');
+      clone.stop();return true;
+    })()"#).unwrap(),"true");
+}
