@@ -56,6 +56,7 @@ enum ServiceWorkerRuntimeCompletionKind {
     },
     LifecycleEventCompleted {
         completion: ServiceWorkerLifecycleCompletion,
+        can_retry_activation_commit: bool,
     },
     FetchEventCompleted {
         completion: ServiceWorkerFetchCompletion,
@@ -235,10 +236,14 @@ impl ServiceWorkerRuntimeCompletion {
     pub(super) fn lifecycle_event_completed(
         runtime_service: WeakServiceWorkerRuntimeService,
         completion: ServiceWorkerLifecycleCompletion,
+        can_retry_activation_commit: bool,
     ) -> Self {
         Self {
             runtime_service,
-            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion },
+            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
+                completion,
+                can_retry_activation_commit,
+            },
         }
     }
 
@@ -662,10 +667,12 @@ impl ServiceWorkerRuntimeCompletion {
             } => self
                 .runtime_service
                 .finish_main_script_update_check_completed(registration_id, result),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion } => {
-                self.runtime_service
-                    .finish_lifecycle_event_completed(completion);
-            }
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
+                completion,
+                can_retry_activation_commit,
+            } => self
+                .runtime_service
+                .finish_lifecycle_event_completed(completion, can_retry_activation_commit),
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => {
                 self.runtime_service
                     .finish_fetch_event_completed(completion);
@@ -891,7 +898,7 @@ impl fmt::Debug for ServiceWorkerRuntimeCompletion {
                 .field("registration_id", registration_id)
                 .field("result_is_ok", &result.is_ok())
                 .finish_non_exhaustive(),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion } => f
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion, .. } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::LifecycleEventCompleted")
                 .field("event_id", &completion.event_id)
                 .field("owner", &completion.owner)

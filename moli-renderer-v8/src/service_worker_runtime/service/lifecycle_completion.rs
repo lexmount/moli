@@ -1,9 +1,19 @@
+use rusqlite::ErrorCode;
+
 use super::*;
 
 impl ServiceWorkerRuntimeService {
     pub(super) fn finish_lifecycle_event_completed(
         &self,
         completion: ServiceWorkerLifecycleCompletion,
+    ) {
+        self.finish_lifecycle_completion(completion, true);
+    }
+
+    pub(super) fn finish_lifecycle_completion(
+        &self,
+        completion: ServiceWorkerLifecycleCompletion,
+        can_retry_activation_commit: bool,
     ) {
         let version_id = completion.owner.version_id();
         let run = completion.owner.cloned_run_identity();
@@ -36,9 +46,72 @@ impl ServiceWorkerRuntimeService {
                         version.fetch_handler_type,
                     )
                 {
-                    tracing::warn!(%error, ?version_id, "could not promote persisted Service Worker version");
+                    if can_retry_activation_commit
+                        && matches!(
+                            error
+                                .downcast_ref::<rusqlite::Error>()
+                                .and_then(rusqlite::Error::sqlite_error_code),
+                            Some(
+                                ErrorCode::DatabaseBusy
+                                    | ErrorCode::DatabaseLocked
+                                    | ErrorCode::DiskFull
+                                    | ErrorCode::SystemIoFailure
+                            )
+                        )
+                    {
+                        tracing::warn!(%error, ?version_id, "retrying Service Worker activation commit");
+                        drop(state);
+                        self.schedule_activation_commit_retry(completion);
+                        return;
+                    }
+                    let message =
+                        format!("could not promote persisted Service Worker version: {error:#}");
+                    tracing::warn!(%message, ?version_id);
+                    let (failed_starts, failed_fetches) =
+                        state.commit_registration_lifecycle(registration_id, |state, change| {
+                            let version = state.versions.get_mut(&version_id).unwrap();
+                            change.set_worker_state(
+                                version,
+                                ServiceWorkerVersionLifecycleState::Redundant,
+                            );
+                            version.last_start_error = Some(message.clone());
+                            version.in_flight_event_count =
+                                version.in_flight_event_count.saturating_sub(1);
+                            let failed_starts = version.pending_start_events.drain(..).collect();
+                            let failed_fetches =
+                                version.pending_activation_fetch_events.drain(..).collect();
+                            let registration =
+                                state.registrations.get_mut(&registration_id).unwrap();
+                            if registration.waiting_version_id == Some(version_id) {
+                                registration.waiting_version_id = None;
+                            }
+                            (failed_starts, failed_fetches)
+                        });
+                    self.retire_waiting_version_resources_locked(version_id);
+                    let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
+                        state.take_force_update_page_load_waiters_for_version(version_id),
+                    )];
+                    progress.extend(self.cleanup_failed_version_locked(
+                        &mut state,
+                        registration_id,
+                        version_id,
+                    ));
+                    progress.extend(
+                        self.unregistration_progress_for_registration_if_ready_locked(
+                            &mut state,
+                            registration_id,
+                        ),
+                    );
+                    progress.extend(self.activation_progress_for_registration_if_ready_locked(
+                        &mut state,
+                        registration_id,
+                    ));
                     drop(state);
-                    self.schedule_activation_commit_retry(completion);
+                    self.fail_pending_start_events(failed_starts, &message);
+                    self.dispatch_pending_activation_fetch_events(failed_fetches);
+                    for progress in progress {
+                        self.run_lifecycle_progress(progress);
+                    }
                     return;
                 }
             }
@@ -119,7 +192,7 @@ impl ServiceWorkerRuntimeService {
                         let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
                             state.take_force_update_page_load_waiters_for_version(version_id),
                         )];
-                        progress.extend(self.cleanup_failed_install_version_locked(
+                        progress.extend(self.cleanup_failed_version_locked(
                             &mut state,
                             registration_id,
                             version_id,

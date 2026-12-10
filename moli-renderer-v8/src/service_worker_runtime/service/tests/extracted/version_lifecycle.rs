@@ -1252,6 +1252,15 @@ fn activate_rejection_still_commits_active_version() {
 }
 #[tokio::test]
 async fn activation_commit_retries_without_replacing_active_or_clearing_newer_install() {
+    check_activation_commit_retry(false).await;
+}
+
+#[tokio::test]
+async fn activation_commit_repeated_storage_failure_retires_waiter() {
+    check_activation_commit_retry(true).await;
+}
+
+async fn check_activation_commit_retry(retry_also_fails: bool) {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);
     let previous_active_version_id = ServiceWorkerVersionId(1);
@@ -1380,6 +1389,9 @@ async fn activation_commit_retries_without_replacing_active_or_clearing_newer_in
     assert_eq!(stored[0].version_id, previous_active_version_id);
     assert_eq!(stored[1].version_id, activating_version_id);
 
+    if retry_also_fails {
+        store.fail_next_persist_for_test();
+    }
     tokio::time::timeout(std::time::Duration::from_secs(5), wake_rx.recv())
         .await
         .expect("the activation retry must wake the service lane")
@@ -1387,6 +1399,22 @@ async fn activation_commit_retries_without_replacing_active_or_clearing_newer_in
     assert_eq!(service.drain_service_lane(), 1);
     let stored = store.versions_for_key(&key);
     assert_eq!(stored.len(), 1);
+    if retry_also_fails {
+        assert_eq!(stored[0].version_id, previous_active_version_id);
+        let state = service.inner.state.lock();
+        let registration = &state.registrations[&registration_id];
+        assert_eq!(
+            registration.active_version_id,
+            Some(previous_active_version_id)
+        );
+        assert_eq!(registration.waiting_version_id, None);
+        assert_eq!(
+            registration.installing_version_id,
+            Some(installing_version_id)
+        );
+        assert!(!state.versions.contains_key(&activating_version_id));
+        return;
+    }
     assert_eq!(stored[0].version_id, activating_version_id);
     assert_eq!(
         stored[0].lifecycle_state,
@@ -1420,6 +1448,15 @@ async fn activation_commit_retries_without_replacing_active_or_clearing_newer_in
 }
 #[test]
 fn activate_completion_resumes_newer_waiting_version_in_order() {
+    check_activation_with_newer_waiter(false);
+}
+
+#[test]
+fn activation_commit_missing_version_releases_newer_waiter() {
+    check_activation_with_newer_waiter(true);
+}
+
+fn check_activation_with_newer_waiter(missing_activating_record: bool) {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);
     let previous_active_version_id = ServiceWorkerVersionId(1);
@@ -1498,6 +1535,17 @@ fn activate_completion_resumes_newer_waiting_version_in_order() {
             );
         }
     }
+    if missing_activating_record {
+        for id in [previous_active_version_id, waiting_version_id] {
+            make_version_persistable(&service, id);
+            assert!(
+                service
+                    .store_registration_resources_for_test(registration_id, id)
+                    .unwrap()
+            );
+        }
+        make_version_persistable(&service, activating_version_id);
+    }
     let activating_run = exact_version_run(&service, activating_version_id);
     assert!(
         service
@@ -1520,15 +1568,34 @@ fn activate_completion_resumes_newer_waiting_version_in_order() {
     let registration = state.registrations.get(&registration_id).unwrap();
     assert_eq!(registration.installing_version_id, None);
     assert_eq!(registration.waiting_version_id, Some(waiting_version_id));
-    assert_eq!(registration.active_version_id, Some(activating_version_id));
-    assert_eq!(
-        state
-            .versions
-            .get(&previous_active_version_id)
-            .unwrap()
-            .lifecycle_state,
-        ServiceWorkerVersionLifecycleState::Redundant
-    );
+    if missing_activating_record {
+        assert!(!state.versions.contains_key(&activating_version_id));
+        assert_eq!(
+            registration.active_version_id,
+            Some(previous_active_version_id)
+        );
+        assert_eq!(
+            state.versions[&previous_active_version_id].lifecycle_state,
+            ServiceWorkerVersionLifecycleState::Activated
+        );
+        let stored = service
+            .inner
+            .resource_store
+            .versions_for_key(&registration.key());
+        assert_eq!(
+            stored
+                .iter()
+                .map(|version| version.version_id)
+                .collect::<Vec<_>>(),
+            vec![previous_active_version_id, waiting_version_id]
+        );
+    } else {
+        assert_eq!(registration.active_version_id, Some(activating_version_id));
+        assert_eq!(
+            state.versions[&previous_active_version_id].lifecycle_state,
+            ServiceWorkerVersionLifecycleState::Redundant
+        );
+    }
     assert_eq!(
         state
             .versions

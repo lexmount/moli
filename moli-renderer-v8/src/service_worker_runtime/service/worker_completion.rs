@@ -731,11 +731,23 @@ impl ServiceWorkerRuntimeService {
         let Some(version) = state.versions.get_mut(&version_id) else {
             return;
         };
-        if version.registration_id != registration_id
-            || version.run != run
-            || version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing
-        {
+        if version.registration_id != registration_id || version.run != run {
             return;
+        }
+        if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Installing {
+            if version.lifecycle_state == ServiceWorkerVersionLifecycleState::Redundant
+                || resource.metadata.request_url.scheme() != "data"
+            {
+                return;
+            }
+            if let Err(error) = self
+                .inner
+                .resource_store
+                .store_recovered_data_script(version_id, resource.clone())
+            {
+                tracing::warn!(%error, ?version_id, "could not save legacy Service Worker data import");
+                return;
+            }
         }
         version
             .imported_script_resources

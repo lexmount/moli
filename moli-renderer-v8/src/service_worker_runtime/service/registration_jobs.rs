@@ -565,13 +565,18 @@ impl ServiceWorkerRuntimeService {
         start
     }
 
-    pub(super) fn cleanup_failed_install_version_locked(
+    pub(super) fn cleanup_failed_version_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
         registration_id: ServiceWorkerRegistrationId,
         failed_version_id: ServiceWorkerVersionId,
     ) -> Vec<LifecycleProgress> {
-        if registration_has_installed_version_locked(state, registration_id) {
+        if registration_has_installed_version_locked(state, registration_id)
+            || state
+                .registrations
+                .get(&registration_id)
+                .is_some_and(|registration| registration.installing_version_id.is_some())
+        {
             let mut progress = remove_version_and_shutdown_host_locked(state, failed_version_id);
             progress.extend(self.advance_registration_job_queue_locked(state, registration_id));
             return progress;
