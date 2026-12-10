@@ -255,6 +255,7 @@ impl LatestLayoutTreeCache {
     pub(super) fn clear_work(&mut self) {
         for slot in self.slots_mut() {
             slot.work = None;
+            slot.current = None;
         }
     }
 
@@ -270,10 +271,15 @@ impl LatestLayoutTreeCache {
     }
 
     pub(super) fn retire_owner(&mut self, document: DomHandle, owner: FrameDocumentTaskOwner) {
-        if self.document == Some(document)
+        if (self.document == Some(document)
             && self
                 .main()
-                .is_some_and(|member| member.owner == Some(owner))
+                .is_some_and(|member| member.owner == Some(owner)))
+            || self
+                .main
+                .current
+                .as_ref()
+                .is_some_and(|layout| layout.document == document && layout.owner == owner)
         {
             self.clear();
         } else if let Some(slot) = self.embedded.get_mut(&document)

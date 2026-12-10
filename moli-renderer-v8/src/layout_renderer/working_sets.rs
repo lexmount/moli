@@ -6,7 +6,7 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutSize, LayoutTransform2D, LayoutViewport,
-    RetainedLayoutWorld,
+    MeasuredLayoutPass, RetainedLayoutWorld,
 };
 
 use crate::{
@@ -20,6 +20,7 @@ pub(crate) struct DocumentLayout {
     pub(crate) services: OnceCell<Rc<RefCell<DocumentLayoutServices>>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
     pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    pub(crate) current: Option<Box<CurrentDocumentLayout>>,
     pub(crate) resource_revision: u64,
     /// Measurements from the current inputs for Lazy SVG DOM queries.
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
@@ -33,11 +34,13 @@ impl DocumentLayout {
     pub(crate) fn publish(&mut self, publication: DocumentLayoutPublication) {
         self.published = Some(publication.geometry);
         self.work = publication.work;
+        self.current = None;
     }
 
     pub(crate) fn clear_publication(&mut self) {
         self.published = None;
         self.work = None;
+        self.current = None;
     }
 
     pub(crate) fn take_work(
@@ -55,6 +58,16 @@ impl DocumentLayout {
         }
         self.work.take()
     }
+}
+
+pub(crate) struct CurrentDocumentLayout {
+    pub(crate) document: DomHandle,
+    pub(crate) root: DomHandle,
+    pub(crate) owner: FrameDocumentTaskOwner,
+    pub(crate) viewport: LayoutViewport,
+    pub(crate) revisions: DocumentLayoutRevisions,
+    pub(crate) measured: MeasuredLayoutPass<DomHandle>,
+    pub(crate) feedback: super::ScreenLayoutFeedback,
 }
 
 #[derive(Clone, Copy, PartialEq)]

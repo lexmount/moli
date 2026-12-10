@@ -295,6 +295,7 @@ impl PageScriptHost {
                 documents = feedback.documents.len(),
                 lazy_pseudo_owners = feedback.documents
                     .values()
+                    .flatten()
                     .map(|document| document.lazy_pseudo_owners.len())
                     .sum::<usize>(),
             );
@@ -318,7 +319,9 @@ impl PageScriptHost {
                 metrics.extend(feedback.working_set_metrics);
             }
             for (document, coverage) in feedback.documents {
-                self.style_engine.publish_screen_styles(document, coverage);
+                if let Some(coverage) = coverage {
+                    self.style_engine.publish_screen_styles(document, coverage);
+                }
             }
             let retain_main = layout.has_reusable_layout();
             // A child publication may refresh the main tree's scroll
@@ -354,7 +357,14 @@ impl PageScriptHost {
             state
                 .screen_paint_consumers
                 .attach(session, &self.document_layout_state);
-        } else {
+        } else if self
+            .document_layout_state
+            .borrow()
+            .latest_layout
+            .main
+            .current
+            .is_none()
+        {
             let (full_paint, has_frames) = {
                 let layout = self.document_layout_state.borrow();
                 let Some((tree, retained)) = layout.retained_screen_paint(document) else {

@@ -29,8 +29,8 @@ mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
 pub(crate) use working_sets::{
-    DocumentLayout, DocumentLayoutPublication, DocumentLayoutRevisions, PublishedDocumentLayout,
-    ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
+    CurrentDocumentLayout, DocumentLayout, DocumentLayoutPublication, DocumentLayoutRevisions,
+    PublishedDocumentLayout, ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
 use std::{
@@ -41,7 +41,7 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
-    LayoutPassRequest, LayoutPassResult, LayoutViewport, RetainedLayoutWorld,
+    LayoutPassRequest, LayoutPassResult, LayoutSource, LayoutViewport, RetainedLayoutWorld,
     finish_measured_layout_pass, measure_prepared_layout_pass,
     prepare_layout_pass_reusing_with_updates,
 };
@@ -51,7 +51,7 @@ use moli_selector::QueryContainerSizes;
 use crate::{
     document_runtime::DomHandle,
     native_bridge::{CssImagePaintSnapshot, PageScriptHost},
-    style_engine::ScreenStyleCoverage,
+    style_engine::{ScreenStyleCoverage, StyloStyleEnvironment},
 };
 use container_feedback::ContainerQueryFeedback;
 
@@ -76,7 +76,7 @@ pub(crate) struct LayoutPassFeedback<'a> {
 
 #[derive(Default)]
 pub(crate) struct ScreenLayoutFeedback {
-    pub(crate) documents: HashMap<DomHandle, ScreenStyleCoverage>,
+    pub(crate) documents: HashMap<DomHandle, Option<ScreenStyleCoverage>>,
     #[cfg(test)]
     pub(crate) working_set_metrics: HashMap<DomHandle, NativeLayoutWorkingSetMetrics>,
 }
@@ -101,6 +101,16 @@ impl LayoutPassFeedback<'_> {
                 total.combined(member.geometry.retention)
             })
             .validate()
+    }
+
+    pub(crate) fn resume(&mut self, measured: ScreenLayoutFeedback) {
+        if let Some(screen) = &mut self.screen {
+            screen.documents.extend(measured.documents);
+            #[cfg(test)]
+            screen
+                .working_set_metrics
+                .extend(measured.working_set_metrics);
+        }
     }
 
     pub(crate) fn commit(mut self) -> ScreenLayoutFeedback {
@@ -171,6 +181,7 @@ pub(crate) fn build_screen_document_layout<'host>(
     request: LayoutPassRequest,
     feedback: &mut LayoutPassFeedback<'host>,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    measured: Option<moli_layout::MeasuredLayoutPass<DomHandle>>,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     build_document_layout_pass(
         runtime,
@@ -182,6 +193,7 @@ pub(crate) fn build_screen_document_layout<'host>(
         feedback,
         LayoutInputRetention::Realtime,
         retained,
+        measured,
         |_, _, _, _| Ok(None),
     )
 }
@@ -195,7 +207,8 @@ fn build_document_layout_pass<'host>(
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     feedback: &mut LayoutPassFeedback<'host>,
     inputs: LayoutInputRetention,
-    mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    measured: Option<moli_layout::MeasuredLayoutPass<DomHandle>>,
     render_frame: impl FnMut(
         &mut LayoutPassFeedback<'host>,
         DomHandle,
@@ -226,137 +239,209 @@ fn build_document_layout_pass<'host>(
         request.requests_paint() || request.retains_screen_paint(),
         css_images,
     );
-    let source_ready = profile_started.map(|_| std::time::Instant::now());
-    let mut styles_ready = None;
-    let collect_screen_styles = feedback.screen.is_some();
-    // Wheel watches and active observer broadcasts validate against each new
-    // publication, including one that discarded the previous SVG input.
     let required_svg_roots = OnceCell::new();
-    let mut document_coverage = collect_screen_styles.then(ScreenStyleCoverage::default);
-    let result = (|| {
-        let mut prepare = || {
-            style_resolver::with_layout_styles(
-                runtime,
-                document,
-                request.viewport,
-                environment_override,
-                document_coverage.as_mut(),
-                |styles| {
-                    if profile_started.is_some() && styles_ready.is_none() {
-                        styles_ready = Some(std::time::Instant::now());
-                    }
-                    let updates = if retained.is_some() && !source.has_text_selection() {
-                        runtime.retained_box_tree_updates(document, root)
-                    } else {
-                        None
-                    };
-                    if collect_screen_styles {
-                        runtime.begin_screen_style_layout(document);
-                    }
-                    prepare_layout_pass_reusing_with_updates(
-                        &source,
-                        styles,
-                        request,
-                        retained.take(),
-                        updates.as_ref().map(|(changes, _)| changes.as_slice()),
-                        updates.as_ref().map(|(_, updates)| {
-                            updates as &moli_layout::LayoutSourceUpdates<'_, DomHandle>
-                        }),
-                    )
-                },
-            )
-        };
-        let prepared = prepare()?;
-        let finish = |services: &mut DocumentLayoutServices| {
-            let mut measured = measure_prepared_layout_pass(prepared, services)?;
-            let mut container_feedback = ContainerQueryFeedback::default();
-            let mut first_swap = true;
-            loop {
-                let sizes: QueryContainerSizes = measured
-                    .query_container_sizes()
-                    .map(|(handle, [width, height])| {
-                        (
-                            handle,
-                            euclid::default::Size2D::new(
-                                width.map(app_units::Au::from_f32_px),
-                                height.map(app_units::Au::from_f32_px),
-                            ),
-                        )
+    let collect_screen_styles = feedback.screen.is_some();
+    let finish = |measured,
+                  services: &mut DocumentLayoutServices,
+                  feedback: &mut LayoutPassFeedback<'host>| {
+        finish_layout_with_svg_sources(
+            measured,
+            &source,
+            services,
+            &mut FrameRenderer {
+                feedback,
+                render_frame,
+            },
+            &|svg_root| match inputs {
+                LayoutInputRetention::Transient => false,
+                LayoutInputRetention::Frozen => true,
+                LayoutInputRetention::Realtime => required_svg_roots
+                    .get_or_init(|| {
+                        inline_svg::required_embedded_css_svg_roots(runtime, document, root)
                     })
-                    .collect();
-                let Some(previous) = runtime.replace_layout_container_sizes(document, sizes) else {
-                    break;
-                };
-                if std::mem::take(&mut first_swap) {
-                    feedback.previous.entry(document).or_insert(previous);
-                } else {
-                    container_feedback.observe(previous)?;
+                    .contains(&svg_root),
+                LayoutInputRetention::SvgViewports => {
+                    inline_svg::has_embedded_svg_viewports(runtime, svg_root)
                 }
-                container_feedback.reserve_rebuild(measured.box_count())?;
-                measured = measured.remeasure(services, &mut prepare)?;
-            }
-            finish_layout_with_svg_sources(
-                measured,
-                &source,
-                services,
-                &mut FrameRenderer {
-                    feedback,
-                    render_frame,
-                },
-                &|svg_root| match inputs {
-                    LayoutInputRetention::Transient => false,
-                    LayoutInputRetention::Frozen => true,
-                    LayoutInputRetention::Realtime => required_svg_roots
-                        .get_or_init(|| {
-                            inline_svg::required_embedded_css_svg_roots(runtime, document, root)
-                        })
-                        .contains(&svg_root),
-                    LayoutInputRetention::SvgViewports => {
-                        inline_svg::has_embedded_svg_viewports(runtime, svg_root)
-                    }
-                },
-                inputs == LayoutInputRetention::Frozen || collect_screen_styles,
-            )
-        };
-        runtime.with_layout_font_declarations(document, services, |services| {
-            finish(services.ok_or_else(|| {
-                LayoutError::source_contract(
-                    "layout fonts",
-                    "missing current stylesheet resource manifest",
-                )
-            })?)
+            },
+            inputs == LayoutInputRetention::Frozen || collect_screen_styles,
+        )
+    };
+    let result = if let Some(measured) = measured {
+        let measured = measured.with_publication_request(request)?;
+        with_document_fonts(runtime, document, services, |services| {
+            finish(measured, services, feedback)
         })
-    })();
-    if let (Ok(pass), Some(screen), Some(document_coverage)) =
-        (&result, feedback.screen.as_mut(), document_coverage)
+    } else {
+        measure_document_layout_pass(
+            runtime,
+            document,
+            &source,
+            services,
+            request,
+            environment_override,
+            feedback,
+            retained,
+            finish,
+        )
+    };
+    #[cfg(test)]
+    if let (Ok(pass), Some(screen)) = (&result, feedback.screen.as_mut())
+        && pass.has_reusable_layout_work()
     {
-        screen.documents.insert(document, document_coverage);
-        #[cfg(test)]
-        if pass.has_reusable_layout_work() {
-            screen
-                .working_set_metrics
-                .insert(document, NativeLayoutWorkingSetMetrics::from_pass(pass));
-        }
-        #[cfg(not(test))]
-        let _ = pass;
+        screen
+            .working_set_metrics
+            .insert(document, NativeLayoutWorkingSetMetrics::from_pass(pass));
     }
-    if let (Some(started), Some(source_ready), Some(styles_ready)) =
-        (profile_started, source_ready, styles_ready)
-    {
-        let finished = std::time::Instant::now();
+    if let Some(started) = profile_started {
         tracing::info!(
             target: "moli_cpu_profile",
             stage = "layout_native_adapter",
             document = document.index_u32(),
             root = ?root,
             reason = ?request.reason,
-            total_us = finished.duration_since(started).as_micros(),
-            source_setup_us = source_ready.duration_since(started).as_micros(),
-            style_setup_us = styles_ready.duration_since(source_ready).as_micros(),
-            backend_us = finished.duration_since(styles_ready).as_micros(),
+            total_us = started.elapsed().as_micros(),
             backend_reported_us = result.as_ref().map(|pass| pass.metrics.elapsed.as_micros()).ok(),
             success = result.is_ok(),
         );
+    }
+    result
+}
+
+/// Bring the top Document's working layout up to date without publishing geometry.
+pub(crate) fn measure_screen_document_layout<'host>(
+    runtime: &'host PageScriptHost,
+    root: DomHandle,
+    services: &mut DocumentLayoutServices,
+    request: LayoutPassRequest,
+    feedback: &mut LayoutPassFeedback<'host>,
+    retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+) -> Result<moli_layout::MeasuredLayoutPass<DomHandle>, LayoutError> {
+    let document = runtime.document_handle();
+    let request = request.with_environment(moli_layout::LayoutEnvironment {
+        scrollbars_hidden: runtime.scrollbars_hidden(),
+    });
+    let source = source_view::NativeLayoutSourceView::with_paint_resources(
+        runtime,
+        root,
+        style_resolver::layout_style_read_scope(runtime, document, request.viewport, None),
+        request.retains_screen_paint(),
+        None,
+    );
+    measure_document_layout_pass(
+        runtime,
+        document,
+        &source,
+        services,
+        request,
+        None,
+        feedback,
+        retained,
+        |mut measured, _, _| {
+            measured.accept_layout(&source);
+            Ok(measured)
+        },
+    )
+}
+
+fn with_document_fonts<R>(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    services: &mut DocumentLayoutServices,
+    complete: impl FnOnce(&mut DocumentLayoutServices) -> Result<R, LayoutError>,
+) -> Result<R, LayoutError> {
+    runtime.with_layout_font_declarations(document, services, |services| {
+        complete(services.ok_or_else(|| {
+            LayoutError::source_contract(
+                "layout fonts",
+                "missing current stylesheet resource manifest",
+            )
+        })?)
+    })
+}
+
+fn measure_document_layout_pass<'host, R>(
+    runtime: &'host PageScriptHost,
+    document: DomHandle,
+    source: &source_view::NativeLayoutSourceView<'_>,
+    services: &mut DocumentLayoutServices,
+    request: LayoutPassRequest,
+    environment_override: Option<StyloStyleEnvironment>,
+    feedback: &mut LayoutPassFeedback<'host>,
+    mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    complete: impl FnOnce(
+        moli_layout::MeasuredLayoutPass<DomHandle>,
+        &mut DocumentLayoutServices,
+        &mut LayoutPassFeedback<'host>,
+    ) -> Result<R, LayoutError>,
+) -> Result<R, LayoutError> {
+    let root = source.root();
+    let collect_screen_styles = feedback.screen.is_some();
+    let mut document_coverage = collect_screen_styles.then(ScreenStyleCoverage::default);
+    let mut prepare = || {
+        style_resolver::with_layout_styles(
+            runtime,
+            document,
+            request.viewport,
+            environment_override,
+            document_coverage.as_mut(),
+            |styles| {
+                let updates = if retained.is_some() && !source.has_text_selection() {
+                    runtime.retained_box_tree_updates(document, root)
+                } else {
+                    None
+                };
+                if collect_screen_styles {
+                    runtime.begin_screen_style_layout(document);
+                }
+                prepare_layout_pass_reusing_with_updates(
+                    source,
+                    styles,
+                    request,
+                    retained.take(),
+                    updates.as_ref().map(|(changes, _)| changes.as_slice()),
+                    updates.as_ref().map(|(_, updates)| {
+                        updates as &moli_layout::LayoutSourceUpdates<'_, DomHandle>
+                    }),
+                )
+            },
+        )
+    };
+    let prepared = prepare()?;
+    let result = with_document_fonts(runtime, document, services, |services| {
+        let mut measured = measure_prepared_layout_pass(prepared, services)?;
+        let mut container_feedback = ContainerQueryFeedback::default();
+        let mut first_swap = true;
+        loop {
+            let sizes: QueryContainerSizes = measured
+                .query_container_sizes()
+                .map(|(handle, [width, height])| {
+                    (
+                        handle,
+                        euclid::default::Size2D::new(
+                            width.map(app_units::Au::from_f32_px),
+                            height.map(app_units::Au::from_f32_px),
+                        ),
+                    )
+                })
+                .collect();
+            let Some(previous) = runtime.replace_layout_container_sizes(document, sizes) else {
+                break;
+            };
+            if std::mem::take(&mut first_swap) {
+                feedback.previous.entry(document).or_insert(previous);
+            } else {
+                container_feedback.observe(previous)?;
+            }
+            container_feedback.reserve_rebuild(measured.box_count())?;
+            measured = measured.remeasure(services, &mut prepare)?;
+        }
+        complete(measured, services, feedback)
+    });
+    if let (Ok(_), Some(screen), Some(coverage)) =
+        (&result, feedback.screen.as_mut(), document_coverage)
+    {
+        screen.documents.insert(document, Some(coverage));
     }
     result
 }
@@ -470,6 +555,7 @@ fn build_page_document_layout<'host>(
         feedback,
         inputs,
         retained,
+        None,
         |feedback, frame, viewport, paint| {
             let Some(document) = runtime.child_browsing_context_document_handle(frame) else {
                 return Ok(None);

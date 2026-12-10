@@ -891,6 +891,25 @@ impl PageScriptHost {
         query: &LayoutQuery<DomHandle>,
         mode: LayoutQueryMode,
     ) -> Result<LayoutQueryAnswer<DomHandle>, LayoutError> {
+        if mode == LayoutQueryMode::Observable
+            && self.layout_policy.is_realtime()
+            && document == self.document_handle()
+            && query.can_use_numeric_layout()
+        {
+            self.ensure_layout_current(LayoutFlushReason::SynchronousGeometry)?;
+            if let Some(answer) = self
+                .document_layout_state
+                .borrow()
+                .latest_layout
+                .main
+                .current
+                .as_ref()
+                .filter(|current| current.document == document)
+                .and_then(|current| current.measured.answer_numeric_query(query))
+            {
+                return Ok(answer);
+            }
+        }
         self.with_layout_answers(document, std::slice::from_ref(query), mode, |tree, _| {
             self.answer_layout_query(tree, query)
         })
@@ -1162,6 +1181,7 @@ impl PageScriptHost {
                 | LayoutQuery::ContentQuads { source }
                 | LayoutQuery::TextRangeRects { source, .. }
                 | LayoutQuery::ElementMetrics { source }
+                | LayoutQuery::OffsetSize { source }
                 | LayoutQuery::ResizeObserverMetrics { source }
                 | LayoutQuery::UsedGridTracks { source }
                 | LayoutQuery::EventOffset { source, .. }
