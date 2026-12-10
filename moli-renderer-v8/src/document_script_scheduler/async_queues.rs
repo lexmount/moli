@@ -347,6 +347,7 @@ impl AsyncFallbackQueue {
                 source_result: Err(error),
                 source_bytes: None,
                 network_result,
+                network_request_handle: None,
             }),
         });
     }
@@ -394,8 +395,7 @@ impl AsyncFallbackQueue {
                 Err(error) => {
                     entry.load_failure = Some(PreparedScriptSourceLoadOutcome {
                         source_result: Err(error),
-                        source_bytes: completion.outcome.source_bytes,
-                        network_result: completion.outcome.network_result,
+                        ..completion.outcome
                     });
                 }
             }

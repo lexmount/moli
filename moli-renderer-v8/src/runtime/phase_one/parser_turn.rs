@@ -656,41 +656,25 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
             // never clear a newer blocker installed by document.write().
             let mut pending_runner =
                 PendingParsingBlockingClassicScriptRunner::from_parser_blocking_script(pending);
-            let parser_blocking_script_handle =
-                pending_runner.current_parser_blocking_script_handle();
-            let preload_candidate = pending_runner
-                .current_parser_blocking_script()
-                .filter(|pending| pending.context().source_load.is_none())
-                .and_then(|pending| pending.runner_script().cloned());
-            let (applied_preload, prepared_script) = if let Some(mut script) = preload_candidate {
-                let applied = self
+            if let Some(script_handle) = pending_runner.current_parser_blocking_script_handle()
+                && let Some(mut script) = pending_runner
+                    .current_parser_blocking_script()
+                    .filter(|pending| pending.context().source_load.is_none())
+                    .and_then(|pending| pending.runner_script().cloned())
+                && let Some(applied_preload) = self
                     .buffered_document_preloads
                     .apply_preloaded_source_to_script_if_available(&mut script, false)
-                    .await;
-                (applied, Some(script))
-            } else {
-                (None, None)
-            };
-            if let Some(network_result) = applied_preload
-                .as_ref()
-                .and_then(|applied| applied.network_result.as_deref())
-                && let Some(script) = prepared_script.as_ref()
+                    .await
             {
-                page_vm.vm_mut().record_script_resource_timing(
-                    script.initiator_url.clone(),
-                    script.url.clone(),
-                    network_result,
+                record_main_parser_blocking_applied_preload_network_result(
+                    page_vm,
+                    &script,
+                    Some(&applied_preload),
                 );
-            }
-            if let (Some(script_handle), Some(prepared_script)) =
-                (parser_blocking_script_handle, prepared_script)
-                && applied_preload.is_some()
-            {
+                let applied = pending_runner
+                    .apply_current_parser_blocking_preloaded_script(script_handle, script);
                 debug_assert!(
-                    pending_runner.apply_current_parser_blocking_preloaded_script(
-                        script_handle,
-                        prepared_script,
-                    ),
+                    applied,
                     "a parser-blocking preload must complete the same external pending script"
                 );
             }

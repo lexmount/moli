@@ -1,11 +1,14 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use crate::{
     page_task_queue::RendererResourceCompletionSender,
-    runtime::{PendingRendererOutputRecord, RendererOwnerAction, RendererTurnOutputJournal},
-    types::AsyncSubresourceFetchEvent,
+    runtime::{
+        PendingRendererOutputRecord, RendererOutputItem, RendererOwnerAction,
+        RendererProtocolObservation, RendererTurnOutputJournal,
+    },
+    types::{AsyncSubresourceFetchEvent, ScriptNetworkOutputItem, SubresourceNetworkRequestHandle},
 };
 
 mod worker;
@@ -55,7 +58,7 @@ struct InterceptionOutputState {
     closed: bool,
     synchronous_wait: bool,
     wake_pending: bool,
-    pending: VecDeque<PendingRendererOutputRecord>,
+    pending: Vec<PendingRendererOutputRecord>,
 }
 
 /// A coalesced networking task drains native facts only. Erase its captured
@@ -127,7 +130,7 @@ impl InterceptionOutput {
             self.inner.journal.publish_pending();
             return true;
         }
-        state.pending.push_back(record);
+        state.pending.push(record);
         if state.wake_pending {
             return true;
         }
@@ -199,6 +202,24 @@ impl InterceptionOutput {
         state.wake_pending = false;
     }
 
+    /// Appends the pending observations for the request whose result the owner
+    /// is applying. The Networking wake still owns all other queued records.
+    pub(crate) fn append_request_observations(&self, handle: SubresourceNetworkRequestHandle) {
+        let mut state = self.inner.state.lock();
+        let mut records = state.pending.extract_if(.., |record| {
+            matches!(
+                record.item(),
+                RendererOutputItem::Observation(RendererProtocolObservation::Network { item, .. })
+                    if network_request_handle(item) == Some(handle)
+            )
+        });
+        if let Some(first) = records.next() {
+            self.inner
+                .journal
+                .append_records(std::iter::once(first).chain(records));
+        }
+    }
+
     /// The caller has published its command/related-context prefix. Future
     /// network facts can now publish while this Page's JS stack is suspended.
     pub(crate) fn enter_synchronous_wait(&self) -> SynchronousNetworkOutputScope {
@@ -211,5 +232,124 @@ impl InterceptionOutput {
         self.inner.journal.append_records(state.pending.drain(..));
         self.inner.journal.publish_pending();
         SynchronousNetworkOutputScope(self.clone())
+    }
+}
+
+fn network_request_handle(
+    item: &ScriptNetworkOutputItem,
+) -> Option<SubresourceNetworkRequestHandle> {
+    match item {
+        ScriptNetworkOutputItem::SubresourceNetworkRecord(record) => record.request_handle(),
+        ScriptNetworkOutputItem::SubresourceRequestStarted(request)
+        | ScriptNetworkOutputItem::SubresourceRequestUpdated(request) => Some(request.handle()),
+        ScriptNetworkOutputItem::SubresourceRequestExtraInfo { handle, .. } => Some(*handle),
+        ScriptNetworkOutputItem::SubresourceResponseStarted(response) => Some(response.handle()),
+        ScriptNetworkOutputItem::SubresourceBodyFinished(body) => Some(body.handle()),
+        ScriptNetworkOutputItem::SubresourceDataReceived(data) => Some(data.handle()),
+        ScriptNetworkOutputItem::SubresourceEventSourceMessageReceived(message) => {
+            Some(message.handle())
+        }
+        ScriptNetworkOutputItem::WebSocketNetworkEvent(_)
+        | ScriptNetworkOutputItem::WebSocketLifecycleEvent(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page_task_queue::RendererResourceCompletionTestHarness;
+    use crate::runtime::{
+        PageId, RendererDocumentLifecycleIdentity, RendererDocumentToken, RendererFrameToken,
+        RendererLifecycleEpoch, RendererOutputStreamIdentity,
+    };
+    use crate::types::{
+        PendingSubresourceContinueEvent, SubresourceBodyFinished, SubresourceDataReceived,
+    };
+
+    #[test]
+    fn parser_script_request_observations_leave_other_records_for_networking() {
+        let page_id = PageId::new_for_testing(1);
+        let document = RendererDocumentLifecycleIdentity {
+            frame: RendererFrameToken::root(page_id),
+            document: RendererDocumentToken::new_for_testing(page_id, 1),
+            epoch: RendererLifecycleEpoch(1),
+        };
+        let mut tasks = RendererResourceCompletionTestHarness::new();
+        let journal = RendererTurnOutputJournal::new(
+            RendererOutputStreamIdentity::new_page_for_protocol_test(page_id),
+        );
+        let output = InterceptionOutput::new(journal.clone(), tasks.sender());
+        let script = SubresourceNetworkRequestHandle::new(1);
+        let other = SubresourceNetworkRequestHandle::new(2);
+        let data = |handle| {
+            ScriptNetworkOutputItem::SubresourceDataReceived(SubresourceDataReceived::new(
+                handle, 1, 1,
+            ))
+        };
+        let finished = |handle| {
+            ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+                SubresourceBodyFinished::failed(handle, "test terminal".to_owned()),
+            ))
+        };
+        let observation = |item| {
+            RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                source_document: document,
+                item,
+            })
+        };
+        let control = PendingSubresourceContinueEvent::Completed { internal_id: 7 };
+        let worker = ResourceInterceptionContext::worker(
+            Some(ResourceInterceptionContext::Document {
+                source_document: document,
+                output: output.clone(),
+            }),
+            |_| unreachable!("worker control must use the parent Document route"),
+        );
+
+        assert!(output.publish_network(document, data(other)));
+        assert!(output.publish_network(document, data(script)));
+        assert!(worker.publish_continue(control.clone(), None));
+        assert!(output.publish_network(document, finished(script)));
+
+        output.append_request_observations(script);
+        let script_output = journal.settle().expect("script source output");
+        assert!(
+            script_output
+                .records()
+                .iter()
+                .map(|record| record.item())
+                .eq([observation(data(script)), observation(finished(script))].iter())
+        );
+        output.append_request_observations(script);
+        assert!(journal.settle().is_none());
+        assert!(output.publish_network(document, finished(other)));
+
+        let Some(AsyncSubresourceFetchEvent::InterceptionOutputReady(wake)) =
+            tasks.pop_next_async_subresource_event()
+        else {
+            panic!("the existing Networking wake must still be queued");
+        };
+        wake.drain();
+        let networking_output = journal.settle().expect("remaining Networking output");
+        let worker_control =
+            RendererOutputItem::OwnerAction(RendererOwnerAction::SubresourceContinue {
+                response_body: None,
+                network_pause: None,
+                source_document: document,
+                event: Box::new(control),
+            });
+        assert!(
+            networking_output
+                .records()
+                .iter()
+                .map(|record| record.item())
+                .eq([
+                    observation(data(other)),
+                    worker_control,
+                    observation(finished(other))
+                ]
+                .iter())
+        );
+        assert!(!tasks.has_ready_completion());
     }
 }

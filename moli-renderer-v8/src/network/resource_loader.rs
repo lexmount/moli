@@ -9,12 +9,14 @@ use super::{
     loads::{ResourceLoadDisposition, ResourceLoadLease},
 };
 use crate::types::{
-    PendingSubresourceFetchInfo, SubresourceRequestInitiatorType, SubresourceResourceType,
+    PendingSubresourceFetchInfo, SubresourceNetworkRequestHandle, SubresourceRequestInitiatorType,
+    SubresourceResourceType,
 };
 
 pub(crate) struct ResourceLoadOutcome {
     pub(crate) response: Result<Response>,
     pub(crate) source: ResourceResponseSource,
+    pub(crate) network_request_handle: Option<SubresourceNetworkRequestHandle>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -139,14 +141,18 @@ impl ResourceRequestClient {
                     return ResourceLoadOutcome {
                         response: Err(error),
                         source: ResourceResponseSource::Network,
+                        network_request_handle: None,
                     };
                 }
             }
         };
+        let network_request_handle = load
+            .as_ref()
+            .and_then(ResourceLoadLease::network_request_handle);
         let interception = load
             .as_ref()
             .and_then(ResourceLoadLease::interception_context);
-        let (outcome, body) = self
+        let (mut outcome, body) = self
             .fetch_resource_text_inner(
                 request,
                 resource_type,
@@ -163,6 +169,7 @@ impl ResourceRequestClient {
             );
             load.finish();
         }
+        outcome.network_request_handle = network_request_handle;
         outcome
     }
 
@@ -195,6 +202,7 @@ impl ResourceRequestClient {
                             "resource interception has no Document output owner"
                         )),
                         source: ResourceResponseSource::Network,
+                        network_request_handle: None,
                     },
                     None,
                 );
@@ -205,6 +213,7 @@ impl ResourceRequestClient {
                     ResourceLoadOutcome {
                         response: Err(anyhow!("net::ERR_ABORTED")),
                         source: ResourceResponseSource::Network,
+                        network_request_handle: None,
                     },
                     None,
                 );
@@ -279,6 +288,7 @@ impl ResourceRequestClient {
                         ResourceLoadOutcome {
                             response: Ok((*response.response).into()),
                             source: ResourceResponseSource::ServiceWorker(response.response_filter),
+                            network_request_handle: None,
                         },
                         None,
                     );
@@ -289,6 +299,7 @@ impl ResourceRequestClient {
                         ResourceLoadOutcome {
                             response: Err(error),
                             source: ResourceResponseSource::Network,
+                            network_request_handle: None,
                         },
                         None,
                     );
@@ -334,6 +345,7 @@ impl ResourceRequestClient {
             ResourceLoadOutcome {
                 response,
                 source: ResourceResponseSource::Network,
+                network_request_handle: None,
             },
             None,
         )
