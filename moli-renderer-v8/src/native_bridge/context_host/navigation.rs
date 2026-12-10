@@ -344,7 +344,6 @@ impl PageScriptHost {
                 initiator,
                 initial_document_environment,
             }) => (Some(initiator), initial_document_environment),
-            #[cfg(feature = "molio")]
             Some(LocationNavigationSource::BrowserUi) => (None, None),
             None => (default_initiator, None),
         };

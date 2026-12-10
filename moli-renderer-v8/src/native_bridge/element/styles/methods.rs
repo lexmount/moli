@@ -55,6 +55,20 @@ pub(crate) fn style_set_property_callback<'s>(
     );
 }
 
+/// Apply an editing command to the native declaration, bypassing JS overrides.
+pub(crate) fn set_style_property_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+    value: &str,
+    priority: bool,
+) {
+    let Ok((runtime_ptr, handle, StyleMode::Inline)) = style_runtime_and_handle_from_object(scope, style) else {
+        return;
+    };
+    set_live_inline_style_property(scope, runtime_ptr, handle, property, value, priority);
+}
+
 pub(super) fn set_live_inline_style_property(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

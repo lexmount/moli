@@ -101,16 +101,11 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
             let value = blob::build_blob_object_from_data(scope, data, mime_type)
                 .map(Into::into)
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            return apply_xhr_response_prebuilt_value(
-                scope,
-                xhr,
-                head,
-                XmlHttpRequestResponseType::Blob,
-                value,
-                loaded,
-                None,
-                mode,
-            );
+            let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
+                return;
+            };
+            let progress = xhr_response_progress(&head, loaded as f64);
+            return finish_xhr_response(scope, xhr, response_type, value, progress, mode);
         }
         XhrStreamingBody::Materialized(body) => {
             return apply_xhr_response_body_source_with_mode(scope, xhr, head, body, None, mode);
@@ -120,7 +115,7 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
     let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
         return;
     };
-    let value = xhr_decoded_text_value(scope, xhr, &head.headers, response_type, text, document);
+    let value = xhr_decoded_text_value(scope, xhr, &head, response_type, text, document);
     let progress = xhr_response_progress(&head, loaded as f64);
     finish_xhr_response(scope, xhr, response_type, value, progress, mode);
 }
@@ -174,18 +169,6 @@ fn apply_xhr_response_body(
     let progress = xhr_response_progress(&head, loaded);
     let response_val: v8::Local<'_, v8::Value> = match response_type {
         XmlHttpRequestResponseType::Json => parse_xhr_json_response(scope, &body_bytes),
-        XmlHttpRequestResponseType::Document => {
-            let document = parse_xhr_response_document(
-                scope,
-                xhr,
-                &head,
-                &body_text,
-                response_type,
-                character_set,
-            );
-            set_xhr_state_value(scope, xhr, XHR_RESPONSE_XML_SLOT, document);
-            document
-        }
         XmlHttpRequestResponseType::ArrayBuffer => blob::array_buffer_from_bytes(scope, body_bytes)
             .map(|value| value.into())
             .unwrap_or_else(|| v8::undefined(scope).into()),
@@ -205,7 +188,6 @@ fn apply_xhr_response_body(
                     scope,
                     xhr,
                     &head,
-                    &body_text,
                     response_type,
                     XhrText::Buffered(text),
                     document,
@@ -226,7 +208,7 @@ enum XhrText<'s> {
 fn xhr_decoded_text_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'_, v8::Object>,
-    headers: &[(String, Vec<u8>)],
+    head: &moli_fetch::ResponseHead,
     response_type: XmlHttpRequestResponseType,
     text: XhrText<'s>,
     document: Option<XhrDocumentMetadata>,
@@ -236,7 +218,7 @@ fn xhr_decoded_text_value<'s>(
         XmlHttpRequestResponseType::Default | XmlHttpRequestResponseType::Document
     ) {
         let document = match document {
-            Some(metadata) => parse_xhr_response_document(scope, &text, headers, &metadata),
+            Some(metadata) => parse_xhr_response_document(scope, xhr, head, &text, &metadata),
             None => v8::null(scope).into(),
         };
         if response_type == XmlHttpRequestResponseType::Document {
@@ -265,23 +247,6 @@ fn parse_xhr_json_response<'s>(
         .unwrap_or_else(|| v8::null(scope).into())
 }
 
-fn apply_xhr_response_prebuilt_value(
-    scope: &mut v8::PinScope<'_, '_>,
-    xhr: v8::Local<'_, v8::Object>,
-    head: moli_fetch::ResponseHead,
-    response_type: XmlHttpRequestResponseType,
-    response_val: v8::Local<'_, v8::Value>,
-    loaded: usize,
-    status_text: Option<&str>,
-    mode: XhrResponseDeliveryMode,
-) {
-    let Some(_) = prepare_xhr_response(scope, xhr, &head, status_text, mode) else {
-        return;
-    };
-    let progress = xhr_response_progress(&head, loaded as f64);
-    finish_xhr_response(scope, xhr, response_type, response_val, progress, mode);
-}
-
 /// Returns whether the transport state should remain registered.
 pub(crate) fn apply_xhr_streaming_response_head(
     scope: &mut v8::PinScope<'_, '_>,
@@ -308,7 +273,9 @@ pub(crate) fn apply_xhr_streaming_response_head(
             scope,
             xhr,
             head.clone(),
-            moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
+            XhrStreamingBody::Materialized(
+                moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
+            ),
             internal_id,
         );
         return !scope.is_execution_terminating()
@@ -649,24 +616,23 @@ fn parse_xhr_response_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'_, v8::Object>,
     head: &moli_fetch::ResponseHead,
-    body_text: &str,
-    response_type: XmlHttpRequestResponseType,
-    character_set: &str,
+    text: &XhrText<'_>,
+    metadata: &XhrDocumentMetadata,
 ) -> v8::Local<'s, v8::Value> {
     // An empty HTML body can create a Document, but a null body cannot.
     if xhr_response_has_null_body(scope, xhr, head) {
         return v8::null(scope).into();
     }
-    // XHR defaults a missing or invalid response MIME type to text/xml.
-    // Its XML MIME types include any +xml subtype, unlike DOMParser's enum.
-    let mime = xhr_response_mime_essence(scope, xhr, &head.headers)
-        .unwrap_or_else(|| "text/xml".to_owned());
-    let is_xml = matches!(mime.as_str(), "text/xml" | "application/xml") || mime.ends_with("+xml");
-    let is_html = is_html_document_mime(&mime);
-    if (!is_xml && !is_html) || (is_html && response_type != XmlHttpRequestResponseType::Document) {
-        return v8::null(scope).into();
-    }
-    build_xhr_response_document(scope, xhr, head, body_text, &mime, character_set)
+    // Only the document parser needs a contiguous Rust string.
+    let source;
+    let body_text = match text {
+        XhrText::Buffered(text) => text.as_str(),
+        XhrText::Streamed(text) => {
+            source = text.to_rust_string_lossy(scope);
+            &source
+        }
+    };
+    build_xhr_response_document(scope, xhr, head, body_text, metadata)
         .map(Into::into)
         .unwrap_or_else(|| v8::null(scope).into())
 }
@@ -685,8 +651,7 @@ fn build_xhr_response_document<'s>(
     xhr: v8::Local<'_, v8::Object>,
     head: &moli_fetch::ResponseHead,
     body_text: &str,
-    mime: &str,
-    character_set: &str,
+    metadata: &XhrDocumentMetadata,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let xhr = v8::Global::new(scope, xhr);
     let xhr = v8::Local::new(scope, xhr);
@@ -710,19 +675,19 @@ fn build_xhr_response_document<'s>(
         origin_document_handle,
     )?;
     let response_url = xhr_response_url(head).clone();
-    let document = if is_html_document_mime(mime) {
+    let document = if metadata.mime == "text/html" {
         dom_parser::parse_detached_html_document_from_source_with_encoding(
             scope,
             response_url,
             body_text,
-            Some(character_set),
+            Some(metadata.character_set),
         )
     } else {
         dom_parser::parse_detached_xml_document_from_source(
             scope,
             response_url,
             body_text,
-            mime,
+            &metadata.mime,
             dom_parser::XmlParseErrorBehavior::ReturnNone,
         )
     }?;
@@ -732,7 +697,7 @@ fn build_xhr_response_document<'s>(
     // Source metadata belongs to this response Document, independently of
     // the requesting Document and any later reuse of the XHR object.
     let dom = unsafe { &mut *runtime_ptr }.dom_host_mut();
-    dom.set_document_character_set_for_handle(document_handle, character_set);
+    dom.set_document_character_set_for_handle(document_handle, metadata.character_set);
     dom.set_document_source_last_modified_for_handle(
         document_handle,
         crate::document_last_modified::document_last_modified_from_headers(&head.headers),

@@ -53,7 +53,7 @@ async fn sqlite_local_storage_events_cross_pages_with_matching_origin_and_partit
     .unwrap();
     assert_local_storage_events_cross_pages(crate::RendererWebStorageHandles::new(
         local,
-        crate::new_shared_web_storage_store(),
+        moli_web_storage::new_test_web_storage_store(),
     ))
     .await;
     owner.close().unwrap();

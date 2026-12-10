@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn worker_image_bitmap_clone_and_transfer_preserve_native_data_across_global_kinds() {
     ensure_v8();
-    let manager = crate::new_indexed_db_manager(None).unwrap();
+    let manager = crate::new_test_indexed_db_manager();
     let browser_context_runtime =
         crate::runtime::RendererBrowserContextRuntime::new_with_registries_for_test(
             crate::message_port_runtime::new_message_port_registry(),
@@ -36,7 +36,7 @@ async fn worker_image_bitmap_clone_and_transfer_preserve_native_data_across_glob
         let mut handle = spawn_test_worker_with_options(
             WorkerSpawnOptions::new(source, "https://bitmap-clone.test/worker.js".to_owned())
                 .with_worker_context_runtime(browser_context_runtime.worker_context_runtime())
-                .with_indexed_db_manager(Some(crate::downgrade_indexed_db_manager(&manager)))
+                .with_test_indexed_db_storage(&manager)
                 .with_global_kind(kind),
         );
         let message = timeout(Duration::from_secs(30), handle.recv())

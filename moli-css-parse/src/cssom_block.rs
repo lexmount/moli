@@ -69,6 +69,12 @@ impl CssDeclarationBlock {
         }
     }
 
+    pub fn make_owned(&mut self) {
+        if matches!(self.0, BlockStorage::Published(..)) {
+            *self = Self::new(std::mem::take(self).into_inner());
+        }
+    }
+
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
         if let BlockStorage::Published(block, _) = &self.0 {
             return block.clone();

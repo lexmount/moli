@@ -1106,7 +1106,6 @@ fn navigate_location_object_with_options<'s>(
                             LocationNavigationSource::Document { initiator, .. } => {
                                 Some(initiator.clone())
                             }
-                            #[cfg(feature = "molio")]
                             LocationNavigationSource::BrowserUi => None,
                         }),
                         Some(initiator),
