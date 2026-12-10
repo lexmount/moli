@@ -1944,7 +1944,8 @@ async fn worker_main(
         let scope = &mut scope.init();
         let ctx = v8::Local::new(scope, &context);
         let scope = &mut v8::ContextScope::new(scope, ctx);
-        run_worker_task(scope, |scope| {
+        let mut bootstrap_completed = false;
+        let task_ran = run_worker_task(scope, |scope| {
             let global = ctx.global(scope);
             let referrer_policy = { state.borrow().referrer_policy.clone() };
 
@@ -1961,17 +1962,16 @@ async fn worker_main(
                 referrer_policy,
                 module_evaluation_tx.clone(),
             );
-            state.borrow_mut().evaluating_classic_bootstrap = false;
             flush_worker_module_fetches(scope, &state, &module_graph_fetch_tx);
             match start {
                 WorkerBootstrapStart::Complete => {
-                    bootstrap_completion
-                        .mark_success(worker_bootstrap_success(scope, global, &state));
+                    bootstrap_completed = true;
                 }
                 WorkerBootstrapStart::Pending(bootstrap) => {
                     pending_module_bootstrap = Some(bootstrap);
                 }
                 WorkerBootstrapStart::Failed { error, phase } => {
+                    state.borrow_mut().evaluating_classic_bootstrap = false;
                     let parent_event_kind = error.event_kind;
                     let error_source = if script_kind == WorkerScriptKind::Classic {
                         WorkerErrorSource::InitialScriptEvaluation
@@ -1993,7 +1993,16 @@ async fn worker_main(
                 }
             }
             true
-        })
+        });
+        // Keep the run in Starting through the bootstrap microtasks so legacy imports can complete.
+        state.borrow_mut().evaluating_classic_bootstrap = false;
+        let terminating =
+            scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope);
+        if bootstrap_completed && !terminating {
+            let global = ctx.global(scope);
+            bootstrap_completion.mark_success(worker_bootstrap_success(scope, global, &state));
+        }
+        task_ran && !terminating
     };
     if bootstrap_started && pending_module_bootstrap.is_none() {
         forward_worker_script_loaded(worker_isolate.worker_runtime_inspector(), &parent_tx);

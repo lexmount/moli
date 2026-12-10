@@ -686,12 +686,15 @@ async fn fetch_allow_http_error_materializes_error_status_pages() -> Result<()> 
 }
 
 const LEGACY_DATA_IMPORT_WORKER: &str = r#"importScripts("data:text/javascript,self.recovered='recovered';");
+Promise.resolve().then(() => {
+  importScripts("data:text/javascript,self.recoveredInMicrotask='microtask';");
+}).catch(error => { self.recoveredInMicrotask = error.name; });
 self.addEventListener("fetch", event => {
   let lateHttp, lateData;
   try { importScripts("./unknown.js"); } catch (error) { lateHttp = error.name; }
   try { importScripts("data:text/javascript,self.recovered='late';"); }
   catch (error) { lateData = error.name; }
-  event.respondWith(new Response([self.recovered, lateHttp, lateData].join(":"), {
+  event.respondWith(new Response([self.recovered, self.recoveredInMicrotask, lateHttp, lateData].join(":"), {
     headers: {"Content-Type": "text/html"}
   }));
 });"#;
@@ -724,7 +727,7 @@ async fn legacy_service_worker_recovers_unrecorded_data_import_on_reopen() -> Re
                     "status": 200,
                     "headers": [],
                     "bodyLen": LEGACY_DATA_IMPORT_WORKER.len(),
-                    "bodySha256": "7d1533830d85bf6791d1abb36d32793d0ca372d30cf36ffe7921d9932b7a08cb",
+                    "bodySha256": "5209786765e64f60c8440cc30cc1f38560757a5571f15df1a6e9d44818f3d880",
                     "responseTimeMs": 0
                 },
                 "importedScriptResources": {}
@@ -739,7 +742,7 @@ async fn legacy_service_worker_recovers_unrecorded_data_import_on_reopen() -> Re
         assert_eq!(
             page.evaluate_runtime_expression_async("document.body.textContent")
                 .await?["value"],
-            "recovered:NetworkError:NetworkError"
+            "recovered:microtask:NetworkError:NetworkError"
         );
     }
     assert!(
