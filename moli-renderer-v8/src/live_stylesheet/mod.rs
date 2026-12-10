@@ -22,8 +22,8 @@ use style::{
     servo_arc::Arc as ServoArc,
     shared_lock::{Locked, SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard},
     stylesheets::{
-        AllowImportRules, CssRule, CssRuleType, CssRuleTypes, CssRules, Origin, RulesMutateError,
-        Stylesheet, StylesheetContents, StylesheetInDocument, StylesheetLoader, UrlExtraData,
+        AllowImportRules, CssRule, CssRuleType, CssRuleTypes, CssRules, Origin, Stylesheet,
+        StylesheetContents, StylesheetInDocument, StylesheetLoader, UrlExtraData,
         font_feature_values_rule::{
             FFVDeclaration, FontFeatureValuesRule, PairValues, SingleValue, VectorValues,
         },
@@ -707,15 +707,6 @@ pub(crate) enum FontFeatureValuesMapGroup {
     Styleset,
     CharacterVariant,
     Swash,
-}
-
-fn css_rule_insert_error(error: RulesMutateError) -> CssRuleInsertError {
-    match error {
-        RulesMutateError::Syntax => CssRuleInsertError::Syntax,
-        RulesMutateError::IndexSize => CssRuleInsertError::IndexSize,
-        RulesMutateError::HierarchyRequest => CssRuleInsertError::HierarchyRequest,
-        RulesMutateError::InvalidState => CssRuleInsertError::InvalidState,
-    }
 }
 
 fn css_text_starts_with_at_keyword(css_text: &str, expected: &str) -> bool {

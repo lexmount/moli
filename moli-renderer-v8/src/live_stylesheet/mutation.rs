@@ -53,11 +53,7 @@ impl LiveStylesheet {
         let contents = self.current_contents();
         {
             let mut guard = self.stylesheet.shared_lock.write();
-            contents
-                .rules
-                .write_with(&mut guard)
-                .remove_rule(index)
-                .map_err(css_rule_insert_error)?;
+            contents.rules.write_with(&mut guard).remove_rule(index)?;
         }
         if removes_namespace {
             refresh_native_stylesheet_namespaces_after_cssom_mutation(&self.stylesheet);
@@ -978,18 +974,17 @@ impl LiveStylesheet {
             loader,
             self.allow_import_rules,
         );
-        match parsed {
-            Ok(rule) => Ok(rule),
-            Err(RulesMutateError::HierarchyRequest)
+        parsed.map_err(|error| match CssRuleInsertError::from(error) {
+            CssRuleInsertError::HierarchyRequest
                 if css_text_starts_with_at_keyword(rule_text, "namespace")
                     && contents.rules.read_with(&guard).0.iter().any(|rule| {
                         !matches!(rule, CssRule::Import(_) | CssRule::Namespace(_))
                     }) =>
             {
-                Err(CssRuleInsertError::InvalidState)
+                CssRuleInsertError::InvalidState
             }
-            Err(error) => Err(css_rule_insert_error(error)),
-        }
+            error => error,
+        })
     }
 
     fn top_level_rule_is_namespace(&self, index: usize) -> Result<bool, CssRuleInsertError> {
