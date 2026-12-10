@@ -2573,6 +2573,25 @@ impl ParserStreamHtmlTreeSinkTarget {
             .consume();
     }
 
+    fn apply_parser_node_insertion(
+        &mut self,
+        handle: &ParseHandle,
+        mutation: ParserDomMutation,
+    ) -> ParserMutationEffectDelivery {
+        let child = handle.node_id();
+        // An attribute reaction can insert this element before the parser does.
+        // Keep that parent while recording the element on the open stack.
+        let delivery = if self.pending_open_parser_element == Some(child)
+            && self.read_parent_node(child).is_some()
+        {
+            ParserMutationEffectDelivery::none()
+        } else {
+            self.record_parser_dom_mutation(mutation)
+        };
+        self.note_parser_element_appended(handle);
+        delivery
+    }
+
     fn note_parser_element_appended(&mut self, handle: &ParseHandle) {
         let Some(node_id) = handle.dom_node_id() else {
             return;
@@ -3460,12 +3479,13 @@ impl ParserStreamHtmlTreeSinkTarget {
         match child {
             NodeOrText::AppendNode(handle) => {
                 let child_id = handle.node_id();
-                let delivery = self.record_parser_dom_mutation(ParserDomMutation::AppendChild {
-                    parent: parent_id,
-                    child: child_id,
-                });
-                self.note_parser_element_appended(&handle);
-                delivery
+                self.apply_parser_node_insertion(
+                    &handle,
+                    ParserDomMutation::AppendChild {
+                        parent: parent_id,
+                        child: child_id,
+                    },
+                )
             }
             NodeOrText::AppendText(text) => self.append_text(parent_id, text.to_string()),
         }
@@ -3484,13 +3504,14 @@ impl ParserStreamHtmlTreeSinkTarget {
         match child {
             NodeOrText::AppendNode(handle) => {
                 let child_id = handle.node_id();
-                let delivery = self.record_parser_dom_mutation(ParserDomMutation::InsertBefore {
-                    parent: parent_id,
-                    child: child_id,
-                    reference_child: Some(sibling_id),
-                });
-                self.note_parser_element_appended(&handle);
-                delivery
+                self.apply_parser_node_insertion(
+                    &handle,
+                    ParserDomMutation::InsertBefore {
+                        parent: parent_id,
+                        child: child_id,
+                        reference_child: Some(sibling_id),
+                    },
+                )
             }
             NodeOrText::AppendText(text) => {
                 self.insert_text_node(parent_id, Some(sibling_id), text.to_string())
