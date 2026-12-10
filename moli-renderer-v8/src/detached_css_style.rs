@@ -90,6 +90,18 @@ struct CssStylePropertiesPrototypeDeclaration {
     css_float: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSFunctionDescriptors, enumerable)]
+struct CssFunctionDescriptorsPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = style_named_property_getter_callback,
+        setter = style_named_property_setter_callback,
+        data = crate::util::v8str(scope, "result")
+    )]
+    result: (),
+}
+
 // Install the same public spellings for CSSStyleProperties and lightweight
 // declarations. Derive the callback data once from the CSS spelling, before
 // converting to IDL case. The ordering of generated Stylo IDs is internal.
@@ -147,6 +159,14 @@ pub(crate) fn build_lightweight_css_font_face_descriptors<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let style = new_rule_declaration_object(scope);
     moli_webapi::css_declarations::initialize_lightweight_css_font_face_descriptors(scope, style);
+    style
+}
+
+pub(crate) fn build_lightweight_css_function_descriptors<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Object> {
+    let style = new_rule_declaration_object(scope);
+    moli_webapi::css_declarations::initialize_lightweight_css_function_descriptors(scope, style);
     style
 }
 
@@ -272,6 +292,12 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
                 scope,
                 prototype,
                 moli_css_parse::font_face_descriptor_property_names_with_stylo(),
+            );
+        }
+        "CSSFunctionDescriptors" => {
+            install_lightweight_css_style_prototype_template(scope, prototype, false);
+            CssFunctionDescriptorsPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
             );
         }
         "CSSPageDescriptors" => {
@@ -505,10 +531,10 @@ fn style_parent_rule_getter_callback<'s>(
         rv.set_null();
         return;
     }
-    let Some(_) = lightweight_style_receiver(scope, args.this()) else {
+    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    if let Some(rule) = style_rule_owner(scope, args.this()) {
+    if let Some(rule) = style_rule_owner(scope, style) {
         rv.set(rule.into());
         return;
     }

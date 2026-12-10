@@ -24,6 +24,7 @@ impl NativeStylesheetRule {
             Self::Css(CssRule::Scope(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::StartingStyle(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::AppearanceBase(rule)) => Some(rule.rules.clone()),
+            Self::Css(CssRule::Function(rule)) => Some(rule.rules.clone()),
             _ => None,
         }
     }
@@ -193,6 +194,18 @@ impl NativeStylesheetRule {
         let block = self
             .declaration_block(lock)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        *block.write_with(&mut lock.write()) = declarations;
+        Ok(())
+    }
+
+    pub(crate) fn replace_function_declarations(
+        &self,
+        lock: &SharedRwLock,
+        declarations: style::stylesheets::FunctionDeclarations,
+    ) -> Result<(), CssRuleInsertError> {
+        let Self::Css(CssRule::FunctionDeclarations(block)) = self else {
+            return Err(CssRuleInsertError::HierarchyRequest);
+        };
         *block.write_with(&mut lock.write()) = declarations;
         Ok(())
     }

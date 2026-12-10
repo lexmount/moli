@@ -1,4 +1,5 @@
 use super::{rule_operations::*, *};
+use style::stylesheets::{FunctionDeclarations, FunctionRule};
 
 impl LiveStylesheet {
     pub(crate) fn insert_rule(
@@ -647,6 +648,19 @@ impl LiveStylesheet {
         Ok(())
     }
 
+    pub(crate) fn set_function_declarations(
+        &self,
+        rule_path: &[usize],
+        declarations: FunctionDeclarations,
+    ) -> Result<(), CssRuleInsertError> {
+        self.ensure_owned_contents_for_mutation();
+        self.native_rule_at_path(rule_path)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?
+            .replace_function_declarations(&self.stylesheet.shared_lock, declarations)?;
+        self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
+        Ok(())
+    }
+
     pub(crate) fn set_page_rule_selectors(
         &self,
         rule_path: &[usize],
@@ -873,6 +887,31 @@ impl LiveStylesheet {
             .native_rule_at_path(parent_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         let lock = &self.stylesheet.shared_lock;
+        if let Some(function) = self
+            .css_rule_ancestors_at_path(parent_path)
+            .and_then(|rules| {
+                rules.into_iter().rev().find_map(|rule| match rule {
+                    CssRule::Function(rule) => Some(rule),
+                    _ => None,
+                })
+            })
+        {
+            let count = parent
+                .nested_rule_count(&lock.read())
+                .ok_or(CssRuleInsertError::HierarchyRequest)?;
+            if index > count || (replacing && index == count) {
+                return Err(CssRuleInsertError::IndexSize);
+            }
+            return self.with_parser_context(CssRuleType::Function, None, |context| {
+                FunctionRule::parse_conditional_rule(
+                    context,
+                    lock,
+                    &function.signature.return_type,
+                    &mut Parser::new(rule_text),
+                )
+                .map_err(|_| CssRuleInsertError::Syntax)
+            });
+        }
         if replacing
             && index
                 >= parent

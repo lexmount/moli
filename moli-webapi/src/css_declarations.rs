@@ -30,6 +30,16 @@ struct LightweightCssFontFaceDescriptorsDeclaration {
 
 #[derive(WebApiObject)]
 #[webapi(
+    interface = web_api_interfaces::CSSFunctionDescriptors,
+    own_to_string_tag = "CSSFunctionDescriptors"
+)]
+struct LightweightCssFunctionDescriptorsDeclaration {
+    #[webapi(slot = STYLE_INTERFACE_SLOT)]
+    interface: &'static str,
+}
+
+#[derive(WebApiObject)]
+#[webapi(
     interface = web_api_interfaces::CSSPageDescriptors,
     own_to_string_tag = "CSSPageDescriptors"
 )]
@@ -58,6 +68,17 @@ pub fn initialize_lightweight_css_font_face_descriptors<'s>(
     }
     .bind_into(scope, style)
     .expect("CSSFontFaceDescriptors declaration should bind");
+}
+
+pub fn initialize_lightweight_css_function_descriptors<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) {
+    LightweightCssFunctionDescriptorsDeclaration {
+        interface: "CSSFunctionDescriptors",
+    }
+    .bind_into(scope, style)
+    .expect("CSSFunctionDescriptors declaration should bind");
 }
 
 pub fn initialize_lightweight_css_page_descriptors<'s>(

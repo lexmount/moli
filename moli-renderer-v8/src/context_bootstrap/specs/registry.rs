@@ -649,6 +649,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSFunctionDescriptors::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CSSPageDescriptors::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
@@ -1418,6 +1422,14 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSNestedDeclarations::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSFunctionRule::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSFunctionDeclarations::DESCRIPTOR,
         kind: ConstructorKind::CssRule,
     },
     ConstructorSpec {
