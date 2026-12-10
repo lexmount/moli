@@ -3005,6 +3005,9 @@ css/css-link-params/link-parameters-valid.html
 css/css-mixins/apply-top-level.html
 css/css-mixins/at-function-cssom.html
 css/css-mixins/at-function-parsing.html
+css/css-mixins/function-in-media.html
+css/css-mixins/function-layer.html
+css/css-mixins/function-media-dynamic.html
 css/css-mixins/function-shadow-container.html
 css/css-nesting/block-skipping.html
 css/css-nesting/delete-other-rule-crash.html

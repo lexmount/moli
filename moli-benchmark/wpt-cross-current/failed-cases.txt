@@ -1347,10 +1347,7 @@ css/css-mixins/function-conditionals.html
 css/css-mixins/function-container-dynamic.html
 css/css-mixins/function-container-self.html
 css/css-mixins/function-container-style.html
-css/css-mixins/function-in-media.html
 css/css-mixins/function-invalidation.html
-css/css-mixins/function-layer.html
-css/css-mixins/function-media-dynamic.html
 css/css-mixins/function-shadow-animations.html
 css/css-mixins/function-shadow-cache.html
 css/css-mixins/function-shadow.html
