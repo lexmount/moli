@@ -1,6 +1,6 @@
 #[cfg(feature = "devtools")]
 use moli_layout::LayoutTransform2D;
-use moli_layout::{FrozenLayoutTree, LayoutError, LayoutTreeRetentionMetrics};
+use moli_layout::{FrozenLayoutTree, LayoutError, LayoutTreeRetentionMetrics, RetainedLayoutWorld};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "devtools")]
 use std::rc::Rc;
@@ -8,7 +8,9 @@ use std::rc::Rc;
 use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
-    layout_renderer::{DocumentLayout, PublishedDocumentLayout, SvgGeometry},
+    layout_renderer::{
+        DocumentLayout, DocumentLayoutPublication, PublishedDocumentLayout, SvgGeometry,
+    },
 };
 
 #[cfg(feature = "devtools")]
@@ -78,6 +80,18 @@ impl LatestLayoutTreeCache {
         }
     }
 
+    fn slot_mut(&mut self, document: DomHandle) -> Option<&mut DocumentLayout> {
+        if self.document == Some(document) {
+            Some(&mut self.main)
+        } else {
+            self.embedded.get_mut(&document)
+        }
+    }
+
+    pub(super) fn work(&self, document: DomHandle) -> Option<&RetainedLayoutWorld<DomHandle>> {
+        self.slot(document)?.work.as_deref()
+    }
+
     pub(super) fn member(&self, document: DomHandle) -> Option<&PublishedDocumentLayout> {
         self.slot(document)?.published.as_ref()
     }
@@ -86,11 +100,7 @@ impl LatestLayoutTreeCache {
         &mut self,
         document: DomHandle,
     ) -> Option<&mut PublishedDocumentLayout> {
-        if self.document == Some(document) {
-            self.main.published.as_mut()
-        } else {
-            self.embedded.get_mut(&document)?.published.as_mut()
-        }
+        self.slot_mut(document)?.published.as_mut()
     }
 
     pub(super) fn get(&self, document: DomHandle) -> Option<&FrozenLayoutTree<DomHandle>> {
@@ -116,15 +126,8 @@ impl LatestLayoutTreeCache {
             )
     }
 
-    fn members_mut(&mut self) -> impl Iterator<Item = (DomHandle, &mut PublishedDocumentLayout)> {
-        self.document
-            .zip(self.main.published.as_mut())
-            .into_iter()
-            .chain(
-                self.embedded
-                    .iter_mut()
-                    .filter_map(|(&document, slot)| Some((document, slot.published.as_mut()?))),
-            )
+    fn slots_mut(&mut self) -> impl Iterator<Item = &mut DocumentLayout> {
+        std::iter::once(&mut self.main).chain(self.embedded.values_mut())
     }
 
     fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
@@ -141,10 +144,14 @@ impl LatestLayoutTreeCache {
         scenes: SvgGeometry,
     ) -> Result<(), LayoutError> {
         let mut retention = self.retention_metrics();
-        let member = self
-            .member_mut(document)
+        let slot = self
+            .slot_mut(document)
             .ok_or(LayoutError::NoLayoutSnapshot)?;
-        let solved = if member.work.is_some() {
+        let member = slot
+            .published
+            .as_mut()
+            .ok_or(LayoutError::NoLayoutSnapshot)?;
+        let solved = if slot.work.is_some() {
             scenes.iter().map(|scene| scene.root).collect()
         } else {
             Vec::new()
@@ -153,7 +160,7 @@ impl LatestLayoutTreeCache {
             member
                 .tree
                 .append_inline_svg_geometry_with_metrics(root, scenes, &mut retention);
-        if let Some(work) = &mut member.work {
+        if let Some(work) = &mut slot.work {
             for root in solved {
                 work.bind_inline_svg_layout(root, member.tree.svg_layout_result(root));
             }
@@ -175,21 +182,24 @@ impl LatestLayoutTreeCache {
     pub(super) fn publish(
         &mut self,
         document: DomHandle,
-        main: PublishedDocumentLayout,
-        embedded: HashMap<DomHandle, PublishedDocumentLayout>,
+        main: DocumentLayoutPublication,
+        embedded: HashMap<DomHandle, DocumentLayoutPublication>,
     ) {
         self.clear();
         self.document = Some(document);
-        self.main.published = Some(main);
+        self.main.publish(main);
         for (document, publication) in embedded {
-            self.embedded.entry(document).or_default().published = Some(publication);
+            self.embedded
+                .entry(document)
+                .or_default()
+                .publish(publication);
         }
     }
 
     pub(super) fn apply_updates(
         &mut self,
         document: DomHandle,
-        mut updated: HashMap<DomHandle, PublishedDocumentLayout>,
+        mut updated: HashMap<DomHandle, DocumentLayoutPublication>,
         visible: Option<&HashSet<DomHandle>>,
         retired: &HashSet<DomHandle>,
     ) {
@@ -203,23 +213,26 @@ impl LatestLayoutTreeCache {
             return;
         }
         if let Some(main) = main {
-            self.main.published = Some(main);
+            self.main.publish(main);
         }
         if let Some(visible) = visible {
             for (&document, slot) in &mut self.embedded {
                 if !visible.contains(&document) {
-                    slot.published = None;
+                    slot.clear_publication();
                 }
             }
         } else {
             for document in retired {
                 if let Some(slot) = self.embedded.get_mut(document) {
-                    slot.published = None;
+                    slot.clear_publication();
                 }
             }
         }
         for (document, publication) in updated {
-            self.embedded.entry(document).or_default().published = Some(publication);
+            self.embedded
+                .entry(document)
+                .or_default()
+                .publish(publication);
         }
     }
 
@@ -236,22 +249,23 @@ impl LatestLayoutTreeCache {
         owner: FrameDocumentTaskOwner,
         root: DomHandle,
     ) -> Option<Box<moli_layout::RetainedLayoutWorld<DomHandle>>> {
-        self.member_mut(document)?.take_work(frame, owner, root)
+        self.slot_mut(document)?.take_work(frame, owner, root)
     }
 
     pub(super) fn clear_work(&mut self) {
-        for (_, member) in self.members_mut() {
-            member.work = None;
+        for slot in self.slots_mut() {
+            slot.work = None;
         }
     }
 
     #[cfg(test)]
     pub(super) fn retire_work_for_test(&mut self, owner: FrameDocumentTaskOwner) {
-        if let Some((_, member)) = self
-            .members_mut()
-            .find(|(_, member)| member.owner == Some(owner))
-        {
-            member.work = None;
+        if let Some(slot) = self.slots_mut().find(|slot| {
+            slot.published
+                .as_ref()
+                .is_some_and(|member| member.owner == Some(owner))
+        }) {
+            slot.work = None;
         }
     }
 
@@ -268,38 +282,35 @@ impl LatestLayoutTreeCache {
                 .as_ref()
                 .is_some_and(|member| member.owner == Some(owner))
         {
-            slot.published = None;
+            slot.clear_publication();
         }
     }
 
     pub(super) fn discard_paint(&mut self) {
-        for (_, member) in self.members_mut() {
-            if let Some(work) = &mut member.work {
+        for slot in self.slots_mut() {
+            if let Some(work) = &mut slot.work {
                 if work.can_reuse_layout() {
                     work.discard_paint();
                 } else {
-                    member.work = None;
+                    slot.work = None;
                 }
             }
         }
     }
 
     pub(super) fn discard_full_paint(&mut self) {
-        if self.members().any(|(_, member)| {
-            member
-                .work
-                .as_ref()
-                .is_some_and(|work| work.has_full_paint())
-        }) {
+        if self
+            .slots_mut()
+            .any(|slot| slot.work.as_ref().is_some_and(|work| work.has_full_paint()))
+        {
             self.discard_paint();
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.document = None;
-        self.main.published = None;
-        for slot in self.embedded.values_mut() {
-            slot.published = None;
+        for slot in self.slots_mut() {
+            slot.clear_publication();
         }
         #[cfg(feature = "devtools")]
         {

@@ -19,8 +19,9 @@ use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
     layout_renderer::{
-        DocumentLayoutRevisions, LayoutPassFeedback, PublishedDocumentLayout,
-        ScreenLayoutEnvironment, build_screen_document_layout, screen_targets_allow_layout_reuse,
+        DocumentLayoutPublication, DocumentLayoutRevisions, LayoutPassFeedback,
+        PublishedDocumentLayout, ScreenLayoutEnvironment, build_screen_document_layout,
+        screen_targets_allow_layout_reuse,
     },
     native_bridge::WindowDocumentOwner,
     style_engine::StyloStyleEnvironment,
@@ -38,7 +39,7 @@ struct ScreenDocument {
 #[derive(Default)]
 struct ScreenUpdate {
     inputs: SmallVec<[DocumentLayoutInputs; 4]>,
-    documents: HashMap<DomHandle, PublishedDocumentLayout>,
+    documents: HashMap<DomHandle, DocumentLayoutPublication>,
     // Full traversals can retire every unvisited member. Scoped reads only
     // retire members that lost a placement or root on the updated path.
     visible: Option<HashSet<DomHandle>>,
@@ -56,25 +57,13 @@ impl DocumentLayoutInputs {
         }
     }
 
-    fn matches_member(
-        self,
-        member: &PublishedDocumentLayout,
-        viewport: LayoutViewport,
-        retain_paint: bool,
-    ) -> bool {
+    fn matches_member(self, member: &PublishedDocumentLayout, viewport: LayoutViewport) -> bool {
         self.owner()
             .is_some_and(|owner| member.owner == Some(owner))
             && member.frame == self.frame
             && self.root == Some(member.tree.source_root())
             && member.tree.viewport == viewport
             && member.tree.has_scroll_projection()
-            && (!retain_paint
-                || viewport.css_width == 0
-                || viewport.css_height == 0
-                || member
-                    .work
-                    .as_ref()
-                    .is_some_and(|work| work.has_full_paint()))
     }
 }
 
@@ -354,13 +343,14 @@ impl PageScriptHost {
                 }
                 update.images.extend(pass.take_css_image_references());
                 let work = pass.take_retained_layout();
-                let member = PublishedDocumentLayout::new(
+                let publication = DocumentLayoutPublication::new(
                     frame,
                     input.owner(),
                     pass.into_tree(),
                     work,
                     Some(input.revisions),
                 );
+                let member = &publication.geometry;
                 let layout = self.document_layout_state.borrow();
                 let old = layout.latest_layout.get(document);
                 update.frame_placements_changed |= old.is_none()
@@ -391,12 +381,13 @@ impl PageScriptHost {
                         }
                     }
                 }
-                update.documents.insert(document, member);
+                update.documents.insert(document, publication);
             }
             let layout = self.document_layout_state.borrow();
             let member = update
                 .documents
                 .get(&document)
+                .map(|publication| &publication.geometry)
                 .or_else(|| layout.latest_layout.member(document))
                 .expect("visited Document has a layout");
             if reusable && frame.is_some() {
@@ -485,13 +476,13 @@ impl PageScriptHost {
         };
         for input in &update.inputs {
             if let Some(member) = update.documents.get_mut(&input.document) {
-                member.revisions = Some(input.revisions);
+                member.geometry.revisions = Some(input.revisions);
             }
         }
         let work = pass.take_retained_layout();
         update.documents.insert(
             main.document,
-            PublishedDocumentLayout::new(
+            DocumentLayoutPublication::new(
                 None,
                 main.owner(),
                 pass.into_tree(),
@@ -566,7 +557,7 @@ impl PageScriptHost {
                 .documents
                 .values()
                 .fold(LayoutTreeRetentionMetrics::default(), |total, member| {
-                    total.combined(member.retention)
+                    total.combined(member.geometry.retention)
                 });
             for (document, member) in layout.latest_layout.members() {
                 if is_retired(document) {
@@ -669,7 +660,16 @@ impl PageScriptHost {
             let Some(member) = layout
                 .latest_layout
                 .member(document)
-                .filter(|member| input.matches_member(member, viewport, retain_paint))
+                .filter(|member| input.matches_member(member, viewport))
+                .filter(|_| {
+                    !retain_paint
+                        || viewport.css_width == 0
+                        || viewport.css_height == 0
+                        || layout
+                            .latest_layout
+                            .work(document)
+                            .is_some_and(|work| work.has_full_paint())
+                })
             else {
                 return false;
             };
@@ -802,7 +802,7 @@ impl PageScriptHost {
                 .latest_layout
                 .member(input.document)
                 .is_some_and(|member| {
-                    input.matches_member(member, viewport, false)
+                    input.matches_member(member, viewport)
                         && member.revisions == Some(input.revisions)
                 })
     }
