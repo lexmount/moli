@@ -70,13 +70,10 @@ impl CanvasColor {
                 ColorSpace::Hsl => "hsl",
                 _ => "hwb",
             };
-            // Stylo clamps the percentages in absolute HSL and HWB. Use
-            // relative syntax to preserve extended components when reparsing.
-            // Every channel is explicit, and the origin's alpha is opaque.
-            let origin = if [color.c1(), color.c2()]
-                .into_iter()
-                .flatten()
-                .any(|value| !value.is_nan() && !(0.0..=100.0).contains(&value))
+            // A relative HSL color with negative saturation needs relative
+            // syntax to keep that saturation on reparse.
+            let origin = if color.color_space == ColorSpace::Hsl
+                && color.c1().is_some_and(|saturation| saturation < 0.0)
             {
                 "from black "
             } else {
