@@ -795,7 +795,7 @@ async fn browser_profile_upgrade_discards_legacy_service_workers() -> Result<()>
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn installed_service_worker_reopens_with_saved_scripts() -> Result<()> {
+async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scripts() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
     let profile = TempProfileDir::new("installed-service-worker-scripts");
     let mut config = AppConfig::default();
@@ -816,6 +816,88 @@ async fn installed_service_worker_reopens_with_saved_scripts() -> Result<()> {
             page.evaluate_runtime_expression_async("globalThis.registrationResult")
                 .await?["value"],
             "ready",
+        );
+    }
+
+    let paths = BrowserProfilePaths::new(&profile.path);
+    let waiting_version_id = {
+        let mut connection = moli_sqlite::open_disk(
+            &paths.service_worker_resources_path,
+            moli_sqlite::OpenMode::Existing,
+            Default::default(),
+        )?;
+        let tx = connection.transaction()?;
+        // Model a preview profile whose old active version came from the
+        // JSON importer, followed by an installed version with saved bytes.
+        tx.execute_batch(
+            "CREATE TABLE store_state (imported INTEGER NOT NULL CHECK(imported IN (0, 1))) STRICT;
+             INSERT INTO store_state VALUES (1);
+             INSERT INTO versions (storage_key, scope_url, version_id, slot, properties)
+             SELECT storage_key, scope_url, version_id + 1, 'waiting', properties
+             FROM versions WHERE slot = 'active';
+             INSERT INTO script_resources (version_id, name, request_url, digest, properties, body)
+             SELECT scripts.version_id + 1, name, request_url, digest, scripts.properties, body
+             FROM script_resources AS scripts JOIN versions USING (version_id)
+             WHERE slot = 'active';
+             UPDATE versions SET properties = json_set(properties, '$.legacy_metadata_only', 1)
+             WHERE slot = 'active';
+             UPDATE script_resources SET body = NULL
+             WHERE version_id IN (SELECT version_id FROM versions WHERE slot = 'active');
+             PRAGMA user_version=2;",
+        )?;
+        let waiting_version_id = tx.query_row(
+            "SELECT version_id FROM versions WHERE slot = 'waiting'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        tx.commit()?;
+        waiting_version_id
+    };
+
+    {
+        let browser = Browser::new(config.clone())?;
+        let mut page = browser
+            .fetch(&format!("{base_url}/installed/waiting.html"))
+            .await?;
+        // Only the navigation can have started activation at this point.
+        browser
+            .wait_for_script_truthy(
+                &mut page,
+                "navigator.serviceWorker.getRegistration().then(r => r?.active?.state === 'activated')",
+                Duration::from_secs(5),
+            )
+            .await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_with_await_async(
+                "navigator.serviceWorker.ready.then(r => r.active.state)",
+                true,
+            )
+            .await?["value"],
+            "activated",
+        );
+        let mut activated_page = browser
+            .fetch(&format!("{base_url}/installed/activation-probe.html"))
+            .await?;
+        assert_eq!(
+            activated_page
+                .evaluate_runtime_expression_async("document.body.textContent")
+                .await?["value"],
+            "activated:saved",
+        );
+    }
+    {
+        let connection = moli_sqlite::open_disk(
+            &paths.service_worker_resources_path,
+            moli_sqlite::OpenMode::Existing,
+            Default::default(),
+        )?;
+        assert_eq!(
+            connection.query_row(
+                "SELECT version_id FROM versions WHERE slot = 'active'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            waiting_version_id
         );
     }
 
@@ -6223,7 +6305,19 @@ async fn spawn_main_resource_service_worker_server()
                         })
                     })
                     .unwrap_or_else(|| "missing".to_owned());
-                requests.lock().await.push(request.clone());
+                let response_path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
+                let installed_script_unavailable = {
+                    let mut requests = requests.lock().await;
+                    let unavailable =
+                        matches!(response_path, "/installed/worker.js" | "/installed/dep.js")
+                            && requests.iter().any(|previous| {
+                                request_path(previous).is_some_and(|path| {
+                                    path.split('?').next() == Some(response_path)
+                                })
+                            });
+                    requests.push(request.clone());
+                    unavailable
+                };
                 if path == "/app/preload-cancel.html" && preload_header_value != "missing" {
                     let mut buf = [0_u8; 1024];
                     while matches!(stream.read(&mut buf).await, Ok(n) if n != 0) {}
@@ -6340,9 +6434,15 @@ async fn spawn_main_resource_service_worker_server()
                     let _ = stream.write_all(response.as_bytes()).await;
                     return;
                 }
-                let response_path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
-                let (status, content_type, body) =
-                    main_resource_service_worker_response(response_path);
+                let (status, content_type, body) = if installed_script_unavailable {
+                    (
+                        "503 Service Unavailable",
+                        "text/plain",
+                        "installation endpoints are offline",
+                    )
+                } else {
+                    main_resource_service_worker_response(response_path)
+                };
                 let extra_headers = match path.as_str() {
                     "/app/preload.html" => {
                         format!("X-Network: preload\r\nX-Seen-Preload: {preload_header_value}\r\n")
@@ -6523,7 +6623,12 @@ navigator.serviceWorker.register("worker.js?" + new URLSearchParams({installedBl
             "text/javascript",
             r#"const {installedBlob, lateBlob} = Object.fromEntries(new URL(self.location.href).searchParams);
 importScripts("./dep.js", "data:text/javascript,self.dataSaved='data';", installedBlob);
+self.addEventListener("activate", () => { self.activatedThisRun = true; });
 self.addEventListener("fetch", event => {
+  if (event.request.url.endsWith("/activation-probe.html") && self.activatedThisRun) {
+    event.respondWith(new Response("activated:" + self.saved, {headers: {"Content-Type": "text/html"}}));
+    return;
+  }
   if (!event.request.url.endsWith("/probe.html")) return;
   const lateResults = ["./late.js", "data:text/javascript,self.late=true;", lateBlob].map(url => {
     try { importScripts(url); return "loaded"; } catch (error) { return error.name; }
@@ -6535,6 +6640,11 @@ self.addEventListener("fetch", event => {
         ),
         "/installed/dep.js" => ("200 OK", "text/javascript", "self.saved = 'saved';"),
         "/installed/late.js" => ("200 OK", "text/javascript", "self.late = true;"),
+        "/installed/waiting.html" => (
+            "200 OK",
+            "text/html",
+            "<!doctype html><body>waiting fixture</body>",
+        ),
         "/app/register.html" => (
             "200 OK",
             "text/html",
