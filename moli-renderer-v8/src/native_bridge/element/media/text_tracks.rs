@@ -757,12 +757,17 @@ fn text_track_kind_getter<'s>(
     let Some(receiver) = text_track_receiver(scope, &args) else {
         return;
     };
-    let value = owner_track_attribute(scope, receiver, "kind")
-        .map(|value| canonical_text_track_kind(&value).to_owned())
-        .or_else(|| private_string(scope, receiver, TEXT_TRACK_KIND_SLOT))
-        .unwrap_or_else(|| "subtitles".to_owned());
+    let kind = if owner_track_handle(scope, receiver).is_some() {
+        owner_track_attribute(scope, receiver, "kind")
+    } else {
+        private_string(scope, receiver, TEXT_TRACK_KIND_SLOT)
+    };
+    let value = kind
+        .as_deref()
+        .map(canonical_text_track_kind)
+        .unwrap_or("subtitles");
     rv.set(
-        v8_string(scope, &value)
+        v8_string(scope, value)
             .unwrap_or_else(|| v8str(scope, ""))
             .into(),
     );

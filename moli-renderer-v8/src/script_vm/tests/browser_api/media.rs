@@ -1573,6 +1573,32 @@ fn html_track_element_constants_are_declared_on_constructor_and_prototype() {
 }
 
 #[test]
+fn element_text_track_kind_uses_the_current_attribute_and_its_missing_default() {
+    let mut vm = new_storage_test_vm("https://text-track-kind.test/");
+    let kinds = vm
+        .eval(
+            r#"
+(() => {
+    const element = document.createElement('track');
+    element.kind = 'CAPTIONS';
+    const track = element.track;
+    const kinds = [track.kind];
+    element.removeAttribute('kind');
+    kinds.push(track.kind);
+    element.setAttribute('kind', 'invalid');
+    kinds.push(track.kind);
+    element.kind = 'descriptions';
+    kinds.push(track.kind);
+    kinds.push(document.createElement('video').addTextTrack('chapters').kind);
+    return kinds.join('|');
+})()
+"#,
+        )
+        .expect("track kind should reflect the current native attribute");
+    assert_eq!(kinds, "captions|subtitles|metadata|descriptions|chapters");
+}
+
+#[test]
 fn media_text_track_surface_is_declared_on_interface_prototypes() {
     let mut vm = new_storage_test_vm("https://media-text-track-declared-surface.test/");
 
