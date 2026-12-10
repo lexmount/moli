@@ -6011,6 +6011,46 @@ fn command_for_element_popover_respects_reference_target_states() {
     assert_eq!(result, "true|popover|false||1|1");
 }
 #[test]
+fn popover_commands_share_cancelable_activation_steps() {
+    let mut vm = new_parsed_test_vm(
+        "https://popover-command.test/",
+        "<!doctype html><html><body></body></html>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const parent = document.body;
+  const target = parent.appendChild(document.createElement('div'));
+  target.id = 'command-popover';
+  target.setAttribute('popover', 'manual');
+  const button = parent.appendChild(document.createElement('button'));
+  const commands = [];
+  const transitions = [];
+  target.addEventListener('command', event => commands.push([event.command, event.source === button]));
+  target.addEventListener('beforetoggle', event => transitions.push([event.newState, event.source === button]));
+  const states = [];
+  for (const byId of [true, false]) {
+    if (byId) button.setAttribute('commandfor', target.id);
+    else button.commandForElement = target;
+    for (const command of ['show-popover', 'hide-popover', 'toggle-popover', 'toggle-popover']) {
+      button.setAttribute('command', command);
+      button.click();
+      states.push(target.matches(':popover-open'));
+    }
+    target.addEventListener('command', event => event.preventDefault(), {once: true});
+    button.setAttribute('command', 'show-popover');
+    button.click();
+    states.push(target.matches(':popover-open'));
+  }
+  return JSON.stringify([states, commands, transitions]);
+})()
+"#).expect("popover commands should evaluate");
+    assert_eq!(
+        result,
+        r#"[[true,false,true,false,false,true,false,true,false,false],[["show-popover",true],["hide-popover",true],["toggle-popover",true],["toggle-popover",true],["show-popover",true],["show-popover",true],["hide-popover",true],["toggle-popover",true],["toggle-popover",true],["show-popover",true]],[["open",true],["closed",true],["open",true],["closed",true],["open",true],["closed",true],["open",true],["closed",true]]]"#,
+    );
+}
+
+#[test]
 fn radio_groups_are_scoped_to_shadow_root_tree() {
     let mut vm = new_storage_test_vm("https://shadow-radio-groups.test/");
 
