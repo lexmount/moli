@@ -521,7 +521,7 @@ static CSS_STYLE_DECLARATION_STANDARD_PROPERTY_NAMES: LazyLock<Vec<&'static str>
         let mut names = Vec::from(LIGHTWEIGHT_STYLE_PROPERTIES);
         let mut seen = names.iter().copied().collect::<HashSet<_>>();
         for name in moli_css_parse::stylo_enabled_style_rule_property_names() {
-            if crate::css_style::stylo_property_is_chromium_exposed(name) && seen.insert(name) {
+            if seen.insert(name) {
                 names.push(name);
             }
         }

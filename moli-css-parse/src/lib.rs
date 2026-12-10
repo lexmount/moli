@@ -110,15 +110,17 @@ pub use value::{
     serialize_component_values_single_line,
 };
 
-/// Returns the non-custom CSS properties that the pinned Stylo world currently
-/// enables in an ordinary author style rule. Callers must install their Stylo
+/// Returns the public non-custom CSS properties that Stylo currently enables
+/// in an ordinary author style rule. Callers must install their Stylo
 /// preferences before taking this snapshot.
 pub fn stylo_enabled_style_rule_property_names() -> Vec<&'static str> {
     use style::stylesheets::{CssRuleType, CssRuleTypes};
 
     style::properties::NonCustomPropertyId::iter()
         .filter(|property| {
-            property.to_property_id().enabled_for_all_content()
+            let id = property.to_property_id();
+            id.enabled_for_all_content()
+                && id.has_public_spelling()
                 && property.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
         })
         .map(style::properties::NonCustomPropertyId::name)
@@ -166,7 +168,12 @@ mod property_surface_tests {
         assert!(names.contains(&"margin"));
         assert!(!names.contains(&"size"));
         assert!(!names.contains(&"page-orientation"));
+        assert!(!names.contains(&"-moz-box-sizing"));
+        assert!(!names.contains(&"mask-position-x"));
         assert!(stylo_style_rule_property_name_is_enabled("color"));
+        assert!(!stylo_style_rule_property_name_is_enabled(
+            "-moz-box-sizing"
+        ));
         assert!(!stylo_style_rule_property_name_is_enabled("size"));
         assert!(!stylo_style_rule_property_name_is_enabled(
             "moli-not-a-property"

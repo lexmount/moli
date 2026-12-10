@@ -14,6 +14,40 @@ fn unsupported_css_properties_are_not_exposed_as_declarations() {
 }
 
 #[test]
+fn authored_declarations_share_the_public_property_name_boundary() {
+    let mut vm = new_storage_test_vm("https://cssom-public-property-names.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement('div');
+  const sheet = new CSSStyleSheet();
+  const source = 'box-sizing: content-box; -moz-box-sizing: border-box !important;';
+  element.setAttribute('style', source);
+  sheet.replaceSync('.probe { ' + source + ' }');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    if (style.cssText !== 'box-sizing: content-box;') return style.cssText;
+    style.setProperty('-MoZ-Box-Sizing', 'border-box', 'important');
+    if (style.getPropertyValue('-moz-box-sizing') !== '' ||
+        style.getPropertyPriority('-moz-box-sizing') !== '' ||
+        style.removeProperty('-moz-box-sizing') !== '' ||
+        style.cssText !== 'box-sizing: content-box;') return JSON.stringify([style.cssText]);
+
+    style.setProperty('-webkit-box-sizing', 'border-box');
+    if (style.cssText !== 'box-sizing: border-box;') return style.cssText;
+    style.cssText = source;
+    if (style.cssText !== 'box-sizing: content-box;') return style.cssText;
+  }
+  return CSS.supports('-moz-box-sizing', 'border-box') === false &&
+    CSS.supports('-webkit-box-sizing', 'border-box') === true;
+})()
+"#,
+        )
+        .expect("inline and rule declarations should share the public property namespace");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_style_declaration_exposes_compat_webkit_aliases() {
     let mut vm = new_storage_test_vm("https://css-style-webkit-aliases.test/");
 

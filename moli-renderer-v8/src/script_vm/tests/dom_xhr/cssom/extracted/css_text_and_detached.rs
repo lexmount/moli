@@ -1,6 +1,111 @@
 use super::*;
 
 #[test]
+fn cssom_all_keeps_overriding_shorthands_with_the_same_variable() {
+    let mut vm = new_storage_test_vm("https://cssom-all-pending.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const {style} = document.createElement('div');
+  for (const important of ['', ' !important']) {
+    style.cssText = 'all: var(--x); margin: var(--x)' + important;
+    const check = () => style.getPropertyValue('all') === '' &&
+      style.getPropertyValue('margin') === 'var(--x)' &&
+      style.getPropertyPriority('margin') === important.trim().slice(1) &&
+      style.cssText.includes('margin: var(--x)' + important + ';');
+    if (!check()) return 'initial';
+    style.setProperty('--unrelated', 'green');
+    if (!check()) return 'after unrelated write';
+    style.cssText = style.cssText;
+    if (!check() || style.getPropertyValue('--unrelated') !== 'green') return 'after round trip';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("shorthand provenance should survive a cssText round trip");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn authored_all_orders_important_declarations_using_the_parsed_count() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-all-importance.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.body.appendChild(document.createElement('div'));
+  const sheet = new CSSStyleSheet();
+  for (const source of [
+    'color: red !important; color: blue; all: initial',
+    'color: red !important; all: initial; all: initial'
+  ]) {
+    element.setAttribute('style', source);
+    sheet.replaceSync('div { ' + source + ' }');
+    for (const style of [element.style, sheet.cssRules[0].style]) {
+      const text = style.cssText;
+      if (style.color !== 'red' ||
+          style.getPropertyPriority('color') !== 'important' ||
+          style.getPropertyValue('all') !== '' || !text.includes('color: red !important;')) {
+        return JSON.stringify([source, text, style.color, style.getPropertyPriority('color')]);
+      }
+      const roundTrip = document.createElement('div');
+      roundTrip.setAttribute('style', text);
+      if (roundTrip.style.color !== 'red' ||
+          roundTrip.style.getPropertyPriority('color') !== 'important') return 'after round trip';
+    }
+    if (getComputedStyle(element).color !== 'rgb(255, 0, 0)') return 'computed color';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("authored all should preserve surviving important declarations");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn cssom_url_equality_keeps_unresolved_urls_and_local_references_distinct() {
+    let mut vm = new_storage_html_test_vm("https://cssom-url-identity.test/page");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const detached = document.implementation.createHTMLDocument('').createElement('div');
+  const attached = document.body.appendChild(document.createElement('div'));
+  const check = (el, before, after, expected, changed) => {
+    const observer = new MutationObserver(() => {});
+    el.style.backgroundImage = 'url(' + JSON.stringify(before) + ')';
+    const oldText = el.getAttribute('style');
+    observer.observe(el, { attributes: true, attributeOldValue: true });
+    el.style.backgroundImage = 'url(' + JSON.stringify(after) + ')';
+    const records = observer.takeRecords();
+    observer.disconnect();
+    if (el.style.backgroundImage !== 'url(' + JSON.stringify(expected) + ')' ||
+        records.length !== Number(changed) ||
+        (changed && records[0].oldValue !== oldText)) {
+      throw new Error(JSON.stringify([before, after, el.style.backgroundImage, records.length]));
+    }
+  };
+  check(detached, 'first.png', 'second.png', 'second.png', true);
+  check(detached, 'second.png', 'second.png', 'second.png', false);
+  const absolute = new URL('#paint', document.baseURI).href;
+  check(attached, '#paint', absolute, absolute, true);
+  check(attached, absolute, '#paint', '#paint', true);
+  check(attached, 'a.png', './a.png', 'a.png', false);
+  return 'ok';
+})()
+"#,
+        )
+        .expect("CSSOM should publish writes when the specified URL identity changes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_grouping_css_text_keeps_namespaced_children() {
     let mut vm = new_storage_test_vm("https://detached-cssom-namespace.test/");
     let result = vm
