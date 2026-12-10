@@ -169,6 +169,10 @@ pub enum LayoutQuery<N> {
     ElementMetrics {
         source: N,
     },
+    /// Untransformed CSSOM View offset dimensions for one source.
+    OffsetSize {
+        source: N,
+    },
     /// Physical content dimensions and logical CSS content/border sizes for RO.
     ResizeObserverMetrics {
         source: N,
@@ -226,6 +230,7 @@ pub enum LayoutQueryAnswer<N> {
     ContentQuads(Vec<LayoutQuad>),
     TextRangeRects(Vec<LayoutQuad>),
     ElementMetrics(Option<LayoutElementMetrics<N>>),
+    OffsetSize(Option<LayoutSize>),
     ResizeObserverMetrics(Option<LayoutResizeObserverMetrics>),
     UsedGridTracks(Option<LayoutResolvedGridTracks>),
     ScrollIntoViewGeometry(Option<LayoutScrollIntoViewGeometry<N>>),
@@ -364,6 +369,10 @@ where
             LayoutQuery::ElementMetrics { source } => {
                 LayoutQueryAnswer::ElementMetrics(self.element_metrics_for_source(*source))
             }
+            LayoutQuery::OffsetSize { source } => LayoutQueryAnswer::OffsetSize(
+                self.element_metrics_for_source(*source)
+                    .map(|metrics| metrics.offset_size),
+            ),
             LayoutQuery::ResizeObserverMetrics { source } => {
                 LayoutQueryAnswer::ResizeObserverMetrics(
                     self.resize_observer_metrics_for_source(*source),
