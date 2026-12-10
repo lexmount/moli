@@ -235,6 +235,10 @@ impl FetchClientHandle {
         self.config.http_host_resolve()
     }
 
+    pub fn host_resolve_config(&self) -> &crate::HostResolveConfig {
+        self.config.host_resolve_config()
+    }
+
     pub fn http_no_proxy(&self) -> Option<&str> {
         self.config.http_no_proxy()
     }

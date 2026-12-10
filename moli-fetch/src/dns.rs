@@ -1,71 +1,52 @@
-use anyhow::Result;
-use moli_curl::{ConnectionEndpointRole, CurlDnsResolution, HostResolveOverrides};
-use moli_dns_resolver::DnsTarget;
+use anyhow::{Result, bail};
+use moli_curl::ConnectionResolution;
+use moli_url_policy::ensure_http_network_transport_url;
 use url::Url;
 
-use crate::{FetchConfig, proxy::HttpProxyRoute};
+use crate::{
+    FetchConfig,
+    proxy::{HttpProxyRoute, resolve_http_proxy_route},
+};
 
-/// Fetch-side DNS admission decision.
-///
-/// Each request resolves at most the one hostname curl will connect to locally:
-/// the origin for a direct route or the proxy endpoint for a proxy route.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FetchCurlDnsAdmission {
-    NoSharedResolution,
-    DirectTarget(DnsTarget),
-    ProxyEndpoint(DnsTarget),
+pub(crate) struct HttpConnection {
+    pub(crate) route: HttpProxyRoute,
+    pub(crate) endpoint: ConnectionResolution,
 }
 
-pub(crate) fn curl_dns_resolution(
+pub(crate) fn resolve_http_connection(config: &FetchConfig, url: &Url) -> Result<HttpConnection> {
+    ensure_http_network_transport_url(url)?;
+    if crate::should_request_be_blocked_due_to_bad_port(url) {
+        bail!("blocked bad port for `{url}`");
+    }
+    let route = resolve_http_proxy_route(config, url)?;
+    let endpoint = connection_resolution(config, url, &route)?;
+    Ok(HttpConnection { route, endpoint })
+}
+
+fn connection_resolution(
     config: &FetchConfig,
     url: &Url,
     proxy_route: &HttpProxyRoute,
-) -> Result<CurlDnsResolution> {
-    let host_resolve = config.host_resolve()?;
-    match curl_dns_admission(url, proxy_route, host_resolve)? {
-        FetchCurlDnsAdmission::NoSharedResolution => Ok(CurlDnsResolution::no_shared_resolution()),
-        FetchCurlDnsAdmission::DirectTarget(target) => {
-            let policy = config.network_address_policy();
-            // Admission proved this endpoint has no host-resolve entry, so the
-            // shared resolution carries no curl pinning of its own.
-            Ok(CurlDnsResolution::resolve_endpoint(target, Vec::new())
-                .with_network_address_policy(policy, url.to_string()))
-        }
-        FetchCurlDnsAdmission::ProxyEndpoint(target) => {
-            // Pin the locally connected proxy, but do not apply origin address
-            // policy to it. Configured enterprise proxies commonly live on
-            // private networks, and the proxy owns target DNS/admission.
-            Ok(CurlDnsResolution::resolve_endpoint(target, Vec::new()))
-        }
-    }
-}
-
-fn curl_dns_admission(
-    url: &Url,
-    proxy_route: &HttpProxyRoute,
-    host_resolve: &HostResolveOverrides,
-) -> Result<FetchCurlDnsAdmission> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Ok(FetchCurlDnsAdmission::NoSharedResolution);
-    }
-    Ok(
-        match proxy_route.connection_dns_endpoint(url, host_resolve)? {
-            None => FetchCurlDnsAdmission::NoSharedResolution,
-            Some(endpoint) => match endpoint.role() {
-                ConnectionEndpointRole::RequestTarget => {
-                    FetchCurlDnsAdmission::DirectTarget(endpoint.target().clone())
-                }
-                ConnectionEndpointRole::Proxy => {
-                    FetchCurlDnsAdmission::ProxyEndpoint(endpoint.target().clone())
-                }
-            },
-        },
+) -> Result<ConnectionResolution> {
+    proxy_route.resolve_connection(
+        url,
+        config.host_resolve_config().overrides()?,
+        config.network_address_policy(),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use moli_dns_resolver::DnsTarget;
+
     use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum FetchCurlDnsAdmission {
+        NoSharedResolution,
+        DirectTarget(DnsTarget),
+        ProxyEndpoint(DnsTarget),
+    }
 
     fn admission(
         config: &FetchConfig,
@@ -80,12 +61,13 @@ mod tests {
         raw_url: &str,
         proxy_route: &HttpProxyRoute,
     ) -> Result<FetchCurlDnsAdmission> {
-        let host_resolve = HostResolveOverrides::parse(config.http_host_resolve())?;
-        curl_dns_admission(
-            &Url::parse(raw_url).expect("test URL should parse"),
-            proxy_route,
-            &host_resolve,
-        )
+        let url = Url::parse(raw_url).expect("test URL should parse");
+        let resolution = connection_resolution(config, &url, proxy_route)?;
+        Ok(match resolution.dns_resolution.target().cloned() {
+            None => FetchCurlDnsAdmission::NoSharedResolution,
+            Some(target) if proxy_route.is_proxy() => FetchCurlDnsAdmission::ProxyEndpoint(target),
+            Some(target) => FetchCurlDnsAdmission::DirectTarget(target),
+        })
     }
 
     fn direct_target(host: &str, port: u16) -> FetchCurlDnsAdmission {

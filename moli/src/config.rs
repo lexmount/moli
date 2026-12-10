@@ -8,10 +8,7 @@ use moli_core::{
     protocol_types::ViewportSurface,
     runtime::BrowserConfig,
 };
-use moli_fetch::{
-    FetchConfig, LocalFilePolicy, WebBotAuthProfile, WebBotAuthSigner,
-    validate_http_host_resolve_entries,
-};
+use moli_fetch::{FetchConfig, LocalFilePolicy, WebBotAuthProfile, WebBotAuthSigner};
 use moli_system_locale::system_languages;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -215,11 +212,11 @@ fn apply_common_args(config: &mut AppConfig, common: &CommonArgs) -> Result<()> 
         .browser
         .fetch_mut()
         .set_http_no_proxy(common.http_no_proxy.clone());
-    validate_http_host_resolve_entries(&common.http_host_resolve)?;
     config
         .browser
         .fetch_mut()
         .set_http_host_resolve(common.http_host_resolve.clone());
+    config.browser.fetch().host_resolve_config().overrides()?;
     config.browser.fetch_mut().set_connection_limits(
         common.http_max_concurrent,
         common.http_max_host_open,

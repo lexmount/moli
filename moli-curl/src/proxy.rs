@@ -5,7 +5,7 @@ use cidr::AnyIpCidr;
 use moli_dns_resolver::DnsTarget;
 use url::{Host, Position, Url};
 
-use crate::HostResolveOverrides;
+use crate::{CurlDnsResolution, HostResolveOverrides, NetworkAddressPolicy};
 
 /// How an accepted proxy resolves the request target hostname.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,13 @@ impl ConnectionDnsEndpoint {
     pub fn role(&self) -> ConnectionEndpointRole {
         self.role
     }
+}
+
+/// Address decisions for the single endpoint this transfer will dial.
+#[derive(Debug)]
+pub struct ConnectionResolution {
+    pub dns_resolution: CurlDnsResolution,
+    pub resolve_entry: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +252,27 @@ impl ProxyRoute {
         request_url: &Url,
         host_resolve: &HostResolveOverrides,
     ) -> Result<Option<ConnectionDnsEndpoint>> {
+        let resolution =
+            self.resolve_connection(request_url, host_resolve, NetworkAddressPolicy::default())?;
+        Ok(resolution
+            .dns_resolution
+            .target()
+            .map(|target| ConnectionDnsEndpoint {
+                target: target.clone(),
+                role: if self.is_proxy() {
+                    ConnectionEndpointRole::Proxy
+                } else {
+                    ConnectionEndpointRole::RequestTarget
+                },
+            }))
+    }
+
+    pub fn resolve_connection(
+        &self,
+        request_url: &Url,
+        host_resolve: &HostResolveOverrides,
+        address_policy: NetworkAddressPolicy,
+    ) -> Result<ConnectionResolution> {
         let request_host = request_url
             .host_str()
             .with_context(|| format!("request URL `{request_url}` is missing a host"))?;
@@ -252,22 +280,16 @@ impl ProxyRoute {
             .port_or_known_default()
             .with_context(|| format!("request URL `{request_url}` has no port"))?;
 
-        match self {
-            Self::Direct => {
-                if request_url
-                    .host()
-                    .is_some_and(|host| matches!(host, Host::Domain(_)))
-                    && host_resolve
-                        .addresses_for(request_host, request_port)
-                        .is_none()
-                {
-                    return Ok(Some(ConnectionDnsEndpoint {
-                        target: DnsTarget::new(request_host, request_port),
-                        role: ConnectionEndpointRole::RequestTarget,
-                    }));
-                }
-                Ok(None)
-            }
+        let (host, port, literal_ip) = match self {
+            Self::Direct => (
+                request_host,
+                request_port,
+                match request_url.host() {
+                    Some(Host::Ipv4(address)) => Some(address.into()),
+                    Some(Host::Ipv6(address)) => Some(address.into()),
+                    _ => None,
+                },
+            ),
             Self::Proxy(proxy) => {
                 // A target override cannot influence a remote-DNS proxy. Fail
                 // instead of silently giving the caller a false pinning
@@ -287,19 +309,38 @@ impl ProxyRoute {
                         proxy.url()
                     );
                 }
-                if proxy.endpoint_ip().is_none()
-                    && host_resolve
-                        .addresses_for(proxy.endpoint_host(), proxy.endpoint_port())
-                        .is_none()
-                {
-                    return Ok(Some(ConnectionDnsEndpoint {
-                        target: DnsTarget::new(proxy.endpoint_host(), proxy.endpoint_port()),
-                        role: ConnectionEndpointRole::Proxy,
-                    }));
-                }
-                Ok(None)
+                (
+                    proxy.endpoint_host(),
+                    proxy.endpoint_port(),
+                    proxy.endpoint_ip(),
+                )
+            }
+        };
+        let entry = host_resolve.entry_for(host, port);
+        // The proxy owns request-target DNS. Configured proxies may themselves
+        // use private addresses. Direct requests check the literal as well as a
+        // matching override because curl can connect to an IP without DNS.
+        if !self.is_proxy() && address_policy.is_enforced() {
+            if let Some(entry) = entry {
+                address_policy.check_addresses(&entry.addresses, request_url.as_str())?;
+            }
+            if let Some(address) = literal_ip {
+                address_policy.check_address(address, request_url.as_str())?;
             }
         }
+
+        let mut dns_resolution = CurlDnsResolution::no_shared_resolution();
+        if entry.is_none() && literal_ip.is_none() {
+            dns_resolution =
+                CurlDnsResolution::resolve_endpoint(DnsTarget::new(host, port), Vec::new());
+            if !self.is_proxy() && address_policy.is_enforced() {
+                dns_resolution.set_network_address_policy(address_policy, request_url.as_str());
+            }
+        }
+        Ok(ConnectionResolution {
+            dns_resolution,
+            resolve_entry: entry.map(|entry| entry.curl_entry_for_host(host)),
+        })
     }
 }
 
@@ -926,6 +967,39 @@ mod tests {
             entries(&proxy, "http://a.test/path"),
             ["[::1]:8321:127.0.0.6"],
             "an IPv6 proxy endpoint must find its entry"
+        );
+    }
+
+    #[test]
+    fn wildcard_override_pins_only_the_selected_host() {
+        let overrides = HostResolveOverrides::parse(&["*:8443:192.0.2.1".to_owned()]).unwrap();
+        let url = Url::parse("https://example.test:8443/path").unwrap();
+        let resolution = ProxyRoute::Direct
+            .resolve_connection(&url, &overrides, NetworkAddressPolicy::default())
+            .unwrap();
+
+        assert_eq!(
+            resolution.resolve_entry.as_deref(),
+            Some("example.test:8443:192.0.2.1")
+        );
+        assert!(resolution.dns_resolution.target().is_none());
+    }
+
+    #[test]
+    fn address_policy_checks_a_direct_ip_even_when_an_override_matches() {
+        let overrides = HostResolveOverrides::parse(&["127.0.0.1:80:1.1.1.1".to_owned()]).unwrap();
+        let url = Url::parse("http://127.0.0.1/").unwrap();
+        let error = ProxyRoute::Direct
+            .resolve_connection(
+                &url,
+                &overrides,
+                NetworkAddressPolicy::new(true, Vec::new()),
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("blocked private network address `127.0.0.1`")
         );
     }
 }

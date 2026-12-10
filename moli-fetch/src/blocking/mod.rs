@@ -3,7 +3,6 @@ mod collectors;
 
 use std::{
     ffi::{c_char, c_long},
-    net::IpAddr,
     str,
     time::Duration,
 };
@@ -16,9 +15,8 @@ use moli_cookie_jar::{
 };
 use moli_curl::ProxyScheme;
 use moli_url::{is_potentially_trustworthy_url, same_origin};
-use moli_url_policy::ensure_http_network_transport_url;
 use tracing::debug;
-use url::{Host, Url};
+use url::Url;
 
 pub(crate) use self::cache::{
     CachedStreamingResponseLookup, cached_streaming_response_body_exceeds_response_limit,
@@ -39,7 +37,8 @@ pub(crate) use self::collectors::{
 
 use crate::{
     CookieHeaderPolicy, FetchConfig, NegotiatedHttpVersion, NetworkRequestExtraInfo, RedirectInfo,
-    Request, RequestAuthScheme, RequestAuthTarget, ResponseHead, proxy::HttpProxyRoute,
+    Request, RequestAuthScheme, RequestAuthTarget, ResponseHead, dns::HttpConnection,
+    proxy::HttpProxyRoute,
 };
 
 const MAX_REDIRECTS: usize = 10;
@@ -534,20 +533,14 @@ fn request_sec_fetch_site(request: &Request, request_url: &Url) -> String {
 pub(crate) fn configure_easy<H: Handler>(
     easy: &mut Easy2<H>,
     config: &FetchConfig,
-    proxy_route: &HttpProxyRoute,
+    connection: &HttpConnection,
     request: &Request,
     request_url: &Url,
     cookie_header: Option<&str>,
     http_version: RequestHttpVersion,
     validation_headers: Option<Vec<(String, Vec<u8>)>>,
 ) -> Result<Vec<(String, String)>> {
-    ensure_http_network_transport_url(request_url)?;
-    if crate::should_request_be_blocked_due_to_bad_port(request_url) {
-        bail!("blocked bad port for `{request_url}`");
-    }
-    if matches!(proxy_route, HttpProxyRoute::Direct) {
-        enforce_request_target_address_policy(config, request_url)?;
-    }
+    let proxy_route = &connection.route;
     configure_curl_http_protocol_allowlist(easy)?;
 
     // Keep proxy CONNECT handshake headers out of the response callbacks so
@@ -660,14 +653,11 @@ pub(crate) fn configure_easy<H: Handler>(
         .context("failed to disable curl HTTP no_proxy evaluation")?;
     // Only the entry for the endpoint this transfer dials is installed.
     // libcurl loads every entry into its DNS cache when a transfer starts.
-    let resolve_entries = proxy_route.curl_resolve_entries(request_url, config.host_resolve()?);
-    if !resolve_entries.is_empty() {
+    if let Some(entry) = &connection.endpoint.resolve_entry {
         let mut resolve = List::new();
-        for entry in &resolve_entries {
-            resolve
-                .append(entry)
-                .with_context(|| anyhow!("failed to build curl host resolve entry `{entry}`"))?;
-        }
+        resolve
+            .append(entry)
+            .with_context(|| anyhow!("failed to build curl host resolve entry `{entry}`"))?;
         easy.resolve(resolve)
             .context("failed to configure curl host resolve overrides")?;
     }
@@ -819,33 +809,6 @@ fn proxy_header_authorization(request: &Request) -> Option<String> {
                 encode_basic_auth(&auth.username, &auth.password)
             )
         })
-}
-
-fn enforce_request_target_address_policy(config: &FetchConfig, request_url: &Url) -> Result<()> {
-    if !config.block_private_networks() && config.block_cidrs().is_empty() {
-        return Ok(());
-    }
-
-    let Some(host) = request_url.host() else {
-        return Ok(());
-    };
-    let host_text = request_url
-        .host_str()
-        .expect("a parsed URL host must have text");
-    let port = request_url
-        .port_or_known_default()
-        .ok_or_else(|| anyhow!("could not determine port for request url `{request_url}`"))?;
-
-    let policy = config.network_address_policy();
-    if let Some(addresses) = config.host_resolve()?.addresses_for(host_text, port) {
-        return policy.check_addresses(addresses, request_url.as_str());
-    }
-
-    match host {
-        Host::Ipv4(address) => policy.check_address(IpAddr::V4(address), request_url.as_str()),
-        Host::Ipv6(address) => policy.check_address(IpAddr::V6(address), request_url.as_str()),
-        Host::Domain(_) => Ok(()),
-    }
 }
 
 fn configure_curl_http_protocol_allowlist<H: Handler>(easy: &mut Easy2<H>) -> Result<()> {
@@ -1944,7 +1907,8 @@ mod tests {
         ] {
             config.set_http_host_resolve(vec![entry.to_owned()]);
             let error = config
-                .host_resolve()
+                .host_resolve_config()
+                .overrides()
                 .expect_err("invalid entries must fail");
             assert!(
                 error
@@ -1956,7 +1920,8 @@ mod tests {
         config.set_http_host_resolve(vec!["example.test:443:not-an-address".to_owned()]);
         assert!(
             config
-                .host_resolve()
+                .host_resolve_config()
+                .overrides()
                 .unwrap_err()
                 .to_string()
                 .contains("invalid"),
@@ -1967,7 +1932,7 @@ mod tests {
             " localhost:80: 1.1.1.1 , [2001:db8::1] ".to_owned(),
             " [2001:db8::2]:443: 192.0.2.1 ".to_owned(),
         ]);
-        let host_resolve = config.host_resolve().unwrap();
+        let host_resolve = config.host_resolve_config().overrides().unwrap();
         assert_eq!(
             host_resolve.normalized_entries(),
             [
@@ -1977,7 +1942,10 @@ mod tests {
         );
         // Clones share the parse result, and equality does not depend on it.
         let clone = config.clone();
-        assert_eq!(clone.host_resolve().unwrap(), host_resolve);
+        assert_eq!(
+            clone.host_resolve_config().overrides().unwrap(),
+            host_resolve
+        );
         assert_eq!(clone, config);
     }
 

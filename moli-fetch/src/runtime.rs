@@ -53,9 +53,8 @@ use crate::{
         ClientHintResponseAction, ClientHintResponsePolicy, SharedClientHintPreferences,
         SharedNavigationClientHintRestarts, prepare_client_hint_request,
     },
-    dns::curl_dns_resolution,
+    dns::resolve_http_connection,
     network_fetch_result::NetworkObservationRecorder,
-    proxy::resolve_http_proxy_route,
     proxy_connect::{ProxyConnectResponse, ProxyConnectResponseRecorder},
     response_effects::apply_http_response_effects,
 };
@@ -568,6 +567,39 @@ struct RuntimeOwner {
 }
 
 impl RuntimeOwner {
+    /// A semantic owner over caller-provided channels, without its own
+    /// thread. Batch-boundary tests drive `drain_commands` directly and feed
+    /// synthetic completions through `test_curl_completion_rx`; completions
+    /// of the real transfers this owner still submits are returned alongside
+    /// so the caller can hold them for the owner's lifetime.
+    #[cfg(test)]
+    fn for_test(
+        config: &FetchConfig,
+        cookie_store: SharedBrowserCookieStore,
+        request_rx: Receiver<RuntimeCommand>,
+        test_curl_completion_rx: Receiver<RuntimeCurlCompletion>,
+    ) -> (Self, Receiver<RuntimeCurlCompletion>) {
+        let (curl_runtime, real_curl_completions) =
+            CurlMultiRuntime::new(curl_runtime_config(config))
+                .expect("failed to start fetch curl multi runtime");
+        let curl_http = curl_runtime.http_sender();
+        let owner = RuntimeOwner {
+            config: config.clone(),
+            cookie_store,
+            client_hint_preferences: Arc::new(Mutex::new(
+                crate::client_hints::ClientHintPreferences::default(),
+            )),
+            request_rx,
+            curl_runtime,
+            curl_http,
+            curl_completion_rx: test_curl_completion_rx,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            owner_started: Arc::new(AtomicBool::new(false)),
+        };
+        (owner, real_curl_completions)
+    }
+
     fn run(self) {
         #[cfg(test)]
         self.owner_started.store(true, Ordering::SeqCst);
@@ -790,14 +822,14 @@ impl RuntimeOwner {
                 job.request.redirect_handling() == crate::RequestRedirectHandling::FollowByCaller
                     && matches!(&job.response_tx, RuntimeResponseTx::Raw(_)),
             );
-        let proxy_route = match resolve_http_proxy_route(&self.config, &job.current_url) {
+        let connection = match resolve_http_connection(&self.config, &job.current_url) {
             Ok(route) => route,
             Err(error) => return Err((job.response_tx, error)),
         };
         let outgoing_headers = match configure_easy(
             &mut easy,
             &self.config,
-            &proxy_route,
+            &connection,
             &prepared_request.request,
             &job.current_url,
             cookie_header.as_deref(),
@@ -829,17 +861,12 @@ impl RuntimeOwner {
             &mut easy,
             &job.request,
             request_cookie_report.as_ref(),
-            proxy_route.is_proxy() && job.current_url.scheme() == "https",
+            connection.route.is_proxy() && job.current_url.scheme() == "https",
         ) {
             return Err((job.response_tx, error));
         }
 
         let label = job.current_url.to_string();
-        let dns_resolution = match curl_dns_resolution(&self.config, &job.current_url, &proxy_route)
-        {
-            Ok(resolution) => resolution,
-            Err(error) => return Err((job.response_tx, error)),
-        };
         let context = ActiveBufferedTransferContext {
             job,
             request_cookie_report,
@@ -850,7 +877,7 @@ impl RuntimeOwner {
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
-            dns_resolution,
+            dns_resolution: connection.endpoint.dns_resolution,
             priority: request_fetch_priority_rank(&context.job.request),
             label,
             context: ActiveTransferContext::Buffered(Box::new(context)),
@@ -992,14 +1019,14 @@ impl RuntimeOwner {
             cookie_header.clone(),
         ));
 
-        let proxy_route = match resolve_http_proxy_route(&self.config, &job.current_url) {
+        let connection = match resolve_http_connection(&self.config, &job.current_url) {
             Ok(route) => route,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
         let outgoing_headers = match configure_easy(
             &mut easy,
             &self.config,
-            &proxy_route,
+            &connection,
             &prepared_request.request,
             &job.current_url,
             cookie_header.as_deref(),
@@ -1029,7 +1056,7 @@ impl RuntimeOwner {
             &mut easy,
             &job.request,
             request_cookie_report.as_ref(),
-            proxy_route.is_proxy() && job.current_url.scheme() == "https",
+            connection.route.is_proxy() && job.current_url.scheme() == "https",
         ) {
             return Err((Box::new(job), Some(easy), error));
         }
@@ -1052,11 +1079,6 @@ impl RuntimeOwner {
         collector.set_client_hint_response_policy(prepared_request.response_policy);
 
         let label = job.current_url.to_string();
-        let dns_resolution = match curl_dns_resolution(&self.config, &job.current_url, &proxy_route)
-        {
-            Ok(resolution) => resolution,
-            Err(error) => return Err((Box::new(job), Some(easy), error)),
-        };
         let context = ActiveStreamingTransferContext {
             job,
             request_cookie_report,
@@ -1068,7 +1090,7 @@ impl RuntimeOwner {
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
-            dns_resolution,
+            dns_resolution: connection.endpoint.dns_resolution,
             priority: request_fetch_priority_rank(&context.job.request),
             label,
             context: ActiveTransferContext::Streaming(Box::new(context)),
@@ -1219,14 +1241,14 @@ impl RuntimeOwner {
             job.current_url.clone(),
             cookie_header.clone(),
         ));
-        let proxy_route = match resolve_http_proxy_route(&self.config, &job.current_url) {
+        let connection = match resolve_http_connection(&self.config, &job.current_url) {
             Ok(route) => route,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
         let outgoing_headers = match configure_easy(
             &mut easy,
             &self.config,
-            &proxy_route,
+            &connection,
             &prepared_request.request,
             &job.current_url,
             cookie_header.as_deref(),
@@ -1258,7 +1280,7 @@ impl RuntimeOwner {
             &mut easy,
             &job.request,
             request_cookie_report.as_ref(),
-            proxy_route.is_proxy() && job.current_url.scheme() == "https",
+            connection.route.is_proxy() && job.current_url.scheme() == "https",
         ) {
             return Err((Box::new(job), Some(easy), error));
         }
@@ -1283,11 +1305,6 @@ impl RuntimeOwner {
         collector.set_client_hint_response_policy(prepared_request.response_policy);
 
         let label = job.current_url.to_string();
-        let dns_resolution = match curl_dns_resolution(&self.config, &job.current_url, &proxy_route)
-        {
-            Ok(resolution) => resolution,
-            Err(error) => return Err((Box::new(job), Some(easy), error)),
-        };
         let context = ActiveRawStreamingTransferContext {
             job,
             request_cookie_report,
@@ -1300,7 +1317,7 @@ impl RuntimeOwner {
             easy,
             origin: context.job.origin_key.clone(),
             deadline: curl_runtime_deadline(&context.job.request, &self.config),
-            dns_resolution,
+            dns_resolution: connection.endpoint.dns_resolution,
             priority: request_fetch_priority_rank(&context.job.request),
             label,
             context: ActiveTransferContext::StreamingRaw(Box::new(context)),
@@ -3682,7 +3699,80 @@ mod request_timing_tests;
 mod tests {
     use super::*;
     use crate::ScriptFetchRequestMetadata;
+    use crate::client_hints::ClientHintResponsePolicy;
     use moli_cookie_jar::new_shared_browser_cookie_store;
+    use moli_curl::CurlTransferId;
+
+    #[test]
+    fn completions_are_processed_between_bounded_command_batches() {
+        let config = FetchConfig::default();
+        let (request_tx, request_rx) = crossbeam_channel::unbounded();
+        let (completion_tx, completion_rx) = crossbeam_channel::unbounded();
+        let (owner, _real_curl_completions) = RuntimeOwner::for_test(
+            &config,
+            new_shared_browser_cookie_store(),
+            request_rx,
+            completion_rx,
+        );
+        let mut state = OwnerState::default();
+
+        // One completion is ready before any command batch runs.
+        let (monitor_tx, mut monitor_rx) = oneshot::channel();
+        let monitor_request = Request::get("http://monitor.test/completion").unwrap();
+        let monitor_job = RuntimeJob::new(
+            monitor_request.clone(),
+            RuntimeResponseTx::Text(monitor_tx),
+            FetchCancelHandle::new(),
+        );
+        completion_tx
+            .send(CurlMultiCompletion {
+                transfer_id: CurlTransferId::from_token(1)
+                    .expect("a non-zero token builds a transfer id"),
+                easy: None,
+                context: ActiveTransferContext::Buffered(Box::new(ActiveBufferedTransferContext {
+                    job: monitor_job,
+                    request_cookie_report: None,
+                    request_extra_info: None,
+                    response_policy: ClientHintResponsePolicy::for_intercepted_response(
+                        &owner.client_hint_preferences,
+                        &monitor_request,
+                    ),
+                })),
+                result: Err(anyhow!("synthetic completion between command batches")),
+            })
+            .expect("the test completion channel stays connected");
+
+        // More than one batch of plain submissions. The queue size is fixed
+        // rather than derived from the bound, so inflating or removing the
+        // bound cannot satisfy the assertions vacuously.
+        const QUEUED_COMMANDS: usize = 200;
+        for _ in 0..QUEUED_COMMANDS {
+            let (response_tx, _pending) = oneshot::channel();
+            request_tx
+                .send(RuntimeCommand::Request(RuntimeJob::new(
+                    Request::get("http://127.0.0.1:1/slack").unwrap(),
+                    RuntimeResponseTx::Text(response_tx),
+                    FetchCancelHandle::new(),
+                )))
+                .expect("the test request channel stays connected");
+        }
+
+        // One owner cycle: the batch must stop at its bound and the ready
+        // completion must be processed while commands are still queued.
+        owner.drain_commands(&mut state);
+        owner.drain_curl_completions(&mut state);
+
+        match monitor_rx.try_recv() {
+            Ok(Err(_)) => {}
+            other => panic!(
+                "the ready completion must be delivered while commands remain queued: {other:?}"
+            ),
+        }
+        assert!(
+            !owner.request_rx.is_empty(),
+            "queued commands must outlive the completion, not drain before it"
+        );
+    }
 
     fn request_with_priority(fetch_priority: Option<crate::FetchPriorityHint>) -> Request {
         let metadata = fetch_priority.map(|priority| ScriptFetchRequestMetadata {
@@ -3710,10 +3800,12 @@ mod tests {
             None,
         )));
 
+        config.set_http_proxy(Some(String::new()));
+        let connection = resolve_http_connection(&config, &request.url).unwrap();
         configure_easy(
             &mut easy,
             &config,
-            &crate::proxy::HttpProxyRoute::Direct,
+            &connection,
             &request,
             &request.url,
             None,
