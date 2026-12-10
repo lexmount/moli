@@ -1702,3 +1702,121 @@ fn rule_declarations_preserve_pending_sources_through_cssom_edits_and_detachment
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn isolated_child_rule_edits_update_the_native_parent_and_keep_style_identity() {
+    let mut vm = new_storage_test_vm("https://cssom-isolated-child-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@media all { .first {} .old { color: red; } .last {} }');
+  const media = sheet.cssRules[0];
+  const children = media.cssRules;
+  const original = children[1];
+  const declarations = original.style;
+  sheet.deleteRule(0);
+  original.selectorText = '.renamed';
+  declarations.color = 'blue';
+  if (!media.cssText.includes('.renamed { color: blue; }')) return media.cssText;
+
+  original.cssText = '.replacement { padding: 3px; }';
+  media.insertRule('.inserted {}', 1);
+  media.deleteRule(0);
+  return [
+    children[1] === original,
+    original.parentRule === media,
+    original.style === declarations,
+    declarations.padding,
+    media.cssText.includes('.replacement { padding: 3px; }'),
+    media.cssText.includes('.renamed')
+  ].join('|');
+})()
+"#,
+        )
+        .expect("isolated rule wrappers and their parent should access the same native nodes");
+    assert_eq!(result, "true|true|true|3px|true|false");
+}
+
+#[test]
+fn detached_rule_views_keep_their_owners_alive_until_collection() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://cssom-detached-rule-gc.test/");
+    vm.eval(
+        r#"
+globalThis.detachedRuleRefs = (() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@media all { .first { color: red; } } .second { color: blue; }');
+  const group = sheet.cssRules[0];
+  const rule = sheet.cssRules[1];
+  globalThis.detachedRules = group.cssRules;
+  globalThis.detachedStyle = rule.style;
+  sheet.deleteRule(1);
+  sheet.deleteRule(0);
+  return [new WeakRef(group), new WeakRef(rule)];
+})();
+"#,
+    )
+    .unwrap();
+
+    let collect = |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {
+        vm.renderer_document_isolate
+            .clone()
+            .with_entered_renderer_document_isolate(|isolate| {
+                isolate.clear_kept_objects();
+                isolate.low_memory_notification();
+                Ok(())
+            })
+            .unwrap();
+    };
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  detachedRules[0].style.color = 'green';
+  detachedStyle.color = 'purple';
+  const [group, rule] = detachedRuleRefs.map(ref => ref.deref());
+  return group === detachedRules[0].parentRule &&
+    rule === detachedStyle.parentRule &&
+    group.cssText.includes('.first { color: green; }') &&
+    rule.cssText === '.second { color: purple; }';
+})()
+"#,
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("detachedRules = null; detachedStyle = null;")
+        .unwrap();
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval("detachedRuleRefs.every(ref => ref.deref() === undefined)")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn detached_selector_update_preserves_the_pending_removal_invalidation() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-isolated-removal.test/",
+        "<!doctype html><style>.before { color: red; }</style><div class=before></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.querySelector('.before');
+  const sheet = document.styleSheets[0];
+  const rule = sheet.cssRules[0];
+  const before = getComputedStyle(target).color;
+  sheet.deleteRule(0);
+  rule.selectorText = '.after';
+  return [before, getComputedStyle(target).color, rule.selectorText].join('|');
+})()
+"#,
+        )
+        .expect("the removal must invalidate the selector captured before detachment");
+    assert_eq!(result, "rgb(255, 0, 0)|rgb(0, 0, 0)|.after");
+}

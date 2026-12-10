@@ -1,4 +1,7 @@
 use super::*;
+use crate::live_stylesheet::{
+    StylesheetRuleWrapperBinding, StylesheetRuleWrapperLease, StylesheetRuleWrapperLeaseId,
+};
 
 fn set_css_style_sheet_live_stylesheet<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -44,9 +47,8 @@ pub(crate) fn bind_css_style_sheet_to_live_stylesheet<'s>(
     if css_style_sheet_id(scope, sheet).is_some() {
         retire_css_rule_list_for_stylesheet_replacement(scope, rules);
     }
-    let rule_count = stylesheet.top_level_rule_count();
     set_css_style_sheet_live_stylesheet(scope, sheet, stylesheet);
-    initialize_attached_css_rule_list(scope, rules, sheet, None, rule_count);
+    initialize_attached_css_rule_list(scope, rules, sheet);
 }
 
 pub(crate) fn css_style_sheet_id<'s>(
@@ -66,185 +68,159 @@ pub(crate) fn css_style_sheet_live_stylesheet<'s>(
     unsafe { &*host_ptr }.live_stylesheet(id)
 }
 
-pub(crate) fn bind_css_rule_object_to_native_stylesheet_rule<'s>(
+pub(crate) fn bind_native_css_rule_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    sheet: v8::Local<'s, v8::Object>,
-    path: Vec<usize>,
-) -> bool {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return false;
-    };
-    let Some(stylesheet) = css_style_sheet_live_stylesheet(scope, sheet) else {
-        return false;
-    };
-    let existing_id = private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
-        .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw);
-    let Some((id, lease)) =
-        unsafe { &*host_ptr }.bind_live_stylesheet_rule_wrapper(existing_id, &stylesheet, path)
-    else {
-        return false;
-    };
-    record_rule_declaration_base(scope, rule, &stylesheet);
+    binding: StylesheetRuleWrapperBinding,
+) -> Option<()> {
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let existing_id = native_rule_wrapper_lease_id(scope, rule);
+    let (id, lease) = unsafe { &*host_ptr }.retain_native_css_rule_wrapper(existing_id, binding)?;
+    install_native_rule_wrapper_lease(scope, rule, id, lease);
+    Some(())
+}
+
+fn install_native_rule_wrapper_lease<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    id: StylesheetRuleWrapperLeaseId,
+    lease: Option<StylesheetRuleWrapperLease>,
+) {
     set_private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT, id.get());
     if let Some(lease) = lease {
         crate::v8_finalizer::track_context_owned_v8_finalizer(scope, rule, move || {
             lease.borrow_mut().take();
         });
     }
-    // Attached rules read from the native lease. Keep a full cssText snapshot
-    // only after the rule is detached and must outlive that native binding.
-    clear_css_rule_detached_snapshot(scope, rule);
-    take_detached_rule_declarations(scope, rule);
-    true
 }
 
-pub(crate) fn detach_css_rule_object_from_native_stylesheet<'s>(
+fn native_rule_wrapper_lease_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-) {
-    let Some(id) = private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
-        .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)
-    else {
-        return;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
-    let host = unsafe { &*host_ptr };
-    if let Some(binding) = host.retained_live_stylesheet_rule_wrapper_for_detach(id)
-        && let Some(block) = binding.declarations()
-    {
-        store_detached_rule_declarations(scope, rule, block);
-    }
-    host.release_live_stylesheet_rule_wrapper(id);
-    set_private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT, 0);
+) -> Option<StylesheetRuleWrapperLeaseId> {
+    private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
+        .and_then(StylesheetRuleWrapperLeaseId::from_raw)
 }
 
-pub(crate) fn css_rule_attached_native_css_text<'s>(
+pub(crate) fn css_rule_native_binding<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+) -> Option<StylesheetRuleWrapperBinding> {
+    with_css_rule_native_binding(scope, rule, Clone::clone)
+}
+
+pub(crate) fn css_rule_isolated_binding<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+) -> Option<StylesheetRuleWrapperBinding> {
+    css_rule_native_binding(scope, rule).filter(StylesheetRuleWrapperBinding::is_isolated)
+}
+
+pub(crate) fn css_rule_native_css_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.css_text())
+    with_css_rule_native_binding(scope, rule, |binding| binding.css_text())
 }
 
-fn with_css_rule_attached_native_binding<'s, R>(
+pub(crate) fn with_css_rule_native_binding<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    read: impl FnOnce(&crate::live_stylesheet::StylesheetRuleWrapperBinding) -> R,
+    read: impl FnOnce(&StylesheetRuleWrapperBinding) -> R,
 ) -> Option<R> {
-    let parent_style_sheet = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)?;
-    let stylesheet_id = css_style_sheet_id(scope, parent_style_sheet)?;
-    let lease_id = private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
-        .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)?;
+    let lease_id = native_rule_wrapper_lease_id(scope, rule)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    unsafe { &*host_ptr }.with_attached_live_stylesheet_rule_wrapper(lease_id, stylesheet_id, read)
+    unsafe { &*host_ptr }.with_native_css_rule_wrapper(lease_id, read)
 }
 
-pub(crate) fn css_rule_attached_native_declarations<'s>(
+pub(crate) fn css_rule_native_declarations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<moli_css_parse::CssDeclarationBlock> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.declarations())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.declarations())?
 }
 
-pub(crate) fn css_rule_attached_native_rule_type<'s>(
+pub(crate) fn css_rule_native_rule_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssRuleType> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.rule_type())
+    with_css_rule_native_binding(scope, rule, |binding| binding.rule_type())
 }
 
-pub(crate) fn css_rule_attached_native_style_selector_text<'s>(
+pub(crate) fn css_rule_native_style_selector_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.style_selector_text())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.style_selector_text())?
 }
 
-pub(crate) fn css_rule_attached_native_keyframe_selector_text<'s>(
+pub(crate) fn css_rule_native_keyframe_selector_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.keyframe_selector_text())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.keyframe_selector_text())?
 }
 
-pub(crate) fn css_rule_attached_native_style_has_child_rules<'s>(
+pub(crate) fn css_rule_native_style_has_child_rules<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<bool> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.style_has_child_rules())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.style_has_child_rules())?
 }
 
-pub(crate) fn css_rule_attached_native_grouping_prelude<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<(CssRuleType, String)> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.grouping_prelude())?
-}
-
-pub(crate) fn css_rule_attached_native_at_rule_declaration_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| {
-        binding.at_rule_declaration_text()
-    })?
-}
-
-pub(crate) fn css_rule_attached_native_condition_read<'s>(
+pub(crate) fn css_rule_native_condition_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<crate::live_stylesheet::LiveStylesheetConditionRuleRead> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.condition_rule_read())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.condition_rule_read())?
 }
 
-pub(super) fn css_rule_attached_native_custom_media_read<'s>(
+pub(super) fn css_rule_native_custom_media_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<moli_css_parse::CssCustomMediaRuleView> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.custom_media_rule_view())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.custom_media_rule_view())?
 }
 
-pub(crate) fn css_rule_attached_native_layer_read<'s>(
+pub(crate) fn css_rule_native_layer_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<crate::live_stylesheet::LiveStylesheetLayerRuleRead> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.layer_rule_read())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.layer_rule_read())?
 }
 
-pub(crate) fn css_rule_attached_native_font_palette_values_property<'s>(
+pub(crate) fn css_rule_native_font_palette_values_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     property: moli_css_parse::CssFontPaletteValuesProperty,
 ) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| {
+    with_css_rule_native_binding(scope, rule, |binding| {
         binding.font_palette_values_property(property)
     })?
 }
 
-pub(crate) fn css_rule_attached_native_counter_style_property<'s>(
+pub(crate) fn css_rule_native_counter_style_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
     property: moli_css_parse::CssCounterStyleProperty,
 ) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| {
+    with_css_rule_native_binding(scope, rule, |binding| {
         binding.counter_style_property(property)
     })?
 }
 
-pub(crate) fn css_rule_attached_native_keyframes_name<'s>(
+pub(crate) fn css_rule_native_keyframes_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.keyframes_name())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.keyframes_name())?
 }
 
-pub(crate) fn css_rule_attached_native_page_read<'s>(
+pub(crate) fn css_rule_native_page_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<crate::live_stylesheet::LiveStylesheetPageRuleRead> {
-    with_css_rule_attached_native_binding(scope, rule, |binding| binding.page_rule_read())?
+    with_css_rule_native_binding(scope, rule, |binding| binding.page_rule_read())?
 }
 
 pub(crate) fn css_rule_attached_native_path<'s>(
@@ -269,24 +245,6 @@ pub(crate) fn css_rule_live_stylesheet_child_rule_count<'s>(
     Some((sheet, count))
 }
 
-pub(crate) fn css_style_sheet_live_rule_wrapper_seed_at_path<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    path: &[usize],
-) -> Option<crate::live_stylesheet::LiveStylesheetRuleWrapperSeed> {
-    css_style_sheet_live_stylesheet(scope, sheet)?.rule_wrapper_seed_at_path(path)
-}
-
-pub(crate) fn css_rule_retained_native_binding_for_detach<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::StylesheetRuleWrapperBinding> {
-    let lease_id = private_u64(scope, rule, CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
-        .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)?;
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    unsafe { &*host_ptr }.retained_live_stylesheet_rule_wrapper_for_detach(lease_id)
-}
-
 pub(crate) fn replace_css_style_sheet_live_stylesheet_from_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -296,13 +254,7 @@ pub(crate) fn replace_css_style_sheet_live_stylesheet_from_text<'s>(
         stylesheet.replace_from_text(css_text);
         let rules = css_style_sheet_rules_array(scope, sheet);
         retire_css_rule_list_for_stylesheet_replacement(scope, rules);
-        initialize_attached_css_rule_list(
-            scope,
-            rules,
-            sheet,
-            None,
-            stylesheet.top_level_rule_count(),
-        );
+        initialize_attached_css_rule_list(scope, rules, sheet);
         return Some(());
     }
     let is_constructed = css_style_sheet_is_constructed(scope, sheet);
@@ -333,10 +285,9 @@ pub(crate) fn replace_css_style_sheet_live_stylesheet_from_text<'s>(
         style::stylesheets::AllowImportRules::Yes
     };
     let stylesheet = host.create_live_stylesheet(document, css_text, base_url, allow_import_rules);
-    let rule_count = stylesheet.top_level_rule_count();
     set_css_style_sheet_live_stylesheet(scope, sheet, stylesheet);
     let rules = css_style_sheet_rules_array(scope, sheet);
-    initialize_attached_css_rule_list(scope, rules, sheet, None, rule_count);
+    initialize_attached_css_rule_list(scope, rules, sheet);
     Some(())
 }
 
@@ -372,16 +323,6 @@ pub(crate) fn replace_css_style_sheet_live_rule<'s>(
     index: usize,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).replace_rule(rule_text, index)
-}
-
-pub(crate) fn with_css_style_sheet_live_stylesheet<'s, R>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    f: impl FnOnce(&CssNativeStylesheet) -> R,
-) -> R {
-    let stylesheet = require_css_style_sheet_live_stylesheet(scope, sheet);
-    let native_stylesheet = stylesheet.stylesheet();
-    f(&native_stylesheet)
 }
 
 pub(crate) fn insert_css_style_sheet_live_nested_rule<'s>(

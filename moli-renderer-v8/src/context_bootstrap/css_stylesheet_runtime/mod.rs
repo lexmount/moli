@@ -2,7 +2,6 @@ mod constructor;
 mod counter_style_rule;
 mod custom_media_rule;
 mod detached_mutations;
-mod detached_snapshot;
 mod font_palette_values;
 mod grouping_rule;
 mod install;
@@ -27,7 +26,6 @@ use custom_media_rule::{
     CssCustomMediaRulePrototypeDeclaration, custom_media_rule_view, sync_custom_media_rule_query,
 };
 pub(crate) use detached_mutations::*;
-pub(crate) use detached_snapshot::*;
 pub(crate) use grouping_rule::*;
 pub(crate) use install::*;
 pub(crate) use media_list::*;
@@ -45,6 +43,7 @@ pub use types::*;
 // Imports from external crates - available to all submodules via `use super::*`
 use super::css_runtime::{css_supports_condition_text, resolved_promise};
 use super::*;
+#[cfg(test)]
 use crate::css_custom_function::single_custom_css_function_projection;
 use crate::detached_css_style::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_keyframe_style_declaration,
@@ -69,29 +68,22 @@ use crate::{
 use cssparser::{serialize_identifier, serialize_string};
 use moli_css_parse::{
     CssDetachedRuleListMutation, CssFontFaceRuleView, CssFontFeatureValueEntryView,
-    CssFontFeatureValuesRuleView, CssImportRuleView, CssKeyframesRuleView, CssMarginRuleView,
-    CssNamespaceRuleView, CssNativeStylesheet, CssPageRuleView, CssPropertyRuleView,
-    CssRuleInsertError, CssRuleSnapshot, keyframe_selector_texts_match_with_stylo,
-    native_stylesheet_font_face_rule_read_with_stylo,
-    native_stylesheet_font_feature_values_rule_read_with_stylo,
-    native_stylesheet_import_rule_read_with_stylo, native_stylesheet_margin_rule_read_with_stylo,
-    native_stylesheet_namespace_rule_read_with_stylo,
-    native_stylesheet_property_rule_read_with_stylo, normalize_keyframe_selector_text_with_stylo,
-    normalize_page_selector_text_with_stylo, parse_condition_rule_view_with_stylo,
-    parse_constructed_stylesheet_rule_snapshots_with_stylo,
-    parse_font_face_descriptor_block_with_stylo, parse_font_face_rule_view_with_stylo,
-    parse_font_feature_values_rule_view_with_stylo, parse_import_rule_view_with_stylo,
+    CssFontFeatureValuesRuleView, CssImportRuleView, CssMarginRuleView, CssNamespaceRuleView,
+    CssPropertyRuleView, CssRuleInsertError, CssRuleSnapshot,
+    keyframe_selector_texts_match_with_stylo, normalize_keyframe_selector_text_with_stylo,
+    normalize_page_selector_text_with_stylo, parse_font_face_descriptor_block_with_stylo,
+    parse_nested_rule_block_snapshots_with_stylo, parse_page_descriptor_block_with_stylo,
+    parse_page_margin_descriptor_block_with_stylo,
+    parse_stylesheet_rule_snapshot_for_insert_with_stylo,
+    parse_stylesheet_rule_snapshots_with_stylo,
+};
+#[cfg(test)]
+use moli_css_parse::{
+    CssKeyframesRuleView, CssPageRuleView, parse_condition_rule_view_with_stylo,
+    parse_constructed_stylesheet_rule_snapshots_with_stylo, parse_import_rule_view_with_stylo,
     parse_keyframes_rule_view_with_stylo, parse_layer_rule_view_with_stylo,
-    parse_namespace_rule_view_with_stylo, parse_nested_rule_block_snapshots_with_stylo,
-    parse_page_descriptor_block_with_stylo, parse_page_margin_descriptor_block_with_stylo,
-    parse_page_margin_rule_view_with_stylo, parse_page_rule_view_with_stylo,
-    parse_property_rule_view_with_stylo, parse_stylesheet_rule_snapshot_for_insert_with_stylo,
-    parse_stylesheet_rule_snapshots_with_stylo, serialize_component_values_single_line,
+    parse_namespace_rule_view_with_stylo, parse_page_rule_view_with_stylo,
 };
-#[allow(unused_imports)]
-use moli_selector::{
-    StyleRuleNamespaceContext, StyleRuleSelectorContext,
-    canonicalize_cssom_style_rule_selector_text,
-};
+use moli_selector::{StyleRuleSelectorContext, canonicalize_cssom_style_rule_selector_text};
 use moli_webapi_declare::WebApiFunctionTemplate;
 use style::stylesheets::CssRuleType;

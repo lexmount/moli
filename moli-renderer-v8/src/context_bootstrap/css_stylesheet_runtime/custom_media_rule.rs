@@ -16,9 +16,7 @@ pub(super) fn custom_media_rule_view<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssCustomMediaRuleView> {
-    css_rule_attached_native_custom_media_read(scope, rule).or_else(|| {
-        css_rule_detached_snapshot_typed_view(scope, rule, CssCustomMediaRuleView::from_css_text)
-    })
+    css_rule_native_custom_media_read(scope, rule)
 }
 
 fn name_getter<'s>(
@@ -73,12 +71,11 @@ pub(super) fn sync_custom_media_rule_query<'s>(
         }
         return;
     }
-    let Some(mut view) = custom_media_rule_view(scope, rule) else {
+    if let Some(binding) = css_rule_isolated_binding(scope, rule)
+        && binding.replace_media_text(media_text).is_ok()
+    {
         return;
-    };
-    view.query = CssCustomMediaQuery::MediaList(media_text.to_owned());
-    if !commit_detached_css_rule_snapshot_text(scope, rule, &view.css_text(), true) {
-        let current_text = media_list_native_text(scope, list);
-        set_media_list_from_text(scope, list, &current_text, false);
     }
+    let current_text = media_list_native_text(scope, list);
+    set_media_list_from_text(scope, list, &current_text, false);
 }

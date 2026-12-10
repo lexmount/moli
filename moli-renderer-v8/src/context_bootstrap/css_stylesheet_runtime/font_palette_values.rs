@@ -1,6 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
-use moli_css_parse::{CssFontPaletteValuesProperty, parse_font_palette_values_property_with_stylo};
+use moli_css_parse::CssFontPaletteValuesProperty;
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSFontPaletteValuesRule, enumerable)]
@@ -21,12 +21,7 @@ fn property_getter<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
     property: CssFontPaletteValuesProperty,
 ) {
-    let value = css_rule_attached_native_font_palette_values_property(scope, args.this(), property)
-        .or_else(|| {
-            css_rule_detached_snapshot_typed_view(scope, args.this(), |text| {
-                parse_font_palette_values_property_with_stylo(text, property)
-            })
-        })
+    let value = css_rule_native_font_palette_values_property(scope, args.this(), property)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &value));
 }

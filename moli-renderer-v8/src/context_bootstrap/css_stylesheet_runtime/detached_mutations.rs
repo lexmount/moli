@@ -2,10 +2,8 @@ use super::*;
 use crate::live_stylesheet::{NativeStylesheetRule, StylesheetRuleWrapperBinding};
 use style::{
     Namespace, Prefix,
-    servo_arc::Arc,
-    shared_lock::SharedRwLock,
     stylesheets::keyframes_rule::Keyframe,
-    stylesheets::{AllowImportRules, CssRuleTypes, CssRules, Namespaces, StylesheetContents},
+    stylesheets::{AllowImportRules, CssRuleTypes, CssRules, Namespaces},
 };
 
 #[cfg(test)]
@@ -30,6 +28,20 @@ fn record_detached_rule_mutation() {
     DETACHED_RULE_MUTATION_COUNT.with(|count| count.set(count.get().saturating_add(1)));
 }
 
+pub(super) fn detached_rule_namespaces(context: &CssomSelectorNamespaceContext) -> Namespaces {
+    Namespaces {
+        default: context
+            .default_namespace_uri
+            .as_deref()
+            .map(Namespace::from),
+        prefixes: context
+            .namespace_prefixes
+            .iter()
+            .map(|(prefix, uri)| (Prefix::from(prefix.as_str()), Namespace::from(uri.as_str())))
+            .collect(),
+    }
+}
+
 pub(crate) fn apply_detached_nested_rule_insert_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     parent_rule: v8::Local<'s, v8::Object>,
@@ -41,40 +53,22 @@ pub(crate) fn apply_detached_nested_rule_insert_mutation<'s>(
     containing_rule_type_bits: u32,
 ) -> Result<(), CssRuleInsertError> {
     record_detached_rule_mutation();
-    let lock = SharedRwLock::new();
-    let mut contents = detached_rule_parse_contents(scope, parent_rule, &lock);
-    Arc::get_mut(&mut contents)
-        .expect("the rule parsing stylesheet has a single owner")
-        .namespaces = Namespaces {
-        default: selector_context
-            .default_namespace_uri
-            .as_deref()
-            .map(Namespace::from),
-        prefixes: selector_context
-            .namespace_prefixes
-            .iter()
-            .map(|(prefix, uri)| (Prefix::from(prefix.as_str()), Namespace::from(uri.as_str())))
-            .collect(),
-    };
-    // Nested rules use body-state parsing. The insertion index belongs to the
-    // retained entries, which the parser does not need to reconstruct.
-    let rule = CssRules(Vec::new()).parse_rule_for_insert(
-        &lock,
-        rule_text,
+    let binding =
+        css_rule_isolated_binding(scope, parent_rule).ok_or(CssRuleInsertError::InvalidState)?;
+    let contents = binding.detached_parse_contents(detached_rule_namespaces(selector_context));
+    let lock = binding.shared_lock();
+    let parent = binding.native_rule();
+    let rule = parent.parse_nested_rule(
+        lock,
         &contents,
-        0,
+        rule_text,
+        index as usize,
         CssRuleTypes::from_bits(containing_rule_type_bits),
         stylo_parse_relative_rule_type(style_rule_context),
-        None,
-        AllowImportRules::No,
     )?;
-    insert_detached_rule_snapshot(
-        scope,
-        parent_rule,
-        rules,
-        index,
-        StylesheetRuleWrapperBinding::for_detached_rule(NativeStylesheetRule::Css(rule), lock),
-    )
+    parent.insert_child(lock, index as usize, NativeStylesheetRule::Css(rule))?;
+    insert_css_rule_list_unmaterialized_rule(scope, rules, index);
+    Ok(())
 }
 
 pub(crate) fn apply_detached_keyframe_rule_insert_mutation<'s>(
@@ -85,54 +79,18 @@ pub(crate) fn apply_detached_keyframe_rule_insert_mutation<'s>(
     index: u32,
 ) -> Result<(), CssRuleInsertError> {
     record_detached_rule_mutation();
-    let lock = SharedRwLock::new();
-    let contents = detached_rule_parse_contents(scope, parent_rule, &lock);
+    let binding =
+        css_rule_isolated_binding(scope, parent_rule).ok_or(CssRuleInsertError::InvalidState)?;
+    let contents = binding.detached_parse_contents(Namespaces::default());
+    let lock = binding.shared_lock();
     let rule =
-        Keyframe::parse(rule_text, &contents, &lock).map_err(|_| CssRuleInsertError::Syntax)?;
-    insert_detached_rule_snapshot(
-        scope,
-        parent_rule,
-        rules,
-        index,
-        StylesheetRuleWrapperBinding::for_detached_rule(NativeStylesheetRule::Keyframe(rule), lock),
-    )
-}
-
-fn detached_rule_parse_contents<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_rule: v8::Local<'s, v8::Object>,
-    lock: &SharedRwLock,
-) -> Arc<StylesheetContents> {
-    with_rule_declaration_context(scope, parent_rule, CssRuleType::Style, |context| {
-        StylesheetContents::from_str(
-            "",
-            context.url_data.clone(),
-            context.stylesheet_origin,
-            lock,
-            None,
-            None,
-            context.quirks_mode,
-            AllowImportRules::No,
-            None,
-        )
-    })
-}
-
-fn insert_detached_rule_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_rule: v8::Local<'s, v8::Object>,
-    rules: v8::Local<'s, v8::Object>,
-    index: u32,
-    binding: StylesheetRuleWrapperBinding,
-) -> Result<(), CssRuleInsertError> {
-    let mut entries = detached_rule_list_entries(scope, rules)?;
-    if index as usize > entries.len() {
-        return Err(CssRuleInsertError::IndexSize);
-    }
-    let encoded = encode_rule_snapshot(scope, &binding.snapshot(), Some(&binding));
-    entries.insert(index as usize, encoded.into());
+        Keyframe::parse(rule_text, &contents, lock).map_err(|_| CssRuleInsertError::Syntax)?;
+    binding.native_rule().insert_child(
+        lock,
+        index as usize,
+        NativeStylesheetRule::Keyframe(rule),
+    )?;
     insert_css_rule_list_unmaterialized_rule(scope, rules, index);
-    rebind_detached_rule_list(scope, parent_rule, rules, &entries);
     Ok(())
 }
 
@@ -143,51 +101,93 @@ pub(crate) fn apply_detached_rule_delete_mutation<'s>(
     index: u32,
 ) -> Result<(), CssRuleInsertError> {
     record_detached_rule_mutation();
-    let mut entries = detached_rule_list_entries(scope, rules)?;
-    if index as usize >= entries.len() {
-        return Err(CssRuleInsertError::IndexSize);
-    }
-    entries.remove(index as usize);
+    let binding =
+        css_rule_isolated_binding(scope, parent_rule).ok_or(CssRuleInsertError::InvalidState)?;
+    binding
+        .native_rule()
+        .remove_child(binding.shared_lock(), index as usize)?;
     delete_css_rule_list_rule(scope, rules, index);
-    rebind_detached_rule_list(scope, parent_rule, rules, &entries);
     Ok(())
 }
 
-fn detached_rule_list_entries<'s>(
+pub(super) fn replace_detached_native_rule<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    rules: v8::Local<'s, v8::Object>,
-) -> Result<Vec<v8::Local<'s, v8::Value>>, CssRuleInsertError> {
-    let length = css_rule_list_length(scope, rules);
-    if length == 0 {
-        return Ok(Vec::new());
+    rule: v8::Local<'s, v8::Object>,
+    binding: StylesheetRuleWrapperBinding,
+    replacement: NativeStylesheetRule,
+) -> Result<(), CssRuleInsertError> {
+    if let Some(parent_rule) = get_private_object(scope, rule, CSS_RULE_PARENT_RULE_SLOT) {
+        let parent = css_rule_isolated_binding(scope, parent_rule)
+            .ok_or(CssRuleInsertError::InvalidState)?;
+        let index = parent
+            .child_index(&binding)
+            .ok_or(CssRuleInsertError::InvalidState)?;
+        parent
+            .native_rule()
+            .replace_child(parent.shared_lock(), index, replacement.clone())?;
     }
-    let snapshots = css_rule_list_detached_snapshot_array(scope, rules)
-        .filter(|snapshots| snapshots.length() == length)
+    bind_native_css_rule_wrapper(scope, rule, binding.with_rule(replacement))
         .ok_or(CssRuleInsertError::InvalidState)?;
-    // The encoded entries own the declarations of unmaterialized rules.
-    (0..length)
-        .map(|index| {
-            snapshots
-                .get_index(scope, index)
-                .ok_or(CssRuleInsertError::InvalidState)
-        })
-        .collect()
+    Ok(())
 }
 
-fn rebind_detached_rule_list<'s>(
+pub(super) fn replace_isolated_css_rule_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    parent_rule: v8::Local<'s, v8::Object>,
-    rules: v8::Local<'s, v8::Object>,
-    entries: &[v8::Local<'s, v8::Value>],
-) {
-    let parent_style_sheet =
-        get_private_object(scope, parent_rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT);
-    let snapshots = v8::Array::new_with_elements(scope, entries);
-    bind_css_rule_list_to_detached_snapshot_array(
-        scope,
-        rules,
-        parent_style_sheet,
-        Some(parent_rule),
-        snapshots,
-    );
+    rule: v8::Local<'s, v8::Object>,
+    binding: StylesheetRuleWrapperBinding,
+    text: &str,
+) -> Result<(), CssRuleInsertError> {
+    let selector_context = css_style_rule_selector_namespace_context(scope, rule);
+    let contents = binding.detached_parse_contents(detached_rule_namespaces(&selector_context));
+    let lock = binding.shared_lock();
+    let replacement = if binding.rule_type() == CssRuleType::Keyframe {
+        NativeStylesheetRule::Keyframe(
+            Keyframe::parse(text, &contents, lock).map_err(|_| CssRuleInsertError::Syntax)?,
+        )
+    } else if let Some(parent_rule) = get_private_object(scope, rule, CSS_RULE_PARENT_RULE_SLOT) {
+        let parent = css_rule_isolated_binding(scope, parent_rule)
+            .ok_or(CssRuleInsertError::InvalidState)?;
+        let index = parent
+            .child_index(&binding)
+            .ok_or(CssRuleInsertError::InvalidState)?;
+        let containing_rule_types =
+            stylo_containing_rule_type_bits_for_parent_rule(scope, parent_rule)
+                .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        let selector_context =
+            css_style_rule_selector_context_for_parent_rule(scope, Some(parent_rule));
+        NativeStylesheetRule::Css(parent.native_rule().parse_nested_rule(
+            lock,
+            &contents,
+            text,
+            index,
+            CssRuleTypes::from_bits(containing_rule_types),
+            stylo_parse_relative_rule_type(selector_context),
+        )?)
+    } else {
+        let loader = moli_css_parse::StylesheetImportPlaceholderLoader;
+        let (loader, allow): (_, _) = if binding.rule_type() == CssRuleType::Import {
+            (
+                Some(&loader as &dyn style::stylesheets::StylesheetLoader),
+                AllowImportRules::Yes,
+            )
+        } else {
+            (None, AllowImportRules::No)
+        };
+        NativeStylesheetRule::Css(CssRules(Vec::new()).parse_rule_for_insert(
+            lock,
+            text,
+            &contents,
+            0,
+            CssRuleTypes::default(),
+            None,
+            loader,
+            allow,
+        )?)
+    };
+    if replacement.rule_type() != binding.rule_type() {
+        return Err(CssRuleInsertError::HierarchyRequest);
+    }
+    replace_detached_native_rule(scope, rule, binding, replacement)?;
+    sync_native_css_rule_wrapper_after_replacement(scope, rule);
+    Ok(())
 }

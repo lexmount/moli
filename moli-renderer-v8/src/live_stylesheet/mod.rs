@@ -20,7 +20,7 @@ use style::{
     properties::{PropertyDeclarationBlock, parse_property_declaration_list},
     selector_parser::{SelectorImpl, SelectorParser},
     servo_arc::Arc as ServoArc,
-    shared_lock::{Locked, SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard},
+    shared_lock::{DeepCloneWithLock, Locked, SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard},
     stylesheets::{
         AllowImportRules, CssRule, CssRuleType, CssRuleTypes, CssRules, Origin, RulesMutateError,
         Stylesheet, StylesheetContents, StylesheetInDocument, StylesheetLoader, UrlExtraData,
@@ -35,11 +35,15 @@ use style_traits::{CssStringWriter, ParsingMode, ToCss};
 
 use moli_crypto::Sha256Context;
 use moli_css_parse::{
-    CssContainerConditionView, CssCounterStyleProperty, CssRuleInsertError, CssRuleSnapshot,
-    StylesheetImportPlaceholderLoader, css_rule_snapshot_from_native_with_stylo,
-    keyframe_rule_snapshot_from_native_with_stylo, parse_font_face_cssom_rule_with_stylo_context,
+    CssContainerConditionView, CssCounterStyleProperty, CssRuleInsertError,
+    StylesheetImportPlaceholderLoader, parse_font_face_cssom_rule_with_stylo_context,
     parse_page_selectors_with_stylo_context,
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
+};
+#[cfg(test)]
+use moli_css_parse::{
+    CssRuleSnapshot, css_rule_snapshot_from_native_with_stylo,
+    keyframe_rule_snapshot_from_native_with_stylo,
 };
 use moli_stylesheet_blocking::StylesheetImportParsedResponse;
 
@@ -68,6 +72,7 @@ pub(crate) struct LiveStylesheetMutationMetrics {
     pub(crate) native_keyframe_mutations: usize,
     pub(crate) native_rule_value_mutations: usize,
     pub(crate) recursive_rule_snapshots: usize,
+    pub(crate) detached_subtree_clones: usize,
 }
 
 #[cfg(test)]
@@ -79,6 +84,7 @@ impl LiveStylesheetMutationMetrics {
             native_keyframe_mutations: 0,
             native_rule_value_mutations: 0,
             recursive_rule_snapshots: 0,
+            detached_subtree_clones: 0,
         }
     }
 }
@@ -229,6 +235,45 @@ impl NativeStylesheetRule {
         })
     }
 
+    fn deep_clone_for_detach(&self, lock: &SharedRwLock) -> Self {
+        #[cfg(test)]
+        LIVE_STYLESHEET_MUTATION_METRICS.with(|metrics| {
+            let mut value = metrics.get();
+            value.detached_subtree_clones += 1;
+            metrics.set(value);
+        });
+        let guard = lock.read();
+        match self {
+            // The CSSOM stylesheet wrapper retains its live sheet separately.
+            // Give the detached import its own media so edits cannot alter the
+            // import edge retained by the removal journal.
+            Self::Css(CssRule::Import(rule)) => {
+                let rule = rule.read_with(&guard);
+                Self::Css(CssRule::Import(ServoArc::new(lock.wrap(ImportRule {
+                    url: rule.url.clone(),
+                    stylesheet: match &rule.stylesheet {
+                        ImportSheet::Sheet(sheet) => ImportSheet::new(ServoArc::new(Stylesheet {
+                            contents: lock.wrap(sheet.contents.read_with(&guard).clone()),
+                            shared_lock: lock.clone(),
+                            media: ServoArc::new(lock.wrap(sheet.media.read_with(&guard).clone())),
+                            disabled: AtomicBool::new(!sheet.enabled()),
+                        })),
+                        ImportSheet::Pending => ImportSheet::Pending,
+                        ImportSheet::Refused => ImportSheet::Refused,
+                    },
+                    supports: rule.supports.clone(),
+                    layer: rule.layer.clone(),
+                    source_location: rule.source_location,
+                }))))
+            }
+            Self::Css(rule) => Self::Css(rule.deep_clone_with_lock(lock, &guard)),
+            Self::Keyframe(rule) => Self::Keyframe(ServoArc::new(
+                lock.wrap(rule.read_with(&guard).deep_clone_with_lock(lock, &guard)),
+            )),
+        }
+    }
+
+    #[cfg(test)]
     fn snapshot(&self, shared_lock: &SharedRwLock) -> CssRuleSnapshot {
         #[cfg(test)]
         note_recursive_rule_snapshot_for_test();
@@ -239,7 +284,7 @@ impl NativeStylesheetRule {
         }
     }
 
-    fn rule_type(&self) -> CssRuleType {
+    pub(crate) fn rule_type(&self) -> CssRuleType {
         match self {
             Self::Css(rule) => rule.rule_type(),
             Self::Keyframe(_) => CssRuleType::Keyframe,
@@ -312,58 +357,6 @@ impl NativeStylesheetRule {
         };
         let guard = shared_lock.read();
         Some(!rule.children(&guard).is_empty())
-    }
-
-    fn grouping_prelude(&self, shared_lock: &SharedRwLock) -> Option<(CssRuleType, String)> {
-        let guard = shared_lock.read();
-        let (rule_type, prelude) = match self {
-            Self::Css(CssRule::Media(rule)) => (
-                CssRuleType::Media,
-                rule.media_queries.read_with(&guard).to_css_string(),
-            ),
-            Self::Css(CssRule::Supports(rule)) => {
-                (CssRuleType::Supports, rule.condition.to_css_string())
-            }
-            Self::Css(CssRule::Container(rule)) => {
-                (CssRuleType::Container, rule.conditions.to_css_string())
-            }
-            Self::Css(CssRule::Scope(rule)) => {
-                let mut components = Vec::new();
-                if let Some(start) = rule.bounds.start.as_ref() {
-                    components.push(format!("({})", cssparser::ToCss::to_css_string(start)));
-                }
-                if let Some(end) = rule.bounds.end.as_ref() {
-                    components.push(format!("to ({})", cssparser::ToCss::to_css_string(end)));
-                }
-                (CssRuleType::Scope, components.join(" "))
-            }
-            Self::Css(CssRule::LayerBlock(rule)) => (
-                CssRuleType::LayerBlock,
-                rule.name
-                    .as_ref()
-                    .map(ToCss::to_css_string)
-                    .unwrap_or_default(),
-            ),
-            Self::Css(CssRule::Page(rule)) => (
-                CssRuleType::Page,
-                rule.read_with(&guard).selectors.to_css_string(),
-            ),
-            Self::Css(CssRule::StartingStyle(_)) => (CssRuleType::StartingStyle, String::new()),
-            _ => return None,
-        };
-        Some((rule_type, prelude))
-    }
-
-    fn at_rule_declaration_text(&self, shared_lock: &SharedRwLock) -> Option<String> {
-        let guard = shared_lock.read();
-        match self {
-            Self::Css(CssRule::FontFace(rule)) => Some(rule.read_with(&guard).style_css_text()),
-            Self::Css(CssRule::Page(rule)) => Some(serialize_declaration_block(
-                &rule.read_with(&guard).block,
-                &guard,
-            )),
-            _ => None,
-        }
     }
 
     fn condition_rule_read(
@@ -452,7 +445,6 @@ impl NativeStylesheetRule {
         })
     }
 
-    #[cfg(test)]
     fn ptr_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Css(left), Self::Css(right)) => css_rules_ptr_eq(left, right),
@@ -462,7 +454,6 @@ impl NativeStylesheetRule {
     }
 }
 
-#[cfg(test)]
 fn css_rules_ptr_eq(left: &CssRule, right: &CssRule) -> bool {
     macro_rules! same_variant {
         ($variant:ident) => {
@@ -507,25 +498,117 @@ pub(crate) struct StylesheetRuleWrapperBinding {
     path: Vec<usize>,
     rule: NativeStylesheetRule,
     shared_lock: SharedRwLock,
+    origin: Origin,
+    url_data: UrlExtraData,
+    quirks_mode: QuirksMode,
+    isolated: bool,
 }
 
 impl StylesheetRuleWrapperBinding {
-    pub(crate) fn for_detached_rule(rule: NativeStylesheetRule, shared_lock: SharedRwLock) -> Self {
-        Self {
-            stylesheet_id: None,
-            path: Vec::new(),
-            rule,
-            shared_lock,
+    pub(crate) fn for_detached_subtree(mut self) -> Self {
+        if !self.isolated {
+            self.rule = self.rule.deep_clone_for_detach(&self.shared_lock);
+            self.mark_detached();
+            self.isolated = true;
         }
+        self
     }
 
+    pub(crate) fn is_isolated(&self) -> bool {
+        self.isolated
+    }
+
+    pub(crate) fn child(&self, index: usize) -> Option<Self> {
+        let mut binding = self.clone();
+        binding.rule = self.rule.child_at(index, &self.shared_lock.read())?;
+        if binding.stylesheet_id.is_some() {
+            binding.path.push(index);
+        }
+        Some(binding)
+    }
+
+    pub(crate) fn child_index(&self, child: &Self) -> Option<usize> {
+        let count = self.child_rule_count()?;
+        let guard = self.shared_lock.read();
+        (0..count).find(|index| {
+            self.rule
+                .child_at(*index, &guard)
+                .is_some_and(|rule| rule.ptr_eq(&child.rule))
+        })
+    }
+
+    pub(crate) fn with_rule(mut self, rule: NativeStylesheetRule) -> Self {
+        self.rule = rule;
+        self
+    }
+
+    pub(crate) fn replace_media_text(&self, text: &str) -> Result<(), CssRuleInsertError> {
+        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
+            text,
+            &self.url_data.0,
+            self.quirks_mode,
+        );
+        self.rule.replace_media(&self.shared_lock, media)
+    }
+
+    pub(crate) fn child_rule_count(&self) -> Option<usize> {
+        self.rule.child_rule_count(&self.shared_lock)
+    }
+
+    pub(crate) fn find_keyframe_rule_index(&self, selector: &str) -> Option<usize> {
+        self.rule
+            .find_keyframe_rule_index(&self.shared_lock, selector)
+    }
+
+    pub(crate) fn native_rule(&self) -> &NativeStylesheetRule {
+        &self.rule
+    }
+
+    pub(crate) fn shared_lock(&self) -> &SharedRwLock {
+        &self.shared_lock
+    }
+
+    pub(crate) fn detached_parser_context<R>(
+        &self,
+        rule_type: CssRuleType,
+        namespaces: &style::stylesheets::Namespaces,
+        parse: impl FnOnce(&mut ParserContext<'_>) -> R,
+    ) -> R {
+        rule_operations::with_native_parser_context(
+            self.origin,
+            &self.url_data,
+            self.quirks_mode,
+            namespaces,
+            rule_type,
+            None,
+            parse,
+        )
+    }
+
+    pub(crate) fn detached_parse_contents(
+        &self,
+        namespaces: style::stylesheets::Namespaces,
+    ) -> ServoArc<StylesheetContents> {
+        let mut contents = StylesheetContents::from_str(
+            "",
+            self.url_data.clone(),
+            self.origin,
+            &self.shared_lock,
+            None,
+            None,
+            self.quirks_mode,
+            AllowImportRules::No,
+            None,
+        );
+        ServoArc::get_mut(&mut contents)
+            .expect("new parser contents have one owner")
+            .namespaces = namespaces;
+        contents
+    }
+
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> CssRuleSnapshot {
         self.rule.snapshot(&self.shared_lock)
-    }
-
-    pub(crate) fn child_for_detach(&self, index: usize) -> Option<Self> {
-        let rule = self.rule.child_at(index, &self.shared_lock.read())?;
-        Some(Self::for_detached_rule(rule, self.shared_lock.clone()))
     }
 
     pub(crate) fn rule_type(&self) -> CssRuleType {
@@ -553,14 +636,6 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn style_has_child_rules(&self) -> Option<bool> {
         self.rule.style_has_child_rules(&self.shared_lock)
-    }
-
-    pub(crate) fn grouping_prelude(&self) -> Option<(CssRuleType, String)> {
-        self.rule.grouping_prelude(&self.shared_lock)
-    }
-
-    pub(crate) fn at_rule_declaration_text(&self) -> Option<String> {
-        self.rule.at_rule_declaration_text(&self.shared_lock)
     }
 
     pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
@@ -688,17 +763,6 @@ pub(crate) struct LiveStylesheetPageRuleRead {
     pub(crate) declaration_text: String,
 }
 
-#[derive(Debug)]
-pub(crate) enum LiveStylesheetRuleWrapperSeed {
-    Style { selector_text: String },
-    Keyframe { key_text: String },
-    NestedDeclarations,
-    Media { media_text: String },
-    Page { declaration_text: String },
-    TypedAtRule(CssRuleType),
-    GenericAtRule(CssRuleType),
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FontFeatureValuesMapGroup {
     Annotation,
@@ -812,7 +876,9 @@ pub(crate) fn decode_data_stylesheet(url: &url::Url) -> Option<String> {
     Some(text)
 }
 
-fn parse_keyframe_selectors(selector_text: &str) -> Result<KeyframeSelectors, CssRuleInsertError> {
+pub(crate) fn parse_keyframe_selectors(
+    selector_text: &str,
+) -> Result<KeyframeSelectors, CssRuleInsertError> {
     let input = selector_text;
     let mut input = Parser::new(input);
     input
@@ -1505,28 +1571,27 @@ impl LiveStylesheet {
         Some(current)
     }
 
-    pub(crate) fn rule_wrapper_seed_at_path(
+    pub(crate) fn rule_binding_at_path(
         &self,
-        path: &[usize],
-    ) -> Option<LiveStylesheetRuleWrapperSeed> {
-        Some(
-            self.native_rule_at_path(path)?
-                .wrapper_seed(&self.stylesheet.shared_lock),
-        )
+        path: Vec<usize>,
+    ) -> Option<StylesheetRuleWrapperBinding> {
+        let rule = self.native_rule_at_path(&path)?;
+        let contents = self.current_contents();
+        Some(StylesheetRuleWrapperBinding {
+            stylesheet_id: Some(self.id()),
+            path,
+            rule,
+            shared_lock: self.stylesheet.shared_lock.clone(),
+            origin: contents.origin,
+            url_data: contents.url_data.clone(),
+            quirks_mode: contents.quirks_mode,
+            isolated: false,
+        })
     }
 
     pub(crate) fn child_rule_count_at_path(&self, path: &[usize]) -> Option<usize> {
         self.native_rule_at_path(path)?
             .child_rule_count(&self.stylesheet.shared_lock)
-    }
-
-    pub(crate) fn find_keyframe_rule_index(
-        &self,
-        parent_path: &[usize],
-        selector_text: &str,
-    ) -> Option<usize> {
-        self.native_rule_at_path(parent_path)?
-            .find_keyframe_rule_index(&self.stylesheet.shared_lock, selector_text)
     }
 
     fn track_rule_wrapper_lease(
@@ -1806,7 +1871,8 @@ impl LiveStylesheet {
 mod import_graph;
 mod mutation;
 mod registry;
-mod rule_operations;
+pub(crate) mod rule_operations;
+mod rule_views;
 pub(crate) use registry::LiveStylesheetRegistry;
 #[cfg(test)]
 mod tests;

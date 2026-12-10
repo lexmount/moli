@@ -104,7 +104,7 @@ pub(crate) fn new_css_rule_list_object<'s>(
     let list = template
         .new_instance(scope)
         .expect("CSSRuleList object template should instantiate");
-    CssRuleListDeclaration { length: 0 }
+    CssRuleListDeclaration {}
         .bind_into(scope, list)
         .expect("CSSRuleList declaration should bind into list");
     reset_css_rule_list_materialized_items(scope, list);
@@ -115,15 +115,16 @@ pub(crate) fn css_rule_list_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) -> u32 {
-    private_u32(scope, list, CSS_RULE_LIST_LENGTH_SLOT).unwrap_or(0)
-}
-
-pub(crate) fn set_css_rule_list_length<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    length: u32,
-) {
-    set_private_u32(scope, list, CSS_RULE_LIST_LENGTH_SLOT, length);
+    if let Some(parent) = css_rule_list_parent_rule(scope, list) {
+        return with_css_rule_native_binding(scope, parent, |binding| binding.child_rule_count())
+            .flatten()
+            .map_or(0, |count| count.min(u32::MAX as usize) as u32);
+    }
+    css_rule_list_parent_style_sheet(scope, list)
+        .and_then(|sheet| css_style_sheet_live_stylesheet(scope, sheet))
+        .map_or(0, |sheet| {
+            sheet.top_level_rule_count().min(u32::MAX as usize) as u32
+        })
 }
 
 pub(crate) fn bind_css_rule_list_to_parent<'s>(
@@ -145,66 +146,9 @@ pub(crate) fn initialize_attached_css_rule_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
     parent_style_sheet: v8::Local<'s, v8::Object>,
-    parent_rule: Option<v8::Local<'s, v8::Object>>,
-    length: usize,
 ) {
-    bind_css_rule_list_to_parent(scope, list, Some(parent_style_sheet), parent_rule);
-    clear_css_rule_list_detached_snapshots(scope, list);
+    bind_css_rule_list_to_parent(scope, list, Some(parent_style_sheet), None);
     reset_css_rule_list_materialized_items(scope, list);
-    set_css_rule_list_length(scope, list, length.min(u32::MAX as usize) as u32);
-}
-
-pub(crate) fn bind_css_rule_list_to_detached_snapshots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-    parent_rule: Option<v8::Local<'s, v8::Object>>,
-    snapshots: &[CssRuleSnapshot],
-) {
-    set_css_rule_list_detached_snapshots(scope, list, snapshots);
-    let snapshots = css_rule_list_detached_snapshot_array(scope, list)
-        .expect("detached CSSRuleList snapshot backing should initialize");
-    bind_css_rule_list_to_detached_snapshot_array(
-        scope,
-        list,
-        parent_style_sheet,
-        parent_rule,
-        snapshots,
-    );
-}
-
-pub(crate) fn bind_css_rule_list_to_detached_snapshot_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-    parent_rule: Option<v8::Local<'s, v8::Object>>,
-    snapshots: v8::Local<'s, v8::Array>,
-) {
-    bind_css_rule_list_to_parent(scope, list, parent_style_sheet, parent_rule);
-    set_css_rule_list_detached_snapshot_array(scope, list, snapshots);
-    if let Some(parent_rule) = parent_rule {
-        set_detached_css_rule_child_snapshot_array(scope, parent_rule, snapshots);
-    }
-    set_css_rule_list_length(scope, list, snapshots.length());
-}
-
-pub(crate) fn initialize_detached_css_rule_list_from_parent_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-    parent_rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(snapshots) = detached_css_rule_child_snapshot_array(scope, parent_rule) else {
-        return false;
-    };
-    bind_css_rule_list_to_detached_snapshot_array(
-        scope,
-        list,
-        parent_style_sheet,
-        Some(parent_rule),
-        snapshots,
-    );
-    true
 }
 
 fn set_optional_private_object<'s>(
@@ -320,14 +264,12 @@ pub(crate) fn insert_css_rule_list_unmaterialized_rule<'s>(
     list: v8::Local<'s, v8::Object>,
     index: u32,
 ) {
-    let length = css_rule_list_length(scope, list);
     let mut entries = css_rule_list_materialized_entries(scope, list);
     entries.retain(|(existing_index, _)| *existing_index >= index);
     for (existing_index, rule) in entries.into_iter().rev() {
         set_css_rule_list_materialized_rule(scope, list, existing_index + 1, rule);
         delete_css_rule_list_materialized_rule(scope, list, existing_index);
     }
-    set_css_rule_list_length(scope, list, length + 1);
 }
 
 pub(crate) fn delete_css_rule_list_materialized_rule<'s>(
@@ -371,48 +313,20 @@ fn css_rule_list_item_in_current_context<'s>(
     }
 
     let parent_rule = css_rule_list_parent_rule(scope, list);
-    if let Some(entry) = css_rule_list_detached_snapshot_at(scope, list, index) {
-        let parent_style_sheet = css_rule_list_parent_style_sheet(scope, list);
-        let selector_context = parent_style_sheet
-            .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-            .unwrap_or_default();
-        let style_rule_context =
-            css_style_rule_selector_context_for_parent_rule(scope, parent_rule);
-        let rule = build_detached_css_rule_object_from_snapshot(
-            scope,
-            &entry.snapshot,
-            entry.child_snapshots,
-            parent_style_sheet,
-            parent_rule,
-            &selector_context,
-            style_rule_context,
-        );
-        if let Some(parent_rule) = parent_rule {
-            inherit_rule_declaration_context(scope, rule, parent_rule);
-        }
-        if let Some(block) = entry.take_declarations(scope) {
-            store_detached_rule_declarations(scope, rule, block);
-        }
-        set_css_rule_list_materialized_rule(scope, list, index, rule);
-        return Some(rule);
-    }
-
-    let parent_style_sheet = css_rule_list_parent_style_sheet(scope, list)?;
-    let path = css_rule_list_item_path_in_parent_style_sheet(
+    let parent_style_sheet = css_rule_list_parent_style_sheet(scope, list);
+    let binding = if let Some(parent_rule) = parent_rule {
+        with_css_rule_native_binding(scope, parent_rule, |binding| binding.child(index as usize))??
+    } else {
+        css_style_sheet_live_stylesheet(scope, parent_style_sheet?)?
+            .rule_binding_at_path(vec![index as usize])?
+    };
+    let rule = build_css_rule_object_from_native_binding(
         scope,
-        Some(parent_style_sheet),
-        parent_rule,
-        index as usize,
-    )?;
-    let rule = build_css_rule_object_from_live_stylesheet_rule_path(
-        scope,
+        &binding,
         parent_style_sheet,
         parent_rule,
-        &path,
     )?;
-    if !bind_css_rule_object_to_native_stylesheet_rule(scope, rule, parent_style_sheet, path) {
-        return None;
-    }
+    bind_native_css_rule_wrapper(scope, rule, binding)?;
     set_css_rule_list_materialized_rule(scope, list, index, rule);
     Some(rule)
 }

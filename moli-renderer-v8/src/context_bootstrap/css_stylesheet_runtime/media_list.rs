@@ -142,24 +142,14 @@ pub(crate) fn sync_media_rule_media_text<'s>(
     media_text: &str,
 ) {
     let media_text = normalize_media_query_list(media_text);
-    if apply_live_stylesheet_media_rule_media_mutation(scope, rule, &media_text) {
+    if apply_css_media_rule_media_mutation(scope, rule, &media_text) {
         sync_media_rule_media_list_slot(scope, rule, &media_text);
         return;
     }
-    let Some(parts) = css_at_rule_text_parts_from_object(scope, rule) else {
-        return;
-    };
-    let block = parts.block.unwrap_or_default();
-    let css_text = serialized_grouping_rule_text(CssAtRuleKind::Media, &media_text, &block);
-    if !commit_detached_css_rule_snapshot_text(scope, rule, &css_text, true) {
-        let current_media_text = css_condition_rule_read_from_object(scope, rule)
-            .filter(|view| view.rule_type == CssRuleType::Media)
-            .map(|view| view.condition_text)
-            .unwrap_or_default();
-        sync_media_rule_media_list_slot(scope, rule, &current_media_text);
-        return;
-    }
-    sync_media_rule_media_list_slot(scope, rule, &media_text);
+    let current_media_text = css_rule_native_condition_read(scope, rule)
+        .map(|view| view.condition_text)
+        .unwrap_or_default();
+    sync_media_rule_media_list_slot(scope, rule, &current_media_text);
 }
 
 pub(crate) fn sync_media_rule_media_list_slot<'s>(
@@ -180,20 +170,11 @@ pub(crate) fn sync_import_rule_media_text<'s>(
     media_text: &str,
 ) {
     let media_text = normalize_media_query_list(media_text);
-    if apply_live_stylesheet_import_rule_media_mutation(scope, rule, &media_text) {
+    if apply_css_import_rule_media_mutation(scope, rule, &media_text) {
         sync_import_rule_media_list_slot(scope, rule, &media_text);
         return;
     }
-    let Some(import) = css_import_rule_view_from_object(scope, rule) else {
-        return;
-    };
-    let css_text =
-        serialized_import_rule_text_with_media(&import.href, &import.condition_prefix, &media_text);
-    if commit_detached_css_rule_snapshot_text(scope, rule, &css_text, true) {
-        sync_import_rule_media_list_slot(scope, rule, &media_text);
-    } else {
-        sync_import_rule_media_list_slot_from_current_rule(scope, rule);
-    }
+    sync_import_rule_media_list_slot_from_current_rule(scope, rule);
 }
 
 fn sync_import_rule_media_list_slot<'s>(

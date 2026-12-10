@@ -61,11 +61,7 @@ fn get_property<'s>(
         return;
     };
     let rule = args.this();
-    let value = css_rule_attached_native_counter_style_property(scope, rule, property)
-        .or_else(|| {
-            css_rule_detached_snapshot_typed_view(scope, rule, |text| property.read_detached(text))
-        })
-        .unwrap_or_default();
+    let value = css_rule_native_counter_style_property(scope, rule, property).unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &value));
 }
 
@@ -97,9 +93,18 @@ fn set_property<'s>(
         }
         return;
     }
-    if let Some(text) = css_rule_detached_snapshot_typed_view(scope, rule, |text| {
-        property.set_detached(text, &value)
-    }) {
-        set_detached_css_rule_snapshot_text(scope, rule, &text);
+    if let Some(binding) = css_rule_isolated_binding(scope, rule)
+        && let Some(mut updated) = binding.native_rule().counter_style(binding.shared_lock())
+    {
+        let changed = binding.detached_parser_context(
+            style::stylesheets::CssRuleType::CounterStyle,
+            &Default::default(),
+            |context| property.set(&mut updated, context, &value),
+        );
+        if changed {
+            let _ = binding
+                .native_rule()
+                .replace_counter_style(binding.shared_lock(), updated);
+        }
     }
 }

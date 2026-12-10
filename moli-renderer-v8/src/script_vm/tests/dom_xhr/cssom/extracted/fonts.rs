@@ -574,7 +574,7 @@ fn css_font_feature_values_family_setter_matches_chromium_raw_string_contract() 
     assert_eq!(result, "ok\nok\nok\nok\nok\nok\nok");
 }
 #[test]
-fn detached_css_font_feature_values_maps_mutate_the_retained_snapshot() {
+fn detached_css_font_feature_values_maps_mutate_the_retained_rule() {
     let mut vm = new_storage_test_vm("https://detached-css-font-feature-values-map.test/");
 
     let result = vm
@@ -610,7 +610,7 @@ fn detached_css_font_feature_values_maps_mutate_the_retained_snapshot() {
 })()
 "#,
         )
-        .expect("detached CSSFontFeatureValuesRule maps should mutate their retained snapshot");
+        .expect("detached CSSFontFeatureValuesRule maps should mutate their retained rule");
 
     assert_eq!(result, "0|true|true|true|1|7|0|true|true|true");
 }

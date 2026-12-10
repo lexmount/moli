@@ -187,11 +187,9 @@ pub(crate) fn install_css_rule_list_surface<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) {
-    CssRuleListDeclaration {
-        length: css_rule_list_length(scope, list),
-    }
-    .bind_into(scope, list)
-    .expect("CSSRuleList declaration should bind into list");
+    CssRuleListDeclaration {}
+        .bind_into(scope, list)
+        .expect("CSSRuleList declaration should bind into list");
 }
 
 pub(crate) fn new_css_font_feature_values_map<'s>(

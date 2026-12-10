@@ -1,13 +1,6 @@
 use crate::css_style::compress_box_components;
 use crate::web_api_interfaces;
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    sync::{
-        LazyLock,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{collections::HashSet, sync::LazyLock};
 
 use super::{
     css_style::{
@@ -53,29 +46,10 @@ fn style_rule_owner<'s>(
     crate::util::get_private_object(scope, style, STYLE_RULE_OWNER)
 }
 
-pub(crate) fn with_stored_rule_declarations<R>(
-    id: u64,
-    read: impl FnOnce(&moli_css_parse::CssDeclarationBlock) -> R,
-) -> Option<R> {
-    DETACHED_RULE_DECLARATIONS.with(|blocks| blocks.borrow().get(&id).map(read))
-}
-
-pub(crate) fn edit_stored_rule_declarations<R>(
-    id: u64,
-    edit: impl FnOnce(&mut moli_css_parse::CssDeclarationBlock) -> R,
-) -> Option<R> {
-    DETACHED_RULE_DECLARATIONS.with(|blocks| blocks.borrow_mut().get_mut(&id).map(edit))
-}
-
 const STYLE_INDEXED_LENGTH_SLOT: &str = "__moliStyleIndexedLength";
 const STYLE_CHANGE_CALLBACK_SLOT: &str = "__moliStyleChangeCallback";
 const STYLE_PRIORITY_PREFIX: &str = "__moliStylePriority:";
 const STYLE_VALUE_PREFIX: &str = "__moliStyleValue:";
-
-thread_local! {
-    static DETACHED_RULE_DECLARATIONS: RefCell<HashMap<u64, moli_css_parse::CssDeclarationBlock>> =
-        RefCell::new(HashMap::new());
-}
 
 #[cfg(test)]
 thread_local! {
@@ -101,34 +75,6 @@ fn note_raw_style_entries_snapshot() {
 
 #[cfg(not(test))]
 fn note_raw_style_entries_snapshot() {}
-
-static NEXT_DETACHED_RULE_DECLARATIONS_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_detached_rule_declarations_id() -> u64 {
-    let id = NEXT_DETACHED_RULE_DECLARATIONS_ID
-        .fetch_add(1, Ordering::Relaxed)
-        .max(1);
-    if id == u64::MAX {
-        NEXT_DETACHED_RULE_DECLARATIONS_ID.store(1, Ordering::Relaxed);
-    }
-    id
-}
-
-pub(crate) fn remove_detached_rule_declarations(
-    id: u64,
-) -> Option<moli_css_parse::CssDeclarationBlock> {
-    DETACHED_RULE_DECLARATIONS.with(|blocks| blocks.borrow_mut().remove(&id))
-}
-
-pub(crate) fn create_detached_rule_declarations() -> u64 {
-    let id = next_detached_rule_declarations_id();
-    DETACHED_RULE_DECLARATIONS.with(|blocks| {
-        blocks
-            .borrow_mut()
-            .insert(id, moli_css_parse::CssDeclarationBlock::default());
-    });
-    id
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleDeclaration)]
