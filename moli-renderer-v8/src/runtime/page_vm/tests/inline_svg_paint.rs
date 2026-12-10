@@ -2490,8 +2490,9 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
                 .eval("wrapper.style.transform='translate(17px,23px)';readRects()")?,
             "[[27,43,10,10],[47,43,10,10],[27,103,10,10],[47,103,10,10]]"
         );
+        // The SVG quads remain in their owning boxes' local coordinate spaces.
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
-        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 4);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(crate::layout_renderer::svg_solve_count(), solves);
 
         assert_eq!(
@@ -2499,7 +2500,7 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
             "[[27,13,10,10],[47,13,10,10],[27,73,10,10],[47,73,10,10]]"
         );
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
-        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 4);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(crate::layout_renderer::svg_solve_count(), solves);
         Ok::<_, anyhow::Error>(())
     })
