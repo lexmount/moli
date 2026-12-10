@@ -3753,6 +3753,8 @@ css/css-values/hypot-pow-sqrt-computed.html
 css/css-values/hypot-pow-sqrt-invalid.html
 css/css-values/hypot-pow-sqrt-serialize.html
 css/css-values/if-range-with-attr-crash.html
+css/css-values/inherit-function-invalidation.html
+css/css-values/inherit-function-parsing.html
 css/css-values/lh-rlh-percentage-line-height-with-zoom.html
 css/css-values/lh-unit-004.html
 css/css-values/lh-unit-005.html
