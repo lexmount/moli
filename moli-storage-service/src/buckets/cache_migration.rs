@@ -243,7 +243,7 @@ fn import_entry(
     Ok(())
 }
 
-pub(super) fn legacy_cache_entry_parts(
+fn legacy_cache_entry_parts(
     entry: StorageBucketCacheJsonEntry,
 ) -> Result<(
     StorageBucketCachedRequest,

@@ -745,7 +745,10 @@ fn response_clone_callback<'s>(
     let scope = &mut v8::ContextScope::new(scope, realm);
     let clone = clone_response_surface(scope, response);
     if response_slot_number(scope, response, RESPONSE_STATUS_SLOT) == Some(0.0) {
-        clone_filtered_response_internal_body_source(scope, response, clone);
+        if clone_filtered_response_internal_body_source(scope, response, clone).is_err() {
+            throw_type_error(scope, "Failed to clone the internal Response body.");
+            return;
+        }
     } else if !body_source::clone_captured_response_body(scope, response, clone) {
         match clone_response_readable_stream_body(scope, response) {
             Ok(Some(body)) => set_response_slot_value(scope, clone, RESPONSE_BODY_SLOT, body),
