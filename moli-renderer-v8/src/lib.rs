@@ -42,7 +42,6 @@ mod console_forwarding;
 mod content_security_policy;
 mod context_bootstrap;
 mod cross_origin_isolation;
-mod css_custom_function;
 mod css_resource_urls;
 mod css_style;
 mod custom_elements;

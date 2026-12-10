@@ -105,23 +105,11 @@ pub(crate) fn css_stylo_rule_type_is_insertable(rule_type: CssRuleType) -> Optio
         | CssRuleType::Keyframes
         | CssRuleType::Page
         | CssRuleType::CounterStyle
-        | CssRuleType::Property => Some(true),
+        | CssRuleType::Property
+        | CssRuleType::Function => Some(true),
         CssRuleType::Style => None,
         _ => None,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn css_function_rule_text_is_insertable(css_text: &str) -> bool {
-    single_custom_css_function_projection(css_text)
-        .is_some_and(|rule| rule.block.is_some() && css_function_rule_name(&rule.prelude).is_some())
-}
-
-#[cfg(test)]
-pub(crate) fn css_function_rule_name(prelude: &str) -> Option<&str> {
-    let trimmed = prelude.trim();
-    let name = trimmed.strip_suffix("()")?.trim();
-    (name.starts_with("--") && name.len() > 2).then_some(name)
 }
 
 pub(crate) fn set_private_string(

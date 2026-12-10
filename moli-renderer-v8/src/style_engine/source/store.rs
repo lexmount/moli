@@ -8,10 +8,7 @@ use std::{
 
 use style_traits::ToCss;
 
-use super::super::{
-    source_id::{StyleSourceId, StyleSourceKind},
-    source_key::StyleSourceKey,
-};
+use super::super::{source_id::StyleSourceId, source_key::StyleSourceKey};
 use super::shared_cache::{SharedStyleSourceContents, shared_style_source_contents};
 use crate::{
     document_runtime::DomHandle,
@@ -397,16 +394,6 @@ impl StyloStylesheetSource {
 
     pub(in crate::style_engine) fn source_id(&self) -> Option<&StyleSourceId> {
         self.source_id.as_ref()
-    }
-
-    pub(crate) fn owner_style_sheet_owner(&self) -> Option<DomHandle> {
-        self.source_id.as_ref().and_then(|source_id| {
-            if let StyleSourceKind::OwnerStyleSheet { owner } = source_id.kind {
-                Some(owner)
-            } else {
-                None
-            }
-        })
     }
 
     pub(crate) fn adopted_client_id(&self) -> Option<u64> {

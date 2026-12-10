@@ -43,8 +43,6 @@ pub use types::*;
 // Imports from external crates - available to all submodules via `use super::*`
 use super::css_runtime::{css_supports_condition_text, resolved_promise};
 use super::*;
-#[cfg(test)]
-use crate::css_custom_function::single_custom_css_function_projection;
 use crate::detached_css_style::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_keyframe_style_declaration,
     build_lightweight_css_page_descriptors, build_lightweight_css_rule_style_declaration,

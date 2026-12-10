@@ -80,10 +80,7 @@ pub(crate) fn css_style_sheet_rule_text_is_supported_with_selector_context_and_r
     if let Some(insertable) = css_text_single_stylo_rule_is_insertable(rule_text) {
         return insertable;
     }
-    if css_text_starts_with_at_keyword(trimmed, "function") {
-        return css_function_rule_text_is_insertable(rule_text);
-    }
-    trimmed.starts_with('@')
+    (trimmed.starts_with('@') && !css_text_starts_with_at_keyword(trimmed, "function"))
         || parse_valid_style_rule_text_with_selector_context_and_rule_context(
             rule_text,
             selector_context,
@@ -117,7 +114,6 @@ pub(crate) fn css_rule_text_is_insertable_with_selector_context_and_rule_context
         style_rule_context,
     )
     .is_some()
-        || css_function_rule_text_is_insertable(css_text)
 }
 
 #[cfg(test)]

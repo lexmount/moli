@@ -1,4 +1,11 @@
 use super::*;
+use style::{
+    shared_lock::SharedRwLockReadGuard,
+    stylesheets::{
+        CssRule, Origin, Stylesheet, StylesheetInDocument, function_rule::FunctionDescriptorName,
+    },
+};
+use style_traits::ToCss;
 
 pub(super) fn resolve_computed_custom_function_calls(
     runtime: &PageScriptHost,
@@ -172,16 +179,6 @@ pub(super) struct CustomCssFunctionContainerResult {
     pub(super) result: String,
 }
 
-struct CustomFunctionRuleText {
-    pub(super) name: String,
-    pub(super) block: String,
-}
-
-pub(super) struct CustomFunctionContainerRuleText {
-    pub(super) css_text: String,
-    pub(super) block: String,
-}
-
 fn visible_custom_functions_for_scope(
     runtime: &PageScriptHost,
     inputs: &FullStyleWorldSnapshot,
@@ -194,7 +191,7 @@ fn visible_custom_functions_for_scope(
         .iter()
         .filter(|source| source.media_matches(inputs.environment, viewport))
     {
-        collect_custom_functions_from_stylesheet_source(runtime, source, &mut functions);
+        collect_custom_functions_from_stylesheet_source(source, inputs.quirks_mode, &mut functions);
     }
     if runtime
         .dom_host()
@@ -210,7 +207,11 @@ fn visible_custom_functions_for_scope(
                 .iter()
                 .filter(|source| source.media_matches(inputs.environment, viewport))
             {
-                collect_custom_functions_from_stylesheet_source(runtime, source, &mut functions);
+                collect_custom_functions_from_stylesheet_source(
+                    source,
+                    inputs.quirks_mode,
+                    &mut functions,
+                );
             }
         }
     }
@@ -218,21 +219,23 @@ fn visible_custom_functions_for_scope(
 }
 
 fn collect_custom_functions_from_stylesheet_source(
-    runtime: &PageScriptHost,
     source: &StyloStylesheetSource,
+    quirks_mode: style::context::QuirksMode,
     functions: &mut HashMap<String, CustomCssFunction>,
 ) {
-    if let Some(owner) = source.owner_style_sheet_owner()
-        && let Some(processing_source) = runtime.owner_style_sheet_processing_source(owner)
-    {
-        // `@function` is a renderer compatibility extension that Stylo does not
-        // retain in its parsed rule tree. Inline owners therefore project this
-        // extension from their immutable processing input while cascade and
-        // CSSOM continue to share the live Stylo stylesheet.
-        collect_custom_functions_from_css(processing_source.css_text(), functions);
-        return;
+    if let Some(sheet) = source.parsed_stylesheet() {
+        collect_custom_functions_from_stylesheet(&sheet, functions);
+    } else if let Some(css_text) = source.input_css_text() {
+        let sheet = moli_css_parse::parse_stylesheet_without_import_loader(
+            &style::shared_lock::SharedRwLock::new(),
+            source.base_url(),
+            css_text,
+            Origin::Author,
+            quirks_mode,
+            "",
+        );
+        collect_custom_functions_from_stylesheet(&sheet, functions);
     }
-    collect_custom_functions_from_css(&source.serialized_css_text(), functions);
 }
 
 fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec<DomHandle> {
@@ -252,120 +255,73 @@ fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec
     chain
 }
 
-pub(super) fn collect_custom_functions_from_css(
-    css_text: &str,
+pub(super) fn collect_custom_functions_from_stylesheet(
+    sheet: &Stylesheet,
     functions: &mut HashMap<String, CustomCssFunction>,
 ) {
-    for rule in custom_function_rule_texts(css_text) {
-        if let Some(function) = parse_custom_css_function(&rule.block) {
-            functions.insert(rule.name, function);
-        }
-    }
-}
-
-fn custom_function_name(prelude: &str) -> Option<String> {
-    let trimmed = prelude.trim();
-    let open = trimmed.find('(')?;
-    let name = trimmed[..open].trim();
-    let after_open = &trimmed[open + 1..];
-    let close = after_open.find(')')?;
-    if !after_open[..close].trim().is_empty() {
-        return None;
-    }
-    if !name.starts_with("--") || name.len() == 2 {
-        return None;
-    }
-    Some(name.to_owned())
-}
-
-fn parse_custom_css_function(block: &str) -> Option<CustomCssFunction> {
-    let declarations = moli_css_parse::parse_declaration_list(
-        block,
-        moli_css_parse::DeclarationParseOptions {
-            canonicalize_property_name: false,
-            unescape_value_semicolons: true,
-            preserve_empty_values: false,
-        },
-    );
-    let result = declarations
-        .into_iter()
-        .rev()
-        .find(|declaration| declaration.name.eq_ignore_ascii_case("result"))
-        .map(|declaration| declaration.value);
-    let mut container_results = Vec::new();
-    for rule in custom_function_container_rule_texts(block) {
-        let Some(container) = parse_custom_function_container_rule(&rule) else {
+    let guard = sheet.shared_lock.read();
+    for rule in sheet.contents(&guard).rules(&guard) {
+        let CssRule::Function(rule) = rule else {
             continue;
         };
-        container_results.push(container);
+        let name = rule.signature.name.0.to_string();
+        if !rule.signature.parameters.is_empty() {
+            functions.remove(&name);
+            continue;
+        }
+        let body = &rule.rules.read_with(&guard).0;
+        let result = custom_function_result(body, &guard);
+        let container_results = body
+            .iter()
+            .filter_map(|rule| custom_function_container_result(rule, &guard))
+            .collect();
+        functions.insert(
+            name,
+            CustomCssFunction {
+                result,
+                container_results,
+            },
+        );
     }
-    if result.is_none() && container_results.is_empty() {
-        return None;
-    }
-    Some(CustomCssFunction {
-        result,
-        container_results,
+}
+
+fn custom_function_result(rules: &[CssRule], guard: &SharedRwLockReadGuard) -> Option<String> {
+    rules.iter().rev().find_map(|rule| {
+        let CssRule::FunctionDeclarations(block) = rule else {
+            return None;
+        };
+        let (_, value) = block
+            .read_with(guard)
+            .descriptors
+            .iter()
+            .find(|(name, _)| *name == FunctionDescriptorName::Result)?;
+        Some(value.css_text().to_owned())
     })
 }
 
-fn parse_custom_function_container_rule(
-    rule: &CustomFunctionContainerRuleText,
+fn custom_function_container_result(
+    rule: &CssRule,
+    guard: &SharedRwLockReadGuard,
 ) -> Option<CustomCssFunctionContainerResult> {
-    let view = moli_css_parse::parse_condition_rule_view_with_stylo(&rule.css_text)?;
-    if view.rule_type != CssRuleType::Container {
+    let CssRule::Container(rule) = rule else {
         return None;
-    }
-    let width_px = container_query_width_equality_px(view.container_query.as_deref()?)?;
-    let declarations = moli_css_parse::parse_declaration_list(
-        &rule.block,
-        moli_css_parse::DeclarationParseOptions {
-            canonicalize_property_name: false,
-            unescape_value_semicolons: true,
-            preserve_empty_values: false,
-        },
-    );
-    let result = declarations
-        .into_iter()
-        .rev()
-        .find(|declaration| declaration.name.eq_ignore_ascii_case("result"))?
-        .value;
+    };
+    let [condition] = &*rule.conditions.0 else {
+        return None;
+    };
+    let width_px =
+        container_query_width_equality_px(&condition.query_condition()?.to_css_string())?;
+    let container_name = condition
+        .name()
+        .0
+        .first()
+        .map_or_else(String::new, |name| name.0.to_string());
+    let result = custom_function_result(&rule.rules.read_with(guard).0, guard)?;
     Some(CustomCssFunctionContainerResult {
-        container_name: view.container_name.unwrap_or_default(),
+        container_name,
         width_px,
         result,
     })
-}
-
-fn custom_function_rule_texts(css_text: &str) -> Vec<CustomFunctionRuleText> {
-    custom_css_projection_at_rules(css_text)
-        .into_iter()
-        .filter_map(|rule| {
-            if !rule.name.eq_ignore_ascii_case("function") {
-                return None;
-            }
-            Some(CustomFunctionRuleText {
-                name: custom_function_name(&rule.prelude)?,
-                block: rule.block?,
-            })
-        })
-        .collect()
-}
-
-pub(super) fn custom_function_container_rule_texts(
-    block: &str,
-) -> Vec<CustomFunctionContainerRuleText> {
-    custom_css_projection_at_rules(block)
-        .into_iter()
-        .filter_map(|rule| {
-            if !rule.name.eq_ignore_ascii_case("container") {
-                return None;
-            }
-            Some(CustomFunctionContainerRuleText {
-                css_text: rule.css_text,
-                block: rule.block?,
-            })
-        })
-        .collect()
 }
 
 fn container_query_width_equality_px(query: &str) -> Option<f64> {
