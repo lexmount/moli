@@ -480,6 +480,56 @@ for (const [name, sources] of cases) {
 }
 
 #[test]
+fn offline_gain_scales_rendered_channels_at_the_audio_param_rate() {
+    let mut vm = new_storage_test_vm("https://offline-gain.test/");
+    vm.exec(
+        r#"
+globalThis.offlineGainResult = "pending";
+(async () => {
+    const sampleRate = 8192;
+    const render = async rate => {
+        const context = new OfflineAudioContext(2, 384, sampleRate);
+        const oscillator = new OscillatorNode(context, {type: 'square', frequency: 128});
+        let gain;
+        if (rate) {
+            gain = new GainNode(context, {gain: 0.5});
+            gain.gain.automationRate = rate;
+            gain.gain.setValueAtTime(-1, 144 / sampleRate);
+            gain.gain.setValueAtTime(1, 208 / sampleRate);
+            oscillator.connect(gain).connect(context.destination);
+        } else {
+            oscillator.connect(context.destination);
+        }
+        oscillator.start();
+        const rendered = await context.startRendering();
+        if (gain && gain.gain.value !== 1) throw Error('rendered gain was not published');
+        return rendered;
+    };
+    const reference = await render();
+    let match = reference.getChannelData(0).some(sample => Math.abs(sample) > 0.1);
+    for (const rate of ['a-rate', 'k-rate']) {
+        const rendered = await render(rate);
+        for (let channel = 0; channel < 2; channel++) {
+            const unscaled = reference.getChannelData(channel);
+            match &&= rendered.getChannelData(channel).every((sample, frame) => {
+                const time = rate === 'k-rate' ? Math.floor(frame / 128) * 128 : frame;
+                const gain = time < 144 ? 0.5 : time < 208 ? -1 : 1;
+                return Math.abs(sample - unscaled[frame] * gain) < 1e-6;
+            });
+        }
+    }
+    return match;
+})().then(value => { globalThis.offlineGainResult = value; }, error => {
+    globalThis.offlineGainResult = String(error);
+});
+"#,
+        None,
+    )
+    .expect("offline gain should render at both automation rates");
+    assert_eq!(vm.eval("offlineGainResult").unwrap(), "true");
+}
+
+#[test]
 fn offline_audio_params_sample_future_events_at_their_automation_rate() {
     let mut vm = new_storage_test_vm("https://offline-audio-automation.test/");
     vm.exec(

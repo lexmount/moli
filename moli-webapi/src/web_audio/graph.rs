@@ -488,6 +488,10 @@ pub fn render_offline<'s>(
                 observations.push(node.into());
                 observations.push(buffer::sample_view(scope, samples).into());
             }
+            dsp::Observation::Gain(value) => {
+                let gain = gain::gain_parameter(scope, node);
+                stage_parameters(scope, &mut observations, [gain], [value]);
+            }
             dsp::Observation::OscillatorParameters(values) => {
                 let parameters = oscillator::render_parameters(scope, node);
                 stage_parameters(scope, &mut observations, parameters, values);
@@ -547,6 +551,10 @@ fn processor<'s>(
         } else {
             dsp::Processor::Silent
         };
+    }
+    if web_api_interfaces::GainNode::is_instance(scope, node) {
+        let parameter = gain::gain_parameter(scope, node);
+        return dsp::Processor::Gain(Box::new(audio_param::render_value(scope, parameter, rate)));
     }
     if web_api_interfaces::DynamicsCompressorNode::is_instance(scope, node) {
         return dsp::Processor::Compressor(Box::new(compressor::render_compressor(

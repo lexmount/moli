@@ -1,4 +1,4 @@
-use super::{Compressor, MAX_FFT_SIZE, Oscillator, Waveform, oscillator::WaveTables};
+use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, Waveform, oscillator::WaveTables};
 
 const BLOCK: usize = 128;
 // Rendering runs on the context owner. Bound both retained PCM and the
@@ -22,6 +22,7 @@ pub struct Channels {
 
 pub enum Processor {
     Silent,
+    Gain(Box<Param>),
     Oscillator(Box<Oscillator>),
     Compressor(Box<Compressor>),
     Analyser,
@@ -37,6 +38,7 @@ pub struct Node {
 
 pub enum Observation {
     Waveform(Vec<f32>),
+    Gain(f32),
     OscillatorParameters([f32; 2]),
     Compressor {
         reduction: f64,
@@ -154,6 +156,12 @@ pub fn render(
             }
             let buffer = &mut buffers[id];
             match &mut node.processor {
+                Processor::Gain(gain) => {
+                    if quantum_offset == 0 {
+                        gain.begin_quantum(start);
+                    }
+                    apply_gain(gain, start, end, buffer);
+                }
                 Processor::Oscillator(oscillator) => {
                     if quantum_offset == 0 {
                         oscillator.begin_quantum(start);
@@ -199,6 +207,9 @@ pub fn render(
         .filter_map(|(id, (node, samples))| match node.processor {
             Processor::Analyser if !samples.is_empty() => {
                 Some((id, Observation::Waveform(samples)))
+            }
+            Processor::Gain(gain) if active[id] => {
+                Some((id, Observation::Gain(gain.current_value())))
             }
             Processor::Oscillator(oscillator) if active[id] => Some((
                 id,
@@ -289,6 +300,9 @@ fn prepare(
             _ => 0,
         };
         storage_samples = storage_samples.saturating_add(retained);
+        if matches!(node.processor, Processor::Gain(_)) {
+            work_per_frame = work_per_frame.saturating_add(output);
+        }
         work_per_frame = work_per_frame
             .saturating_add(output)
             .saturating_add(input.saturating_mul(node.inputs.len()));
@@ -378,6 +392,20 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
 }
 
 type Block = [f32; BLOCK];
+
+fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) {
+    let mut frame = start;
+    while frame < end {
+        let value = gain.at(frame);
+        let span_end = end.min(gain.next_change().unwrap_or(end));
+        for channel in &mut *output {
+            for sample in &mut channel[frame - start..span_end - start] {
+                *sample *= value;
+            }
+        }
+        frame = span_end;
+    }
+}
 
 fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
     const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
