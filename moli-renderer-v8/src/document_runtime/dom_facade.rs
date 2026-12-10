@@ -566,6 +566,7 @@ impl DocumentRuntime {
         deep: bool,
     ) -> Option<DomHandle> {
         let (clone, sources) = self.dom_host.clone_node_with_sources(handle, deep)?;
+        unsafe { &mut *host_ptr }.copy_character_data_utf16_for_clones(&sources);
         let registry_retargets =
             custom_elements::registry_association_retargets_for_clone(host_ptr, clone, &sources);
         custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
@@ -591,6 +592,7 @@ impl DocumentRuntime {
         let (clone, sources) =
             self.dom_host
                 .import_node_with_sources(document_handle, handle, deep)?;
+        unsafe { &mut *host_ptr }.copy_character_data_utf16_for_clones(&sources);
         let registry_retargets = custom_elements::registry_association_retargets_for_import_clone(
             host_ptr,
             clone,
