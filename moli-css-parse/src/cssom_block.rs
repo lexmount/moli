@@ -1,13 +1,15 @@
+use cssparser::Parser;
 use style::{
     moli_declaration_block::{
         CssDeclarationBlock as NativeBlock, CssDeclarationEntry, CssMutationProjection,
         CssRemoveResult, CssSetResult, ParsedCssomProperty, declaration_block_css_text,
-        declaration_entry, parse_declarations, property_declaration_name, property_value_by_id,
-        with_detached_style_context,
+        declaration_entry, parse_declarations, property_value_by_id, with_detached_style_context,
     },
+    parser::ParserContext,
     properties::{
         PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
-        SourcePropertyDeclarationUpdate,
+        SourcePropertyDeclarationUpdate, parse_cssom_declaration_list,
+        parse_property_declaration_list,
     },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
@@ -38,6 +40,23 @@ impl PartialEq for CssDeclarationBlock {
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
         Self(BlockStorage::Owned(block))
+    }
+
+    /// Parse author source, including the text of a style attribute.
+    pub fn parse(text: &str, context: &ParserContext<'_>) -> Self {
+        Self::new(parse_property_declaration_list(
+            context,
+            &mut Parser::new(text),
+            &[],
+        ))
+    }
+
+    /// Parse the replacement supplied to a CSSStyleDeclaration's cssText setter.
+    pub fn parse_css_text(text: &str, context: &ParserContext<'_>) -> Self {
+        Self::new(parse_cssom_declaration_list(
+            context,
+            &mut Parser::new(text),
+        ))
     }
 
     pub fn into_inner(self) -> PropertyDeclarationBlock {
@@ -84,7 +103,7 @@ impl CssDeclarationBlock {
     }
 
     pub fn len(&self) -> usize {
-        self.with_declarations(PropertyDeclarationBlock::len)
+        self.with_declarations(PropertyDeclarationBlock::cssom_len)
     }
 
     pub fn css_text(&self) -> String {
@@ -92,10 +111,7 @@ impl CssDeclarationBlock {
     }
 
     pub fn item(&self, index: usize) -> Option<String> {
-        self.with_declarations(|block| {
-            let (declaration, _) = block.declaration_importance_iter().nth(index)?;
-            Some(property_declaration_name(declaration.id()).into_owned())
-        })
+        self.with_declarations(|block| block.cssom_item(index).map(std::borrow::Cow::into_owned))
     }
 
     pub fn entries(&self) -> Vec<CssDeclarationEntry> {
@@ -149,8 +165,49 @@ impl CssDeclarationBlock {
     }
 
     pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {
-        self.set_property_with_projection(name, value, priority)
-            .set_result
+        with_detached_style_context(|context| {
+            self.set_property_in_context(name, value, priority, context)
+        })
+    }
+
+    pub fn set_property_in_context(
+        &mut self,
+        name: &str,
+        value: &str,
+        priority: bool,
+        context: &ParserContext<'_>,
+    ) -> CssSetResult {
+        let Some(parsed) = ParsedCssomProperty::parse(name, value, priority, context) else {
+            return CssSetResult::ParseError;
+        };
+        self.set_parsed_property(parsed)
+    }
+
+    pub fn set_parsed_property(&mut self, mut parsed: ParsedCssomProperty) -> CssSetResult {
+        if parsed.is_removal() {
+            return if self.remove_property_by_id(parsed.property()).changed {
+                CssSetResult::ChangedPropertySet
+            } else {
+                CssSetResult::Unchanged
+            };
+        }
+        let mut updates = SourcePropertyDeclarationUpdate::default();
+        let changes =
+            self.with_declarations(|block| parsed.prepare_cssom_update(block, &mut updates));
+        if !changes {
+            return CssSetResult::Unchanged;
+        }
+        let existing = self.with_declarations(|block| {
+            block
+                .first_declaration_to_remove(parsed.property())
+                .is_some()
+        });
+        self.mutate(|block| parsed.apply_update(block, &mut updates));
+        if existing {
+            CssSetResult::ModifiedExisting
+        } else {
+            CssSetResult::ChangedPropertySet
+        }
     }
 
     pub fn set_property_with_projection(
@@ -301,7 +358,137 @@ mod tests {
         );
         assert_eq!(
             declaration_block_css_text(next.read_with(&guard)),
-            "height: 20px; width: 30px;"
+            "width: 30px; height: 20px;"
         );
+    }
+
+    #[test]
+    fn edits_preserve_pending_sources_and_separate_values_from_priority() {
+        let mut block = parse_declaration_block("margin: var(--gap) !important; color: red;");
+        assert_eq!(
+            block.property_value("margin").as_deref(),
+            Some("var(--gap)")
+        );
+        assert_eq!(block.property_value("margin-top").as_deref(), Some(""));
+        assert!(block.property_priority("margin-top"));
+        assert!(block.property_is_declared("margin-top"));
+        block.publish();
+        block.set_property("overflow", "overlay", false);
+        assert_eq!(
+            block.property_value("margin").as_deref(),
+            Some("var(--gap)")
+        );
+        let round_trip = parse_declaration_block(&block.css_text());
+        assert_eq!(
+            round_trip.property_value("margin").as_deref(),
+            Some("var(--gap)")
+        );
+        assert!(round_trip.property_priority("margin"));
+        block.set_property("margin-left", "2px", true);
+        assert_eq!(block.property_value("margin").as_deref(), Some(""));
+        assert!(block.property_priority("margin"));
+        block.remove_property("margin-right");
+        assert!(!block.property_priority("margin"));
+        assert!(!block.property_is_declared("margin-right"));
+        block.set_property("margin", "var(--gap)", true);
+        assert_eq!(
+            block.property_value("margin").as_deref(),
+            Some("var(--gap)")
+        );
+        assert!(block.property_priority("margin"));
+    }
+
+    #[test]
+    fn replacing_css_text_and_setting_a_property_use_distinct_cascade_rules() {
+        with_detached_style_context(|context| {
+            let mut block = CssDeclarationBlock::parse_css_text(
+                "color: red !important; width: 10px; color: blue;",
+                context,
+            );
+            assert_eq!(block.css_text(), "width: 10px; color: red !important;");
+            assert_eq!(
+                block.set_property("color", "blue", false),
+                CssSetResult::ModifiedExisting
+            );
+            assert_eq!(block.css_text(), "width: 10px; color: blue;");
+            assert_eq!(
+                block.set_property("--test", "x; color: red", false),
+                CssSetResult::ParseError
+            );
+            assert_eq!(
+                block.set_property("color", "red !important", false),
+                CssSetResult::ParseError
+            );
+        });
+    }
+
+    #[test]
+    fn all_is_enumerated_in_author_order_and_excludes_unaffected_properties() {
+        with_detached_style_context(|context| {
+            let text = "color: red; all: initial; --Token: mask-position-x; direction: rtl;";
+            let authored = CssDeclarationBlock::parse(text, context);
+            let mut css_text = CssDeclarationBlock::parse_css_text(text, context);
+            assert_eq!(authored.len(), 4);
+            assert_eq!(css_text.len(), 3);
+            assert_eq!(css_text.item(0).as_deref(), Some("all"));
+            assert_eq!(css_text.property_value("color").as_deref(), Some("initial"));
+            assert!(!css_text.property_priority("color"));
+            css_text.set_property("color", "red", false);
+            assert_eq!(css_text.property_value("all").as_deref(), Some(""));
+            css_text.set_property("all", "inherit", true);
+            assert_eq!(
+                css_text.css_text(),
+                "all: inherit !important; --Token: mask-position-x; direction: rtl;"
+            );
+            assert_eq!(
+                css_text.remove_property("all").old_value.as_deref(),
+                Some("inherit")
+            );
+            assert_eq!(css_text.len(), 2);
+        });
+    }
+
+    #[test]
+    fn context_controls_urls_quirks_and_keyframes() {
+        use style::{
+            context::QuirksMode,
+            moli_declaration_block::style_context,
+            stylesheets::{CssRuleType, Origin, UrlExtraData},
+        };
+        use style_traits::ParsingMode;
+
+        let first = UrlExtraData::from(url::Url::parse("https://example.test/first/").unwrap());
+        let second = UrlExtraData::from(url::Url::parse("https://example.test/second/").unwrap());
+        let standards = style_context(&first, QuirksMode::NoQuirks);
+        let quirks = style_context(&second, QuirksMode::Quirks);
+        let first_image = CssDeclarationBlock::parse("background-image: url(test.png)", &standards);
+        let second_image = CssDeclarationBlock::parse("background-image: url(test.png)", &quirks);
+        assert_eq!(first_image.css_text(), second_image.css_text());
+        assert!(first_image != second_image);
+        assert!(CssDeclarationBlock::parse("width: 10", &standards).is_empty());
+        assert_eq!(
+            CssDeclarationBlock::parse("width: 10", &quirks).css_text(),
+            "width: 10px;"
+        );
+
+        let keyframe = ParserContext::new(
+            Origin::Author,
+            &first,
+            Some(CssRuleType::Keyframe),
+            ParsingMode::DEFAULT,
+            QuirksMode::NoQuirks,
+            Default::default(),
+            None,
+            None,
+            Default::default(),
+        );
+        let mut block =
+            CssDeclarationBlock::parse_css_text("opacity: .2 !important; color: red", &keyframe);
+        assert!(!block.property_is_declared("opacity"));
+        assert_eq!(
+            block.set_property_in_context("opacity", ".5", true, &keyframe),
+            CssSetResult::ChangedPropertySet
+        );
+        assert!(block.property_priority("opacity"));
     }
 }
