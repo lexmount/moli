@@ -283,7 +283,7 @@ fn realtime_capture_keeps_clean_tokens_across_frames_and_paints_current_style() 
         .unwrap();
         page.vm_mut().eval(r#"
             document.documentElement.style.margin='0';document.body.style.margin='0';
-            document.body.innerHTML='<div id=target style="width:10px;height:10px;background:red"></div>';
+            document.body.innerHTML='<div id=target style="width:10px;height:10px;background:red"><span></span></div>';
             const canvas = document.createElement('canvas');
             canvas.width = 8;canvas.height = 8;
             canvas.style.cssText = 'position:absolute;top:0;left:32px';
@@ -388,6 +388,24 @@ fn realtime_capture_keeps_clean_tokens_across_frames_and_paints_current_style() 
         };
         let image = moli_image::decode_png(&canvas_frame.image.bytes).unwrap();
         assert_eq!(&image.rgba[128..132], &[255, 0, 0, 255]);
+
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        let mut visual_state = canvas_frame.visual_state;
+        for (opacity, visible) in [(0, false), (1, true)] {
+            page.vm_mut()
+                .eval(&format!("target.style.opacity='{opacity}'"))
+                .unwrap();
+            let Reply::Captured(frame) = page
+                .capture_screencast_frame(request(Some(visual_state)))
+                .unwrap()
+            else {
+                panic!("opacity change must produce current pixels");
+            };
+            let image = moli_image::decode_png(&frame.image.bytes).unwrap();
+            assert_eq!(image.rgba.starts_with(&[0, 0, 255, 255]), visible);
+            assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
+            visual_state = frame.visual_state;
+        }
     });
 }
 

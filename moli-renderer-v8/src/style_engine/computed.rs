@@ -859,7 +859,13 @@ fn record_screen_restyle<E: TElement>(
             }
             if child_hint.will_recascade_subtree()
                 || old_primary.zip(new_primary).is_some_and(|(old, new)| {
-                    old.flags.maybe_inherited() != new.flags.maybe_inherited()
+                    // Opacity-zero ancestry still propagates in Stylo. It is
+                    // represented by the ancestor effect in the paint tree.
+                    let layout_flags = |style: &ComputedValues| {
+                        (style.flags - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE)
+                            .maybe_inherited()
+                    };
+                    layout_flags(old) != layout_flags(new)
                 })
             {
                 return None;
