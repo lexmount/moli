@@ -27,6 +27,12 @@ pub struct ReadyTimer<T> {
     ready_at: Instant,
 }
 
+impl<T> ReadyTimer<T> {
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadyTimerHead {
     pub id: TimerId,
@@ -84,7 +90,8 @@ impl<T> TimerScheduler<T> {
     // HTML timers apply their own argument conversion before scheduling.
     pub fn schedule_after(&mut self, payload: T, delay_ms: u64, now: Instant) -> TimerId {
         let id = self.allocate_id();
-        self.schedule_existing_after(id, payload, delay_ms, now);
+        let deadline = now + Duration::from_millis(delay_ms);
+        self.schedule_existing_at(id, payload, delay_ms, deadline);
         id
     }
 
@@ -215,18 +222,18 @@ impl<T> TimerScheduler<T> {
         self.cancelled_running.remove(&id);
     }
 
-    pub fn reschedule_running_after(
+    pub fn reschedule_running_at(
         &mut self,
         id: TimerId,
         payload: T,
         delay_ms: u64,
-        now: Instant,
+        deadline: Instant,
     ) -> bool {
         self.running.remove(&id);
         if self.cancelled_running.remove(&id) {
             return false;
         }
-        self.schedule_existing_after(id, payload, delay_ms, now);
+        self.schedule_existing_at(id, payload, delay_ms, deadline);
         true
     }
 
@@ -252,8 +259,7 @@ impl<T> TimerScheduler<T> {
         self.pending.len()
     }
 
-    fn schedule_existing_after(&mut self, id: TimerId, payload: T, delay_ms: u64, now: Instant) {
-        let deadline = now + Duration::from_millis(delay_ms);
+    fn schedule_existing_at(&mut self, id: TimerId, payload: T, delay_ms: u64, deadline: Instant) {
         self.pending_deadlines.insert((deadline, id));
         let timer = ReadyTimer {
             id,
@@ -263,7 +269,7 @@ impl<T> TimerScheduler<T> {
             ready_at: deadline,
         };
         if delay_ms == 0 {
-            self.enqueue_ready(timer, now);
+            self.enqueue_ready(timer, deadline);
         } else {
             let key = self.next_key(deadline);
             self.pending.insert(id, TimerLocation::Delayed(key));
@@ -432,11 +438,9 @@ mod tests {
             let ready = scheduler.take_next_ready().unwrap();
             assert_eq!(ready.id, id);
             assert_eq!(ready.delay_ms, delay_ms);
-            assert!(scheduler.reschedule_running_after(id, ready.payload, delay_ms, deadline));
-            assert_eq!(
-                scheduler.next_deadline(),
-                Some(deadline + Duration::from_millis(delay_ms))
-            );
+            let next_deadline = deadline + Duration::from_millis(delay_ms);
+            assert!(scheduler.reschedule_running_at(id, ready.payload, delay_ms, next_deadline));
+            assert_eq!(scheduler.next_deadline(), Some(next_deadline));
             assert!(scheduler.cancel(id));
             assert_eq!(scheduler.pending_count(), 0);
         }
@@ -470,11 +474,11 @@ mod tests {
             .take_next_ready()
             .expect("interval should be ready");
         scheduler.cancel(interval);
-        assert!(!scheduler.reschedule_running_after(
+        assert!(!scheduler.reschedule_running_at(
             ready.id,
             ready.payload,
             ready.delay_ms.max(1),
-            now
+            now + Duration::from_millis(1)
         ));
         assert_eq!(scheduler.pending_count(), 0);
     }
@@ -578,9 +582,9 @@ mod tests {
         let first_deadline = now + Duration::from_millis(1);
         scheduler.promote_due(first_deadline);
         let ready = scheduler.take_next_ready().unwrap();
-        assert!(scheduler.reschedule_running_after(id, ready.payload, 1, first_deadline));
-
         let next_deadline = first_deadline + Duration::from_millis(1);
+        assert!(scheduler.reschedule_running_at(id, ready.payload, 1, next_deadline));
+
         for before_deadline in [first_deadline, next_deadline - Duration::from_nanos(1)] {
             scheduler.promote_due(before_deadline);
             assert!(!scheduler.has_ready_timer());

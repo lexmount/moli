@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 /// The nesting level and repetition mode of an HTML timer task.
 #[derive(Clone, Copy)]
 pub(crate) struct HtmlTimerTask {
@@ -26,6 +28,23 @@ impl HtmlTimerTask {
         self.repeating
             .then(|| Self::schedule(Some(self), delay_ms, true))
     }
+}
+
+pub(crate) fn next_interval_deadline(
+    previous_deadline: Instant,
+    dispatched_at: Instant,
+    previous_delay_ms: u64,
+    delay_ms: u64,
+) -> Instant {
+    let period = Duration::from_millis(delay_ms);
+    if delay_ms != previous_delay_ms || period.is_zero() {
+        return dispatched_at + period;
+    }
+
+    // Use Blink's 5% lead time to skip an imminent tick when dispatch is late.
+    let elapsed = dispatched_at.saturating_duration_since(previous_deadline) + period / 20;
+    let next_tick = elapsed.as_nanos().next_multiple_of(period.as_nanos());
+    previous_deadline + Duration::from_nanos_u128(next_tick)
 }
 
 /// A Window and its same-agent realms use the same running task.
@@ -108,6 +127,56 @@ mod tests {
             (task, delay) = task.repeat(delay).unwrap();
             assert_eq!(delay, expected);
         }
+    }
+
+    #[test]
+    fn html_interval_keeps_its_phase_through_callback_work_and_late_dispatch() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut deadline = at(16);
+        let mut available_at = start;
+
+        for (dispatched_ms, callback_ms, next_ms) in [
+            (16, 10, 32),
+            (32, 10, 48),
+            (48, 10, 64),
+            (64, 42, 80),
+            (106, 10, 112),
+            (116, 10, 128),
+        ] {
+            let dispatched_at = available_at.max(deadline);
+            assert_eq!(dispatched_at, at(dispatched_ms));
+            deadline = next_interval_deadline(deadline, dispatched_at, 16, 16);
+            assert_eq!(deadline, at(next_ms));
+            available_at = dispatched_at + Duration::from_millis(callback_ms);
+        }
+
+        // A late Page or Worker turn can skip a tick that is about to expire.
+        let almost_next_tick = at(143) + Duration::from_micros(500);
+        assert_eq!(
+            next_interval_deadline(at(128), almost_next_tick, 16, 16),
+            at(160),
+        );
+    }
+
+    #[test]
+    fn html_interval_restarts_the_phase_when_nesting_changes_its_period() {
+        let first = Instant::now();
+        let dispatched_at = first + Duration::from_micros(1500);
+        let (mut task, _) = HtmlTimerTask::schedule(None, 1, true);
+        for _ in 0..5 {
+            task = task.repeat(1).unwrap().0;
+        }
+        let (_, clamped_delay_ms) = task.repeat(1).unwrap();
+        assert_eq!(clamped_delay_ms, 4);
+        assert_eq!(
+            next_interval_deadline(first, dispatched_at, 1, clamped_delay_ms),
+            dispatched_at + Duration::from_millis(4),
+        );
+        assert_eq!(
+            next_interval_deadline(first, dispatched_at, 0, 0),
+            dispatched_at
+        );
     }
 
     #[test]

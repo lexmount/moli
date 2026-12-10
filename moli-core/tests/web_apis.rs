@@ -1240,15 +1240,20 @@ async fn html_timer_nesting_clamps_window_and_worker_timers() -> Result<()> {
         return new Promise(resolve => {
           let previous = performance.now();
           let count = 0;
+          let sixthTickAt;
           let shortest = Infinity;
           function tick() {
             const now = performance.now();
-            if (++count > 6) shortest = Math.min(shortest, now - previous);
+            ++count;
+            if (count === 6) sixthTickAt = now;
+            if (count > 6) shortest = Math.min(shortest, now - previous);
             previous = now;
             if (count === 18) {
               if (repeat) clearInterval(id);
               delete globalThis.timerNestingTick;
-              resolve(shortest);
+              // An interval can shorten a gap to return to its original
+              // phase after a late callback. Measure its period across ticks.
+              resolve(repeat ? (now - sixthTickAt) / (count - 6) : shortest);
             } else if (!repeat) {
               setTimeout(handler, 0);
             }

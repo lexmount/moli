@@ -6,7 +6,9 @@ use crate::v8_execution_watchdog::{
 use crate::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     document_runtime::DomHandle,
-    html_timer::{HtmlTimerTask, schedule_html_timer, with_html_timer_task},
+    html_timer::{
+        HtmlTimerTask, next_interval_deadline, schedule_html_timer, with_html_timer_task,
+    },
     native_bridge::{
         CALLBACK_ERROR_WINDOW_HANDLE_SLOT, OwnerDispatchScope, ResourceTimingBufferId,
         RuntimeObservableContextToken, WindowExecutionContextBinding,
@@ -816,7 +818,6 @@ impl HostTimeoutScheduler {
         mut timer: moli_time::ReadyTimer<ScheduledTimerTask>,
     ) -> HostTimeoutRunResult {
         let timer_id = timer.id;
-        let timer_delay_ms = timer.delay_ms;
         if let Some(target) = timer.payload.owner.window_target_mut() {
             match prepare_window_timer_target(scope, target) {
                 WindowTimerTargetPreparation::Ready => {}
@@ -870,6 +871,19 @@ impl HostTimeoutScheduler {
             target_realm_token: target_binding.map(WindowExecutionContextBinding::realm_token),
             callback_realm_token: timer.payload.callback.realm_token(),
         });
+        let next_interval = timer
+            .payload
+            .html_timer
+            .and_then(|task| task.repeat(timer.delay_ms.max(1)))
+            .map(|(task, delay_ms)| {
+                let deadline = next_interval_deadline(
+                    timer.deadline(),
+                    Instant::now(),
+                    timer.delay_ms,
+                    delay_ms,
+                );
+                (task, delay_ms, deadline)
+            });
         let (result, target_remains_current, callback_remains_current) = {
             let scope = &mut v8::ContextScope::new(scope, execution_context);
             let previous_dispatch_scope =
@@ -910,18 +924,11 @@ impl HostTimeoutScheduler {
         self.running_timer = None;
         if target_remains_current
             && callback_remains_current
-            && let Some((task, delay_ms)) = timer
-                .payload
-                .html_timer
-                .and_then(|task| task.repeat(timer_delay_ms.max(1)))
+            && let Some((task, delay_ms, deadline)) = next_interval
         {
             timer.payload.html_timer = Some(task);
-            self.scheduler.reschedule_running_after(
-                timer_id,
-                timer.payload,
-                delay_ms,
-                Instant::now(),
-            );
+            self.scheduler
+                .reschedule_running_at(timer_id, timer.payload, delay_ms, deadline);
         } else {
             self.scheduler.finish_running(timer_id);
         }
