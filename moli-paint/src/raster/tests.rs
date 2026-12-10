@@ -1753,3 +1753,78 @@ fn retained_tiles_fit_the_shared_budget_by_evicting_offscreen_pixels() {
             .is_none()
     );
 }
+
+#[test]
+fn retained_blur_reuses_source_pixels_as_tile_interest_expands() {
+    let mut snapshot = snapshot(512, 256, 1.0);
+    snapshot.retained_effects.push((
+        0,
+        moli_layout::PaintEffectId {
+            owner: 1,
+            filter_index: 0,
+        },
+    ));
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(195.0, 20.0, 125.0, 130.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(PaintFilter::Blur(12.0)),
+    });
+    let shape = PaintRect::new(230.0, 55.0, 34.0, 40.0);
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        shape,
+        PaintColor::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let mut scene = RetainedPaintScene::new(Arc::new(snapshot.clone())).unwrap();
+    let left = RasterRegion {
+        x: 0,
+        y: 0,
+        width: 256,
+        height: 256,
+    };
+    let right = RasterRegion { x: 256, ..left };
+    let mut pixels = vec![0; 256 * 256 * 4];
+    scene.set_paint_interest(Some(left));
+    let initial = scene
+        .paint_with_overlay(left, &mut pixels, None, MAX_TRANSIENT_RASTER_BYTES)
+        .unwrap()
+        .unwrap();
+    assert_eq!(initial.tagged_filters, 1);
+    assert!(initial.filter_bytes > 0);
+
+    scene.set_paint_interest(Some(RasterRegion { width: 512, ..left }));
+    let found = scene
+        .paint_with_overlay(right, &mut pixels, None, MAX_TRANSIENT_RASTER_BYTES)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.reused_filters, 1);
+    let crop_matches = |snapshot: &PaintSnapshot, pixels: &[u8]| {
+        let full = raster_snapshot(snapshot).unwrap();
+        for (row, tile) in full
+            .rgba
+            .as_chunks::<{ 512 * 4 }>()
+            .0
+            .iter()
+            .zip(pixels.as_chunks::<{ 256 * 4 }>().0)
+        {
+            assert_eq!(&row[256 * 4..], tile);
+        }
+    };
+    crop_matches(&snapshot, &pixels);
+
+    snapshot.fragments[1] = PaintFragment::solid_rect(shape, PaintColor::new(1.0, 0.0, 0.0, 1.0));
+    scene
+        .update_for_viewport(Arc::new(snapshot.clone()), Some(right))
+        .unwrap();
+    let changed = scene
+        .paint_with_overlay(right, &mut pixels, None, MAX_TRANSIENT_RASTER_BYTES)
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.tagged_filters, 1);
+    assert_eq!(changed.reused_filters, 0);
+    crop_matches(&snapshot, &pixels);
+}
