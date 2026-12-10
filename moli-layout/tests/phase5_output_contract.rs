@@ -2892,24 +2892,6 @@ fn collapsed_whitespace_run_shares_the_geometry_of_its_single_space() {
             .insert(1, resolved(LayoutDisplay::Inline, Style::default()));
         build(&source, &mut styles)
     }
-    fn collapsed_spaces(
-        output: &LayoutPassResult<usize>,
-    ) -> Vec<(std::ops::Range<usize>, LayoutRect)> {
-        output
-            .source_output(1)
-            .into_iter()
-            .flat_map(|source| source.fragments)
-            .filter_map(|id| output.fragment(id))
-            .filter_map(|fragment| match &fragment.kind {
-                LayoutFragmentKind::Text {
-                    source_utf16_range,
-                    collapsed_space: true,
-                    ..
-                } => Some((source_utf16_range.clone(), fragment.rect)),
-                _ => None,
-            })
-            .collect()
-    }
     fn rects(
         output: &LayoutPassResult<usize>,
         utf16_range: std::ops::Range<usize>,
@@ -2930,20 +2912,38 @@ fn collapsed_whitespace_run_shares_the_geometry_of_its_single_space() {
     }
 
     let single_render = layout("ab cd");
-    let single = collapsed_spaces(&single_render);
-    assert_eq!(single.len(), 1);
-    assert_eq!(single[0].0, 2..3);
-    let single_rect = single[0].1;
-
     let output = layout("ab     cd");
-    assert_eq!(collapsed_spaces(&output), vec![(2..7, single_rect)]);
-
     let space = rects(&single_render, 2..3);
     assert_eq!(space.len(), 1);
-    // A range meeting the run covers its space.
+    let single_rect = space[0];
+    let fragments = output
+        .source_output(1)
+        .unwrap()
+        .fragments
+        .into_iter()
+        .filter_map(|id| match &output.fragment(id)?.kind {
+            LayoutFragmentKind::Text {
+                source_utf16_range, ..
+            } => Some(source_utf16_range.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(fragments.contains(&(2..3)));
+    assert!(
+        fragments
+            .iter()
+            .all(|range| range.end <= 3 || range.start >= 7)
+    );
+    // Like Blink, the run's first character is the rendered space and the
+    // rest of the run is a zero-width region after it: a selection covering
+    // the first character includes the whole space, and a selection entirely
+    // past it is zero-width at the space's end edge.
     assert_rects(&rects(&output, 2..7), &space);
-    assert_rects(&rects(&output, 3..5), &space);
-    assert_rects(&rects(&output, 4..8), &rects(&single_render, 2..4));
+    assert_rects(&rects(&output, 3..5), &rects(&single_render, 3..3));
+    assert_rects(&rects(&output, 3..7), &rects(&single_render, 3..3));
+    // The tail's zero-width rect merges with the c rect, so a selection
+    // crossing both renders as c alone.
+    assert_rects(&rects(&output, 4..8), &rects(&single_render, 3..4));
     // A caret sits before the first character of the run and after its last.
     assert_rects(&rects(&output, 2..2), &rects(&single_render, 2..2));
     for offset in [3, 4, 5, 6, 7] {
@@ -2968,6 +2968,18 @@ fn collapsed_whitespace_run_shares_the_geometry_of_its_single_space() {
     assert_eq!((right.source, right.utf16_offset), (1, Some(7)));
     assert_close(left.rect.bounding_rect().x, single_rect.x);
     assert_close(right.rect.bounding_rect().x, single_rect.right());
+
+    let trailing = layout("ab     ");
+    let last_glyph = rects(&trailing, 1..2)[0];
+    let point = LayoutPoint::new(
+        last_glyph.x + last_glyph.width * 0.75,
+        last_glyph.y + last_glyph.height * 0.5,
+    );
+    assert_eq!(
+        trailing.caret_position(point).unwrap().utf16_offset,
+        Some(2)
+    );
+    assert_rects(&rects(&trailing, 2..7), &rects(&trailing, 2..2));
 }
 
 #[test]

@@ -113,7 +113,7 @@ impl TextTransformState {
 }
 
 pub enum TextCharacter {
-    Collapsible { segment_break: bool },
+    Collapsible,
     ForcedBreak { preserve_pending: bool },
     Preserved { character: char, break_after: bool },
 }
@@ -122,15 +122,11 @@ pub fn classify_text_character(character: char, mode: TextWhiteSpaceCollapse) ->
     let segment_break = matches!(character, '\n' | '\r' | '\u{000C}');
     let collapsible = character == ' ' || character == '\t' || segment_break;
     match mode {
-        TextWhiteSpaceCollapse::Collapse if collapsible => {
-            TextCharacter::Collapsible { segment_break }
-        }
+        TextWhiteSpaceCollapse::Collapse if collapsible => TextCharacter::Collapsible,
         TextWhiteSpaceCollapse::PreserveBreaks if segment_break => TextCharacter::ForcedBreak {
             preserve_pending: false,
         },
-        TextWhiteSpaceCollapse::PreserveBreaks if collapsible => TextCharacter::Collapsible {
-            segment_break: false,
-        },
+        TextWhiteSpaceCollapse::PreserveBreaks if collapsible => TextCharacter::Collapsible,
         TextWhiteSpaceCollapse::Preserve | TextWhiteSpaceCollapse::BreakSpaces if segment_break => {
             TextCharacter::ForcedBreak {
                 preserve_pending: true,

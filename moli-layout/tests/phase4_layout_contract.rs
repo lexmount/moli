@@ -3243,10 +3243,10 @@ fn flow_button_delegates_block_child_centering_to_taffy() {
 #[test]
 fn text_selection_and_caret_use_parley_geometry_in_the_owned_snapshot() {
     let selection_color = PaintColor::new(180.0 / 255.0, 213.0 / 255.0, 1.0, 1.0);
-    let render_text = |selection| {
+    let render_text = |text, selection| {
         let source = Source(vec![
             Node::element("root", "div", LayoutElementCategory::Generic, None, vec![1]),
-            Node::text("text", "hello world").with_selection(selection),
+            Node::text("text", text).with_selection(selection),
         ]);
         let mut styles = Styles::default();
         styles.primary.insert(
@@ -3257,7 +3257,7 @@ fn text_selection_and_caret_use_parley_geometry_in_the_owned_snapshot() {
         render(&source, &mut styles, 200, 40)
     };
 
-    let selected = render_text(LayoutTextSelection::new(1, 5));
+    let selected = render_text("hello world", LayoutTextSelection::new(1, 5));
     assert!(selected.fragments.iter().any(|fragment| {
         matches!(
             fragment,
@@ -3269,7 +3269,7 @@ fn text_selection_and_caret_use_parley_geometry_in_the_owned_snapshot() {
         )
     }));
 
-    let caret = render_text(LayoutTextSelection::new(5, 5));
+    let caret = render_text("hello world", LayoutTextSelection::new(5, 5));
     assert!(caret.fragments.iter().any(|fragment| {
         matches!(
             fragment,
@@ -3280,6 +3280,26 @@ fn text_selection_and_caret_use_parley_geometry_in_the_owned_snapshot() {
             } if (rect.width - 1.5).abs() < 0.05 && rect.height > 0.0
         )
     }));
+
+    let selection_rects = |text, start, end| {
+        render_text(text, LayoutTextSelection::new(start, end))
+            .fragments
+            .into_iter()
+            .filter_map(|fragment| match fragment {
+                PaintFragment::Fill {
+                    shape: PaintShape::Rect(rect),
+                    brush: PaintBrush::Solid(color),
+                    ..
+                } if color == selection_color => Some(rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(selection_rects("ab     cd", 3, 7).is_empty());
+    assert_eq!(
+        selection_rects("ab     cd", 4, 8),
+        selection_rects("ab cd", 3, 4)
+    );
 }
 
 #[test]

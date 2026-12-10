@@ -174,13 +174,13 @@ impl InlineOrder {
                         }
                     }
                     let range = glyphs.run().text_range();
-                    let source_index = context
-                        .source_map
-                        .partition_point(|source| source.output_range.end <= range.start);
-                    let target = context
-                        .source_map
-                        .get(source_index)
-                        .filter(|source| source.output_range.start < range.end)
+                    let units = &context.offset_mapping.units;
+                    let source_index =
+                        units.partition_point(|source| source.output_range.end <= range.start);
+                    let target = units[source_index..]
+                        .iter()
+                        .take_while(|source| source.output_range.start < range.end)
+                        .find(|source| !source.output_range.is_empty())
                         .map_or(owner, |source| source.box_id);
                     result.entries[world.boxes.index_of(target)].push(
                         PaintOrderEvent::InlineText {
@@ -236,13 +236,13 @@ impl InlineOrder {
     {
         // Split at source boundaries so a later inline or atomic sibling can
         // cover the highlight, just as it covers the source text's glyphs.
-        let first = context
-            .source_map
-            .partition_point(|source| source.output_range.end <= range.start);
+        let units = &context.offset_mapping.units;
+        let first = units.partition_point(|source| source.output_range.end <= range.start);
         let mut offset = range.start;
-        for source in context.source_map[first..]
+        for source in units[first..]
             .iter()
             .take_while(|source| source.output_range.start < range.end)
+            .filter(|source| !source.output_range.is_empty())
         {
             let start = source.output_range.start.min(range.end);
             if offset < start {

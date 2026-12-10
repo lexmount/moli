@@ -569,10 +569,10 @@ pub enum LayoutFragmentKind {
     Text {
         box_id: LayoutOutputBoxId,
         line_index: usize,
+        /// UTF-8 bytes in the shaping input of the containing inline context.
+        output_range: Range<usize>,
+        /// UTF-16 code units that produce the text in this fragment.
         source_utf16_range: Range<usize>,
-        /// `source_utf16_range` is a whitespace run rendered as the one space
-        /// in `rect`.
-        collapsed_space: bool,
         rtl: bool,
     },
 }

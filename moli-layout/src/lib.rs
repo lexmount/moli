@@ -19,6 +19,7 @@ mod form;
 mod gradient;
 mod grid;
 mod inline;
+mod inline_offsets;
 mod intrinsic;
 mod layout_tree;
 mod list;

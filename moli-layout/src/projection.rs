@@ -30,11 +30,13 @@ use std::{
     fmt::Debug,
     hash::Hash,
     num::NonZeroU32,
+    sync::Arc,
     time::Instant,
 };
 
 use taffy::ResolveOrZero;
 
+use crate::inline_offsets::PublishedTextOffsets;
 use crate::layout_tree::{
     CssSizing, CssSizingBox, LayoutCoordinateSpace, LayoutScrollbarControls, PublishedSvgLayouts,
 };
@@ -692,6 +694,7 @@ where
     principal_sources: Vec<Option<N>>,
     hit_sources: Vec<Option<N>>,
     pub(crate) fragments: Vec<LayoutFragment>,
+    text_offsets: HashMap<LayoutOutputBoxId, PublishedTextOffsets>,
     inline_box_models: Vec<LayoutFragmentBoxModel>,
     scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
     pub(crate) scroll_extents: Vec<LayoutScrollExtent>,
@@ -739,6 +742,7 @@ where
             principal_sources,
             hit_sources: Vec::with_capacity(count),
             fragments: Vec::new(),
+            text_offsets: HashMap::new(),
             inline_box_models: Vec::new(),
             scroll_proxy_links,
             scroll_extents: Vec::with_capacity(count),
@@ -1190,15 +1194,31 @@ where
                 });
                 self.register_box_fragment(target, fragment);
             }
-            for text in context.fragments.text.iter(&context.source_map) {
+            let mut first_unit = 0;
+            for units in context
+                .offset_mapping
+                .units
+                .chunk_by(|a, b| a.box_id == b.box_id)
+            {
+                let end = first_unit + units.len();
+                self.text_offsets.insert(
+                    self.world.output_id(units[0].box_id),
+                    PublishedTextOffsets {
+                        mapping: Arc::clone(&context.offset_mapping),
+                        unit_indices: first_unit..end,
+                    },
+                );
+                first_unit = end;
+            }
+            for text in context.fragments.text.iter(&context.offset_mapping) {
                 let target = self.world.boxes.index_of(text.box_id);
                 let fragment = self.push_fragment(LayoutFragment {
                     id: LayoutFragmentId::from_index(0),
                     kind: LayoutFragmentKind::Text {
                         box_id: LayoutOutputBoxId::from_index(target),
                         line_index: text.line_index,
+                        output_range: text.output_range,
                         source_utf16_range: text.source_utf16_range.clone(),
-                        collapsed_space: text.collapsed_space,
                         rtl: text.rtl,
                     },
                     rect: offset_rect(text.rect, content_origin),
@@ -1285,8 +1305,11 @@ where
                             .clone();
                         let text_fragments =
                             &self.fragments[range][context.fragments.boxes.len()..];
-                        for (index, text) in
-                            context.fragments.text.iter(&context.source_map).enumerate()
+                        for (index, text) in context
+                            .fragments
+                            .text
+                            .iter(&context.offset_mapping)
+                            .enumerate()
                         {
                             lines[text.line_index]
                                 .1
@@ -1726,6 +1749,7 @@ where
             embedded_frames,
         );
         tree.split_inline_boxes = split_inline_boxes;
+        tree.text_offsets = self.text_offsets;
         tree.scrollbar_controls = self.scrollbar_controls;
         tree.scroll_projection = scroll_projection;
         tree
