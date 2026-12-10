@@ -556,6 +556,66 @@ fn realtime_screencast_reuses_numeric_layout_with_an_active_session() {
 }
 
 #[test]
+fn realtime_projection_preserves_used_grid_tracks() {
+    run_page_vm_large_stack_async_test("realtime-grid-projection", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-grid-projection").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut()
+            .eval(r#"
+                document.body.style.cssText = 'margin:0;background:white';
+                document.body.innerHTML = `
+                    <div id="moving" style="width:60px;height:40px;transform:translateX(0px);background:red"></div>
+                    <div id="trackGrid" style="width:80px;display:grid;grid-template-columns:20px 1fr"><div>G</div></div>
+                `;
+            "#)
+            .unwrap();
+        let session = RendererScreencastPaintSession::default();
+        let request = |known| crate::runtime::RendererCaptureScreencastFrameRequest {
+            paint_session: Some(session.clone()),
+            ..viewport_screencast_request(known)
+        };
+        let Reply::Captured(first) = page.capture_screencast_frame(request(None)).unwrap() else {
+            panic!("initial screencast frame");
+        };
+        let before = moli_image::decode_png(&first.image.bytes).unwrap();
+        assert_eq!(&before.rgba[..4], &[255, 0, 0, 255]);
+
+        let grid_columns = "getComputedStyle(trackGrid).gridTemplateColumns";
+        assert_eq!(page.vm_mut().eval(grid_columns).unwrap(), "20px 60px");
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        assert_eq!(
+            page.vm_mut().eval("moving.style.transform='translateX(14px)'; String(moving.getBoundingClientRect().x)").unwrap(),
+            "14"
+        );
+        assert_eq!(page.vm_mut().eval(grid_columns).unwrap(), "20px 60px");
+        let Reply::Captured(second) = page
+            .capture_screencast_frame(request(Some(first.visual_state)))
+            .unwrap()
+        else {
+            panic!("transform change must produce current pixels");
+        };
+        let after = moli_image::decode_png(&second.image.bytes).unwrap();
+        assert_eq!(&after.rgba[..4], &[255, 255, 255, 255]);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
+
+        assert_eq!(
+            page.vm_mut()
+                .eval(&format!(
+                    "trackGrid.style.gridTemplateColumns='30px 1fr'; {grid_columns}"
+                ))
+                .unwrap(),
+            "30px 50px"
+        );
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes + 1);
+    });
+}
+
+#[test]
 fn realtime_screencast_releases_paint_when_the_document_becomes_empty() {
     run_page_vm_large_stack_async_test("realtime-screencast-empty", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
