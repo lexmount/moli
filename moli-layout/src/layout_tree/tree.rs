@@ -65,8 +65,8 @@ pub struct FrozenLayoutBox<N> {
     pub list_marker_position: LayoutListMarkerPosition,
     pub geometry: LayoutBoxGeometry,
     pub scroll_extent: LayoutScrollExtent,
-    /// Base mapping at the last geometry publication. Use the tree's
-    /// coordinate query to include subsequent scrolling.
+    /// Base mapping in the publication's spatial coordinates. Use the tree's
+    /// coordinate query to include the current viewport and element scrolling.
     pub(crate) coordinate_space: FrozenCoordinateSpace,
     pub geometry_source: Option<N>,
     pub principal_source: Option<N>,
@@ -721,7 +721,7 @@ where
             return Some(self.viewport_coordinate_space);
         };
         let mut space = self.boxes.get(index)?.coordinate_space;
-        if let Some(offset) = self.local_scroll_translation(index) {
+        if let Some(offset) = self.scroll_translation(index) {
             space.local_to_viewport = space
                 .local_to_viewport
                 .translated_in_viewport(offset.visual);
@@ -733,11 +733,10 @@ where
     }
 
     #[inline]
-    fn local_scroll_translation(
-        &self,
-        index: usize,
-    ) -> Option<&crate::projection::ScrollTranslation> {
-        self.scroll_projection.as_ref()?.local_translation(index)
+    fn scroll_translation(&self, index: usize) -> Option<crate::projection::ScrollTranslation> {
+        self.scroll_projection
+            .as_ref()?
+            .translation(index, self.viewport_scroll)
     }
 
     #[inline]
@@ -750,7 +749,7 @@ where
         };
         let base = self.boxes.get(index)?.coordinate_space.local_to_viewport;
         Some(
-            self.local_scroll_translation(index)
+            self.scroll_translation(index)
                 .map_or(base, |offset| base.translated_in_viewport(offset.visual)),
         )
     }

@@ -16,6 +16,8 @@ mod coordinates;
 mod paint_space;
 mod paint_view;
 mod scroll;
+mod scroll_geometry;
+mod spatial;
 mod sticky;
 mod visual;
 
@@ -23,7 +25,6 @@ use coordinates::{BoxPlacement, resolve_coordinate_spaces};
 pub(crate) use paint_space::PaintSpace;
 pub(crate) use paint_view::PaintProjection;
 use paint_view::{BoxPaintMetadata, InlineSvgPaint, PaintMetadata};
-use scroll::clamp_scroll_offset;
 pub(crate) use scroll::{ScrollProjection, ScrollTranslation};
 
 use std::{
@@ -47,10 +48,9 @@ use crate::{
     LayoutBoxGeometry, LayoutBoxId, LayoutClipChainId, LayoutClipKind, LayoutClipNode,
     LayoutCoordinateSpaceId, LayoutError, LayoutFlushReason, LayoutFragment,
     LayoutFragmentBoxModel, LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId,
-    LayoutPassMetrics, LayoutPassResult, LayoutPoint, LayoutRect, LayoutScrollExtent,
-    LayoutScrollbarAxis, LayoutScrollbarGeometry, LayoutSize, LayoutTransform2D, LayoutViewport,
-    LayoutWorld, PaintCaptureRequest, PaintDiagnostic, PaintDiagnosticSeverity, PaintPixelGrid,
-    PaintSnapshot, RetainedLayoutWorld,
+    LayoutPassMetrics, LayoutPassResult, LayoutPoint, LayoutRect, LayoutScrollExtent, LayoutSize,
+    LayoutViewport, LayoutWorld, PaintCaptureRequest, PaintDiagnostic, PaintDiagnosticSeverity,
+    PaintPixelGrid, PaintSnapshot, RetainedLayoutWorld,
 };
 
 pub(crate) struct LayoutPassPhaseMetrics {
@@ -416,7 +416,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             &style::properties::ComputedValues,
         ) -> bool,
     ) -> bool {
-        if (!tree.object_geometry.is_empty() && !tree.has_svg_viewports())
+        if tree.viewport != self.viewport
+            || tree.boxes.len() != self.world.boxes.len()
             || tree.embedded_frames().next().is_some()
             || self
                 .world
@@ -428,28 +429,84 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         }
         let include_paint = self.paint.is_some();
         let viewport = self.viewport;
+        // Projection can reject the new styles after updating overflow. Move
+        // the cache out so only a successful publication puts it back.
+        let mut retained_overflow = self
+            .world
+            .numeric_tree
+            .as_mut()
+            .and_then(|numeric| numeric.overflow.take());
+        let mut overflow_prepared = false;
         let projected = self.update_published_styles(styles, false, |world, previous| {
-            let overflow = OverflowProjection::new(world, viewport);
-            let mut projection = OutputProjection::new(world, viewport);
-            projection.build_local_box_geometry(&overflow);
-            projection.build_scroll_extents(&overflow, |layout_box| {
+            let only_transform_and_opacity = previous.iter().all(|(&id, old)| {
+                let new = &world.boxes[id].style;
+                old.stylo_computed_values()
+                    .zip(new.stylo_computed_values())
+                    .is_some_and(|(old, new)| preserves_fragment_style(old, new))
+            });
+            if !tree.object_geometry.is_empty() && !tree.has_svg_viewports() {
+                return None;
+            }
+            let affected = if let Some(overflow) = &mut retained_overflow
+                && only_transform_and_opacity
+                && overflow.len() == world.boxes.len()
+            {
+                // The measured parents are unchanged. Refresh the affected
+                // boxes, any earlier repaint damage, and overflow ancestors.
+                let touched: Vec<_> = previous
+                    .keys()
+                    .copied()
+                    .chain(
+                        world
+                            .numeric_tree
+                            .iter()
+                            .flat_map(|numeric| numeric.overflow_dirty.iter().copied()),
+                    )
+                    .collect();
+                Some(overflow.refresh(world, viewport, &touched))
+            } else {
+                retained_overflow = Some(Box::new(OverflowProjection::new(world, viewport)));
+                None
+            };
+            overflow_prepared = true;
+            let overflow = retained_overflow.as_deref().expect("overflow prepared");
+            let requested_scroll = |layout_box: &crate::LayoutBox<N>| {
                 let Some(source) = layout_box.source() else {
                     return layout_box.scroll_offset;
                 };
                 let css = scroll_offset(source);
                 let zoom = layout_box.style.effective_zoom();
                 LayoutPoint::new(css.x * zoom, css.y * zoom)
-            });
-            let scroll = projection.build_coordinate_spaces(false, true).ok()?;
-            let size = projection.document_content_size();
-            if projection.preserves_fragment_metadata(tree)
-                && visual::styles_preserve_fragments(
+            };
+            if let Some(affected) = affected
+                && visual::update_spatial_branches(
                     world,
+                    viewport,
                     previous,
                     tree,
-                    scroll.as_deref(),
-                    preserves_fragment_style,
+                    overflow,
+                    &affected,
+                    requested_scroll,
                 )
+            {
+                return Some(None);
+            }
+            let mut projection = OutputProjection::new(world, viewport);
+            projection.build_local_box_geometry(overflow);
+            projection.build_scroll_extents(overflow, requested_scroll);
+            let scroll = projection.build_coordinate_spaces(false, true).ok()?;
+            let size = projection.document_content_size();
+            if only_transform_and_opacity
+                && projection.preserves_fragment_metadata(tree)
+                && tree
+                    .scroll_projection
+                    .as_deref()
+                    .zip(scroll.as_deref())
+                    .is_some_and(|(old, new)| {
+                        visual::styles_preserve_fragments(world, previous, old, |id| {
+                            new.resolved_transform(world.boxes.index_of(id))
+                        })
+                    })
             {
                 projection.update_frozen_coordinates(tree, size, scroll);
                 return Some(None);
@@ -482,6 +539,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             *tree = next;
             Some(paint)
         });
+        if let Some(numeric) = &mut self.world.numeric_tree {
+            if projected.is_some() || !overflow_prepared {
+                numeric.overflow = retained_overflow;
+            }
+            if overflow_prepared {
+                numeric.overflow_dirty.clear();
+            }
+        }
         let Some(metadata) = projected else {
             return false;
         };
@@ -833,75 +898,6 @@ where
         }
     }
 
-    fn scrollbar_control_thickness(&self, id: LayoutBoxId) -> f32 {
-        if self.world.environment.scrollbars_hidden {
-            return 0.0;
-        }
-        if id == self.world.root {
-            self.world
-                .viewport_scroll_policy
-                .scrollbar_control_thickness()
-        } else if self.world.is_viewport_defining_body(id) {
-            0.0
-        } else {
-            self.world.boxes[id].style.scrollbar_control_thickness()
-        }
-    }
-
-    fn places_vertical_scrollbar_on_left(&self, id: LayoutBoxId) -> bool {
-        id != self.world.root
-            && !self.world.is_viewport_defining_body(id)
-            && self.world.boxes[id]
-                .style
-                .places_vertical_scrollbar_on_left()
-    }
-
-    fn allows_user_scroll(&self, id: LayoutBoxId, axis: LayoutScrollbarAxis) -> bool {
-        if id == self.world.root {
-            self.world.viewport_scroll_policy.allows_user_scroll(axis)
-        } else {
-            match axis {
-                LayoutScrollbarAxis::Horizontal => {
-                    self.world.boxes[id].style.allows_user_scroll_x()
-                }
-                LayoutScrollbarAxis::Vertical => self.world.boxes[id].style.allows_user_scroll_y(),
-            }
-        }
-    }
-
-    fn clips_overflow(&self, id: LayoutBoxId) -> bool {
-        if id == self.world.root {
-            self.world.viewport_scroll_policy.clips_overflow()
-        } else if self.world.is_viewport_defining_body(id) {
-            false
-        } else {
-            self.world.boxes[id].style.clips_overflow()
-        }
-    }
-
-    fn has_scrollbar(&self, id: LayoutBoxId, axis: LayoutScrollbarAxis, overflowing: bool) -> bool {
-        if self.world.environment.scrollbars_hidden {
-            return false;
-        }
-        if id == self.world.root {
-            self.world
-                .viewport_scroll_policy
-                .has_scrollbar(axis, overflowing)
-        } else {
-            self.world.boxes[id].style.has_scrollbar(axis, overflowing)
-        }
-    }
-
-    fn scrollbar_colors(&self, id: LayoutBoxId) -> Option<crate::LayoutScrollbarColors> {
-        if id == self.world.root {
-            self.world.viewport_scroll_policy.scrollbar_colors()
-        } else if self.world.is_viewport_defining_body(id) {
-            None
-        } else {
-            self.world.boxes[id].style.scrollbar_colors()
-        }
-    }
-
     fn build_local_box_geometry(&mut self, overflow: &OverflowProjection) {
         assert_eq!(overflow.len(), self.world.boxes.len());
         let layout_origins = self.world.global_layout_origins();
@@ -986,156 +982,19 @@ where
 
     fn build_scroll_extents(
         &mut self,
-        overflow_projection: &OverflowProjection,
+        overflow: &OverflowProjection,
         offset: impl Fn(&crate::LayoutBox<N>) -> LayoutPoint,
     ) {
-        for (index, id) in self.world.boxes.keys().enumerate() {
-            let (geometry, overflow) = overflow_projection.geometry_and_overflow(index);
-            let is_root = id == self.world.root;
-            let scrollbar_thickness = self.scrollbar_control_thickness(id);
-            let vertical_scrollbar_on_left = self.places_vertical_scrollbar_on_left(id);
-            let layout_scrollport = geometry.local_scrollport;
-            let mut scrollport = layout_scrollport;
-            let reversed = self.world.boxes[index].style.reversed_scroll_axes();
-            let mut scroll_size = overflow_projection.scroll_size(index, reversed);
-            if is_root {
-                // Overflow is measured in the CSS layout. The mobile frame
-                // can scroll over that layout even when its contents fit it.
-                if let Some((width, height)) = self.viewport.mobile_frame_size() {
-                    scrollport.width = width as f32;
-                    scrollport.height = height as f32;
-                    scroll_size.width = scroll_size.width.max(scrollport.width);
-                    scroll_size.height = scroll_size.height.max(scrollport.height);
-                }
+        let geometry = scroll_geometry::ScrollGeometry::new(self.world, self.viewport);
+        for (index, layout_box) in self.world.boxes.values().enumerate() {
+            let (mut extent, controls) = geometry.extent(index, overflow, offset(layout_box));
+            if let Some(controls) = controls {
+                let slot = u32::try_from(self.scrollbar_controls.len() + 1)
+                    .expect("one layout tree exceeded the scrollbar control limit");
+                self.scrollbar_controls.push(controls);
+                extent.scrollbar_controls = NonZeroU32::new(slot);
             }
-            let horizontal_range = (scroll_size.width - scrollport.width).max(0.0);
-            let vertical_range = (scroll_size.height - scrollport.height).max(0.0);
-            let is_scroll_container = self.world.establishes_scroll_container(id);
-            let requested = offset(&self.world.boxes[index]);
-            let (minimum_offset, maximum_offset) = if is_scroll_container {
-                // A reversed axis can still pan toward the far edge of the
-                // CSS viewport when the mobile frame is smaller.
-                let maximum = LayoutPoint::new(
-                    if reversed.x {
-                        (layout_scrollport.width - scrollport.width).max(0.0)
-                    } else {
-                        horizontal_range
-                    },
-                    if reversed.y {
-                        (layout_scrollport.height - scrollport.height).max(0.0)
-                    } else {
-                        vertical_range
-                    },
-                );
-                (
-                    LayoutPoint::new(maximum.x - horizontal_range, maximum.y - vertical_range),
-                    maximum,
-                )
-            } else {
-                (LayoutPoint::ZERO, LayoutPoint::ZERO)
-            };
-            let applied = if is_scroll_container {
-                clamp_scroll_offset(requested, minimum_offset, maximum_offset)
-            } else {
-                LayoutPoint::ZERO
-            };
-            let show_horizontal = is_scroll_container
-                && self.has_scrollbar(
-                    id,
-                    LayoutScrollbarAxis::Horizontal,
-                    horizontal_range > f32::EPSILON,
-                );
-            let show_vertical = is_scroll_container
-                && self.has_scrollbar(
-                    id,
-                    LayoutScrollbarAxis::Vertical,
-                    vertical_range > f32::EPSILON,
-                );
-            let horizontal_height = if show_horizontal {
-                scrollbar_thickness.min(scrollport.height)
-            } else {
-                0.0
-            };
-            let vertical_width = if show_vertical {
-                scrollbar_thickness.min(scrollport.width)
-            } else {
-                0.0
-            };
-            let horizontal_width = scrollport.width - vertical_width;
-            let vertical_height = scrollport.height - horizontal_height;
-            let horizontal_scrollbar =
-                (horizontal_width > 0.0 && horizontal_height > 0.0).then(|| {
-                    let x = scrollport.x
-                        + if vertical_scrollbar_on_left {
-                            vertical_width
-                        } else {
-                            0.0
-                        };
-                    let frame = LayoutRect::new(
-                        x,
-                        scrollport.bottom() - horizontal_height,
-                        horizontal_width,
-                        horizontal_height,
-                    );
-                    LayoutScrollbarGeometry::new(
-                        LayoutScrollbarAxis::Horizontal,
-                        frame,
-                        minimum_offset.x,
-                        maximum_offset.x,
-                        applied.x,
-                        scrollport.width,
-                        scroll_size.width,
-                    )
-                });
-            let vertical_scrollbar = (vertical_width > 0.0 && vertical_height > 0.0).then(|| {
-                let x = if vertical_scrollbar_on_left {
-                    scrollport.x
-                } else {
-                    scrollport.right() - vertical_width
-                };
-                let frame = LayoutRect::new(x, scrollport.y, vertical_width, vertical_height);
-                LayoutScrollbarGeometry::new(
-                    LayoutScrollbarAxis::Vertical,
-                    frame,
-                    minimum_offset.y,
-                    maximum_offset.y,
-                    applied.y,
-                    scrollport.height,
-                    scroll_size.height,
-                )
-            });
-            let scrollbar_controls =
-                if horizontal_scrollbar.is_some() || vertical_scrollbar.is_some() {
-                    let slot = u32::try_from(self.scrollbar_controls.len() + 1)
-                        .expect("one layout tree exceeded the scrollbar control limit");
-                    self.scrollbar_controls.push(LayoutScrollbarControls {
-                        owner: LayoutOutputBoxId::from_index(index),
-                        paint_order: None,
-                        clip_chain: None,
-                        horizontal_scrollbar,
-                        vertical_scrollbar,
-                        scrollbar_colors: self.scrollbar_colors(id).unwrap_or_default(),
-                    });
-                    NonZeroU32::new(slot)
-                } else {
-                    None
-                };
-            self.scroll_extents.push(LayoutScrollExtent {
-                scrollport,
-                scrollable_overflow: overflow,
-                scroll_size,
-                applied_offset: applied,
-                minimum_offset,
-                maximum_offset,
-                is_scroll_container,
-                allows_user_scroll_x: is_scroll_container
-                    && self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
-                allows_user_scroll_y: is_scroll_container
-                    && self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
-                allows_scroll_chaining: self.world.boxes[id].style.scroll_chaining_axes(),
-                clips_overflow: self.clips_overflow(id),
-                scrollbar_controls,
-            });
+            self.scroll_extents.push(extent);
         }
         self.viewport_scroll =
             self.scroll_extents[self.world.boxes.index_of(self.world.root)].applied_offset;
@@ -1688,20 +1547,12 @@ where
 
     pub(crate) fn document_content_size(&self) -> LayoutSize {
         let root = self.world.boxes.index_of(self.world.root);
-        let root_layout = self.world.boxes[root].final_layout.location;
-        let layout_translation = LayoutTransform2D::translation(root_layout.x, root_layout.y);
-        let overflow = layout_translation
-            .concatenate(self.resolved_transforms[root].transform)
-            .map_rect(self.scrollable_overflow[root])
-            .bounding_rect()
-            .union(
-                layout_translation
-                    .map_rect(self.boxes[root].margin_box)
-                    .bounding_rect(),
-            );
-        LayoutSize::new(
-            (self.viewport.css_width as f32).max(overflow.right().max(0.0)),
-            (self.viewport.css_height as f32).max(overflow.bottom().max(0.0)),
+        scroll_geometry::content_size(
+            self.viewport,
+            self.world.boxes[self.world.root].final_layout.location,
+            self.resolved_transforms[root],
+            self.scrollable_overflow[root],
+            self.boxes[root].margin_box,
         )
     }
 
@@ -1715,13 +1566,6 @@ where
         let root_box = LayoutOutputBoxId::from_index(self.world.boxes.index_of(self.world.root));
         let viewport_coordinate_space = FrozenCoordinateSpace::VIEWPORT;
         let viewport_scroll = self.viewport_scroll;
-        let coordinate_spaces =
-            self.coordinate_spaces
-                .into_iter()
-                .enumerate()
-                .map(|(index, space)| {
-                    space.in_viewport(LayoutOutputBoxId::from_index(index), viewport_scroll)
-                });
         let world = self.world;
         let mut split_inline_boxes = HashMap::<N, Vec<LayoutOutputBoxId>>::new();
         let boxes = self
@@ -1731,12 +1575,17 @@ where
             .zip(self.principal_sources)
             .zip(self.hit_sources)
             .zip(self.scroll_extents)
-            .zip(coordinate_spaces)
+            .zip(self.coordinate_spaces)
             .map(
                 |(
                     ((((geometry, geometry_source), principal_source), hit_source), scroll_extent),
                     coordinate_space,
                 )| {
+                    let coordinate_space = if let Some(scroll) = &scroll_projection {
+                        scroll.freeze_space(geometry.id, coordinate_space, viewport_scroll)
+                    } else {
+                        coordinate_space.in_viewport(geometry.id, viewport_scroll)
+                    };
                     let layout_box = &world.boxes[geometry.id.index()];
                     if layout_box.kind == crate::LayoutBoxKind::InlineContinuation
                         && let Some(owner) = geometry_source

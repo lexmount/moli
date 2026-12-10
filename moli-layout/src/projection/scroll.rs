@@ -1,13 +1,15 @@
 use std::{collections::HashMap, fmt::Debug, hash::Hash, mem::size_of, num::NonZeroU32};
 
 use crate::{
-    FrozenLayoutBox, LayoutBoxGeometry, LayoutError, LayoutOutputBoxId, LayoutPoint,
-    LayoutScrollExtent, LayoutScrollbarGeometry, LayoutWorld, PaintPixelGrid,
-    layout_tree::LayoutScrollbarControls, style::ResolvedLayoutTransform,
+    FrozenCoordinateSpace, FrozenLayoutBox, LayoutBoxGeometry, LayoutError, LayoutOutputBoxId,
+    LayoutPoint, LayoutScrollExtent, LayoutScrollbarGeometry, LayoutWorld, PaintPixelGrid,
+    layout_tree::{LayoutCoordinateSpace, LayoutScrollbarControls},
+    style::ResolvedLayoutTransform,
 };
 
 use super::{
     coordinates::{BoxPlacement, ResolvedCoordinates, resolve_coordinate_spaces},
+    spatial::SpatialTree,
     sticky::StickyConstraints,
 };
 
@@ -20,6 +22,7 @@ pub(crate) struct ScrollProjection<N> {
     sticky: HashMap<usize, StickyConstraints>,
     scroll_sources: Vec<(LayoutOutputBoxId, N)>,
     local: Option<LocalScrollSpaces>,
+    spatial: Option<SpatialTree>,
 }
 
 /// A local scroll moves a whole coordinate branch by the same viewport
@@ -143,6 +146,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             sticky: HashMap::new(),
             scroll_sources: Vec::new(),
             local: None,
+            spatial: None,
         };
         for index in 0..boxes.len() {
             let (base, constraints) = placement(index)?;
@@ -163,6 +167,9 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
                 .iter()
                 .map(|geometry| geometry.layout_origin_in_document)
                 .collect();
+        }
+        if projection.sticky.is_empty() {
+            projection.spatial = SpatialTree::new(&projection.placements);
         }
         Ok(projection)
     }
@@ -201,6 +208,42 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         Ok(coordinates)
     }
 
+    pub(super) fn freeze_space(
+        &self,
+        id: LayoutOutputBoxId,
+        space: LayoutCoordinateSpace,
+        viewport_scroll: LayoutPoint,
+    ) -> FrozenCoordinateSpace {
+        if let Some(spatial) = &self.spatial {
+            spatial.freeze(id, space, viewport_scroll)
+        } else {
+            space.in_viewport(id, viewport_scroll)
+        }
+    }
+
+    pub(super) fn can_update_visual_branches(&self) -> bool {
+        self.spatial.is_some()
+            && self
+                .local
+                .as_ref()
+                .is_none_or(|local| !local.has_translation)
+    }
+
+    pub(super) fn scroll_sources(&self) -> &[(LayoutOutputBoxId, N)] {
+        &self.scroll_sources
+    }
+
+    pub(super) fn update_visual_branches(
+        &mut self,
+        boxes: &mut [FrozenLayoutBox<N>],
+        transforms: &[(LayoutOutputBoxId, ResolvedLayoutTransform)],
+    ) -> usize {
+        self.spatial
+            .as_ref()
+            .expect("the current frozen publication retains spatial edges")
+            .update_transforms(&mut self.placements, boxes, self.root, transforms)
+    }
+
     pub(super) fn placement(&self, index: usize) -> (BoxPlacement, Option<StickyConstraints>) {
         (self.placements[index], self.sticky.get(&index).copied())
     }
@@ -215,6 +258,10 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             + self.layout_origins.capacity() * size_of::<LayoutPoint>()
             + self.sticky.capacity() * size_of::<(usize, StickyConstraints)>()
             + self.scroll_sources.capacity() * size_of::<(LayoutOutputBoxId, N)>()
+            + self
+                .spatial
+                .as_ref()
+                .map_or(0, SpatialTree::estimated_bytes)
             + self.local.as_ref().map_or(0, |local| {
                 local.box_spaces.capacity() * size_of::<Option<NonZeroU32>>()
                     + local.spaces.capacity() * size_of::<LocalScrollSpace>()
@@ -222,13 +269,31 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
     }
 
     #[inline]
-    pub(crate) fn local_translation(&self, box_index: usize) -> Option<&ScrollTranslation> {
-        let local = self.local.as_ref()?;
-        if !local.has_translation {
-            return None;
+    pub(crate) fn translation(
+        &self,
+        box_index: usize,
+        viewport_scroll: LayoutPoint,
+    ) -> Option<ScrollTranslation> {
+        let root = self.spatial.as_ref().map_or([0.0; 2], |spatial| {
+            spatial.viewport_translation(box_index, viewport_scroll)
+        });
+        let local = self
+            .local
+            .as_ref()
+            .filter(|local| local.has_translation)
+            .and_then(|local| {
+                let id = local.box_spaces[box_index]?;
+                Some(local.spaces[id.get() as usize - 1].translation)
+            });
+        if root == [0.0; 2] {
+            return local;
         }
-        let id = local.box_spaces[box_index]?;
-        Some(&local.spaces[id.get() as usize - 1].translation)
+        let mut translation = local.unwrap_or_default();
+        for (axis, amount) in root.into_iter().enumerate() {
+            translation.visual[axis] += amount;
+            translation.untransformed[axis] += amount;
+        }
+        Some(translation)
     }
 
     pub(crate) fn refresh(
@@ -255,11 +320,24 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             return Ok(false);
         }
         let new_viewport_scroll = offsets.get(&self.root).copied().unwrap_or(*viewport_scroll);
-        if let Some(local) = &mut self.local
-            && *viewport_scroll == LayoutPoint::ZERO
-            && new_viewport_scroll == LayoutPoint::ZERO
-        {
-            local.refresh(boxes, &offsets);
+        let shared_root = self.spatial.is_some();
+        let use_translations = if shared_root {
+            self.local.is_some() || offsets.keys().all(|&id| id == self.root)
+        } else {
+            self.local.is_some()
+                && *viewport_scroll == LayoutPoint::ZERO
+                && new_viewport_scroll == LayoutPoint::ZERO
+        };
+        if use_translations {
+            if shared_root && moli_trace::cpu_profile_enabled() {
+                tracing::info!(
+                    target: "moli_cpu_profile", stage = "screen_spatial_scroll",
+                    offsets = offsets.len(), boxes = boxes.len(),
+                );
+            }
+            if let Some(local) = &mut self.local {
+                local.refresh(boxes, &offsets);
+            }
         } else {
             let coordinates = resolve_coordinate_spaces(
                 self.root,
@@ -281,8 +359,11 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
                 .zip(coordinates.position_adjustments)
                 .enumerate()
             {
-                layout_box.coordinate_space = coordinate
-                    .in_viewport(LayoutOutputBoxId::from_index(index), new_viewport_scroll);
+                layout_box.coordinate_space = self.freeze_space(
+                    LayoutOutputBoxId::from_index(index),
+                    coordinate,
+                    new_viewport_scroll,
+                );
                 if let Some(origin) = self.layout_origins.get(index) {
                     layout_box.geometry.layout_origin_in_document =
                         LayoutPoint::new(origin.x + adjustment.x, origin.y + adjustment.y);
@@ -319,7 +400,7 @@ pub(super) fn clamp_scroll_offset(
     )
 }
 
-fn apply_scroll_offset(
+pub(super) fn apply_scroll_offset(
     extent: &mut LayoutScrollExtent,
     scrollbar_controls: &mut [LayoutScrollbarControls],
     offset: LayoutPoint,
