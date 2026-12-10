@@ -24,6 +24,7 @@ pub enum Processor {
     Silent,
     Oscillator(Box<Oscillator>),
     Compressor(Box<Compressor>),
+    Iir(Box<super::IirFilter>),
     Analyser,
     Destination,
     Unsupported { generates_signal: bool },
@@ -186,6 +187,7 @@ pub fn render(
                         }
                     }
                 }
+                Processor::Iir(filter) => filter.render(block_length, buffer),
                 _ => {}
             }
         }
@@ -286,6 +288,10 @@ fn prepare(
                 waveforms[oscillator.waveform() as usize] = true;
                 0
             }
+            Processor::Iir(filter) => {
+                work_per_frame = work_per_frame.saturating_add(output * filter.work_per_channel());
+                super::IirFilter::storage_samples(output)
+            }
             _ => 0,
         };
         storage_samples = storage_samples.saturating_add(retained);
@@ -377,7 +383,7 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
     Ok((order, cyclic))
 }
 
-type Block = [f32; BLOCK];
+pub(super) type Block = [f32; BLOCK];
 
 fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
     const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;

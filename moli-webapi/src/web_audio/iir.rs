@@ -1,5 +1,4 @@
-//! Immutable IIR coefficients and synchronous frequency response. Time-domain
-//! filtering still requires the audio processing backend.
+//! Immutable IIR coefficients shared by frequency response and offline rendering.
 
 use super::*;
 use webidl::WebIdlDictionary;
@@ -52,7 +51,8 @@ fn valid_coefficients<'s>(
     feedforward: &[f64],
     feedback: &[f64],
 ) -> bool {
-    if !(1..=20).contains(&feedback.len()) || !(1..=20).contains(&feedforward.len()) {
+    let lengths = 1..=dsp::MAX_IIR_COEFFICIENTS;
+    if !lengths.contains(&feedback.len()) || !lengths.contains(&feedforward.len()) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -124,8 +124,16 @@ fn initialize<'s>(
     }
     store_coefficients(scope, node, FEEDFORWARD, feedforward);
     store_coefficients(scope, node, FEEDBACK, feedback);
-    graph::mark_unsupported_processor(scope, node);
     true
+}
+
+pub(super) fn render_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> dsp::IirFilter {
+    let feedforward = coefficients(scope, node, FEEDFORWARD);
+    let feedback = coefficients(scope, node, FEEDBACK);
+    dsp::IirFilter::new(&feedforward, &feedback)
 }
 
 pub fn constructor<'s>(
