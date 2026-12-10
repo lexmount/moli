@@ -575,6 +575,51 @@ for (const [automationRate, start, writeAfterStart] of [['a-rate', 17, false], [
 }
 
 #[test]
+fn offline_stereo_panner_distributes_mono_input_with_equal_power() {
+    let mut vm = new_storage_test_vm("https://offline-stereo-pan.test/");
+    vm.exec(
+        r#"
+globalThis.offlinePanResult = "pending";
+(async () => {
+    const sampleRate = 8192;
+    const render = async withPanner => {
+        const context = new OfflineAudioContext(withPanner ? 2 : 1, 384, sampleRate);
+        const source = new OscillatorNode(context, {type: 'square', frequency: 128});
+        if (withPanner) {
+            const panner = new StereoPannerNode(context, {pan: -1});
+            panner.pan.setValueAtTime(0, 144 / sampleRate);
+            panner.pan.setValueAtTime(1, 208 / sampleRate);
+            source.connect(panner).connect(context.destination);
+            source.start();
+            const rendered = await context.startRendering();
+            if (panner.pan.value !== 1) throw Error('rendered pan was not published');
+            return rendered;
+        }
+        source.connect(context.destination);
+        source.start();
+        return await context.startRendering();
+    };
+    const reference = (await render(false)).getChannelData(0);
+    const stereo = await render(true);
+    const left = stereo.getChannelData(0), right = stereo.getChannelData(1);
+    return reference.some(sample => Math.abs(sample) > 0.1) &&
+        reference.every((sample, frame) => {
+            const leftGain = frame < 144 ? 1 : frame < 208 ? Math.SQRT1_2 : 0;
+            const rightGain = frame < 144 ? 0 : frame < 208 ? Math.SQRT1_2 : 1;
+            return Math.abs(left[frame] - sample * leftGain) < 1e-6 &&
+                Math.abs(right[frame] - sample * rightGain) < 1e-6;
+        });
+})().then(value => { globalThis.offlinePanResult = value; }, error => {
+    globalThis.offlinePanResult = String(error);
+});
+"#,
+        None,
+    )
+    .expect("offline stereo panning should finish");
+    assert_eq!(vm.eval("offlinePanResult").unwrap(), "true");
+}
+
+#[test]
 fn offline_audio_analyser_reads_waveform_spectrum_and_byte_views() {
     let mut vm = new_storage_test_vm("https://offline-audio-spectrum.test/");
     vm.exec(
