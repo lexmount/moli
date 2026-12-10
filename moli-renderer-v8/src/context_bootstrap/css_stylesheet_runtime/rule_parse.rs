@@ -1231,39 +1231,37 @@ pub(crate) fn sync_css_grouping_rule_css_text_from_rules<'s>(
     let Some(parts) = css_grouping_rule_text_parts(scope, rule) else {
         return;
     };
-    let nested = css_rule_list_current_css_text(scope, rules);
-    if parts.kind == CssAtRuleKind::Page {
-        let selector = normalize_page_selector_text_with_stylo(&parts.prelude)
-            .unwrap_or_else(|| parts.prelude.clone());
-        let style_text = css_at_rule_current_style_text(scope, rule);
-        let block = join_css_rule_blocks(&style_text, &nested);
-        let css_text = serialize_page_rule_text(&selector, &block);
-        set_detached_css_rule_snapshot_text(scope, rule, &css_text);
-        sync_parent_rule_from_child_change(scope, rule);
-        return;
+    let children = css_rule_list_current_css_texts(scope, rules);
+    if parts.kind != CssAtRuleKind::Page
+        && css_style_rule_selector_context_for_parent_rule(scope, Some(rule))
+            != StyleRuleSelectorContext::TopLevel
+    {
+        set_private_string(
+            scope,
+            rule,
+            CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT,
+            &children.join(" "),
+        );
     }
-    let prelude = parts.prelude;
-    let selector_context = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-        .unwrap_or_default();
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(rule));
-    if style_rule_context != StyleRuleSelectorContext::TopLevel {
-        set_private_string(scope, rule, CSS_AT_RULE_NESTED_STYLE_TEXT_SLOT, &nested);
-    }
-    let css_text = if style_rule_context == StyleRuleSelectorContext::TopLevel {
-        serialized_grouping_rule_text(parts.kind, &prelude, &nested)
-    } else {
-        serialized_nested_grouping_rule_text(
-            parts.kind,
-            &prelude,
-            &nested,
-            &selector_context,
-            style_rule_context,
-        )
-    };
+    let css_text = serialize_grouping_rule_children(scope, rule, parts, &children);
     set_detached_css_rule_snapshot_text(scope, rule, &css_text);
     sync_parent_rule_from_child_change(scope, rule);
+}
+
+pub(crate) fn serialize_grouping_rule_children<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    parts: CssGroupingRuleTextParts,
+    children: &[String],
+) -> String {
+    if parts.kind == CssAtRuleKind::Page {
+        let style_text = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT)
+            .map(|style| lightweight_css_style_object_css_text(scope, style))
+            .unwrap_or_else(|| css_at_rule_current_style_text(scope, rule));
+        let block = join_css_rule_blocks(&style_text, &children.join(" "));
+        return serialize_page_rule_text(&parts.prelude, &block);
+    }
+    format_nested_grouping_rule_text(parts.kind, &parts.prelude, &children.join("\n"))
 }
 
 pub(crate) fn css_grouping_rule_text_parts<'s>(
@@ -1281,11 +1279,28 @@ pub(crate) fn css_grouping_rule_text_parts_from_current_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<CssGroupingRuleTextParts> {
-    let parts = css_at_rule_text_parts_from_object(scope, rule)?;
-    Some(CssGroupingRuleTextParts {
-        kind: parts.kind,
-        prelude: parts.prelude,
-    })
+    use cssparser::{Delimiter, Parser, Token};
+
+    let kind = css_at_rule_kind_for_stylo_rule_type(css_rule_current_stylo_rule_type_from_object(
+        scope, rule,
+    )?)?;
+    let snapshot = css_rule_detached_snapshot_text(scope, rule);
+    let mut input = Parser::new(&snapshot);
+    if !matches!(input.next(), Ok(Token::AtKeyword(name)) if name.eq_ignore_ascii_case(css_at_rule_keyword(kind)))
+    {
+        return None;
+    }
+    // The frozen text already has a canonical header. Read its tokens up to
+    // the block without parsing selectors or declarations in the children.
+    let start = input.position();
+    let prelude = input
+        .parse_until_before(Delimiter::CurlyBracketBlock, |input| {
+            while input.next_including_whitespace_and_comments().is_ok() {}
+            Ok::<_, cssparser::ParseError<()>>(input.slice_from(start).trim().to_owned())
+        })
+        .ok()?;
+    input.expect_curly_bracket_block().ok()?;
+    Some(CssGroupingRuleTextParts { kind, prelude })
 }
 
 pub(crate) fn sync_css_keyframes_rule_css_text_from_rules<'s>(

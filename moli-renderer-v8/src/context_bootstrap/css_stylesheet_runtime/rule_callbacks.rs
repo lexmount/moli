@@ -1088,33 +1088,10 @@ fn css_rule_css_text_from_detached_children<'s>(
 
     if let Some(rules) = get_private_object(scope, rule, CSS_AT_RULE_NESTED_RULES_SLOT) {
         let parts = css_grouping_rule_text_parts(scope, rule)?;
-        let nested = css_rule_list_current_css_text(scope, rules);
-        if parts.kind == CssAtRuleKind::Page {
-            let selector = normalize_page_selector_text_with_stylo(&parts.prelude)
-                .unwrap_or_else(|| parts.prelude.clone());
-            let style_text = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT)
-                .map(|style| lightweight_css_style_object_css_text(scope, style))
-                .unwrap_or_else(|| css_at_rule_current_style_text(scope, rule));
-            let block = join_css_rule_blocks(&style_text, &nested);
-            return Some(serialize_page_rule_text(&selector, &block));
-        }
-        let selector_context = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-            .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-            .unwrap_or_default();
-        let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(rule));
-        return Some(
-            if style_rule_context == StyleRuleSelectorContext::TopLevel {
-                serialized_grouping_rule_text(parts.kind, &parts.prelude, &nested)
-            } else {
-                serialized_nested_grouping_rule_text(
-                    parts.kind,
-                    &parts.prelude,
-                    &nested,
-                    &selector_context,
-                    style_rule_context,
-                )
-            },
-        );
+        let children = css_rule_list_current_css_texts(scope, rules);
+        return Some(serialize_grouping_rule_children(
+            scope, rule, parts, &children,
+        ));
     }
 
     None
