@@ -24,7 +24,7 @@ impl ServiceWorkerRuntimeService {
         completion: ServiceWorkerLifecycleCompletion,
     ) {
         self.schedule_on_service_lane(Duration::from_secs(1), move |service| {
-            service.enqueue_lifecycle_event_completed(completion);
+            service.enqueue_lifecycle_completion(completion, false);
         });
     }
 

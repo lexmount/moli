@@ -48,7 +48,8 @@ pub(crate) type InstalledScript = (WorkerScriptResource, bytes::Bytes);
 pub(super) struct InstalledScriptLookup {
     pub(super) version_id: ServiceWorkerVersionId,
     pub(super) request_url: Url,
-    pub(super) digest: String,
+    /// A missing digest requests recovery of an unrecorded legacy data import.
+    pub(super) digest: Option<String>,
 }
 
 fn standalone_runtime() -> RuntimeHandle {
@@ -193,7 +194,7 @@ mod tests {
                 .read_installed_source(InstalledScriptLookup {
                     version_id: registration.version_id,
                     request_url: resource.metadata.request_url.clone(),
-                    digest: resource.metadata.body_sha256.clone(),
+                    digest: Some(resource.metadata.body_sha256.clone()),
                 })?
                 .expect("installed script");
             assert_eq!(restored, source);
@@ -202,7 +203,7 @@ mod tests {
                     .read_installed_source(InstalledScriptLookup {
                         version_id: registration.version_id,
                         request_url: resource.metadata.request_url.clone(),
-                        digest: "different digest".into(),
+                        digest: Some("different digest".into()),
                     })
                     .is_err()
             );
@@ -219,11 +220,13 @@ mod tests {
                     .metadata
                     .request_url
                     .clone(),
-                digest: registration
-                    .main_script_resource
-                    .metadata
-                    .body_sha256
-                    .clone(),
+                digest: Some(
+                    registration
+                        .main_script_resource
+                        .metadata
+                        .body_sha256
+                        .clone(),
+                ),
             })
             .unwrap_err();
         assert!(error.to_string().contains("has no body"));
@@ -284,7 +287,7 @@ mod tests {
             store.read_installed_source(InstalledScriptLookup {
                 version_id: registration.version_id,
                 request_url: script.metadata.request_url.clone(),
-                digest: script.metadata.body_sha256.clone(),
+                digest: Some(script.metadata.body_sha256.clone()),
             })
         };
         let active_import = active.imported_script_resources.values().next().unwrap();
@@ -510,7 +513,7 @@ mod tests {
                     .read_installed_source(InstalledScriptLookup {
                         version_id: restored.version_id,
                         request_url: resource.metadata.request_url.clone(),
-                        digest: resource.metadata.body_sha256.clone(),
+                        digest: Some(resource.metadata.body_sha256.clone()),
                     })
                     .unwrap()
                     .is_none(),
@@ -522,9 +525,34 @@ mod tests {
                 .read_installed_source(InstalledScriptLookup {
                     version_id: restored.version_id,
                     request_url: restored.scope_url.join("unknown.js").unwrap(),
-                    digest: restored.main_script_resource.metadata.body_sha256,
+                    digest: Some(restored.main_script_resource.metadata.body_sha256),
                 })
                 .is_err()
+        );
+        let data_url = "data:text/javascript,self.recovered=1";
+        let source = bytes::Bytes::from_static(b"self.recovered=1");
+        let lookup = || InstalledScriptLookup {
+            version_id: restored.version_id,
+            request_url: data_url.parse().unwrap(),
+            digest: None,
+        };
+        assert!(reopened.read_installed_source(lookup()).unwrap().is_none());
+        let mut resource = script_resource(data_url, WorkerScriptResourceKind::JavaScript);
+        resource.metadata.body_len = source.len();
+        resource.metadata.body_sha256 = moli_crypto::sha256_hex(&source);
+        resource.stage_body(source.clone());
+        reopened
+            .store_recovered_data_script(restored.version_id, resource.clone())
+            .unwrap();
+        assert!(resource.staged_body().is_none());
+        reopened.close().unwrap();
+
+        let reopened = temp.open().unwrap();
+        let restored = reopened.registration_for_key(&expected_key).unwrap();
+        assert_eq!(restored.imported_script_resources[data_url], resource);
+        assert_eq!(
+            reopened.read_installed_source(lookup()).unwrap().unwrap().1,
+            source
         );
     }
 

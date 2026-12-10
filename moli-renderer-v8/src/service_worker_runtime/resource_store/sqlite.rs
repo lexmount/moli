@@ -197,10 +197,13 @@ impl ServiceWorkerResourceStore {
         let database = self.database.clone();
         self.query(move |connection| {
             #[cfg(test)]
-            ensure!(
-                !database.fail_next_persist.swap(false, Ordering::Relaxed),
-                "injected Service Worker persistence failure"
-            );
+            if database.fail_next_persist.swap(false, Ordering::Relaxed) {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    Some("injected Service Worker persistence failure".into()),
+                )
+                .into());
+            }
             operation(connection)?;
             #[cfg(test)]
             database.revision.fetch_add(1, Ordering::Relaxed);
@@ -262,6 +265,36 @@ impl ServiceWorkerResourceStore {
         })
     }
 
+    pub(in super::super) fn store_recovered_data_script(
+        &self,
+        version_id: ServiceWorkerVersionId,
+        resource: WorkerScriptResource,
+    ) -> Result<()> {
+        self.mutate(move |connection| {
+            let request_url = &resource.metadata.request_url;
+            ensure!(request_url.scheme() == "data", "expected a legacy data import");
+            let body = resource.staged_body().context("missing recovered script body")?;
+            let written = connection.execute(
+                "INSERT INTO script_resources (version_id, name, request_url, digest, properties, body)
+                 SELECT version_id, ?2, ?2, ?3, ?4, ?5 FROM versions
+                 WHERE version_id=?1 AND json_extract(properties, '$.legacy_metadata_only')=1
+                 ON CONFLICT(version_id, name) DO UPDATE
+                 SET body=coalesce(script_resources.body, excluded.body)
+                 WHERE script_resources.digest=excluded.digest",
+                params![
+                    i64::try_from(version_id.as_u64())?,
+                    request_url.as_str(),
+                    resource.metadata.body_sha256,
+                    serde_json::to_string(&resource.metadata)?,
+                    body.as_ref()
+                ],
+            )?;
+            ensure!(written == 1, "cannot recover data import for this Service Worker version");
+            resource.release_staged_body();
+            Ok(())
+        })
+    }
+
     pub(in super::super) fn update_registration_options(
         &self,
         key: ServiceWorkerRegistrationKey,
@@ -316,7 +349,7 @@ impl ServiceWorkerResourceStore {
     ) -> Result<()> {
         self.mutate(move |connection| {
             connection.execute(
-                "DELETE FROM versions WHERE version_id=?1 AND slot IS NULL",
+                "DELETE FROM versions WHERE version_id=?1 AND slot IS NOT 'active'",
                 [i64::try_from(version_id.as_u64())?],
             )?;
             Ok(())
@@ -492,11 +525,14 @@ fn read_installed_source(
 ) -> Result<Option<InstalledScript>> {
     let (properties, body, legacy_metadata_only) = connection
         .query_row(
-            "SELECT script_resources.properties, body,
-                    coalesce(json_extract(versions.properties, '$.legacy_metadata_only'), 0)
-             FROM script_resources JOIN versions USING(version_id)
-             WHERE version_id=?1 AND request_url=?2 AND digest=?3
-             ORDER BY name LIMIT 1",
+            "SELECT resource.properties, resource.body,
+                    coalesce(json_extract(version.properties, '$.legacy_metadata_only'), 0)
+             FROM versions AS version
+             LEFT JOIN script_resources AS resource
+               ON resource.version_id=version.version_id AND resource.request_url=?2
+               AND (?3 IS NULL OR resource.digest=?3)
+             WHERE version.version_id=?1
+             ORDER BY resource.name LIMIT 1",
             params![
                 i64::try_from(lookup.version_id.as_u64())?,
                 lookup.request_url.as_str(),
@@ -504,7 +540,7 @@ fn read_installed_source(
             ],
             |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<Vec<u8>>>(1)?,
                     row.get::<_, bool>(2)?,
                 ))
@@ -517,6 +553,21 @@ fn read_installed_source(
                 lookup.request_url
             )
         })?;
+    let recover_data_import = lookup.digest.is_none();
+    ensure!(
+        !recover_data_import || (legacy_metadata_only && lookup.request_url.scheme() == "data"),
+        "Service Worker script `{}` was not installed",
+        lookup.request_url
+    );
+    let Some(properties) = properties else {
+        if recover_data_import {
+            return Ok(None);
+        }
+        anyhow::bail!(
+            "installed Service Worker script `{}` is missing",
+            lookup.request_url
+        );
+    };
     let Some(bytes) = body else {
         ensure!(
             legacy_metadata_only,

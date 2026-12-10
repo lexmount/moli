@@ -125,19 +125,22 @@ impl ServiceWorkerRuntimeService {
             .main_script_resource
             .iter()
             .chain(version.imported_script_resources.values())
-            .find(|script| script.metadata.request_url == *request_url)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Service Worker script `{request_url}` was not installed")
-            })?;
+            .find(|script| script.metadata.request_url == *request_url);
+        anyhow::ensure!(
+            resource.is_some()
+                || (version.script_kind == WorkerScriptKind::Classic
+                    && request_url.scheme() == "data"),
+            "Service Worker script `{request_url}` was not installed"
+        );
         Ok(Some(InstalledScriptLookup {
             version_id,
-            request_url: resource.metadata.request_url.clone(),
-            digest: resource.metadata.body_sha256.clone(),
+            request_url: request_url.clone(),
+            digest: resource.map(|resource| resource.metadata.body_sha256.clone()),
         }))
     }
 
-    // A network load is allowed during installation, or when importing a
-    // known script from a legacy JSON registration that had no saved body.
+    // Legacy JSON versions can still load a known script with no saved body
+    // and recover self-contained data imports omitted by the old writer.
     pub(crate) fn load_installed_script_for_run(
         &self,
         version_id: ServiceWorkerVersionId,

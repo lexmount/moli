@@ -685,6 +685,72 @@ async fn fetch_allow_http_error_materializes_error_status_pages() -> Result<()> 
     Ok(())
 }
 
+const LEGACY_DATA_IMPORT_WORKER: &str = r#"importScripts("data:text/javascript,self.recovered='recovered';");
+self.addEventListener("fetch", event => {
+  let late;
+  try { importScripts("./unknown.js"); } catch (error) { late = error.name; }
+  event.respondWith(new Response(self.recovered + ":" + late, {
+    headers: {"Content-Type": "text/html"}
+  }));
+});"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_service_worker_recovers_unrecorded_data_import_on_reopen() -> Result<()> {
+    let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
+    let profile = TempProfileDir::new("legacy-service-worker-data-import");
+    let paths = BrowserProfilePaths::new(&profile.path);
+    fs::create_dir_all(&paths.partition_root)?;
+    let scope = format!("{base_url}/legacy-data/");
+    let worker_url = format!("{scope}worker.js");
+    fs::write(
+        paths.service_worker_resources_path.with_extension("json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 2,
+            "registrations": {"legacy": {
+                "scopeUrl": scope,
+                "scriptUrl": worker_url,
+                "scriptKind": "classic",
+                "updateViaCache": "imports",
+                "lifecycleState": "activated",
+                "fetchHandlerExistence": "exists",
+                "fetchHandlerType": "not-skippable",
+                "lastUpdateCheckTimeMs": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
+                "mainScriptResource": {
+                    "requestUrl": worker_url,
+                    "finalUrl": worker_url,
+                    "kind": "javascript",
+                    "status": 200,
+                    "headers": [],
+                    "bodyLen": LEGACY_DATA_IMPORT_WORKER.len(),
+                    "bodySha256": "1a71644c975bc720fe0b37145126c477ee3effb76f4198a9b6d3eba29e4552ae",
+                    "responseTimeMs": 0
+                },
+                "importedScriptResources": {}
+            }}
+        }))?,
+    )?;
+    let mut config = AppConfig::default();
+    config.set_profile_dir(Some(profile.path.clone()));
+    for _ in 0..2 {
+        let browser = Browser::new(config.clone())?;
+        let mut page = browser.fetch(&format!("{scope}probe.html")).await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("document.body.textContent")
+                .await?["value"],
+            "recovered:NetworkError"
+        );
+    }
+    assert!(
+        !requests
+            .lock()
+            .await
+            .iter()
+            .any(|request| { request_path(request).as_deref() == Some("/legacy-data/unknown.js") })
+    );
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn installed_service_worker_reopens_with_saved_scripts() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
@@ -6409,6 +6475,8 @@ navigator.serviceWorker.register("worker.js?" + new URLSearchParams({installedBl
   .catch(error => { globalThis.registrationResult = String(error); });
 </script>"#,
         ),
+        "/legacy-data/worker.js" => ("200 OK", "text/javascript", LEGACY_DATA_IMPORT_WORKER),
+        "/legacy-data/probe.html" => ("200 OK", "text/html", "<body>network fallback</body>"),
         "/installed/worker.js" => (
             "200 OK",
             "text/javascript",
