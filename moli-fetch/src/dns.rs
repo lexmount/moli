@@ -26,16 +26,16 @@ pub(crate) fn curl_dns_resolution(
         FetchCurlDnsAdmission::NoSharedResolution => Ok(CurlDnsResolution::no_shared_resolution()),
         FetchCurlDnsAdmission::DirectTarget(target) => {
             let policy = config.network_address_policy();
-            let static_entries = proxy_route.curl_resolve_entries(url, host_resolve);
-            Ok(CurlDnsResolution::resolve_endpoint(target, static_entries)
+            // Admission proved this endpoint has no host-resolve entry, so the
+            // shared resolution carries no curl pinning of its own.
+            Ok(CurlDnsResolution::resolve_endpoint(target, Vec::new())
                 .with_network_address_policy(policy, url.to_string()))
         }
         FetchCurlDnsAdmission::ProxyEndpoint(target) => {
             // Pin the locally connected proxy, but do not apply origin address
             // policy to it. Configured enterprise proxies commonly live on
             // private networks, and the proxy owns target DNS/admission.
-            let static_entries = proxy_route.curl_resolve_entries(url, host_resolve);
-            Ok(CurlDnsResolution::resolve_endpoint(target, static_entries))
+            Ok(CurlDnsResolution::resolve_endpoint(target, Vec::new()))
         }
     }
 }

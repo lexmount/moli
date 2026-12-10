@@ -2288,6 +2288,64 @@ fn fetch_client_pins_a_target_among_many_host_resolve_entries() {
     server.shutdown();
 }
 
+#[tokio::test]
+async fn completions_are_delivered_while_a_sustained_request_stream_arrives() {
+    let server = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("steady")]);
+    let mut config = FetchConfig::default();
+    // The shape wpt-cross configures, so every start pays the lookup cost.
+    let entries: Vec<String> = (0..900)
+        .map(|index| format!("host{index}.test:80:192.0.2.1"))
+        .collect();
+    config.set_http_host_resolve(entries);
+
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let steady_url = Url::parse(&server.url()).unwrap();
+
+    // Fire-and-forget producers never wait for the runtime to catch up, the
+    // way a page loading many subresources queues starts faster than the
+    // runtime can begin the transfers.
+    let producers: Vec<_> = (0..3)
+        .map(|_| {
+            let client = client.clone();
+            let url = steady_url.clone();
+            tokio::spawn(async move {
+                for _ in 0..3000 {
+                    let request = Request::get(url.as_str()).unwrap();
+                    let fetch_client = client.clone();
+                    tokio::spawn(async move {
+                        let _ = fetch_client.fetch(request).await;
+                    });
+                    tokio::task::yield_now().await;
+                }
+            })
+        })
+        .collect();
+
+    // A request submitted into that stream must still see its completion.
+    let monitor = {
+        let client = client.clone();
+        let url = steady_url.clone();
+        tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let request = Request::get(url.as_str()).unwrap();
+                let response = client
+                    .fetch(request)
+                    .await
+                    .expect("the monitored request must complete");
+                assert_eq!(response.body_text(), "steady");
+            })
+            .await
+            .expect("a completion must be delivered while new requests keep arriving");
+        })
+    };
+
+    for producer in producers {
+        producer.await.unwrap();
+    }
+    monitor.await.unwrap();
+    server.shutdown();
+}
+
 #[test]
 fn fetch_client_sends_bearer_auth_only_as_http_proxy_header() {
     let proxy = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("authenticated-proxy")]);
