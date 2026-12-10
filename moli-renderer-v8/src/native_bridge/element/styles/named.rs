@@ -66,7 +66,6 @@ pub(crate) fn set_live_style_named_property_value<'s>(
     }
     super::methods::set_live_inline_style_property(
         scope,
-        style,
         runtime_ptr,
         handle,
         &property,

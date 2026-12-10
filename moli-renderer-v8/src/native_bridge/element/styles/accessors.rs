@@ -1,16 +1,12 @@
 use crate::util::{throw_type_error, v8_string};
 
 use super::declaration::{
-    StyleMode, set_inline_style_css_text_with_pdb_storage, style_base_url,
-    style_css_text_for_computed, style_entries, style_entries_css_text_with_pdb,
+    StyleMode, set_inline_style_css_text, style_base_url, style_css_text_for_computed,
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::live_style_read_context;
 use super::{style_object_forces_empty_computed, style_object_property_count_with_context};
-use crate::{
-    css_style::{CssStyleDeclarationCssTextArgs, serialize_css_style_entries},
-    webidl,
-};
+use crate::{css_style::CssStyleDeclarationCssTextArgs, webidl};
 
 pub(crate) fn style_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -64,29 +60,13 @@ fn set_style_css_text<'s>(
         rv.set(v8::String::empty(scope).into());
         return;
     }
+    let runtime = unsafe { &*runtime_ptr };
     let value = if mode == StyleMode::Computed {
-        std::borrow::Cow::Owned(style_css_text_for_computed(
-            unsafe { &*runtime_ptr },
-            handle,
-        ))
+        style_css_text_for_computed(runtime, handle)
     } else {
-        let runtime = unsafe { &*runtime_ptr };
-        if let Some(attribute) = runtime
-            .dom_host()
-            .dom()
-            .find_attribute_ns(handle, None, "style")
-            && attribute.cssom_style().is_some()
-        {
-            std::borrow::Cow::Borrowed(attribute.value())
-        } else if let Some(state) = runtime.element_inline_style_declaration_state(handle) {
-            std::borrow::Cow::Owned(state.css_text())
-        } else {
-            let entries = style_entries(runtime, handle);
-            std::borrow::Cow::Owned(
-                style_entries_css_text_with_pdb(&entries)
-                    .unwrap_or_else(|| serialize_css_style_entries(&entries)),
-            )
-        }
+        runtime
+            .element_inline_style_declaration_state(handle)
+            .map_or_else(String::new, |state| state.css_text())
     };
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -124,13 +104,7 @@ pub(crate) fn style_css_text_setter_callback<'s>(
         return;
     }
     let base_url = style_base_url(unsafe { &*runtime_ptr }, handle);
-    set_inline_style_css_text_with_pdb_storage(
-        scope,
-        runtime_ptr,
-        handle,
-        &parsed.value,
-        &base_url,
-    );
+    set_inline_style_css_text(scope, runtime_ptr, handle, &parsed.value, &base_url);
     rv.set_undefined();
 }
 

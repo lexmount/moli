@@ -8,7 +8,10 @@ use moli_css_parse::{
     ensure_stylo_browser_compat_prefs, escape_top_level_semicolons, parse_declaration_list,
     serialize_style_property_name,
 };
-use parking_lot::{RwLock, RwLockReadGuard};
+use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use style::{
+    context::QuirksMode, moli_declaration_block::style_context, stylesheets::UrlExtraData,
+};
 
 use super::NativeNodeId;
 
@@ -22,29 +25,20 @@ pub struct CssStyleEntry {
 #[derive(Clone, Default)]
 pub struct CssInlineStyleDeclarationState {
     pub block: moli_css_parse::CssDeclarationBlock,
-    pub compatibility: Option<Box<InlineStyleCompatibility>>,
     pub parse_context: Option<InlineStyleParseContext>,
 }
 
-#[derive(Clone, Default)]
-pub struct InlineStyleCompatibility {
-    pub entries: Vec<CssStyleEntry>,
-    pub side_entries: Vec<CssStyleEntry>,
-}
-
 pub struct CssomStyleAttribute {
-    state: RwLock<CssInlineStyleDeclarationState>,
+    state: RwLock<Option<Box<CssInlineStyleDeclarationState>>>,
     text: OnceLock<Box<str>>,
-    resolution_text: Option<Box<str>>,
     cssom_authored: bool,
 }
 
 impl CssomStyleAttribute {
     pub fn new(state: CssInlineStyleDeclarationState) -> Self {
         Self {
-            state: RwLock::new(state),
+            state: RwLock::new(Some(Box::new(state))),
             text: OnceLock::new(),
-            resolution_text: None,
             cssom_authored: true,
         }
     }
@@ -52,13 +46,11 @@ impl CssomStyleAttribute {
     pub fn with_text(
         state: CssInlineStyleDeclarationState,
         text: String,
-        resolution_text: Option<String>,
         cssom_authored: bool,
     ) -> Self {
         Self {
-            state: RwLock::new(state),
+            state: RwLock::new(Some(Box::new(state))),
             text: OnceLock::from(text.into_boxed_str()),
-            resolution_text: resolution_text.map(String::into_boxed_str),
             cssom_authored,
         }
     }
@@ -67,42 +59,105 @@ impl CssomStyleAttribute {
         self.cssom_authored
     }
 
-    pub fn resolution_text(&self) -> Option<&str> {
-        self.resolution_text.as_deref()
+    pub(crate) fn from_attribute_text(text: String) -> Self {
+        Self {
+            state: RwLock::new(None),
+            text: OnceLock::from(text.into_boxed_str()),
+            cssom_authored: false,
+        }
     }
 
-    pub fn read(&self) -> RwLockReadGuard<'_, CssInlineStyleDeclarationState> {
-        self.state.read()
+    pub(super) fn read(&self) -> Option<MappedRwLockReadGuard<'_, CssInlineStyleDeclarationState>> {
+        RwLockReadGuard::try_map(self.state.read(), Option::as_deref).ok()
+    }
+
+    pub fn read_in_document(
+        &self,
+        document: NativeNodeId,
+        quirks_mode: QuirksMode,
+        base_url: impl FnOnce() -> url::Url,
+    ) -> MappedRwLockReadGuard<'_, CssInlineStyleDeclarationState> {
+        let state = self.state.read();
+        if state
+            .as_ref()
+            .and_then(|state| state.parse_context.as_ref())
+            .is_some_and(|context| {
+                context.document == document && context.quirks_mode == quirks_mode
+            })
+        {
+            return RwLockReadGuard::map(state, |state| state.as_deref().unwrap());
+        }
+        drop(state);
+        let mut state = self.state.write();
+        self.ensure_context(
+            state.get_or_insert_with(Default::default),
+            document,
+            base_url(),
+            quirks_mode,
+        );
+        RwLockReadGuard::map(RwLockWriteGuard::downgrade(state), |state| {
+            state.as_deref().unwrap()
+        })
     }
 
     pub fn publish(
         &self,
         document: NativeNodeId,
         base: &url::Url,
-        quirks_mode: style::context::QuirksMode,
-    ) -> Option<(
-        style::stylesheets::UrlExtraData,
-        style::servo_arc::Arc<
-            style::shared_lock::Locked<style::properties::PropertyDeclarationBlock>,
-        >,
-    )> {
+        quirks_mode: QuirksMode,
+    ) -> style::servo_arc::Arc<
+        style::shared_lock::Locked<style::properties::PropertyDeclarationBlock>,
+    > {
         let mut state = self.state.write();
-        let context = state.parse_context.as_ref()?;
-        if !context.matches(document, base, quirks_mode) {
-            return None;
+        let state = state.get_or_insert_with(Default::default);
+        if !state
+            .parse_context
+            .as_ref()
+            .is_some_and(|context| context.matches(document, base, quirks_mode))
+        {
+            self.ensure_context(state, document, base.clone(), quirks_mode);
         }
-        Some((context.url_data.clone(), state.block.publish()))
+        state.block.publish()
+    }
+
+    fn ensure_context(
+        &self,
+        state: &mut CssInlineStyleDeclarationState,
+        document: NativeNodeId,
+        base_url: url::Url,
+        quirks_mode: QuirksMode,
+    ) {
+        let context = InlineStyleParseContext {
+            document,
+            url_data: UrlExtraData::from(base_url),
+            quirks_mode,
+        };
+        ensure_stylo_browser_compat_prefs();
+        let parser = style_context(&context.url_data, quirks_mode);
+        if self.cssom_authored {
+            if state.parse_context.is_some() {
+                let block = std::mem::take(&mut state.block);
+                state.block = moli_css_parse::CssDeclarationBlock::new(block.into_inner());
+            }
+        } else {
+            let text = self
+                .text
+                .get()
+                .expect("the source text of a style attribute");
+            state.block = moli_css_parse::CssDeclarationBlock::parse(text, &parser);
+        }
+        state.parse_context = Some(context);
     }
 
     pub(super) fn edit(
         &mut self,
         mutate: impl FnOnce(&mut CssInlineStyleDeclarationState) -> bool,
     ) -> bool {
-        if !mutate(self.state.get_mut()) {
+        let state = self.state.get_mut().get_or_insert_with(Default::default);
+        if !mutate(state) {
             return false;
         }
         self.text.take();
-        self.resolution_text = None;
         self.cssom_authored = true;
         true
     }
@@ -122,8 +177,12 @@ impl fmt::Debug for CssomStyleAttribute {
 
 impl CssomStyleAttribute {
     pub(super) fn serialized(&self) -> &str {
-        self.text
-            .get_or_init(|| self.read().css_text().into_boxed_str())
+        self.text.get_or_init(|| {
+            self.read()
+                .expect("CSSOM-authored style")
+                .css_text()
+                .into_boxed_str()
+        })
     }
 }
 
@@ -148,146 +207,8 @@ impl InlineStyleParseContext {
 }
 
 impl CssInlineStyleDeclarationState {
-    pub fn source_entries(&self) -> &[CssStyleEntry] {
-        self.compatibility
-            .as_ref()
-            .map_or(&[], |compatibility| &compatibility.entries)
-    }
-
-    pub fn side_entries(&self) -> &[CssStyleEntry] {
-        self.compatibility
-            .as_ref()
-            .map_or(&[], |compatibility| &compatibility.side_entries)
-    }
-
-    pub fn entries(&self) -> Vec<CssStyleEntry> {
-        let Some(compatibility) = &self.compatibility else {
-            return self.pdb_entries();
-        };
-        if compatibility
-            .entries
-            .iter()
-            .any(|entry| entry.name == "all")
-        {
-            return compatibility.entries.clone();
-        }
-        if compatibility.entries.is_empty() && !self.block.is_empty() {
-            let mut entries = self.pdb_entries();
-            entries.extend(compatibility.side_entries.iter().cloned());
-            return entries;
-        }
-        css_style_entries_with_pdb_block(
-            &compatibility.entries,
-            &compatibility.side_entries,
-            &self.block,
-        )
-        .unwrap_or_else(|| compatibility.entries.clone())
-    }
-
-    pub fn property_names(&self) -> Vec<String> {
-        if self.compatibility.is_none() {
-            return stylo_declaration_block_property_names(&self.block);
-        }
-        self.entries().into_iter().map(|entry| entry.name).collect()
-    }
-
     pub fn css_text(&self) -> String {
-        let Some(compatibility) = &self.compatibility else {
-            return self.block.css_text();
-        };
-        if compatibility
-            .entries
-            .iter()
-            .any(|entry| entry.name == "all")
-            || css_style_entries_have_renderer_projection(&compatibility.entries)
-        {
-            return serialize_css_style_entries(&compatibility.entries);
-        }
-        if compatibility.side_entries.is_empty() {
-            return self.block.css_text();
-        }
-        let entries = self.entries();
-        serialize_css_style_entries_with_pdb_block(
-            &entries,
-            &compatibility.side_entries,
-            &self.block,
-        )
-        .unwrap_or_else(|| serialize_css_style_entries(&entries))
-    }
-
-    pub fn css_text_and_style_resolution_override(&self) -> (String, Option<String>) {
-        let css_text = self.css_text();
-        let Some(compatibility) = &self.compatibility else {
-            return (css_text, None);
-        };
-        let has_projection = css_style_entries_have_renderer_projection(&compatibility.entries);
-        if (!has_projection && compatibility.side_entries.is_empty())
-            || compatibility
-                .entries
-                .iter()
-                .any(|entry| entry.name == "all")
-        {
-            return (css_text, None);
-        }
-        let resolution_text = if has_projection {
-            let mut entries = compatibility.entries.clone();
-            for entry in &mut entries {
-                if entry.value.is_empty()
-                    && let Some(value) =
-                        self.style_resolution_value_for_placeholder_entry(&entry.name)
-                {
-                    entry.value = value;
-                }
-            }
-            serialize_css_style_entries(&entries)
-        } else {
-            let entries = self.entries();
-            let sides = &compatibility.side_entries;
-            serialize_css_style_entries_with_pdb_block(&entries, sides, &self.block)
-                .or_else(|| {
-                    serialize_css_style_entries_with_contiguous_pdb_block(
-                        &entries,
-                        sides,
-                        &self.block,
-                    )
-                })
-                .unwrap_or_else(|| serialize_css_style_entries(&entries))
-        };
-        let override_text = (resolution_text != css_text).then_some(resolution_text);
-        (css_text, override_text)
-    }
-
-    pub fn refresh_pdb_entries(&mut self) {
-        if self.compatibility.as_ref().is_some_and(|compatibility| {
-            compatibility.side_entries.is_empty()
-                && !compatibility
-                    .entries
-                    .iter()
-                    .any(|entry| entry.name == "all")
-                && !css_style_entries_have_renderer_projection(&compatibility.entries)
-        }) {
-            self.compatibility = None;
-        }
-    }
-
-    fn pdb_entries(&self) -> Vec<CssStyleEntry> {
-        self.block
-            .entries()
-            .into_iter()
-            .map(CssStyleEntry::from)
-            .collect()
-    }
-
-    fn style_resolution_value_for_placeholder_entry(&self, property: &str) -> Option<String> {
-        self.block
-            .property_value(property)
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                let (shorthand, _) = box_shorthand_from_first_longhand(property)?;
-                self.block
-                    .property_value(shorthand)
-                    .filter(|value| !value.is_empty())
-            })
+        self.block.css_text()
     }
 }
 
@@ -408,16 +329,6 @@ fn pdb_value_fragment_is_supported(property: &str, value: &str) -> bool {
         != moli_css_parse::CssSetResult::ParseError
 }
 
-fn css_style_entries_have_renderer_projection(entries: &[CssStyleEntry]) -> bool {
-    entries.iter().any(|entry| {
-        let name = canonical_style_property_name(&entry.name);
-        !moli_css_parse::is_cssom_custom_property_name(&name)
-            && (entry.value.is_empty()
-                || moli_css_parse::css_value_may_contain_var_function(&entry.value)
-                || moli_css_parse::css_value_may_contain_env_function(&entry.value))
-    })
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InlineStyleEntryKind {
     Pdb,
@@ -516,19 +427,6 @@ fn ordered_entries_need_renderer_text_decoration_projection(
     .map(|name| indexed_entry(&entries, name).map(|(_, entry)| entry.priority))
     .collect::<Option<Vec<_>>>()
     .is_some_and(|priorities| priorities.iter().all(|priority| priority == &priorities[0]))
-}
-
-fn css_style_entries_with_pdb_block(
-    entries: &[CssStyleEntry],
-    side_entries: &[CssStyleEntry],
-    block: &moli_css_parse::CssDeclarationBlock,
-) -> Option<Vec<CssStyleEntry>> {
-    Some(
-        ordered_css_style_entries_with_pdb_block(entries, side_entries, block)?
-            .into_iter()
-            .map(OrderedCssStyleEntry::into_entry)
-            .collect(),
-    )
 }
 
 fn ordered_css_style_entries_with_pdb_block(
@@ -2994,196 +2892,6 @@ mod tests {
             css_text.contains("border-top: 4px dashed green !important;"),
             "{css_text}"
         );
-    }
-
-    #[test]
-    fn mixed_inline_state_property_names_use_stored_pdb_active_entries() {
-        let state = CssInlineStyleDeclarationState {
-            compatibility: Some(Box::new(InlineStyleCompatibility {
-                entries: vec![
-                    style_entry("display", "block"),
-                    style_entry("-webkit-transform-origin", "20px 30px"),
-                    style_entry("display", "flex"),
-                ],
-                side_entries: vec![style_entry("-webkit-transform-origin", "20px 30px")],
-            })),
-            block: moli_css_parse::parse_declaration_block("display: block; display: flex;"),
-            parse_context: None,
-        };
-
-        assert_eq!(
-            state
-                .entries()
-                .into_iter()
-                .map(|entry| (entry.name, entry.value))
-                .collect::<Vec<_>>(),
-            [
-                (
-                    "-webkit-transform-origin".to_owned(),
-                    "20px 30px".to_owned()
-                ),
-                ("display".to_owned(), "flex".to_owned())
-            ]
-        );
-        assert_eq!(
-            state.property_names(),
-            ["-webkit-transform-origin", "display"]
-        );
-        assert_eq!(
-            state.css_text(),
-            "-webkit-transform-origin: 20px 30px; display: flex;"
-        );
-    }
-
-    #[test]
-    fn mixed_inline_state_property_names_preserve_side_entry_positions() {
-        let state = CssInlineStyleDeclarationState {
-            compatibility: Some(Box::new(InlineStyleCompatibility {
-                entries: vec![
-                    style_entry("width", "0"),
-                    style_entry("-webkit-transform-origin", "20px 30px"),
-                    style_entry("height", "0"),
-                ],
-                side_entries: vec![style_entry("-webkit-transform-origin", "20px 30px")],
-            })),
-            block: moli_css_parse::parse_declaration_block("width: 0; height: 0;"),
-            parse_context: None,
-        };
-
-        assert_eq!(
-            state
-                .entries()
-                .into_iter()
-                .map(|entry| (entry.name, entry.value))
-                .collect::<Vec<_>>(),
-            [
-                ("width".to_owned(), "0px".to_owned()),
-                (
-                    "-webkit-transform-origin".to_owned(),
-                    "20px 30px".to_owned()
-                ),
-                ("height".to_owned(), "0px".to_owned())
-            ]
-        );
-        assert_eq!(
-            state.property_names(),
-            ["width", "-webkit-transform-origin", "height"]
-        );
-        assert_eq!(
-            state.css_text(),
-            "width: 0px; -webkit-transform-origin: 20px 30px; height: 0px;"
-        );
-    }
-
-    #[test]
-    fn mixed_inline_state_entries_include_pdb_block_after_custom_property_projection() {
-        let state = CssInlineStyleDeclarationState {
-            compatibility: Some(Box::new(InlineStyleCompatibility {
-                entries: vec![
-                    style_entry("--token", "value"),
-                    style_entry("-webkit-transform-origin", "20px 30px"),
-                ],
-                side_entries: vec![style_entry("-webkit-transform-origin", "20px 30px")],
-            })),
-            block: moli_css_parse::parse_declaration_block(
-                "transition: display 3s ease-in-out 1s allow-discrete, opacity !important; --token: value;",
-            ),
-            parse_context: None,
-        };
-
-        let entries = state
-            .entries()
-            .into_iter()
-            .map(|entry| (entry.name, entry.value, entry.priority))
-            .collect::<Vec<_>>();
-        assert!(
-            entries
-                .iter()
-                .any(|(name, value, priority)| name == "transition-property"
-                    && value == "display, opacity"
-                    && *priority),
-            "{entries:?}"
-        );
-        assert!(
-            entries
-                .iter()
-                .any(|(name, value, priority)| name == "transition-duration"
-                    && value == "3s, 0s"
-                    && *priority),
-            "{entries:?}"
-        );
-        assert!(
-            entries
-                .iter()
-                .any(|(name, value, priority)| name == "--token" && value == "value" && !*priority),
-            "{entries:?}"
-        );
-        assert!(
-            entries
-                .iter()
-                .any(|(name, value, priority)| name == "-webkit-transform-origin"
-                    && value == "20px 30px"
-                    && !*priority),
-            "{entries:?}"
-        );
-        assert_eq!(
-            state.css_text(),
-            "transition: display 3s ease-in-out 1s allow-discrete, opacity !important; --token: value; -webkit-transform-origin: 20px 30px;"
-        );
-    }
-
-    #[test]
-    fn inline_state_no_side_entries_are_pdb_views_not_cached_truth() {
-        let mut state = CssInlineStyleDeclarationState {
-            compatibility: Some(Box::new(InlineStyleCompatibility {
-                entries: vec![style_entry("display", "inline")],
-                side_entries: Vec::new(),
-            })),
-            block: moli_css_parse::parse_declaration_block("display: block; opacity: 0.5;"),
-            parse_context: None,
-        };
-
-        state.refresh_pdb_entries();
-
-        assert!(state.source_entries().is_empty());
-        assert_eq!(state.property_names(), ["display", "opacity"]);
-        assert_eq!(
-            state
-                .entries()
-                .into_iter()
-                .map(|entry| (entry.name, entry.value))
-                .collect::<Vec<_>>(),
-            [
-                ("display".to_owned(), "block".to_owned()),
-                ("opacity".to_owned(), "0.5".to_owned())
-            ]
-        );
-        assert_eq!(state.css_text(), "display: block; opacity: 0.5;");
-    }
-
-    #[test]
-    fn inline_state_all_keeps_single_cssom_adapter_entry() {
-        let mut state = CssInlineStyleDeclarationState {
-            compatibility: Some(Box::new(InlineStyleCompatibility {
-                entries: vec![style_entry("all", "inherit")],
-                side_entries: Vec::new(),
-            })),
-            block: moli_css_parse::parse_declaration_block("all: inherit;"),
-            parse_context: None,
-        };
-
-        state.refresh_pdb_entries();
-
-        assert_eq!(state.property_names(), ["all"]);
-        assert_eq!(
-            state
-                .entries()
-                .into_iter()
-                .map(|entry| (entry.name, entry.value))
-                .collect::<Vec<_>>(),
-            [("all".to_owned(), "inherit".to_owned())]
-        );
-        assert_eq!(state.css_text(), "all: inherit;");
     }
 
     #[test]

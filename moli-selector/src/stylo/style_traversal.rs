@@ -6,7 +6,6 @@ use std::{
     marker::PhantomData,
     num::NonZeroUsize,
     ptr::NonNull,
-    sync::Arc as SharedArc,
     vec,
 };
 
@@ -33,7 +32,6 @@ use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::{Arc, ArcBorrow},
     shared_lock::{Locked, SharedRwLock},
-    stylesheets::UrlExtraData,
     stylist::CascadeData,
     values::AtomIdent,
 };
@@ -149,9 +147,6 @@ impl StyloStylePath {
 
 pub struct InlineStyleSnapshot {
     pub document: NodeId,
-    pub source: Option<SharedArc<moli_dom::native::InlineStyleAttribute>>,
-    pub url_data: UrlExtraData,
-    pub quirks_mode: QuirksMode,
     pub declarations: Arc<Locked<PropertyDeclarationBlock>>,
 }
 
@@ -465,31 +460,6 @@ impl StyloDomStyleAdapter {
                 data.path.set(None);
             }
         }
-    }
-
-    pub fn inline_style_attribute_matches(
-        &self,
-        document: NodeId,
-        handle: NodeId,
-        source: &SharedArc<moli_dom::native::InlineStyleAttribute>,
-        base_url: &url::Url,
-        quirks_mode: QuirksMode,
-    ) -> bool {
-        self.state
-            .element_data
-            .documents
-            .borrow()
-            .get(&document)
-            .and_then(|bucket| bucket.inline_styles.get(&handle))
-            .is_some_and(|style| {
-                style.document == document
-                    && style.quirks_mode == quirks_mode
-                    && style.url_data.0.as_ref() == base_url
-                    && style
-                        .source
-                        .as_ref()
-                        .is_some_and(|current| SharedArc::ptr_eq(current, source))
-            })
     }
 
     pub fn set_inline_style_attribute(&self, handle: NodeId, snapshot: InlineStyleSnapshot) {
@@ -2700,11 +2670,6 @@ mod element_data_store_tests {
         let lock = SharedRwLock::read_only();
         InlineStyleSnapshot {
             document: NodeId::new(0),
-            source: Some(SharedArc::new(moli_dom::native::InlineStyleAttribute::new(
-                String::new(),
-            ))),
-            url_data: UrlExtraData::from(url::Url::parse("about:blank").unwrap()),
-            quirks_mode: QuirksMode::NoQuirks,
             declarations: Arc::new(lock.wrap(PropertyDeclarationBlock::new())),
         }
     }

@@ -2742,41 +2742,36 @@ impl PageScriptHost {
             .cssom_style()
     }
 
+    pub(crate) fn inline_style_quirks_mode(
+        &self,
+        document: DomHandle,
+    ) -> style::context::QuirksMode {
+        self.dom_host()
+            .node(document)
+            .and_then(Node::as_document)
+            .map(|document| document.quirks_mode())
+            .unwrap_or(style::context::QuirksMode::NoQuirks)
+    }
+
     pub(crate) fn element_inline_style_declaration_state(
         &self,
         handle: DomHandle,
-    ) -> Option<parking_lot::RwLockReadGuard<'_, crate::css_style::CssInlineStyleDeclarationState>>
-    {
-        self.element_cssom_style(handle)
-            .map(crate::css_style::CssomStyleAttribute::read)
-    }
-
-    pub(crate) fn set_element_inline_style_declaration_state(
-        &mut self,
-        handle: DomHandle,
-        state: crate::css_style::CssInlineStyleDeclarationState,
-        resolution_text: Option<String>,
-    ) {
-        let Some(text) = self.dom_host().get_attribute_ns(handle, None, "style") else {
-            return;
-        };
-        let cssom_authored = self.element_inline_style_csp_state(handle)
-            == crate::style_engine::InlineStyleCspState::Cssom;
-        let source = crate::css_style::CssomStyleAttribute::with_text(
-            state,
-            text,
-            resolution_text,
-            cssom_authored,
-        );
-        let resolution_changed = self
-            .element_cssom_style(handle)
-            .and_then(crate::css_style::CssomStyleAttribute::resolution_text)
-            != source.resolution_text();
-        self.dom_host_mut()
-            .replace_style_attribute_source(handle, Box::new(source));
-        if resolution_changed {
-            self.note_element_inline_style_subtree_activity(handle);
+    ) -> Option<
+        parking_lot::MappedRwLockReadGuard<'_, crate::css_style::CssInlineStyleDeclarationState>,
+    > {
+        let source = self.element_cssom_style(handle)?;
+        if self.element_inline_style_csp_state(handle)
+            == crate::style_engine::InlineStyleCspState::BlockedAttribute
+        {
+            return None;
         }
+        let document = self.dom_host().owner_document_handle(handle)?;
+        Some(
+            source.read_in_document(document, self.inline_style_quirks_mode(document), || {
+                self.existing_element_inline_style_base_url(handle)
+                    .unwrap_or_else(|| self.element_inline_style_base_url(handle))
+            }),
+        )
     }
 
     pub(crate) fn can_defer_cssom_attribute(&self, handle: DomHandle) -> bool {

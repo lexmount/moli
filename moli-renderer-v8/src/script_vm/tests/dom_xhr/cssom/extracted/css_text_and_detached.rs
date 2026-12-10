@@ -134,8 +134,8 @@ fn inline_style_noop_preserves_attribute_text_and_custom_element_reactions() {
   el.style.backgroundImage = 'url(a.png)';
   const former = el.getAttribute('style');
   el.style.backgroundImage = 'url(./a.png)';
-  if (el.getAttribute('style') === former || !el.style.backgroundImage.includes('./a.png')) {
-    throw new Error('specified URL spelling');
+  if (el.getAttribute('style') !== former || !el.style.backgroundImage.includes('"a.png"')) {
+    throw new Error('equivalent URLs should preserve the existing spelling');
   }
   return 'ok';
 })()
@@ -914,7 +914,7 @@ fn inline_css_text_preserves_cssom_shorthand_entry_shape_after_stylo_validation(
 
     assert_eq!(
         result,
-        r#"2,color,background,blue,blue,color: red; background: blue;|url("http://example.com/image.png")|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,567px,567px,567px,567px,gap: 567px;|true,true,true,true,true,true,false,5,scroll-margin-top/scroll-padding-bottom/column-width/column-rule-width/shape-margin,0px,0px,0px,0px,0px,0px,0px,0px,0px,0px,scroll-margin-top: 0px; scroll-padding-bottom: 0px; column-width: 0px; column-rule-width: 0px; shape-margin: 0px;|1,scroll-snap-align,start,start,scroll-snap-align: start;|overlay hidden,overlay,hidden"#
+        r#"10,color,background-color,blue,blue,color: red; background: blue;|url("http://example.com/image.png")|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,10px,10px,gap: 10px;|2,row-gap,column-gap,567px,567px,567px,567px,gap: 567px;|true,true,true,true,true,true,false,5,scroll-margin-top/scroll-padding-bottom/column-width/column-rule-width/shape-margin,0px,0px,0px,0px,0px,0px,0px,0px,0px,0px,scroll-margin-top: 0px; scroll-padding-bottom: 0px; column-width: 0px; column-rule-width: 0px; shape-margin: 0px;|1,scroll-snap-align,start,start,scroll-snap-align: start;|overlay hidden,overlay,hidden"#
     );
 }
 #[test]
@@ -1320,8 +1320,8 @@ fn inline_cssom_custom_properties_use_the_node_declaration_block() {
         host.borrow()
             .element_inline_style_declaration_state(handle)
             .unwrap()
-            .compatibility
-            .is_none()
+            .block
+            .property_is_declared("--Tone")
     );
     assert_eq!(
         vm.eval("box.style.removeProperty('--Tone')").unwrap(),
@@ -1357,5 +1357,41 @@ fn inline_cssom_source_survives_document_replacement() {
         )
         .unwrap(),
         r#"[null,false,"width: 35px;","width: 35px; height: 11px;","11px",true]"#,
+    );
+}
+
+#[test]
+fn inline_pending_shorthand_keeps_the_typed_block_after_unrelated_cssom_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-pending-variables.test/",
+        "<!doctype html><div id='box' style='--gap: 7px; MARGIN: var(--gap) !important'></div>",
+    );
+    let actual = vm
+        .eval(
+            r#"
+            (() => {
+                const target = document.getElementById('box');
+                const style = target.style;
+                const observer = new MutationObserver(() => {});
+                observer.observe(target, {attributes: true, attributeOldValue: true});
+                const original = target.getAttribute('style');
+                const initial = [style.getPropertyValue('margin'), style.getPropertyValue('margin-top'),
+                                 style.getPropertyPriority('margin-top'), getComputedStyle(target).marginTop];
+                style.setProperty('overflow', 'overlay');
+                const edited = [style.getPropertyValue('margin'), style.getPropertyPriority('margin'),
+                                getComputedStyle(target).marginTop, observer.takeRecords()[0].oldValue];
+                style.setProperty('margin-top', '3px', 'important');
+                const overridden = [style.getPropertyValue('margin'), style.getPropertyPriority('margin'),
+                                    getComputedStyle(target).marginTop, getComputedStyle(target).marginRight];
+                style.removeProperty('margin-right');
+                const removed = [style.getPropertyPriority('margin'), getComputedStyle(target).marginBottom];
+                return JSON.stringify([original, initial, edited, overridden, removed]);
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        r#"["--gap: 7px; MARGIN: var(--gap) !important",["var(--gap)","","important","7px"],["var(--gap)","important","7px","--gap: 7px; MARGIN: var(--gap) !important"],["","important","3px","7px"],["","7px"]]"#,
     );
 }

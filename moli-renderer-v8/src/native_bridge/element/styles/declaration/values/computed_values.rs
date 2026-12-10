@@ -1,6 +1,4 @@
 use super::*;
-pub(super) use crate::css_style::compress_box_components;
-
 pub(super) fn resolve_moli_computed_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -430,62 +428,6 @@ fn default_pseudo_display(
     "inline".to_owned()
 }
 
-pub(super) fn border_width_property_index(property: &str) -> Option<usize> {
-    Some(match property {
-        "border-width" => 4,
-        "border-top-width" => 0,
-        "border-right-width" => 1,
-        "border-bottom-width" => 2,
-        "border-left-width" => 3,
-        _ => return None,
-    })
-}
-
-pub(super) fn border_width_longhands() -> &'static [&'static str] {
-    &[
-        "border-top-width",
-        "border-right-width",
-        "border-bottom-width",
-        "border-left-width",
-    ]
-}
-
-pub(super) fn border_width_from_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    border_width_property_index(property)?;
-    inline_style_entry_for_inline_style(runtime, handle, "border")
-        .and_then(|entry| border_shorthand_width(&entry.value))
-}
-
-pub(super) fn border_component_from_component_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    shorthand: &str,
-    index: usize,
-) -> Option<String> {
-    inline_style_entry_for_inline_style(runtime, handle, shorthand)
-        .and_then(|entry| box_shorthand_component(&entry.value, index))
-}
-
-pub(super) fn border_component_style_entry_from_component_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    shorthand: &str,
-    longhand: &str,
-    index: usize,
-) -> Option<StyleEntry> {
-    let entry = inline_style_entry_for_inline_style(runtime, handle, shorthand)?;
-    let value = box_shorthand_component(&entry.value, index)?;
-    Some(StyleEntry {
-        name: longhand.to_owned(),
-        value,
-        priority: entry.priority,
-    })
-}
-
 pub(super) fn border_color_property(property: &str) -> bool {
     matches!(
         property,
@@ -499,71 +441,6 @@ pub(super) fn border_color_property(property: &str) -> bool {
             | "border-inline-start-color"
             | "border-inline-end-color"
     )
-}
-
-pub(super) fn border_color_property_index(property: &str) -> Option<usize> {
-    Some(match property {
-        "border-top-color" => 0,
-        "border-right-color" => 1,
-        "border-bottom-color" => 2,
-        "border-left-color" => 3,
-        _ => return None,
-    })
-}
-
-pub(super) fn border_color_longhands() -> &'static [&'static str] {
-    &[
-        "border-top-color",
-        "border-right-color",
-        "border-bottom-color",
-        "border-left-color",
-    ]
-}
-
-pub(super) fn border_color_from_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    inline_style_entry_for_inline_style(runtime, handle, "border")
-        .and_then(|entry| border_shorthand_color(&entry.value))
-}
-
-pub(super) fn border_style_property(property: &str) -> bool {
-    matches!(
-        property,
-        "border-style"
-            | "border-top-style"
-            | "border-right-style"
-            | "border-bottom-style"
-            | "border-left-style"
-    )
-}
-
-pub(super) fn border_style_property_index(property: &str) -> Option<usize> {
-    Some(match property {
-        "border-top-style" => 0,
-        "border-right-style" => 1,
-        "border-bottom-style" => 2,
-        "border-left-style" => 3,
-        _ => return None,
-    })
-}
-
-pub(super) fn border_style_longhands() -> &'static [&'static str] {
-    &[
-        "border-top-style",
-        "border-right-style",
-        "border-bottom-style",
-        "border-left-style",
-    ]
-}
-
-pub(super) fn border_style_from_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    inline_style_entry_for_inline_style(runtime, handle, "border")
-        .and_then(|entry| border_shorthand_style(&entry.value))
 }
 
 pub(super) fn color_property_is_resolved_color(property: &str) -> bool {
@@ -703,53 +580,6 @@ fn computed_position_with_resolution(
         "static".to_owned()
     } else {
         position
-    }
-}
-
-pub(super) fn logical_inset_style_entry(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<StyleEntry> {
-    let logical = physical_inset_logical_source(runtime, handle, property)?;
-    inline_style_entry_for_inline_style(runtime, handle, logical)
-}
-
-pub(super) fn inset_shorthand_style_entry(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<StyleEntry> {
-    let shorthand_index = match property {
-        "top" => 0,
-        "right" => 1,
-        "bottom" => 2,
-        "left" => 3,
-        _ => return None,
-    };
-    let mut entry = inline_style_entry_for_inline_style(runtime, handle, "inset")?;
-    entry.name = property.to_owned();
-    entry.value = box_shorthand_component(&entry.value, shorthand_index)?;
-    Some(entry)
-}
-
-fn physical_inset_logical_source(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<&'static str> {
-    if !matches!(property, "left" | "right") {
-        return None;
-    }
-    let writing_mode = raw_stylo_computed_style_value(runtime, handle, "writing-mode");
-    if !writing_mode.is_empty() && writing_mode != "horizontal-tb" {
-        return None;
-    }
-    let direction = computed_direction(runtime, handle);
-    match (property, direction.as_str()) {
-        ("left", "rtl") | ("right", "ltr") => Some("inset-inline-end"),
-        ("left", _) | ("right", _) => Some("inset-inline-start"),
-        _ => None,
     }
 }
 
@@ -1625,12 +1455,6 @@ fn format_non_negative_used_css_px(value: f64) -> String {
         return format!("{}px", i64::MAX);
     }
     format_css_px(value)
-}
-
-pub(super) fn compress_box_shorthand_value(value: &str) -> String {
-    box_shorthand_value_components(value)
-        .and_then(|values| compress_box_components(&values))
-        .unwrap_or_else(|| value.to_owned())
 }
 
 fn normalize_computed_color(value: &str) -> String {
