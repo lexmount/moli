@@ -15,9 +15,10 @@ use vello_common::geometry::RectU16;
 use vello_cpu::{CompositeMode, PixmapMut, RasterizerSettings, RenderMode};
 
 use super::{
-    RasterBufferLayout, RasterPaintResources, RasterRegion, TileRasterMetrics, paint_canvas,
-    paint_fragment_stream, paint_fragment_stream_in_region, raster_scene,
-    tiles::RetainedRasterTiles, unpremultiply, validated_snapshot_layout,
+    RasterBufferLayout, RasterPaintResources, RasterRegion, TileRasterMetrics,
+    composite_premultiplied_on_black, paint_canvas, paint_fragment_stream,
+    paint_fragment_stream_in_region, raster_scene, tiles::RetainedRasterTiles, unpremultiply,
+    validated_snapshot_layout,
 };
 use crate::PaintError;
 
@@ -179,6 +180,40 @@ impl RetainedPaintScene {
         overlay: Option<&PaintSnapshot>,
         pixel_budget: usize,
     ) -> Result<Option<TileRasterMetrics>, PaintError> {
+        self.paint_with_overlay_and_convert(
+            viewport,
+            pixels,
+            overlay,
+            pixel_budget,
+            unpremultiply::<false>,
+        )
+    }
+
+    /// Composite the retained viewport and its overlay onto an opaque black matte.
+    pub fn paint_with_overlay_on_black(
+        &mut self,
+        viewport: RasterRegion,
+        pixels: &mut [u8],
+        overlay: Option<&PaintSnapshot>,
+        pixel_budget: usize,
+    ) -> Result<Option<TileRasterMetrics>, PaintError> {
+        self.paint_with_overlay_and_convert(
+            viewport,
+            pixels,
+            overlay,
+            pixel_budget,
+            composite_premultiplied_on_black,
+        )
+    }
+
+    fn paint_with_overlay_and_convert(
+        &mut self,
+        viewport: RasterRegion,
+        pixels: &mut [u8],
+        overlay: Option<&PaintSnapshot>,
+        pixel_budget: usize,
+        convert: fn(&mut [u8]),
+    ) -> Result<Option<TileRasterMetrics>, PaintError> {
         let extent = (self.dimensions.width, self.dimensions.height);
         let Some(visible) = viewport.tile_cover(extent) else {
             return Ok(None);
@@ -232,7 +267,7 @@ impl RetainedPaintScene {
             );
             metrics.overlay_us = started.elapsed().as_micros();
         }
-        unpremultiply::<false>(pixels);
+        convert(pixels);
         Ok(Some(metrics))
     }
 
