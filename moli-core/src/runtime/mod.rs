@@ -317,9 +317,14 @@ impl Browser {
         // through a previously registered Service Worker before the new
         // Document's own execution policy can take effect.
         page_network_policy.set_bypass_service_worker(config.script_execution_disabled());
+        let service_worker_storage = moli_renderer_v8::RendererServiceWorkerStorage::new(
+            partition.service_worker_resource_store(),
+            partition.weak_indexed_db_manager(),
+            partition.storage_bucket_store(),
+        );
         let browser_context_owner =
             RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
-                partition.service_worker_resource_store(),
+                service_worker_storage,
                 resource_runtime,
                 config.debugger_enabled(),
             );

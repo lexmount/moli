@@ -925,6 +925,63 @@ async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scrip
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result<()> {
+    let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
+    let profile = tempfile::tempdir()?;
+    let mut config = AppConfig::default();
+    config.set_profile_dir(Some(profile.path().to_path_buf()));
+    {
+        let browser = Browser::new(config.clone())?;
+        let mut page = browser
+            .fetch(&format!("{base_url}/app/register.html"))
+            .await?;
+        browser
+            .wait_for_script_truthy(
+                &mut page,
+                "globalThis.__mainResourceSwReady === 'ready:true'",
+                Duration::from_secs(5),
+            )
+            .await?;
+        let seeded = tokio::time::timeout(
+            Duration::from_secs(5),
+            page.evaluate_runtime_expression_with_await_async(
+                r#"(async () => {
+                    const registration = await navigator.serviceWorker.ready;
+                    await registration.navigationPreload.disable();
+                    const cache = await caches.open("offline");
+                    await cache.put(
+                        "/app/persisted-cache.html",
+                        new Response("<!doctype html><body>from the profile cache</body>", {
+                            headers: {"Content-Type": "text/html"}
+                        })
+                    );
+                    return true;
+                })()"#,
+                true,
+            ),
+        )
+        .await??;
+        assert_eq!(seeded["value"], true);
+    }
+
+    let browser = Browser::new(config)?;
+    let mut page = browser
+        .fetch(&format!("{base_url}/app/persisted-cache.html"))
+        .await?;
+    let result = page
+        .evaluate_runtime_expression_async("document.body.textContent")
+        .await?;
+    assert_eq!(result["value"], "from the profile cache");
+    assert!(
+        !requests.lock().await.iter().any(|request| {
+            request_path(request).as_deref() == Some("/app/persisted-cache.html")
+        })
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn browser_fetch_main_resource_navigation_uses_service_worker_response() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
     let browser = Browser::new(AppConfig::default())?;
@@ -6691,6 +6748,8 @@ self.addEventListener("fetch", event => {
         } else if (url.pathname.endsWith("/worker")) {
           event.respondWith(fetch(event.request));
         }
+	  } else if (url.pathname === "/app/persisted-cache.html") {
+	    event.respondWith(caches.match(event.request));
 	  } else if (url.pathname === "/app/controlled.html") {
 	    event.respondWith(new Response(
 	      "<!doctype html><body>sw-main:" +
