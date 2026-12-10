@@ -160,13 +160,13 @@ curl = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e71
 curl-sys = { path = "vendor/curl-sys-0.4.91" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { path = "vendor/v8-158.1.0" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "6d0f1e29b96da3f0404eb590787acf017482affd" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "0be31b313814e87acbec177274fbab59f80ad10f" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 taffy = { git = "https://github.com/lexmount/taffy", rev = "4dceb412453c8ea742948420dc7ac5ef0c8787f9" }
 
