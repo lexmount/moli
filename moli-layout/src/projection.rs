@@ -410,12 +410,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         scroll_offset: impl Fn(N) -> LayoutPoint,
     ) -> Option<FrozenLayoutTree<N>> {
-        if old.embedded_frames().next().is_some()
-            || self
-                .world
-                .boxes
-                .values()
-                .any(|layout_box| layout_box.style.display().is_grid_container())
+        if old.viewport != self.viewport
+            || old.boxes.len() != self.world.boxes.len()
+            || old.embedded_frames().next().is_some()
         {
             return None;
         }
@@ -442,7 +439,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .overflow_is_visible_along_both_axes();
             }
             tree.install_svg_layouts(svg);
+            // These track sizes came from the numeric layout being reused.
+            for (current, previous) in tree.boxes.iter_mut().zip(&old.boxes) {
+                current
+                    .resolved_grid_tracks
+                    .clone_from(&previous.resolved_grid_tracks);
+            }
             tree.refresh_scroll_projection(scroll_offset).ok()?;
+            tree.validate_retention_budget().ok()?;
             Some((tree, diagnostics, metadata))
         })?;
         if let Some(paint) = &mut self.paint {
