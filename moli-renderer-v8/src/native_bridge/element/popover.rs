@@ -1,4 +1,6 @@
 use crate::document_runtime::DomHandle;
+#[cfg(feature = "devtools")]
+use crate::dom::forms::{ButtonTypeState, InputType};
 use crate::dom::native::Node;
 use crate::native_bridge::callback_value_dom_handle;
 use crate::page_task_queue::{
@@ -12,7 +14,13 @@ use super::super::node::{
     node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::throw_dom_exception;
+#[cfg(feature = "devtools")]
+use super::focus::is_disabled_form_control;
 use super::focus::{focus_element, is_focusable, update_focus};
+#[cfg(feature = "devtools")]
+use super::forms::{form_associated_form_owner, is_valid_submit_button};
+#[cfg(feature = "devtools")]
+use super::resolved_reflected_element_attribute_handle;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
     PageScriptHost, dispatch_public_event, element_attribute, element_has_attribute,
@@ -99,7 +107,7 @@ pub(crate) fn dispatch_popover_show_events(
     target: DomHandle,
     source_handle: DomHandle,
 ) {
-    let _ = set_popover_open_state(scope, runtime_ptr, target, true, Some(source_handle));
+    let _ = set_popover_open_state(scope, runtime_ptr, target, true, Some(source_handle), true);
 }
 
 pub(crate) fn dispatch_popover_toggle_events(
@@ -109,7 +117,7 @@ pub(crate) fn dispatch_popover_toggle_events(
     source_handle: DomHandle,
 ) {
     let open = !popover_is_open(unsafe { &*runtime_ptr }, target);
-    let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(source_handle));
+    let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(source_handle), true);
 }
 
 fn set_popover_open_state(
@@ -118,6 +126,7 @@ fn set_popover_open_state(
     handle: DomHandle,
     open: bool,
     source: Option<DomHandle>,
+    restore_focus: bool,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let was_open = popover_is_open(runtime, handle);
@@ -178,7 +187,11 @@ fn set_popover_open_state(
         if open {
             autofocus_popover_descendant(scope, runtime_ptr, handle);
         } else if !is_manual_popover(unsafe { &*runtime_ptr }, handle) {
-            restore_popover_focus_if_needed(scope, runtime_ptr, handle);
+            if restore_focus {
+                restore_popover_focus_if_needed(scope, runtime_ptr, handle);
+            } else {
+                let _ = unsafe { &mut *runtime_ptr }.take_popover_focus_restore_target(handle);
+            }
         }
         queue_element_toggle_event(
             scope,
@@ -319,8 +332,121 @@ pub(super) fn close_open_auto_popovers(
         {
             continue;
         }
-        let _ = set_popover_open_state(scope, runtime_ptr, candidate, false, None);
+        let _ = set_popover_open_state(scope, runtime_ptr, candidate, false, None, true);
     }
+}
+
+#[cfg(feature = "devtools")]
+pub(crate) fn light_dismiss_popovers_for_pointer_event(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    event_name: &str,
+    target: DomHandle,
+    pointer_id: i32,
+) {
+    if !matches!(event_name, "pointerdown" | "pointerup" | "pointercancel") {
+        return;
+    }
+    let runtime = unsafe { &mut *runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(target) else {
+        return;
+    };
+    if event_name == "pointercancel" {
+        runtime
+            .dom_host_mut()
+            .take_popover_pointer_press(document, pointer_id);
+        return;
+    }
+
+    let open_popovers = runtime.dom_host().open_popovers_for_document(document);
+    if open_popovers.is_empty() {
+        runtime
+            .dom_host_mut()
+            .take_popover_pointer_press(document, pointer_id);
+        return;
+    }
+    let ancestors = || {
+        std::iter::successors(Some(target), |&handle| {
+            runtime.dom_host().flat_tree_parent(handle)
+        })
+    };
+    let endpoint = open_popovers.iter().rev().copied().find(|&popover| {
+        is_light_dismissible(runtime, popover)
+            && (ancestors().any(|handle| handle == popover)
+                || ancestors()
+                    .any(|handle| popover_light_dismiss_invoker(runtime, handle) == Some(popover)))
+    });
+    if event_name == "pointerdown" {
+        runtime
+            .dom_host_mut()
+            .record_popover_pointer_press(document, pointer_id, endpoint);
+        return;
+    }
+    let to_dismiss = open_popovers
+        .iter()
+        .rev()
+        .copied()
+        .take_while(|&popover| Some(popover) != endpoint)
+        .filter(|&popover| is_light_dismissible(runtime, popover))
+        .collect::<Vec<_>>();
+    if runtime
+        .dom_host_mut()
+        .take_popover_pointer_press(document, pointer_id)
+        != Some(endpoint)
+    {
+        return;
+    }
+
+    for popover in to_dismiss {
+        let runtime = unsafe { &*runtime_ptr };
+        // A previous closing event can remove or move another entry.
+        if runtime.document_is_fully_active(document)
+            && runtime.dom_host().owner_document_handle(popover) == Some(document)
+            && is_light_dismissible(runtime, popover)
+        {
+            let _ = set_popover_open_state(scope, runtime_ptr, popover, false, None, false);
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+fn is_light_dismissible(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    popover_is_open(runtime, handle)
+        && element_attribute(runtime, handle, "popover")
+            .is_some_and(|value| canonical_popover_state(&value) != "manual")
+}
+
+#[cfg(feature = "devtools")]
+fn popover_light_dismiss_invoker(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
+    let element = runtime.dom_host().element(handle)?;
+    let button = element.is_html_button();
+    let button_input = element.is_html_input()
+        && matches!(
+            element.input_type(),
+            InputType::Button | InputType::Submit | InputType::Reset | InputType::Image
+        );
+    if !(button || button_input) || is_disabled_form_control(runtime, handle) {
+        return None;
+    }
+    let has_form_owner = form_associated_form_owner(runtime, handle).is_some();
+    if button
+        && let Some(target) =
+            resolved_reflected_element_attribute_handle(runtime, handle, "commandfor")
+    {
+        if has_form_owner && element.button_type_state() != ButtonTypeState::Button {
+            return None;
+        }
+        let command = element_attribute(runtime, handle, "command")?.to_ascii_lowercase();
+        return matches!(
+            command.as_str(),
+            "show-popover" | "hide-popover" | "toggle-popover"
+        )
+        .then_some(target);
+    }
+    if has_form_owner && is_valid_submit_button(runtime, handle) {
+        return None;
+    }
+    resolved_reflected_element_attribute_handle(runtime, handle, "popovertarget")
 }
 
 fn throw_redundant_popover_state_error(scope: &mut v8::PinScope<'_, '_>) {
@@ -446,7 +572,7 @@ pub(in crate::native_bridge) fn node_show_popover_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, true, source);
+    let _ = set_popover_open_state(scope, runtime_ptr, handle, true, source, true);
     rv.set_undefined();
 }
 
@@ -472,7 +598,7 @@ pub(in crate::native_bridge) fn node_hide_popover_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None);
+    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None, true);
     rv.set_undefined();
 }
 
@@ -498,7 +624,7 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
         return;
     }
     let next = force.unwrap_or_else(|| !popover_is_open(unsafe { &*runtime_ptr }, handle));
-    let opened = set_popover_open_state(scope, runtime_ptr, handle, next, source);
+    let opened = set_popover_open_state(scope, runtime_ptr, handle, next, source, true);
     rv.set_bool(opened);
 }
 
@@ -553,7 +679,7 @@ pub(in crate::native_bridge::element) fn apply_popover_invoker_action(
         "hide" => false,
         _ => !popover_is_open(unsafe { &*runtime_ptr }, target),
     };
-    let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(invoker));
+    let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(invoker), true);
 }
 
 fn popover_invoker_target_for_id(

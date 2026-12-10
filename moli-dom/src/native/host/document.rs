@@ -127,6 +127,49 @@ impl DomHost {
         }
     }
 
+    pub fn open_popovers_for_document(&self, document: DomHandle) -> &[DomHandle] {
+        self.node(document)
+            .and_then(Node::as_document)
+            .map_or(&[], Document::open_popovers)
+    }
+
+    pub(super) fn update_open_popovers(&mut self, handle: DomHandle, open: bool) {
+        let Some(document) = self.owner_document_handle(handle) else {
+            return;
+        };
+        if let Some(document) = self
+            .node_mut(document)
+            .and_then(|node| node.data_mut().as_document_mut())
+        {
+            document.update_open_popovers(handle, open);
+        }
+    }
+
+    pub fn record_popover_pointer_press(
+        &mut self,
+        document: DomHandle,
+        id: i32,
+        target: Option<DomHandle>,
+    ) {
+        if let Some(document) = self
+            .node_mut(document)
+            .and_then(|node| node.data_mut().as_document_mut())
+        {
+            document.record_popover_pointer_press(id, target);
+        }
+    }
+
+    pub fn take_popover_pointer_press(
+        &mut self,
+        document: DomHandle,
+        id: i32,
+    ) -> Option<Option<DomHandle>> {
+        self.node_mut(document)?
+            .data_mut()
+            .as_document_mut()?
+            .take_popover_pointer_press(id)
+    }
+
     /// Resolves associated trees back to the node whose browsing-context
     /// document identity they share.
     ///

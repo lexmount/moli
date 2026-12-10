@@ -480,6 +480,7 @@ impl DomHost {
         if !did_change {
             return DomMutationEffects::default();
         }
+        self.update_open_popovers(handle, open);
         self.record_mutation(MutationScope::LocalState, [handle]);
         let mut effects = DomMutationEffects::changed();
         self.finish_focus_mutation(focus_before, &mut effects);
