@@ -164,8 +164,6 @@ pub(crate) fn to_backend_blend_mode(
         PaintCompositeMode::Clear => Compose::Clear,
         PaintCompositeMode::Copy => Compose::Copy,
         PaintCompositeMode::SrcOver => Compose::SrcOver,
-        PaintCompositeMode::Clear => Compose::Clear,
-        PaintCompositeMode::Copy => Compose::Copy,
         PaintCompositeMode::DestOver => Compose::DestOver,
         PaintCompositeMode::DestIn => Compose::DestIn,
         PaintCompositeMode::DestOut => Compose::DestOut,

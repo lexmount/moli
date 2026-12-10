@@ -9,9 +9,7 @@ use crate::document_runtime::DomHandle;
 use crate::dom::native::{Element, Node};
 use crate::native_bridge::PageScriptHost;
 use crate::native_bridge::document::XHTML_NS;
-use crate::native_bridge::element::{
-    parse_inline_css_text_with_base, raw_inline_style_property_value,
-};
+use crate::native_bridge::element::raw_inline_style_property_value;
 
 pub(super) fn inherited_formatting(
     runtime: &PageScriptHost,
@@ -30,8 +28,7 @@ pub(super) fn inherited_formatting(
             true,
         ));
     }
-    let input = element.attribute_ns("", "style")?;
-    let declarations = parse_inline_css_text_with_base(input, None);
+    let declarations = runtime.element_inline_style_declaration_state(handle)?;
     let properties = [
         "font-weight",
         "font-family",
@@ -41,21 +38,11 @@ pub(super) fn inherited_formatting(
     ]
     .into_iter()
     .filter_map(|name| {
-        let value = raw_inline_style_property_value(runtime, handle, name)?;
+        let value = declarations.block.property_value(name)?;
         if value.is_empty() {
             return None;
         }
-        let priority = runtime
-            .element_inline_style_declaration_state(handle)
-            .filter(|state| state.block.property_is_declared(name))
-            .map_or_else(
-                || {
-                    declarations
-                        .iter()
-                        .any(|entry| entry.name == name && entry.priority)
-                },
-                |state| state.block.property_priority(name),
-            );
+        let priority = declarations.block.property_priority(name);
         Some(CssStyleEntry {
             name: name.to_owned(),
             value,

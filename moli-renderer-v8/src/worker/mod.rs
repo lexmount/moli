@@ -49,10 +49,6 @@ pub(crate) use websocket_events::signal_worker_websocket_stream_pull;
 
 pub(crate) use data_url::decode_data_url_script_source;
 pub(crate) use global_scope::{
-    WorkerRedirectOwner, begin_nested_worker_script_load, fail_nested_worker_script_load,
-    nested_worker_wrapper, take_nested_worker_script_load,
-};
-pub(crate) use global_scope::{
     NestedWorkerContext, WorkerFetchBodyReady, WorkerFetchCompletion, WorkerFetchEvent,
     WorkerFetchResponse, WorkerFetchStreamingFinished, WorkerFetchStreamingStarted,
     WorkerGlobalState, WorkerOpfsCompletion, WorkerWebCryptoCompletion, abort_worker_event_source,
@@ -89,6 +85,10 @@ pub(crate) use global_scope::{
     worker_storage_partition_identity, worker_subresource_policy_context,
     worker_termination_requested, worker_trusted_types_for_script_requirements,
     worker_websocket_wrapper,
+};
+pub(crate) use global_scope::{
+    WorkerRedirectOwner, begin_nested_worker_script_load, fail_nested_worker_script_load,
+    nested_worker_wrapper, take_nested_worker_script_load,
 };
 pub(crate) use handle::WorkerMessage;
 pub(crate) use handle::{

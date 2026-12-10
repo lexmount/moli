@@ -80,11 +80,11 @@ pub(in crate::network_host) use self::body::{
 pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
 pub(crate) use self::body_source::{
     BodyChunkSink, PendingNetworkBodySourceState, abort_pending_network_body_stream,
-    announce_pending_network_body_bytes,
-    bind_pending_network_body_capture, close_pending_network_body_stream,
-    enqueue_pending_network_body_chunk, error_pending_network_body_stream,
-    error_pending_network_body_stream_with_reason, new_network_body_source_id,
-    pending_network_body_stream, release_pending_opaque_response_body, retain_pending_network_body_state_in_retired_realm,
+    announce_pending_network_body_bytes, bind_pending_network_body_capture,
+    close_pending_network_body_stream, enqueue_pending_network_body_chunk,
+    error_pending_network_body_stream, error_pending_network_body_stream_with_reason,
+    new_network_body_source_id, pending_network_body_stream, release_pending_opaque_response_body,
+    retain_pending_network_body_state_in_retired_realm,
 };
 pub(in crate::network_host) use self::body_source::{
     NetworkBodyConsumption, NetworkBodyConsumptionKind,
@@ -213,7 +213,7 @@ pub(crate) use self::response::{
     cors_preflight_request_headers, fetch_response_needs_orb_body_validation,
     filter_cors_exposed_response_headers, is_cors_policy_failure_message,
     materialize_cache_response_object_head, materialize_response_object_body_preserving_error,
-    materialize_response_object_body_with_chunk_sink, materialize_response_object_head,
+    materialize_response_object_body_with_chunk_sink,
     materialize_response_object_head_for_service_worker_respond_with,
     materialized_body_bytes_from_value, network_response_filter, response_constructor_callback,
     response_has_null_body, set_cached_response_head, validate_cors_preflight_response,
@@ -236,21 +236,22 @@ pub(crate) use self::url_helpers::{ResolveContextUrlError, resolve_context_url};
 pub(crate) use self::xhr::prepare_xhr_send_body;
 pub(crate) use self::xhr::{
     PreparedXhrSendBody, WindowXhrLifecycleObserver, XHR_ABORTED_SLOT, XHR_ACTIVE_INTERNAL_ID_SLOT,
-    XHR_ASYNC_SLOT, XHR_METHOD_SLOT, XHR_OPEN_GENERATION_SLOT, XHR_SEND_FLAG_SLOT, XHR_TIMEOUT_SLOT,
-    XHR_TIMEOUT_START_MS_SLOT, XHR_TIMEOUT_TIMER_SLOT, XHR_URL_SLOT, XHR_WITH_CREDENTIALS_SLOT,
-    XhrStreamingBody, apply_xhr_document_abort, apply_xhr_failure, apply_xhr_response,
-    apply_xhr_response_body_source, apply_xhr_response_body_source_with_status_text,
-    apply_xhr_streaming_failure, apply_xhr_streaming_response_body_source,
-    apply_xhr_streaming_response_chunk, apply_xhr_streaming_response_head, apply_xhr_timeout,
-    apply_xhr_upload_event, begin_xhr_send, capture_xhr_upload_listener_flag,
-    convert_xhr_send_body_from_args, dispatch_xhr_loadstart, finish_xhr_abort,
-    install_progress_event_template_bindings, install_window_xml_http_request_template_bindings,
-    install_xml_http_request_bindings, install_xml_http_request_event_target_bindings,
-    progress_event_constructor_callback, reset_xhr_response, retire_window_xhrs_in_current_context,
-    set_xhr_state_number, throw_synchronous_xhr_failure, xhr_author_request_headers,
-    xhr_constructor_callback, xhr_ensure_send_allowed, xhr_response_accepts_lazy_blob,
-    xhr_response_headers_for_filter, xhr_response_text_decoder, xhr_state_bool_property,
-    xhr_state_number_property, xhr_state_string_property,
+    XHR_ASYNC_SLOT, XHR_METHOD_SLOT, XHR_OPEN_GENERATION_SLOT, XHR_SEND_FLAG_SLOT,
+    XHR_TIMEOUT_SLOT, XHR_TIMEOUT_START_MS_SLOT, XHR_TIMEOUT_TIMER_SLOT, XHR_URL_SLOT,
+    XHR_WITH_CREDENTIALS_SLOT, XhrStreamingBody, apply_xhr_document_abort, apply_xhr_failure,
+    apply_xhr_response, apply_xhr_response_body_source,
+    apply_xhr_response_body_source_with_status_text, apply_xhr_streaming_failure,
+    apply_xhr_streaming_response_body_source, apply_xhr_streaming_response_chunk,
+    apply_xhr_streaming_response_head, apply_xhr_timeout, apply_xhr_upload_event, begin_xhr_send,
+    capture_xhr_upload_listener_flag, convert_xhr_send_body_from_args, dispatch_xhr_loadstart,
+    finish_xhr_abort, install_progress_event_template_bindings,
+    install_window_xml_http_request_template_bindings, install_xml_http_request_bindings,
+    install_xml_http_request_event_target_bindings, progress_event_constructor_callback,
+    reset_xhr_response, retire_window_xhrs_in_current_context, set_xhr_state_number,
+    throw_synchronous_xhr_failure, xhr_author_request_headers, xhr_constructor_callback,
+    xhr_ensure_send_allowed, xhr_response_accepts_lazy_blob, xhr_response_headers_for_filter,
+    xhr_response_text_decoder, xhr_state_bool_property, xhr_state_number_property,
+    xhr_state_string_property,
 };
 pub(in crate::network_host) const NETWORK_BODY_SLOT: &str = "__lmBody";
 pub(in crate::network_host) const NETWORK_BODY_BYTES_SLOT: &str = "__lmBodyBytes";

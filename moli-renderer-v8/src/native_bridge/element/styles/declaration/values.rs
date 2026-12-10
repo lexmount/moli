@@ -400,6 +400,4 @@ pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
     style_property_names_with_context, style_property_priority,
 };
 pub(super) use self::specified_values::computed_style_default_value;
-pub(crate) use self::specified_values::{
-    raw_inline_style_property_value, style_property_value,
-};
+pub(crate) use self::specified_values::{raw_inline_style_property_value, style_property_value};

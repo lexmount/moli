@@ -27,14 +27,14 @@ pub(crate) use accessors::{
     style_css_text_getter_callback, style_css_text_setter_callback, style_length_getter_callback,
 };
 pub(in crate::native_bridge::element) use declaration::style_base_url;
-pub(crate) use declaration::{ComputedStyleRead, StyleObservation, commit_animation_style_declarations};
+pub(crate) use declaration::{
+    ComputedStyleRead, StyleObservation, commit_animation_style_declarations,
+};
 use declaration::{
     StyleComputationContext, style_property_count_with_context, style_property_value_with_context,
     style_runtime_and_handle_from_object,
 };
-pub(crate) use declaration::{
-    StyleMode, raw_inline_style_property_value, style_property_value,
-};
+pub(crate) use declaration::{StyleMode, raw_inline_style_property_value, style_property_value};
 pub(crate) use methods::{
     ComputedTypedStyleValue, clear_inline_style_from_object,
     computed_typed_style_value_from_object, set_style_property_from_object,

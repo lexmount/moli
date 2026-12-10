@@ -5,19 +5,21 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
     property: &str,
     value: &str,
 ) -> bool {
-    if property.is_empty()
-        || property.contains(char::is_whitespace)
-        || property.contains(':')
-        || property.contains('\\')
-        || value.is_empty()
+    if value.is_empty()
         || moli_css_parse::split_important_priority(value).1
         || !moli_css_parse::css_declaration_value_has_valid_env_functions(value)
     {
         return false;
     }
-
     if property.starts_with("--") {
         return super::stylo_supports_property_value(property, value);
+    }
+    if property.is_empty()
+        || property.contains(char::is_whitespace)
+        || property.contains(':')
+        || property.contains('\\')
+    {
+        return false;
     }
 
     let canonical_property = moli_css_parse::canonical_style_property_name(property);

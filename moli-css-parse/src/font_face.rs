@@ -194,7 +194,10 @@ fn parse_font_family_list(input: &str) -> Option<Vec<String>> {
     crate::stylo_stylesheet::with_descriptor_declaration_context(CssRuleType::Style, |context| {
         let FontFamily::Values(families) = Parser::new(input)
             .parse_entirely(|parser| FontFamily::parse(context, parser))
-            .ok()?;
+            .ok()?
+        else {
+            return None;
+        };
         Some(font_face_family_names(&families))
     })
 }

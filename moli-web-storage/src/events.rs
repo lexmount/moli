@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn event_recipients_are_weak_and_delivery_can_register_a_future_recipient() {
-        let store = new_shared_web_storage_store();
+        let store = crate::new_test_web_storage_store();
         let future = Arc::new(Recipient::default());
         let first = Arc::new(Recipient {
             register: Mutex::new(Some((Arc::downgrade(&store), future.clone()))),

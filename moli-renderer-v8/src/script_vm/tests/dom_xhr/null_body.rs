@@ -189,6 +189,7 @@ fn xhr_null_body_statuses_discard_buffered_and_streamed_bytes() {
                     let body_source_id = crate::network_host::new_network_body_source_id();
                     vm.start_streaming_async_subresource_fetch(
                         crate::types::AsyncSubresourceStreamingStarted {
+                            capture: None,
                             skip_fetch_security_validation: false,
                             response_filter: None,
                             internal_id: request.internal_id,
@@ -332,6 +333,7 @@ fn xhr_null_body_late_completion_preserves_a_replacement_requests_progress() {
         let body_source_id = crate::network_host::new_network_body_source_id();
         vm.start_streaming_async_subresource_fetch(
             crate::types::AsyncSubresourceStreamingStarted {
+                capture: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
                 internal_id: request.internal_id,

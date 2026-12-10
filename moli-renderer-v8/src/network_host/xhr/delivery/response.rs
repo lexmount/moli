@@ -71,16 +71,11 @@ pub(crate) fn apply_xhr_streaming_response_body_source(
             let value = blob::build_blob_object_from_data(scope, data, mime_type)
                 .map(Into::into)
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            apply_xhr_response_prebuilt_value(
-                scope,
-                xhr,
-                head,
-                XmlHttpRequestResponseType::Blob,
-                value,
-                loaded,
-                None,
-                mode,
-            );
+            let Some(response_type) = prepare_xhr_response(scope, xhr, &head, None, mode) else {
+                return;
+            };
+            let progress = xhr_response_progress(&head, loaded as f64);
+            finish_xhr_response(scope, xhr, response_type, value, "", progress, mode);
         }
         XhrStreamingBody::Materialized(body) => {
             apply_xhr_response_body_source_with_mode(scope, xhr, head, body, None, mode);
@@ -266,7 +261,9 @@ pub(crate) fn apply_xhr_streaming_response_head(
             scope,
             xhr,
             head.clone(),
-            moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
+            XhrStreamingBody::Materialized(
+                moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
+            ),
             internal_id,
         );
         return !scope.is_execution_terminating()
