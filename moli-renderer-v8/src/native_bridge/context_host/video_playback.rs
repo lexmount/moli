@@ -415,6 +415,15 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         media: DomHandle,
     ) {
+        self.retire_video_playback(scope, media, true);
+    }
+
+    fn retire_video_playback(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media: DomHandle,
+        reset_paused: bool,
+    ) {
         if let Some(mut video) = self.remove_video_playback(media) {
             video.set_time(VideoTime::Stopped(0.0));
             if let Some(fragment) = video.fragment.take() {
@@ -425,7 +434,9 @@ impl PageScriptHost {
                 std::mem::take(&mut video.play_promises),
                 Some("AbortError"),
             );
-            self.set_media_paused(media, true);
+            if reset_paused {
+                self.set_media_paused(media, true);
+            }
             self.set_media_seeking(media, false);
             self.set_media_current_time(media, 0.0);
             if video.shown.is_some() {
@@ -440,7 +451,9 @@ impl PageScriptHost {
         media: DomHandle,
     ) -> bool {
         if self.video_playbacks.contains_key(&media) && !self.manages_video(media) {
-            self.reset_video_playback(scope, media);
+            // The old decoder and its promises belong to the previous Document.
+            // The newly selected resource inherits the element's playback intent.
+            self.retire_video_playback(scope, media, false);
             return true;
         }
         false
