@@ -190,6 +190,32 @@ fn realtime_scoped_offset_size_observes_ancestor_selector_changes() {
 }
 
 #[test]
+fn realtime_scoped_offset_size_observes_display_contents() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #sample { position:absolute; left:0; top:0; width:120px; height:30px }
+            </style><section><div id=sample></div></section>"#,
+    );
+    let size = "JSON.stringify([sample.offsetWidth,sample.offsetHeight])";
+    assert_eq!(vm.eval(size).unwrap(), "[120,30]");
+    assert_eq!(
+        vm.eval(&format!("sample.style.display='contents';{size}"))
+            .unwrap(),
+        "[0,0]"
+    );
+    assert_eq!(
+        vm.eval(&format!("document.body.getBoundingClientRect();{size}"))
+            .unwrap(),
+        "[0,0]"
+    );
+    assert_eq!(
+        vm.eval(&format!("sample.style.display='block';{size}"))
+            .unwrap(),
+        "[120,30]"
+    );
+}
+
+#[test]
 fn realtime_scoped_offset_size_replays_the_viewport_for_a_positioned_subtree() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>

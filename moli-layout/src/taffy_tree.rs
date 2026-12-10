@@ -959,6 +959,11 @@ fn finish_positioned_static_layout<N>(
             .layout_parent
             .map(|parent| unrounded_global_origin(world, parent))
             .unwrap_or(Point::ZERO);
+        if matches!(source, PositionedStaticSource::BlockPlaceholder { .. })
+            && let Some(boundaries) = &mut world.relayout_boundaries
+        {
+            boundaries.observe_block_static_position(child, static_in_area);
+        }
         apply_static_position(world, child, area, static_in_area, numeric_parent_origin);
     }
 }

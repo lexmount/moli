@@ -189,6 +189,17 @@ impl PageScriptHost {
             return None;
         }
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active).ok()?;
+        if !self
+            .document_layout_state
+            .try_borrow()
+            .ok()?
+            .latest_layout
+            .member(document)
+            .and_then(|member| member.work.as_deref())
+            .is_some_and(|retained| retained.can_measure_subtree_offset_size(element))
+        {
+            return None;
+        }
         let context = self.screen_layout_context(state).ok()?;
         let inputs = self.screen_document_inputs(document, None, context.environment);
         self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
