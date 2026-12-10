@@ -1,29 +1,19 @@
 //! Native Stylo media-query parsing and evaluation, shared by DOM and renderer users.
 
+use crate::device::create_device;
 use cssparser::Parser;
 use euclid::{Scale, Size2D};
-use std::fmt::Debug;
 use style::{
     context::QuirksMode,
-    device::{Device, servo::FontMetricsProvider},
-    font_metrics::FontMetrics,
+    device::Device,
     media_queries::{MediaList, MediaQuery},
     parser::ParserContext,
-    properties::{ComputedValues, style_structs::Font},
-    servo::media_features::PointerCapabilities,
     shared_lock::SharedRwLockReadGuard,
     stylesheets::{
         CssRule, CssRuleType, CustomMediaCondition, CustomMediaRule, Origin, UrlExtraData,
     },
-    values::{
-        computed::{
-            CSSPixelLength, Length,
-            font::{GenericFontFamily, SingleFontFamily},
-        },
-        specified::font::QueryFontMetricsFlags,
-    },
 };
-use style_traits::{CSSPixel, DevicePixel, ParsingMode, ToCss};
+use style_traits::{ParsingMode, ToCss};
 
 pub enum CssCustomMediaQuery {
     Boolean(bool),
@@ -136,7 +126,7 @@ pub fn screen_media_query_matches(
     } else {
         QuirksMode::NoQuirks
     };
-    let device = create_media_query_device(
+    let device = create_device(
         style::media_queries::MediaType::screen(),
         quirks_mode,
         Size2D::new(viewport.0, viewport.1),
@@ -234,57 +224,6 @@ fn with_stylo_media_context<R>(f: impl FnOnce(&mut ParserContext) -> R) -> R {
         Default::default(),
     );
     f(&mut context)
-}
-
-#[derive(Debug)]
-struct MediaQueryFontMetricsProvider;
-
-pub fn create_media_query_device(
-    media_type: style::media_queries::MediaType,
-    quirks_mode: QuirksMode,
-    viewport: Size2D<f32, CSSPixel>,
-    screen: Size2D<f32, DevicePixel>,
-    ratio: Scale<f32, CSSPixel, DevicePixel>,
-    color_scheme: style::queries::values::PrefersColorScheme,
-    preferences: style::device::servo::ServoMediaFeaturePreferences,
-) -> Device {
-    let initial_style = ComputedValues::initial_values_with_font_override(Font::initial_values());
-    let mut device = Device::new(
-        media_type,
-        quirks_mode,
-        viewport,
-        screen,
-        ratio,
-        Box::new(MediaQueryFontMetricsProvider),
-        initial_style,
-        color_scheme,
-        PointerCapabilities::default(),
-        PointerCapabilities::default(),
-    );
-    device.set_media_feature_preferences(preferences);
-    device
-}
-
-impl FontMetricsProvider for MediaQueryFontMetricsProvider {
-    fn query_font_metrics(
-        &self,
-        _vertical: bool,
-        font: &Font,
-        base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
-    ) -> FontMetrics {
-        let mut metrics = FontMetrics::default();
-        if font.clone_font_family().families.iter().next().is_some_and(
-            |family| matches!(family, SingleFontFamily::FamilyName(name) if AsRef::<str>::as_ref(&name.name).eq_ignore_ascii_case("Ahem")),
-        ) {
-            metrics.zero_advance_measure = Some(base_size);
-        }
-        metrics
-    }
-
-    fn base_size_for_generic(&self, _generic: GenericFontFamily) -> Length {
-        Length::new(16.0)
-    }
 }
 
 #[cfg(test)]

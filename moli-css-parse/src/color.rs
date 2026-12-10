@@ -1,34 +1,19 @@
 //! CSS color parsing helpers shared by HTML and CSS observable surfaces.
 
+use crate::device::with_initial_css_context;
 use cssparser::Parser;
-use euclid::{Scale, Size2D};
 use style::{
     color::{AbsoluteColor, ColorSpace},
     context::QuirksMode,
     custom_properties::AttrTaint,
-    device::Device,
-    media_queries::MediaType,
     parser::{Parse, ParserContext},
-    queries::values::PrefersColorScheme,
     stylesheets::{CssRuleType, Origin, UrlExtraData},
     values::{
-        computed::{Color as ComputedColor, Context},
-        specified::color::{Color, ColorScheme, ColorSchemeFlags},
+        computed::Color as ComputedColor,
+        specified::color::{Color, ColorScheme, ColorSchemeFlags, SystemColor},
     },
 };
 use style_traits::ParsingMode;
-
-thread_local! {
-    static INITIAL_COLOR_DEVICE: Device = crate::media::create_media_query_device(
-        MediaType::screen(),
-        QuirksMode::NoQuirks,
-        Size2D::zero(),
-        Size2D::zero(),
-        Scale::new(1.0),
-        PrefersColorScheme::Light,
-        Default::default(),
-    );
-}
 
 /// Parse a CSS color and serialize its opaque sRGB channels as lowercase
 /// `#rrggbb`.
@@ -59,11 +44,7 @@ pub fn parse_css_color_to_srgb_bytes(value: &str) -> Option<[u8; 4]> {
 }
 
 fn compute_color_with_initial_values(color: &Color) -> Result<ComputedColor, ()> {
-    INITIAL_COLOR_DEVICE.with(|device| {
-        Context::for_media_query_evaluation(device, device.quirks_mode(), |context| {
-            color.to_computed_color(Some(context))
-        })
-    })
+    with_initial_css_context(|context| color.to_computed_color(Some(context)))
 }
 
 /// Parse a context-independent CSS color and retain its color space and alpha.
@@ -73,15 +54,22 @@ pub fn parse_absolute_css_color(value: &str) -> Option<AbsoluteColor> {
     color.as_absolute().copied()
 }
 
+/// Check whether the entire value is a CSS system-color keyword.
+pub fn is_css_system_color_keyword(value: &str) -> bool {
+    parse_system_color(value).is_some()
+}
+
 /// Resolve a CSS system-color keyword through the headless Servo light
 /// palette.
 pub fn css_system_color_srgb(value: &str) -> Option<(u8, u8, u8)> {
-    let color @ Color::System(_) = parse_specified_color(value)? else {
-        return None;
-    };
+    let color = Color::System(parse_system_color(value)?);
     let computed = compute_color_with_initial_values(&color).ok()?;
     let [red, green, blue, _alpha] = absolute_srgb_bytes(*computed.as_absolute()?);
     Some((red, green, blue))
+}
+
+fn parse_system_color(value: &str) -> Option<SystemColor> {
+    Parser::new(value).parse_entirely(SystemColor::parse).ok()
 }
 
 /// Parse the CSS `color-scheme` grammar and return its known-scheme flags.
@@ -220,10 +208,23 @@ mod tests {
     }
 
     #[test]
-    fn system_color_lookup_rejects_non_system_colors() {
-        assert_eq!(css_system_color_srgb("MenuText"), Some((0, 0, 0)));
-        assert_eq!(css_system_color_srgb("ActiveBorder"), Some((169, 169, 169)));
-        assert_eq!(css_system_color_srgb("red"), None);
+    fn system_color_keyword_parsing_matches_palette_lookup() {
+        for (value, expected) in [
+            ("MenuText", (0, 0, 0)),
+            (r"active\42 order", (169, 169, 169)),
+        ] {
+            assert!(is_css_system_color_keyword(value), "{value}");
+            assert_eq!(css_system_color_srgb(value), Some(expected), "{value}");
+        }
+        for value in [
+            "red",
+            "currentcolor",
+            "light-dark(CanvasText, red)",
+            "CanvasText red",
+        ] {
+            assert!(!is_css_system_color_keyword(value), "{value}");
+            assert_eq!(css_system_color_srgb(value), None, "{value}");
+        }
     }
 
     #[test]
@@ -232,6 +233,10 @@ mod tests {
             ("rgb(from AccentColor r g b / .5)", [0, 102, 204, 128]),
             ("color-mix(in srgb, AccentColor, red)", [128, 51, 102, 255]),
             ("light-dark(AccentColor, white)", [0, 102, 204, 255]),
+            (
+                "rgb(from AccentColor calc(r + 16) calc(g - 2) b / calc(.25 + .25))",
+                [16, 100, 204, 128],
+            ),
             (
                 "color-mix(in srgb, AccentColor, currentcolor)",
                 [0, 51, 102, 255],
