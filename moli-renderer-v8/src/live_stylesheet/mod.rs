@@ -9,7 +9,7 @@ use std::{
 use cssparser::{Parser, Token};
 use parking_lot::Mutex;
 use selectors::SelectorList;
-use style::stylesheets::keyframes_rule::{Keyframe, KeyframeSelectors, KeyframesRule};
+use style::stylesheets::keyframes_rule::{Keyframe, KeyframeSelectors};
 use style::{
     context::QuirksMode,
     custom_properties::AttrTaint,
@@ -1509,77 +1509,15 @@ impl LiveStylesheet {
         &self,
         path: &[usize],
     ) -> Option<LiveStylesheetRuleWrapperSeed> {
-        let native_rule = self.native_rule_at_path(path)?;
-        let guard = self.stylesheet.shared_lock.read();
-        Some(match native_rule {
-            NativeStylesheetRule::Css(CssRule::Style(rule)) => {
-                let rule = rule.read_with(&guard);
-                LiveStylesheetRuleWrapperSeed::Style {
-                    selector_text: cssparser::ToCss::to_css_string(&rule.selectors),
-                }
-            }
-            NativeStylesheetRule::Keyframe(rule) => {
-                let rule = rule.read_with(&guard);
-                LiveStylesheetRuleWrapperSeed::Keyframe {
-                    key_text: rule.selector.to_css_string(),
-                }
-            }
-            NativeStylesheetRule::Css(CssRule::NestedDeclarations(_)) => {
-                LiveStylesheetRuleWrapperSeed::NestedDeclarations
-            }
-            NativeStylesheetRule::Css(CssRule::Media(rule)) => {
-                LiveStylesheetRuleWrapperSeed::Media {
-                    media_text: rule.media_queries.read_with(&guard).to_css_string(),
-                }
-            }
-            NativeStylesheetRule::Css(CssRule::Page(rule)) => LiveStylesheetRuleWrapperSeed::Page {
-                declaration_text: serialize_declaration_block(
-                    &rule.read_with(&guard).block,
-                    &guard,
-                ),
-            },
-            NativeStylesheetRule::Css(
-                rule @ (CssRule::FontFace(_)
-                | CssRule::FontFeatureValues(_)
-                | CssRule::Margin(_)
-                | CssRule::Property(_)),
-            ) => LiveStylesheetRuleWrapperSeed::TypedAtRule(rule.rule_type()),
-            NativeStylesheetRule::Css(
-                rule @ (CssRule::Namespace(_)
-                | CssRule::Import(_)
-                | CssRule::CustomMedia(_)
-                | CssRule::Container(_)
-                | CssRule::FontPaletteValues(_)
-                | CssRule::CounterStyle(_)
-                | CssRule::Keyframes(_)
-                | CssRule::Supports(_)
-                | CssRule::Document(_)
-                | CssRule::LayerBlock(_)
-                | CssRule::LayerStatement(_)
-                | CssRule::Scope(_)
-                | CssRule::StartingStyle(_)
-                | CssRule::AppearanceBase(_)
-                | CssRule::PositionTry(_)
-                | CssRule::ViewTransition(_)),
-            ) => LiveStylesheetRuleWrapperSeed::GenericAtRule(rule.rule_type()),
-        })
+        Some(
+            self.native_rule_at_path(path)?
+                .wrapper_seed(&self.stylesheet.shared_lock),
+        )
     }
 
     pub(crate) fn child_rule_count_at_path(&self, path: &[usize]) -> Option<usize> {
-        match self.native_rule_at_path(path)? {
-            NativeStylesheetRule::Css(CssRule::Keyframes(rule)) => {
-                let guard = self.stylesheet.shared_lock.read();
-                Some(rule.read_with(&guard).keyframes.len())
-            }
-            NativeStylesheetRule::Css(rule) => {
-                let Some(rules) = self.existing_child_rules_for_rule(&rule) else {
-                    return matches!(rule, CssRule::Style(_)).then_some(0);
-                };
-                let guard = self.stylesheet.shared_lock.read();
-                Some(rules.read_with(&guard).0.len())
-            }
-            NativeStylesheetRule::Keyframe(_) => None,
-        }
+        self.native_rule_at_path(path)?
+            .child_rule_count(&self.stylesheet.shared_lock)
     }
 
     pub(crate) fn find_keyframe_rule_index(
@@ -1587,79 +1525,8 @@ impl LiveStylesheet {
         parent_path: &[usize],
         selector_text: &str,
     ) -> Option<usize> {
-        let selector = parse_keyframe_selectors(selector_text).ok()?;
-        let keyframes_rule = self.keyframes_rule_at_path(parent_path)?;
-        let guard = self.stylesheet.shared_lock.read();
-        keyframes_rule
-            .read_with(&guard)
-            .keyframes
-            .iter()
-            .rposition(|rule| rule.read_with(&guard).selector == selector)
-    }
-
-    fn existing_child_rules_for_rule(&self, rule: &CssRule) -> Option<ServoArc<Locked<CssRules>>> {
-        let guard = self.stylesheet.shared_lock.read();
-        match rule {
-            CssRule::Style(rule) => rule.read_with(&guard).rules.clone(),
-            CssRule::Media(rule) => Some(rule.rules.clone()),
-            CssRule::Container(rule) => Some(rule.rules.clone()),
-            CssRule::Supports(rule) => Some(rule.rules.clone()),
-            CssRule::Page(rule) => Some(rule.read_with(&guard).rules.clone()),
-            CssRule::Document(rule) => Some(rule.rules.clone()),
-            CssRule::LayerBlock(rule) => Some(rule.rules.clone()),
-            CssRule::Scope(rule) => Some(rule.rules.clone()),
-            CssRule::StartingStyle(rule) => Some(rule.rules.clone()),
-            CssRule::AppearanceBase(rule) => Some(rule.rules.clone()),
-            _ => None,
-        }
-    }
-
-    fn mutable_child_rules_at_path(
-        &self,
-        parent_path: &[usize],
-    ) -> Option<ServoArc<Locked<CssRules>>> {
-        let NativeStylesheetRule::Css(rule) = self.native_rule_at_path(parent_path)? else {
-            return None;
-        };
-        if let Some(rules) = self.existing_child_rules_for_rule(&rule) {
-            return Some(rules);
-        }
-        let CssRule::Style(style_rule) = rule else {
-            return None;
-        };
-        let mut guard = self.stylesheet.shared_lock.write();
-        let style_rule = style_rule.write_with(&mut guard);
-        if style_rule.rules.is_none() {
-            style_rule.rules = Some(CssRules::new(Vec::new(), &self.stylesheet.shared_lock));
-        }
-        style_rule.rules.clone()
-    }
-
-    fn keyframes_rule_at_path(
-        &self,
-        parent_path: &[usize],
-    ) -> Option<ServoArc<Locked<KeyframesRule>>> {
-        match self.native_rule_at_path(parent_path)? {
-            NativeStylesheetRule::Css(CssRule::Keyframes(rule)) => Some(rule),
-            _ => None,
-        }
-    }
-
-    fn nested_rule_count(&self, parent_path: &[usize]) -> Option<usize> {
-        let NativeStylesheetRule::Css(rule) = self.native_rule_at_path(parent_path)? else {
-            return None;
-        };
-        if let Some(rules) = self.existing_child_rules_for_rule(&rule) {
-            let guard = self.stylesheet.shared_lock.read();
-            return Some(rules.read_with(&guard).0.len());
-        }
-        matches!(rule, CssRule::Style(_)).then_some(0)
-    }
-
-    fn keyframe_rule_count(&self, parent_path: &[usize]) -> Option<usize> {
-        let rule = self.keyframes_rule_at_path(parent_path)?;
-        let guard = self.stylesheet.shared_lock.read();
-        Some(rule.read_with(&guard).keyframes.len())
+        self.native_rule_at_path(parent_path)?
+            .find_keyframe_rule_index(&self.stylesheet.shared_lock, selector_text)
     }
 
     fn track_rule_wrapper_lease(
@@ -1939,6 +1806,7 @@ impl LiveStylesheet {
 mod import_graph;
 mod mutation;
 mod registry;
+mod rule_operations;
 pub(crate) use registry::LiveStylesheetRegistry;
 #[cfg(test)]
 mod tests;
