@@ -280,6 +280,45 @@ fn css_color_conversion_sets_powerless_hues_to_missing() {
 }
 
 #[test]
+fn css_color_conversion_uses_rec2020_display_gamma() {
+    let mut vm = new_parsed_test_vm(
+        "https://rec2020-color-conversion.test/",
+        "<!doctype html><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const computedMap = target.computedStyleMap();
+  const cases = [
+    ['color(from color(rec2020 0.25 0.5 0.75) srgb r g b)', 'srgb', [-0.328686, 0.491201, 0.761852]],
+    ['color(from color(srgb 0.25 0.5 0.75) rec2020 r g b)', 'rec2020', [0.420493, 0.518024, 0.741381]],
+    ['color(from color(rec2020 -0.5 -0.5 -0.5) srgb r g b)', 'srgb', [-0.4725, -0.4725, -0.4725]],
+    ['color(from color(srgb-linear -1 -1 4) rec2020 r g b)', 'rec2020', [-0.903305, -0.975924, 1.680942]],
+  ];
+  for (const [source, expectedSpace, expectedChannels] of cases) {
+    target.style.color = '';
+    target.style.color = source;
+    for (const actual of [computed.color, String(computedMap.get('color'))]) {
+      const [space, ...channels] = actual.slice(6, -1).split(' ');
+      if (!actual.startsWith('color(') || !actual.endsWith(')') || space !== expectedSpace ||
+          channels.length !== expectedChannels.length ||
+          !channels.every((channel, i) => Math.abs(Number(channel) - expectedChannels[i]) < 0.00001)) {
+        throw new Error(source + ': unexpected computed color ' + actual);
+      }
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_math_style_api_uses_stylo_parser_and_serialization() {
     let mut vm = new_storage_test_vm("https://css-math-style-api.test/");
 
