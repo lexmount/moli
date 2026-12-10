@@ -24,7 +24,7 @@ use crate::content_security_policy::{
 };
 use crate::context_bootstrap::flush_one_pending_file_reading_task;
 use crate::exception_reporting::build_event_handler_exception_report;
-use crate::html_timer::HtmlTimerTask;
+use crate::html_timer::{HtmlTimerTask, next_interval_deadline};
 #[cfg(test)]
 use crate::network::ResourceRequestClientOwner;
 use crate::network::{
@@ -3131,6 +3131,18 @@ async fn worker_main(
             if worker_timer_queues.is_cancelled(timer.id) {
                 continue;
             }
+            let next_interval = timer
+                .html_timer
+                .and_then(|task| task.repeat(timer.delay_ms))
+                .map(|(task, delay_ms)| {
+                    let deadline = next_interval_deadline(
+                        timer.next_fire.into_std(),
+                        tokio::time::Instant::now().into_std(),
+                        timer.delay_ms,
+                        delay_ms,
+                    );
+                    (task, delay_ms, tokio::time::Instant::from_std(deadline))
+                });
             fire_timer_callback(
                 worker_isolate.worker_isolate_mut(),
                 timer,
@@ -3138,12 +3150,10 @@ async fn worker_main(
                 &script_url,
             );
 
-            if let Some((task, delay_ms)) = timer
-                .html_timer
-                .and_then(|task| task.repeat(timer.delay_ms))
-            {
+            if let Some((task, delay_ms, deadline)) = next_interval {
                 timer.html_timer = Some(task);
-                timer.next_fire = now + Duration::from_millis(delay_ms);
+                timer.delay_ms = delay_ms;
+                timer.next_fire = deadline;
             } else {
                 to_remove.push(idx);
             }
