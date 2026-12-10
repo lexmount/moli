@@ -518,8 +518,8 @@ impl DomHost {
             self.record_named_index_candidate(handle);
         }
         self.record_attribute_mutation(handle, namespace, local_name);
-        if changes_named_lookup {
-            self.update_target_after_indicated_part_mutation(handle);
+        if changes_named_lookup && let Some(document) = self.owner_document_handle(handle) {
+            self.update_document_target_while_loading(document);
         }
     }
 
