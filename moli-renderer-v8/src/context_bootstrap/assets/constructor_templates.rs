@@ -1144,6 +1144,14 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(1)
             .build(scope)
         }
+        ConstructorKind::DynamicsCompressorNode => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::DynamicsCompressorNode,
+                moli_webapi::web_audio::compressor::constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::ChannelSplitterNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::ChannelSplitterNode,
@@ -1186,7 +1194,6 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         }
         ConstructorKind::BaseAudioContext
         | ConstructorKind::AudioDestinationNode
-        | ConstructorKind::DynamicsCompressorNode
         | ConstructorKind::AnalyserNode
         | ConstructorKind::BiquadFilterNode
         | ConstructorKind::AudioParam => {
