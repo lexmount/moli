@@ -15,7 +15,7 @@ fn wave_shapers_use_native_curves_and_webidl_bindings() {
 }
 
 #[test]
-fn wave_shaper_processing_and_dc_output_require_a_backend_before_rendering() {
+fn wave_shaper_renders_curve_processing_and_dc_output() {
     let mut vm = new_storage_page_task_executor_test_vm("https://wave-shaper-backend.test/");
     vm.eval(&format!("({}).then(value => globalThis.__waveShaperBackendDone = value, error => globalThis.__waveShaperBackendDone = String(error));", include_str!("wave_shaper_backend_guards.js"))).unwrap();
     assert_eq!(

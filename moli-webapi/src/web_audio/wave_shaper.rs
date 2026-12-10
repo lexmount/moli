@@ -1,4 +1,4 @@
-//! WaveShaperNode control state; signal processing still requires a DSP backend.
+//! WaveShaperNode control state and snapshots for offline processing.
 
 use super::*;
 use webidl::{WebIdlDictionary, WebIdlEnum};
@@ -106,28 +106,13 @@ fn set_curve<'s>(
             );
             return false;
         }
-        let curve: Vec<_> = bytes
-            .as_chunks::<{ size_of::<f32>() }>()
-            .0
-            .iter()
-            .copied()
-            .map(f32::from_ne_bytes)
-            .collect();
-        let middle = curve.len() / 2;
-        let zero_output = if curve.len() % 2 == 1 {
-            f64::from(curve[middle])
-        } else {
-            (f64::from(curve[middle - 1]) + f64::from(curve[middle])) / 2.0
-        };
         let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
         let curve = v8::ArrayBuffer::with_backing_store(scope, &store);
         set_private_value(scope, node, CURVE, curve.into());
         set_private_value(scope, node, CURVE_SET, v8::Boolean::new(scope, true).into());
-        graph::set_unsupported_generator(scope, node, zero_output != 0.0);
     } else {
         set_private_value(scope, node, CURVE, v8::null(scope).into());
         // Clearing the curve does not reset the spec's [[curve set]] flag.
-        graph::set_unsupported_generator(scope, node, false);
     }
     true
 }
@@ -142,7 +127,6 @@ fn initialize<'s>(
     if !node::apply_options(scope, node, options.node) {
         return false;
     }
-    graph::mark_unsupported_processor(scope, node);
     let bytes = options
         .curve
         .map(|curve| curve.into_iter().flat_map(f32::to_ne_bytes).collect());
@@ -209,14 +193,55 @@ pub fn create<'s>(
     }
 }
 
+fn curve_buffer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::ArrayBuffer>> {
+    get_private_value(scope, node, CURVE)
+        .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
+}
+
+pub(super) fn render_shaper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    remaining_samples: &mut usize,
+) -> Result<dsp::WaveShaper, dsp::RenderError> {
+    let curve = if let Some(buffer) = curve_buffer(scope, node) {
+        let store = buffer.get_backing_store();
+        let (samples, _) = store.as_chunks::<{ size_of::<f32>() }>();
+        *remaining_samples = remaining_samples
+            .checked_sub(samples.len())
+            .ok_or(dsp::RenderError::Capacity)?;
+        let mut curve = Vec::new();
+        curve
+            .try_reserve_exact(samples.len())
+            .map_err(|_| dsp::RenderError::Capacity)?;
+        curve.extend(
+            samples
+                .iter()
+                .map(|bytes| f32::from_ne_bytes(bytes.each_ref().map(std::cell::Cell::get))),
+        );
+        Some(curve.into_boxed_slice())
+    } else {
+        None
+    };
+    let mode = get_private_value(scope, node, OVERSAMPLE)
+        .and_then(|value| OverSampleType::parse_token(&value.to_rust_string_lossy(scope)))
+        .unwrap_or_default();
+    let oversampling = match mode {
+        OverSampleType::None => dsp::Oversampling::None,
+        OverSampleType::Twice => dsp::Oversampling::Twice,
+        OverSampleType::FourTimes => dsp::Oversampling::FourTimes,
+    };
+    Ok(dsp::WaveShaper::new(curve, oversampling))
+}
+
 fn curve_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let Some(curve) = get_private_value(scope, args.this(), CURVE)
-        .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
-    else {
+    let Some(curve) = curve_buffer(scope, args.this()) else {
         rv.set_null();
         return;
     };

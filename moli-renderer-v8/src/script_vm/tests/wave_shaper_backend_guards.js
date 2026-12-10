@@ -18,12 +18,11 @@
       node.curve = new Float32Array(curve); node.connect(analyser);
       if (!automaticPull) analyser.connect(context.destination);
       node.__moliAudioNodeNeedsGenerationBackend = false;
-      await rejected(context);
-      const bins = new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
-      assert(bins.every(value => value === -Infinity), 'failure leaves analyser snapshots untouched');
-      node.curve = null;
+      const middle = Math.floor(curve.length / 2);
+      const expected = curve.length % 2 ? curve[middle] : (curve[middle - 1] + curve[middle]) / 2;
       const buffer = await context.startRendering();
-      assert(buffer.length === 16 && buffer.getChannelData(0).every(value => value === 0), 'clearing curve removes generation requirement and permits silent retry');
+      assert(buffer.length === 16 && buffer.getChannelData(0).every(value =>
+        automaticPull ? value === 0 : Object.is(value, expected)), 'only output-connected DC reaches the destination');
     });
   }
   await check('WaveShaper/zero-centered inactive node', async () => {
@@ -33,10 +32,20 @@
   });
   await check('WaveShaper/active processing and retry', async () => {
     const context = new OfflineAudioContext(1, 16, 44100), source = context.createOscillator(), node = new WaveShaperNode(context, {curve: [-1, 0, 1]});
-    source.connect(node).connect(context.destination); source.start(); node.__moliAudioNodeNeedsProcessingBackend = false;
+    const delay = context.createDelay();
+    delay.delayTime.value = 1 / context.sampleRate;
+    source.connect(node).connect(delay).connect(context.destination); source.start();
     await rejected(context);
-    node.disconnect(); source.disconnect(); source.connect(context.destination);
-    assert((await context.startRendering()).getChannelData(0).some(value => value !== 0), 'failed processing does not commit state or alter existing oscillator path');
+    node.disconnect();
+    node.connect(context.destination);
+    assert((await context.startRendering()).getChannelData(0).some(value => value !== 0), 'failed processing leaves the retained WaveShaper graph available for retry');
+  });
+  for (const oversample of ['none', '2x', '4x']) await check('WaveShaper/curve/' + oversample, async () => {
+    const context = new OfflineAudioContext(1, 512, 8192);
+    const node = new WaveShaperNode(context, {curve: [0.25, 0.25], oversample});
+    node.connect(context.destination);
+    const samples = (await context.startRendering()).getChannelData(0);
+    assert(samples.every(sample => Math.abs(sample - 0.25) < 1e-6), 'oversampling preserves a constant curve response');
   });
   await check('WaveShaper/disconnected DC generator', async () => {
     const context = new OfflineAudioContext(1, 16, 44100), node = new WaveShaperNode(context, {curve: [1, 1]});
