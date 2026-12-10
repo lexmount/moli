@@ -1,35 +1,40 @@
-use super::MoliStyleEngine;
+use super::{DomHost, MoliStyleEngine};
 use crate::document_runtime::DomHandle;
 use style::{
     Atom,
+    properties::{ComputedValues, compute_custom_function_body},
+    properties_and_values::syntax::Descriptor,
     shared_lock::SharedRwLockReadGuard,
     stylesheets::{
         CssRule, EffectiveRules, FunctionRule, Origin, RulesIterator,
-        function_rule::FunctionDescriptorName,
+        function_rule::FunctionDeclarations,
     },
     stylist::{CascadeData, Stylist},
 };
 use style_traits::ToCss;
 
-pub(crate) enum CssFunctionResult {
-    Value(String),
+pub(crate) struct CssFunctionBody {
+    pub(crate) return_type: Descriptor,
+    pub(crate) groups: Vec<CssFunctionGroup>,
+}
+
+pub(crate) enum CssFunctionGroup {
+    Declarations(FunctionDeclarations),
     Container {
         name: String,
         width_px: f64,
-        value: String,
+        declarations: Vec<FunctionDeclarations>,
     },
 }
 
 impl MoliStyleEngine {
-    pub(crate) fn retained_css_function_results(
+    pub(crate) fn retained_css_function_body(
         &self,
         document: DomHandle,
         shadow_scopes: &[DomHandle],
         name: &Atom,
-    ) -> Vec<CssFunctionResult> {
-        let Some(world) = self.document_worlds.active_world(document) else {
-            return Vec::new();
-        };
+    ) -> Option<CssFunctionBody> {
+        let world = self.document_worlds.active_world(document)?;
         let guard = self.dom_adapter.shared_lock().read();
         world
             .document_state
@@ -45,31 +50,47 @@ impl MoliStyleEngine {
                     .stylist
                     .cascade_data()
                     .borrow_for_origin(Origin::Author);
-                shadow_cascades
+                let (data, rule) = shadow_cascades
                     .chain(std::iter::once(author))
-                    .find_map(|data| {
-                        let rule = data.function_rule(name)?;
-                        Some(effective_function_results(
-                            rule,
-                            &retained.stylist,
-                            data,
-                            &guard,
-                        ))
-                    })
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default()
+                    .find_map(|data| data.function_rule(name).map(|rule| (data, rule)))?;
+                effective_function_body(rule, &retained.stylist, data, &guard)
+            })?
+    }
+
+    pub(crate) fn compute_css_function_body(
+        &self,
+        host: &DomHost,
+        handle: DomHandle,
+        caller_style: &ComputedValues,
+        caller_property: &Atom,
+        body: &FunctionDeclarations,
+    ) -> Option<Result<String, ()>> {
+        let world = self.active_owner_document_world(host, handle)?;
+        self.dom_adapter.with_bound_host(host, |adapter| {
+            let element = adapter.element(host, handle)?;
+            world
+                .document_state
+                .try_with_retained_style_system(|retained| {
+                    compute_custom_function_body(
+                        &retained.stylist,
+                        element,
+                        caller_style,
+                        caller_property,
+                        body,
+                    )
+                })
+        })
     }
 }
 
-fn effective_function_results(
+fn effective_function_body(
     rule: &FunctionRule,
     stylist: &Stylist,
     data: &CascadeData,
     guard: &SharedRwLockReadGuard<'_>,
-) -> Vec<CssFunctionResult> {
+) -> Option<CssFunctionBody> {
     if !rule.signature.parameters.is_empty() {
-        return Vec::new();
+        return None;
     }
 
     let mut rules = RulesIterator::<EffectiveRules, _>::new(
@@ -79,34 +100,35 @@ fn effective_function_results(
         guard,
         rule.rules.read_with(guard).0.iter(),
     );
-    let mut results = Vec::new();
+    let mut groups = Vec::new();
     while let Some(rule) = rules.next() {
         if matches!(rule, CssRule::Container(_)) {
             rules.skip_children();
-            results.extend(container_result(rule, guard));
+            groups.extend(container_declarations(rule, guard));
         } else {
-            results.extend(result_descriptor(rule, guard).map(CssFunctionResult::Value));
+            groups.extend(function_declarations(rule, guard).map(CssFunctionGroup::Declarations));
         }
     }
-    results
+    Some(CssFunctionBody {
+        return_type: rule.signature.return_type.clone(),
+        groups,
+    })
 }
 
-fn result_descriptor(rule: &CssRule, guard: &SharedRwLockReadGuard<'_>) -> Option<String> {
+fn function_declarations(
+    rule: &CssRule,
+    guard: &SharedRwLockReadGuard<'_>,
+) -> Option<FunctionDeclarations> {
     let CssRule::FunctionDeclarations(block) = rule else {
         return None;
     };
-    let (_, value) = block
-        .read_with(guard)
-        .descriptors
-        .iter()
-        .find(|(name, _)| *name == FunctionDescriptorName::Result)?;
-    Some(value.css_text().to_owned())
+    Some(block.read_with(guard).clone())
 }
 
-fn container_result(
+fn container_declarations(
     rule: &CssRule,
     guard: &SharedRwLockReadGuard<'_>,
-) -> Option<CssFunctionResult> {
+) -> Option<CssFunctionGroup> {
     let CssRule::Container(rule) = rule else {
         return None;
     };
@@ -129,17 +151,17 @@ fn container_result(
         .0
         .first()
         .map_or_else(String::new, |name| name.0.to_string());
-    let value = rule
+    let declarations = rule
         .rules
         .read_with(guard)
         .0
         .iter()
-        .rev()
-        .find_map(|rule| result_descriptor(rule, guard))?;
-    Some(CssFunctionResult::Container {
+        .filter_map(|rule| function_declarations(rule, guard))
+        .collect();
+    Some(CssFunctionGroup::Container {
         name,
         width_px,
-        value,
+        declarations,
     })
 }
 
@@ -169,15 +191,25 @@ mod tests {
             (first, ("--cont", 5.0, "5px")),
             (second, ("--next", 10.0, "10px")),
         ] {
-            let Some(CssFunctionResult::Container {
+            let Some(CssFunctionGroup::Container {
                 name,
                 width_px,
-                value,
-            }) = container_result(rule, &guard)
+                declarations,
+            }) = container_declarations(rule, &guard)
             else {
                 panic!("expected a container result");
             };
-            assert_eq!((name.as_str(), width_px, value.as_str()), expected);
+            let [block] = declarations.as_slice() else {
+                panic!("expected one declaration block");
+            };
+            let [(descriptor, value)] = block.descriptors.as_slice() else {
+                panic!("expected one result descriptor");
+            };
+            assert_eq!(
+                *descriptor,
+                style::stylesheets::function_rule::FunctionDescriptorName::Result
+            );
+            assert_eq!((name.as_str(), width_px, value.css_text()), expected);
         }
     }
 }
