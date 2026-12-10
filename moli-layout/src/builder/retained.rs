@@ -492,7 +492,6 @@ pub(crate) fn refresh_relayout_scope<S, R>(
     styles: &mut R,
     world: &mut LayoutWorld<S::NodeId>,
     scope: &mut RelayoutScope<S::NodeId>,
-    changes: &[LayoutSourceChange<S::NodeId>],
 ) -> Result<Option<(usize, usize)>, LayoutError>
 where
     S: LayoutSource,
@@ -581,19 +580,6 @@ where
         RelayoutRejection::IncompatibleStructure.trace("refresh", None);
         return Ok(None);
     };
-    for node in changes
-        .iter()
-        .filter_map(|change| match *change {
-            LayoutSourceChange::Scroll(node) => Some(node),
-            _ => None,
-        })
-        .chain(std::iter::once(source.root()))
-    {
-        if let Some(id) = world.source_box(node) {
-            let item = &mut world.boxes[id];
-            item.scroll_offset = builder.sample_scroll_offset(node, &item.style);
-        }
-    }
     scope.members = members;
     Ok(Some((count, pruned)))
 }
@@ -747,7 +733,6 @@ where
                 .is_some_and(|hints| (hints.updates)(node) != Some(LayoutSourceUpdate::Subtree));
         let layout_box = &mut world.boxes[id];
         layout_box.source_label = self.source.label(node);
-        layout_box.scroll_offset = self.sample_scroll_offset(node, &layout_box.style);
         if !restyled && retained.css_image_sources.contains(&node) {
             self.collect_css_images(node, &layout_box.style);
         }

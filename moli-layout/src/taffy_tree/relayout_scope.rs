@@ -32,7 +32,6 @@ enum BoundaryKind {
 
 #[derive(Clone, Debug)]
 pub(crate) struct BoundarySnapshot<N> {
-    kind: BoundaryKind,
     // Filled when this layout is published. This is the flat-tree parent,
     // including transparent wrappers that do not have a box of their own.
     pub(crate) source_parent: Option<N>,
@@ -57,6 +56,13 @@ struct PositioningConstraint {
 }
 
 impl<N> BoundarySnapshot<N> {
+    fn kind(&self) -> BoundaryKind {
+        match self.inputs {
+            BoundaryInputs::InFlow { .. } => BoundaryKind::FixedSizeInFlow,
+            BoundaryInputs::Positioned(_) => BoundaryKind::IndependentPositioned,
+        }
+    }
+
     pub(crate) fn permits_root_style_change(&self) -> bool {
         matches!(self.inputs, BoundaryInputs::Positioned(_))
     }
@@ -439,7 +445,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         snapshot: &BoundarySnapshot<N>,
         members: HashSet<LayoutBoxId>,
     ) -> Result<Self, RelayoutRejection> {
-        if boundary_kind(world, root) != Some(snapshot.kind) {
+        if boundary_kind(world, root) != Some(snapshot.kind()) {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
         let item = &world.boxes[root];
@@ -544,7 +550,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let root = &world.boxes[self.root];
         if root.layout_parent != self.parent
             || root.positioned_containing_block != self.containing_block
-            || boundary_kind(world, self.root) != Some(self.snapshot.kind)
+            || boundary_kind(world, self.root) != Some(self.snapshot.kind())
             || (self.snapshot.permits_root_style_change()
                 && (self.probe_style.is_some() != root.style.has_auto_inset_axis()
                     || self
@@ -646,7 +652,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         );
         if let Some(started) = overflow_started {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
-                root = ?self.root, kind = ?self.snapshot.kind, root_count = 1, member_count = members.len(),
+                root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),
                 graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us,
                 overflow_us = started.elapsed().as_micros());
         }
@@ -825,7 +831,6 @@ pub(super) fn observe_positioning<N: Copy + Debug + Eq + Hash>(
                 .record(
                     id,
                     BoundarySnapshot {
-                        kind: BoundaryKind::IndependentPositioned,
                         source_parent: None,
                         inputs: BoundaryInputs::Positioned(constraint),
                     },
@@ -870,7 +875,6 @@ fn record_in_flow_layout<N: Copy + Debug + Eq + Hash>(
         layouts.record(
             id,
             BoundarySnapshot {
-                kind: BoundaryKind::FixedSizeInFlow,
                 source_parent: None,
                 inputs: BoundaryInputs::InFlow {
                     inputs,

@@ -405,6 +405,37 @@ where
 }
 
 impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
+    pub(crate) fn from_numeric_layout(
+        mut world: LayoutWorld<N>,
+        viewport: LayoutViewport,
+        reusable_layout: bool,
+        overflow: Option<OverflowProjection>,
+    ) -> Self {
+        world.native_grid_details = HashMap::new();
+        if !reusable_layout
+            || world
+                .relayout_boundaries
+                .as_ref()
+                .is_none_or(|layouts| layouts.is_empty())
+        {
+            world.grid_layout_outputs = HashMap::new();
+        }
+        if !reusable_layout || world.numeric_tree.is_none() {
+            world.table_structures = HashMap::new();
+        }
+        if !reusable_layout {
+            world.release_numeric_cache_storage();
+        } else if let Some(tree) = &mut world.numeric_tree {
+            tree.overflow = overflow.map(Box::new);
+        }
+        Self {
+            world,
+            viewport,
+            reusable_layout,
+            paint: None,
+        }
+    }
+
     /// Whether the working tree was retained for another numeric layout pass.
     pub const fn can_reuse_layout(&self) -> bool {
         self.reusable_layout
@@ -504,22 +535,15 @@ where
             overflow_projection,
             ..
         } = self;
-        let PreparedLayoutPass {
-            mut world, request, ..
-        } = prepared;
-        if !request.retains_layout_world() || !crate::builder::can_retain_root(&world) {
-            return None;
-        }
-        world.native_grid_details.clear();
-        if let Some(tree) = &mut world.numeric_tree {
-            tree.overflow = overflow_projection.map(Box::new);
-        }
-        Some(Box::new(RetainedLayoutWorld {
-            world,
-            viewport: request.viewport,
-            reusable_layout: true,
-            paint: None,
-        }))
+        let PreparedLayoutPass { world, request, .. } = prepared;
+        (request.retains_layout_world() && crate::builder::can_retain_root(&world)).then(|| {
+            Box::new(RetainedLayoutWorld::from_numeric_layout(
+                world,
+                request.viewport,
+                true,
+                overflow_projection,
+            ))
+        })
     }
 
     /// Apply the publication demand to a pass already solved for these inputs.
@@ -733,19 +757,13 @@ where
                     &retained.world,
                     changes,
                 )?;
-                Some((
-                    scope,
-                    changes,
-                    selection_started.map(|t| t.elapsed().as_micros()),
-                ))
+                Some((scope, selection_started.map(|t| t.elapsed().as_micros())))
             });
-        if let Some((mut scope, changes, selection_us)) = scope {
+        if let Some((mut scope, selection_us)) = scope {
             // Keep the accepted line fragments of the other formatting contexts.
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
-            match crate::builder::refresh_relayout_scope(
-                source, styles, &mut world, &mut scope, changes,
-            )? {
+            match crate::builder::refresh_relayout_scope(source, styles, &mut world, &mut scope)? {
                 Some((count, pruned)) => {
                     if let Some(t) = refresh_started {
                         tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_refresh",

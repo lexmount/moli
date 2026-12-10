@@ -827,24 +827,7 @@ where
         ) {
             self.collect_css_images(source_node, &style);
         }
-        layout_box.scroll_offset = self.sample_scroll_offset(source_node, &style);
         layout_box
-    }
-
-    fn sample_scroll_offset(
-        &self,
-        source_node: S::NodeId,
-        style: &ResolvedLayoutStyle,
-    ) -> crate::LayoutPoint {
-        // DOM scroll state is stored in CSSOM units. Numeric layout operates
-        // in effective-zoomed CSS pixels, so import the sampled state into the
-        // same coordinate space as the box geometry.
-        let scroll_offset = self.source.scroll_offset(source_node);
-        let effective_zoom = style.effective_zoom();
-        crate::LayoutPoint::new(
-            scroll_offset.x * effective_zoom,
-            scroll_offset.y * effective_zoom,
-        )
     }
 
     fn build_element_child_stream(
