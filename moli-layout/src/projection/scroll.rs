@@ -1,9 +1,13 @@
-use std::{collections::HashMap, fmt::Debug, hash::Hash, mem::size_of, num::NonZeroU32};
+use std::{
+    collections::HashMap, fmt::Debug, hash::Hash, mem::size_of, num::NonZeroU32, sync::OnceLock,
+};
 
 use crate::{
     FrozenCoordinateSpace, FrozenLayoutBox, LayoutBoxGeometry, LayoutError, LayoutOutputBoxId,
     LayoutPoint, LayoutScrollExtent, LayoutScrollbarGeometry, LayoutWorld, PaintPixelGrid,
-    layout_tree::{LayoutCoordinateSpace, LayoutScrollbarControls},
+    layout_tree::{
+        HIT_TEST_BLOCK_SIZE, HitTestBlock, LayoutCoordinateSpace, LayoutScrollbarControls,
+    },
     style::ResolvedLayoutTransform,
 };
 
@@ -23,6 +27,7 @@ pub(crate) struct ScrollProjection<N> {
     scroll_sources: Vec<(LayoutOutputBoxId, N)>,
     local: Option<LocalScrollSpaces>,
     spatial: Option<SpatialTree>,
+    hit_test_bounds: OnceLock<Box<[HitTestBlock]>>,
 }
 
 /// A local scroll moves a whole coordinate branch by the same viewport
@@ -147,6 +152,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             scroll_sources: Vec::new(),
             local: None,
             spatial: None,
+            hit_test_bounds: OnceLock::new(),
         };
         for index in 0..boxes.len() {
             let (base, constraints) = placement(index)?;
@@ -238,10 +244,37 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         boxes: &mut [FrozenLayoutBox<N>],
         transforms: &[(LayoutOutputBoxId, ResolvedLayoutTransform)],
     ) -> usize {
+        if !transforms.is_empty() {
+            drop(self.hit_test_bounds.take());
+        }
         self.spatial
             .as_ref()
             .expect("the current frozen publication retains spatial edges")
             .update_transforms(&mut self.placements, boxes, self.root, transforms)
+    }
+
+    pub(crate) fn hit_test_viewport_anchored(&self, index: usize) -> Option<bool> {
+        self.placements.get(index)?;
+        if self
+            .local
+            .as_ref()
+            .is_some_and(|local| local.box_spaces[index].is_some())
+        {
+            return None;
+        }
+        Some(
+            self.spatial
+                .as_ref()?
+                .viewport_anchored(LayoutOutputBoxId::from_index(index)),
+        )
+    }
+
+    pub(crate) fn hit_test_bounds(
+        &self,
+        build: impl FnOnce() -> Box<[HitTestBlock]>,
+    ) -> Option<&[HitTestBlock]> {
+        self.spatial.as_ref()?;
+        Some(self.hit_test_bounds.get_or_init(build))
     }
 
     pub(super) fn placement(&self, index: usize) -> (BoxPlacement, Option<StickyConstraints>) {
@@ -252,8 +285,15 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         self.placements[index].transform
     }
 
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub(crate) fn estimated_bytes(&self, fragments: usize) -> usize {
+        // Account for lazy bounds before accepting the publication.
+        let hit_test_bytes = if self.spatial.is_some() && fragments >= 2 * HIT_TEST_BLOCK_SIZE {
+            fragments.div_ceil(HIT_TEST_BLOCK_SIZE) * size_of::<HitTestBlock>()
+        } else {
+            0
+        };
         size_of::<Self>()
+            + hit_test_bytes
             + self.placements.capacity() * size_of::<BoxPlacement>()
             + self.layout_origins.capacity() * size_of::<LayoutPoint>()
             + self.sticky.capacity() * size_of::<(usize, StickyConstraints)>()
@@ -339,6 +379,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
                 local.refresh(boxes, &offsets);
             }
         } else {
+            drop(self.hit_test_bounds.take());
             let coordinates = resolve_coordinate_spaces(
                 self.root,
                 new_viewport_scroll,
